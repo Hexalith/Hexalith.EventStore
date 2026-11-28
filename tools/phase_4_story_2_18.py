@@ -130,10 +130,23 @@ def runtime_inputs(work):
     return selected, {"version": RUNTIME, "daprd_sha256": runtime["binarySha256"], "images": images}
 
 
+def loopback_ports(count):
+    sockets = []
+    try:
+        ports = []
+        for _ in range(count):
+            listener = socket.socket()
+            listener.bind(("127.0.0.1", 0))
+            sockets.append(listener)
+            ports.append(listener.getsockname()[1])
+        return ports
+    finally:
+        for listener in sockets:
+            listener.close()
+
+
 def loopback_port():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
+    return loopback_ports(1)[0]
 
 
 def wait_for_control_ports(ports):
@@ -163,16 +176,35 @@ def write_fixture_docker(work, docker, host, socket_identity, owner):
         "if args[2] == 'run':\n"
         "    image = 3\n"
         "    while image < len(args) and args[image].startswith('-'):\n"
-        "        if args[image] in ('--detach', '--rm'):\n"
+        "        option = args[image]\n"
+        "        if option in ('--detach', '--rm'):\n"
         "            image += 1\n"
-        "        elif args[image] in ('--pull', '--name', '--label', '--publish', '--tmpfs'):\n"
+        "        elif option in ('--pull', '--name', '--label', '--publish', '--tmpfs'):\n"
+        "            if image + 1 >= len(args):\n"
+        "                raise SystemExit('Story 2.18 fixture refuses an incomplete Docker run option')\n"
+        "            value = args[image + 1]\n"
+        "            if option == '--pull' and value != 'never':\n"
+        "                raise SystemExit('Story 2.18 fixture requires --pull never')\n"
+        "            if option == '--publish' and not value.startswith('127.0.0.1:'):\n"
+        "                raise SystemExit('Story 2.18 fixture requires loopback --publish')\n"
+        f"            if option == '--label' and (value == {DOCKER_OWNER_LABEL!r} or value.startswith({DOCKER_OWNER_LABEL + '='!r})):\n"
+        "                raise SystemExit('Story 2.18 fixture refuses caller owner label override')\n"
         "            image += 2\n"
         "        else:\n"
         "            raise SystemExit('Story 2.18 fixture refuses an unexpected Docker run option')\n"
         f"    if args[image:image + 1] != [{REDIS_IMAGE!r}]:\n"
         "        raise SystemExit('Story 2.18 fixture requires the pinned Redis image')\n"
-        f"    args[3:3] = ['--label', {DOCKER_OWNER_LABEL + '=' + owner!r}]\n"
-        "elif args[2] not in ('inspect', 'exec', 'rm'):\n"
+        f"    args[image:image] = ['--label', {DOCKER_OWNER_LABEL + '=' + owner!r}]\n"
+        "elif args[2] == 'inspect':\n"
+        "    if len(args) != 4 or args[3].startswith('-'):\n"
+        "        raise SystemExit('Story 2.18 fixture refuses unexpected Docker inspect arguments')\n"
+        "elif args[2] == 'exec':\n"
+        "    if len(args) != 6 or args[3].startswith('-') or args[4:] != ['redis-cli', 'ping']:\n"
+        "        raise SystemExit('Story 2.18 fixture refuses unexpected Docker exec arguments')\n"
+        "elif args[2] == 'rm':\n"
+        "    if len(args) != 5 or args[3:4] != ['--force'] or args[4].startswith('-'):\n"
+        "        raise SystemExit('Story 2.18 fixture refuses unexpected Docker rm arguments')\n"
+        "else:\n"
         "    raise SystemExit('Story 2.18 fixture refuses an unexpected Docker command')\n"
         "try:\n"
         "    endpoint = os.lstat(args[1][7:])\n"
@@ -210,9 +242,10 @@ def native_topology(work, runtime):
     run(["docker", "image", "inspect", "--format", "{{.Id}}", *images.values()], "native-images")
     owner = os.urandom(16).hex()
     ports = {}
+    primary_failed = False
     try:
-        for name, internal_port in (("placement", 50005), ("scheduler", 50006)):
-            port = loopback_port()
+        assigned = loopback_ports(2)
+        for (name, internal_port), port in zip((("placement", 50005), ("scheduler", 50006)), assigned):
             arguments = ["--port", str(internal_port)]
             if name == "scheduler":
                 arguments.extend(["--etcd-data-dir=/tmp/etcd", "--etcd-client-listen-address=0.0.0.0",
@@ -226,8 +259,15 @@ def native_topology(work, runtime):
         wait_for_control_ports([int(port) for port in ports.values()])
         path = write_fixture_docker(work, docker, docker_host, socket_identity, owner)
         yield {**environment, **ports, "PATH": os.pathsep.join((str(path), os.defpath))}
+    except BaseException:
+        primary_failed = True
+        raise
     finally:
-        Source.cleanup_owned_containers(owner, run, DOCKER_OWNER_LABEL)
+        try:
+            Source.cleanup_owned_containers(owner, run, DOCKER_OWNER_LABEL)
+        except C.Refusal:
+            if not primary_failed:
+                raise
 
 
 def passing_cases(xml, assembly):

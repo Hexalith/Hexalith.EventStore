@@ -23,6 +23,9 @@
     },
     {
       "$ref": "#/$defs/story_2_14_evidence"
+    },
+    {
+      "$ref": "#/$defs/story_2_18_evidence"
     }
   ],
   "$defs": {

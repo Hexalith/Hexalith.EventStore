@@ -25,11 +25,11 @@ namespace Hexalith.EventStore.Server.Actors;
 /// <see cref="QueryRouter.ProjectionActorTypeName"/>.
 /// </para>
 /// <para>
-/// Caching interaction:
-/// 1. Orchestrator calls <see cref="UpdateProjectionAsync"/> → state written to DAPR state → ETag regenerated.
-/// 2. Query arrives → <see cref="CachingProjectionActor.QueryAsync"/> checks in-memory ETag cache.
-/// 3. Cache miss (ETag changed) → calls <see cref="ExecuteQueryAsync"/> → reads from DAPR actor state → base caches in memory.
-/// 4. Cache hit (same ETag) → returns in-memory cached payload directly (no DAPR state read).
+/// Caching and HTTP validator interaction:
+/// 1. Orchestrator calls <see cref="UpdateProjectionAsync"/> → state written to DAPR state → actor-cache invalidation stamp regenerated.
+/// 2. Query arrives → <see cref="CachingProjectionActor.QueryAsync"/> checks its in-memory cache against the actor-cache stamp from <see cref="IETagService"/>.
+/// 3. Cache miss (actor-cache stamp changed) → calls <see cref="ExecuteQueryAsync"/> → reads <see cref="ProjectionState"/> from DAPR actor state, derives a deterministic SHA-256 self-routing HTTP validator in <see cref="QueryResponseMetadata.ETag"/> from the returned <see cref="ProjectionState.StateBytes"/>, and caches the result in memory.
+/// 4. Cache hit (same actor-cache stamp) → returns the in-memory cached payload and its bound HTTP validator directly (no DAPR state read).
 /// </para>
 /// </remarks>
 public partial class EventReplayProjectionActor(

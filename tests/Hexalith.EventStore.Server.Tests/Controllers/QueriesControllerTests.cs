@@ -599,6 +599,8 @@ public partial class QueriesControllerTests {
     [InlineData("wildcard")]
     [InlineData("malformed")]
     [InlineData("malformed-list-member")]
+    [InlineData("quoted-empty-list-member")]
+    [InlineData("quoted-wildcard-list-member")]
     [InlineData("trailing-control")]
     [InlineData("unquoted")]
     [InlineData("too-many")]
@@ -622,6 +624,8 @@ public partial class QueriesControllerTests {
             "wildcard" => "*",
             "malformed" => $"\"{ProducerETag}",
             "malformed-list-member" => $"\"{ProducerETag}\", \"invalid tag\"",
+            "quoted-empty-list-member" => $"\"\", \"{ProducerETag}\"",
+            "quoted-wildcard-list-member" => $"\"*\", \"{ProducerETag}\"",
             "trailing-control" => $"\"{ProducerETag}\"\r",
             "unquoted" => ProducerETag,
             "too-many" => string.Join(",", Enumerable.Repeat($"\"{ProducerETag}\"", 11)),
@@ -650,6 +654,8 @@ public partial class QueriesControllerTests {
     [InlineData("garbage")]
     [InlineData("\"unterminated")]
     [InlineData("*")]
+    [InlineData("\"\"")]
+    [InlineData("\"*\"")]
     [InlineData("W/\"weak\"")]
     [InlineData("")]
     [InlineData("\"other\" trailing")]

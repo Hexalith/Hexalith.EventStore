@@ -2,7 +2,7 @@
 title: 'Story 2.18: Bind Conditional Queries To The Returned Representation'
 type: 'bugfix'
 created: '2026-11-28'
-status: 'in-progress'
+status: 'in-review'
 baseline_commit: '629d3325684d603887dfb2d916909a70b83e765a'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -90,6 +90,7 @@ context:
 
 - 2026-11-28. Implemented the approved producer-bound validator design. Review strengthened the wire, cache, length-limit, and provider-state assertions and clarified the query documentation.
 - 2026-11-28. Resumed review from the committed implementation. Added direct coverage for both cases of the reserved weak-validator prefix, simplified the mixed-projection check, and corrected conditional-query telemetry and documentation. The controller tests exercise the action for malformed, mixed, quoted, and legacy unquoted lists.
+- 2026-11-28. Post-provisioning review pass on `f8e9662cb`. Hardened quoted conditional validator validation (`""`/`"*"`), `QueriesController` OWS trimming/logging/remarks, `EventReplayProjectionActor` remarks, Kestrel `W/v1` round-trip tests, `Control.evaluate()`/`consume()` evidence-clearing & tests, `phase_4_story_2_18` fixture Docker/port/cleanup guards, and Draft 2020-12 root `oneOf` schema coverage.
 
 ## Review Triage Log
 
@@ -140,6 +141,28 @@ context:
 | Completion adapter. Result selector coupled to fixture XML | Low | Verified with a clean build and the real xUnit report. Local fixture XML covers malformed, missing, skipped and substituted cases. |
 | Completion adapter. Untagged replay regression | Low | Existing Server tests cover the untagged interleaving. The new native evidence runs the three-response HTTP proof requested for the guard. |
 | Completion adapter. Failure log detail | Low | The guard reports the failing step. Local build and xUnit logs were retained for this diagnostic. |
+| Pass 3 Blind 1. Missing CI fixture step and Draft 2020-12 schema validation | Medium | Carried workflow discovery (CiCd-owned, logged under `Completion adapter. Hosted prerequisites and fixture discovery`); patched `tools/tests/check_phase_4_readiness_schema.py` to validate Story 2.18 documents via `Draft202012Validator`. |
+| Pass 3 Blind 2. Pre-provisioning before diagnostics directory creation in workflow | Medium | Deferred. `.github/workflows/phase-4-high-risk-nfr-story-done.yml` is owned by `Hexalith.CiCd`; recorded in `deferred-work.md` for CiCd follow-up. |
+| Pass 3 Blind 3. Permissive fixture Docker wrapper in `phase_4_story_2_18.py` | Medium | Patched. Enforced `--pull never`, `127.0.0.1:` publish binding, non-overridable owner label placed right before the pinned Redis image, and exact `inspect`/`exec`/`rm` argument shapes. |
+| Pass 3 Blind 4. `CONTROL_FILES` membership and `dotnet --version` binding | False | Rejected. `subject_at` and `inventory()` bind the full authenticated `root_tree` and every tracked file blob SHA; `global.json` pins `11.0.100`, `daprd` is copied privately (`0700`) and SHA-256 verified, and images use `@sha256:` with `--pull=never`. |
+| Pass 3 Blind 5. Ephemeral port collision and cleanup error masking | Low | Patched. `loopback_ports(2)` holds both sockets before releasing so placement/scheduler ports never collide, and `finally` avoids masking an active exception on cleanup refusal. |
+| Pass 3 Blind 6. Passing `story_evidence` leaked on `LEVEL_MISMATCH` | Medium | Patched. Wrapped `self.prerequisites()` with `self.current_head()` in `Control.evaluate()` so `LEVEL_MISMATCH` clears `story_evidence = None` for Story 2.18. |
+| Pass 3 Blind 7. Hardcoded `http_status_sequence` and live untagged coverage | False | Rejected. `TEST_SOURCE` is SHA-bound in `root_tree`/`inventory_sha256` and all 6 theory cases pass `ambiguityFailure: null`; untagged interleaving and `IETagService` non-invocation are proven in Server tests (carried from `Completion adapter. Untagged replay regression`). |
+| Pass 3 Blind 8. Quoted `""` and `"*"` bypass `IsStrongETagToken`; OWS trim mismatch | Medium | Patched. Quoted `If-None-Match` candidates now validate inner tokens via `IsStrongETagToken`, `ShouldEvaluateConditionalRequest` trims `" \t"`, and controller tests cover `""` and `"*"` list members. |
+| Pass 3 Blind 9. Dead `Log.TooManyIfNoneMatchValues` and stale Gate 1 log text | Low | Patched. Deleted unused EventId `1064` and updated EventIds `1062`/`1067`/`1068` messages to post-routing conditional comparison wording. |
+| Pass 3 Blind 10. Undocumented compatibility `IETagService` param and replay remarks | Low | Patched. Added constructor compatibility remarks on `QueriesController` and updated `EventReplayProjectionActor` remarks to distinguish actor-cache stamps from SHA-256 HTTP validators. |
+| Pass 3 Blind 11. Missing Kestrel/SDK round-trip test for `W/v1` opaque tags | Low | Patched. Added `WeakPrefixedOpaqueProducerValidator_RoundTripsQuoted304AndUnquoted200` in `QueryResponseProvenancePersistenceTests`. |
+| Pass 3 Blind 12. Command-recovery replay status repair guards | High | Carried. Already deferred under `Resumed Blind 1`, `Resumed Blind 2`, and `Resumed Edge 1` (unrelated commit `f84fad626`). |
+| Pass 3 Blind 13. `deferred-work.md` format and legacy entries | Low | Rejected. Format already rejected under `Resumed Blind 7`; existing ledger entries are append-only per workflow rules. |
+| Pass 3 Edge 1. `LEVEL_MISMATCH` leaves `story_evidence` populated | Medium | Patched. Shared root cause and fix with Pass 3 Blind 6. |
+| Pass 3 Edge 2. Caller `--label` overrides injected Docker owner label | Medium | Patched. Shared root cause and fix with Pass 3 Blind 3. |
+| Pass 3 Edge 3. Fixture `--pull always`/`missing` allowed by Docker wrapper | Medium | Patched. Shared root cause and fix with Pass 3 Blind 3. |
+| Pass 3 Edge 4. Default `metadata.Paging` dropped on bodyless `304` | Medium | Carried. Already deferred under `Blind 1. Paging metadata on 304`. |
+| Pass 3 Edge 5. Dotted opaque validators treated as self-routing | Medium | Carried. Already deferred under `Blind 2. Dotted opaque tags treated as self-routing`. |
+| Pass 3 Verification 1. `test_phase_4_story_2_18.py` not invoked in CI workflow | Medium | Carried. Already logged under `Completion adapter. Hosted prerequisites and fixture discovery` (CiCd-owned workflow). |
+| Pass 3 Verification 2. Story 2.18 `Control.consume()` reconfirmation and clearing untested | Medium | Patched. Added `test_consume_reconfirmation_and_refusals_clear_story_2_18_evidence` and `test_level_mismatch_in_prerequisites_clears_story_2_18_evidence` in `tools/tests/test_phase_4_story_2_18.py`. |
+| Pass 3 Verification 3. Story 2.18 JSON Schema contracts not validated via Draft 2020-12 | Medium | Patched. Shared root cause and fix with Pass 3 Blind 1 schema gap. |
+| Pass 3 Verification 4. Root `oneOf` omits `#/$defs/story_2_18_evidence` | Medium | Patched. Added `{"$ref": "#/$defs/story_2_18_evidence"}` to root `oneOf` in `tools/phase-4-transition.schema.json` and validated standalone evidence in `check_phase_4_readiness_schema.py`. |
 
 ## Verification
 
@@ -195,6 +218,14 @@ context:
 - The private Release build and all six native Dapr 1.19.1 HTTP cases passed in a clean local diagnostic at `74b251e87f625b3453c36cd03d3ec7c991277485`, using Builds `388e2f73887dbac852fac21cd7f917ef38726eab`. Each case verifies tagged `200`, bodyless `304`, and changed tagged `200` after replay-actor reactivation. The guard requires a completed authenticated run on the published revision.
 - The review follow-up passed all 13 adapter tests, including schema validation, and ran the stricter Docker wrapper against the real pinned Redis image with owned cleanup.
 - Both completion validator writes now exit 1 with `SEAL_MISSING`. The spec and tracker stay `in-progress`. The dedicated runner needs the pinned Dapr binary and Docker images, followed by role-bound `product-owner` and `test-owner` approvals and completed evaluation seals for the two completion targets.
+
+#### Post-provisioning review patch verification on `f8e9662cb` plus review edits
+
+- `dotnet build Hexalith.EventStore.slnx -c Release -warnaserror -m:4` passed with 0 warnings and 0 errors; `git diff --check` passed.
+- Focused Release Server suite (`QueriesControllerTests`, `EventReplayProjectionActorTests`, `QueryResponseProvenancePersistenceTests`) passed 241/241 (0 failed, 0 skipped). `Client.Tests` passed 2,490 (0 failed, 2 existing skips); `QueryRouting.Tests` passed 15/15; `RestApi.Generators.Tests` passed 322/322; `Sample.Tests` passed 268/268; `RealKestrelPactTests` passed 13/13.
+- Native Dapr 1.19.1 `LiveSidecar.Tests` (`*NativeQueryRegisteredActorsAndLifecycleKeepActualChannelCatalogAndMethodBoundaries`) passed 6/6 (0 failed, 0 skipped).
+- Phase 4 Python and Draft 2020-12 suites passed: `test_phase_4_story_2_18.py` (16/16), `test_phase_4_story_completion.py` (36/36), `test_phase_4_transition.py` (67/67), and `check_phase_4_readiness_schema.py` (3/3).
+- Guarded completion writes (`--target spec --write` and `--target tracker --write`) both exited `1` with `SEAL_MISSING`. Spec remains `in-review` and sprint tracker advanced to `review` pending fresh `product-owner`/`test-owner` approvals and a completed `phase-4-high-risk-nfr-story-done.yml` evaluation seal on `main`.
 
 #### Rejected
 

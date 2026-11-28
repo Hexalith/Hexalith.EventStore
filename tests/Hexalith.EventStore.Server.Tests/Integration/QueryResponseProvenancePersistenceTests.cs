@@ -361,6 +361,92 @@ public sealed class QueryResponseProvenancePersistenceTests(
                 SHA256.HashData(Encoding.UTF8.GetBytes(entry.ETag.ShouldNotBeNull())).AsSpan(0, 16)));
     }
 
+    [Fact]
+    public async Task WeakPrefixedOpaqueProducerValidator_RoundTripsQuoted304AndUnquoted200() {
+        const string StoreName = "test-readmodels";
+        const string Key = "weak-prefixed:index";
+        const string ProducerETag = "W/v1";
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        DateTimeOffset servedAt = new(2026, 11, 28, 9, 0, 0, TimeSpan.Zero);
+        var store = new InMemoryReadModelStore();
+        var persistedModel = new PersistedFreshnessReadModel(42, servedAt, "model-v1");
+        await store.SaveAsync(StoreName, Key, persistedModel, cancellationToken);
+
+        IProjectionActorInvoker invoker = Substitute.For<IProjectionActorInvoker>();
+        _ = invoker.InvokeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                ReadModelEntry<PersistedFreshnessReadModel> read = await store
+                    .GetAsync<PersistedFreshnessReadModel>(StoreName, Key, call.ArgAt<CancellationToken>(3))
+                    .ConfigureAwait(false);
+                PersistedFreshnessReadModel model = read.Value.ShouldNotBeNull();
+                return QueryResult.FromPayload(
+                    JsonSerializer.SerializeToElement(new { model.Value }),
+                    "counter",
+                    new QueryResponseMetadata(
+                        ETag: ProducerETag,
+                        ProjectionVersion: model.ProjectionVersion,
+                        ServedAt: model.ProjectedAt) {
+                        Lifecycle = ProjectionLifecycleState.Current,
+                    });
+            });
+        var router = new QueryRouter(invoker, NullLogger<QueryRouter>.Instance);
+        IETagService eTagService = Substitute.For<IETagService>();
+        using WebApplicationFactory<EventStoreProgram> configuredFactory = CreateKestrelFactory(router, eTagService);
+        using HttpClient httpClient = CreateAuthorizedClient(configuredFactory);
+        var client = new EventStoreGatewayClient(httpClient, Options.Create(new EventStoreGatewayClientOptions()));
+        SubmitQueryRequest request = CreateCounterQuery();
+
+        EventStoreQueryResult initial = await client.SubmitQueryAsync(request, cancellationToken: cancellationToken);
+        initial.IsNotModified.ShouldBeFalse();
+        initial.ETag.ShouldBe(ProducerETag);
+        initial.Metadata.ShouldNotBeNull().ETag.ShouldBe(ProducerETag);
+        initial.Payload.ShouldNotBeNull().GetProperty("Value").GetInt32().ShouldBe(42);
+
+        EventStoreQueryResult quotedConditional = await client.SubmitQueryAsync(
+            request,
+            $"\"{ProducerETag}\"",
+            cancellationToken);
+        quotedConditional.IsNotModified.ShouldBeTrue();
+        quotedConditional.Payload.ShouldBeNull();
+        quotedConditional.ETag.ShouldBe(ProducerETag);
+        quotedConditional.Metadata.ShouldNotBeNull().ETag.ShouldBe(ProducerETag);
+        quotedConditional.Metadata.Provenance.ShouldBe(QueryResponseProvenance.ProjectionBacked);
+        quotedConditional.Metadata.Lifecycle.ShouldBe(ProjectionLifecycleState.Current);
+
+        EventStoreQueryResult<PersistedPayload> typedQuotedConditional = await client.SubmitQueryAsync<PersistedPayload>(
+            request,
+            $"\"{ProducerETag}\"",
+            cancellationToken);
+        typedQuotedConditional.IsNotModified.ShouldBeTrue();
+        typedQuotedConditional.Payload.ShouldBeNull();
+        typedQuotedConditional.ETag.ShouldBe(ProducerETag);
+
+        EventStoreQueryResult unquotedRetry = await client.SubmitQueryAsync(
+            request,
+            ProducerETag,
+            cancellationToken);
+        unquotedRetry.IsNotModified.ShouldBeFalse();
+        unquotedRetry.ETag.ShouldBe(ProducerETag);
+        unquotedRetry.Metadata.ShouldNotBeNull().ETag.ShouldBe(ProducerETag);
+        unquotedRetry.Payload.ShouldNotBeNull().GetProperty("Value").GetInt32().ShouldBe(42);
+
+        EventStoreQueryResult<PersistedPayload> typedUnquotedRetry = await client.SubmitQueryAsync<PersistedPayload>(
+            request,
+            ProducerETag,
+            cancellationToken);
+        typedUnquotedRetry.IsNotModified.ShouldBeFalse();
+        typedUnquotedRetry.ETag.ShouldBe(ProducerETag);
+        typedUnquotedRetry.Payload.ShouldNotBeNull().Value.ShouldBe(42);
+
+        ReadModelEntry<PersistedFreshnessReadModel> after = await store
+            .GetAsync<PersistedFreshnessReadModel>(StoreName, Key, cancellationToken);
+        after.Value.ShouldBe(persistedModel);
+        _ = await invoker.Received(5).InvokeAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>());
+        eTagService.ReceivedCalls().ShouldBeEmpty();
+    }
+
     private WebApplicationFactory<EventStoreProgram> CreateKestrelFactory(IQueryRouter router, IETagService eTagService) {
         factory.ResetActors();
         factory.FakeTenantActor.ConfiguredResult = new ActorValidationResponse(true);

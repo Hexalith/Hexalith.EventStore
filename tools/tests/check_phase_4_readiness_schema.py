@@ -78,6 +78,96 @@ class ReadinessSchemaTests(unittest.TestCase):
         self.assertFalse(validator.is_valid(bad))
         self.assertFalse(validator.is_valid(dict(decision, gate='G-OQ8')))
 
+    def test_story_2_18_documents_and_standalone_evidence_are_closed(self):
+        import os
+        from unittest import mock
+        import phase_4_story_2_18 as A
+        import phase_4_story_completion as S
+        import phase_4_transition as C
+        import phase_4_transport_fixture as HTTP
+        import test_phase_4_story_2_18 as Story218
+
+        schema = json.loads((T.ROOT / 'tools/phase-4-transition.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+
+        harness = Story218.GuardedCompletionRefusals(methodName='runTest')
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        harness.select('spec')
+
+        tree = 'c' * 40
+        builds_head = 'b' * 40
+        manifest = {'head': T.HEAD, 'root_tree': tree, 'submodules': [{'commit': builds_head}]}
+        execution = {
+            'dotnet_sdk': '11.0.100',
+            'packages_sha256': 'a' * 64,
+            'runtime': {
+                'version': A.RUNTIME,
+                'daprd_sha256': A.CANDIDATE_IDENTITIES['binarySha256'],
+                'images': {
+                    'placement': A.CANDIDATE_IDENTITIES['images']['placement'],
+                    'scheduler': A.CANDIDATE_IDENTITIES['images']['scheduler'],
+                    'redis': A.REDIS_IMAGE,
+                },
+            },
+            'cases': [
+                {'component': component, 'declarative': declarative, 'legacy_finite': legacy, 'result': 'PASS'}
+                for component, declarative, legacy in A.CASES
+            ],
+        }
+        with mock.patch.dict(os.environ, harness.writer.environment()), \
+             mock.patch('urllib.request.build_opener', return_value=HTTP.Transport()), \
+             mock.patch.object(A, 'inventory', return_value=manifest), \
+             mock.patch.object(A, 'run', return_value=execution), \
+             mock.patch.object(A, 'assert_stable'):
+            candidate = C.Control(harness.fixture.root, harness.fixture.request, C.GitHub()).evaluate()
+            harness.fixture.artifact(candidate=candidate)
+            harness.fixture.state_path.write_text(json.dumps(harness.fixture.state))
+            consumed = C.Control(harness.fixture.root, harness.fixture.request, C.GitHub()).consume(7, 2)
+            completion = {
+                'schema': S.SCHEMA,
+                'codes': [],
+                **S.complete(harness.fixture.root, A.SPEC, 'spec', harness.fixture.request, 7, 2, write=False, api=C.GitHub()),
+            }
+
+        evidence = candidate['story_evidence']
+        for document in (harness.fixture.request, candidate, consumed, completion, evidence):
+            validator.validate(document)
+
+        # Standalone and embedded Story 2.18 evidence reject malformed fields.
+        bad_evidence_cases = [
+            lambda doc: doc.update(result='FAIL'),
+            lambda doc: doc.update(http_status_sequence=[200, 200, 200]),
+            lambda doc: doc.update(selector='Other.Selector'),
+            lambda doc: doc.update(test_source='tests/Other.cs'),
+            lambda doc: doc.update(extra='unexpected'),
+            lambda doc: doc['binding'].pop('builds_gitlink'),
+            lambda doc: doc['binding'].update(extra='unexpected'),
+            lambda doc: doc['runtime'].update(version='1.19.0'),
+            lambda doc: doc['runtime']['images'].update(redis='redis:latest'),
+            lambda doc: doc['runtime']['images'].update(extra='x@sha256:' + 'a' * 64),
+            lambda doc: doc['cases'][0].update(component='pubsub'),
+            lambda doc: doc['cases'].pop(),
+        ]
+        for index, mutate in enumerate(bad_evidence_cases):
+            with self.subTest(evidence_case=index):
+                bad_standalone = copy.deepcopy(evidence)
+                mutate(bad_standalone)
+                self.assertFalse(validator.is_valid(bad_standalone))
+
+                bad_candidate = copy.deepcopy(candidate)
+                mutate(bad_candidate['story_evidence'])
+                self.assertFalse(validator.is_valid(bad_candidate))
+
+                bad_completion = copy.deepcopy(completion)
+                mutate(bad_completion['story_evidence'])
+                self.assertFalse(validator.is_valid(bad_completion))
+
+        bad_binding = copy.deepcopy(consumed)
+        bad_binding['binding']['story_adapter']['extra'] = 'unexpected'
+        self.assertFalse(validator.is_valid(bad_binding))
+
 
 if __name__ == '__main__':
     unittest.main()

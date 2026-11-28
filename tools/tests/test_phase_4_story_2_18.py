@@ -161,7 +161,9 @@ class ConditionalQueryProofTests(unittest.TestCase):
             command = [str(wrapper), "--host", host, "run"]
             accepted = subprocess.run([*command, *startup, A.REDIS_IMAGE, "redis-server", "--save", "", "--appendonly", "no"],
                                       check=True, capture_output=True, text=True)
-            self.assertEqual(["--label", A.DOCKER_OWNER_LABEL + "=" + owner], json.loads(accepted.stdout)[3:5])
+            forwarded = json.loads(accepted.stdout)
+            image_index = forwarded.index(A.REDIS_IMAGE)
+            self.assertEqual(["--label", A.DOCKER_OWNER_LABEL + "=" + owner], forwarded[image_index - 2:image_index])
 
             # Supplying the pinned string as a flag value cannot authorize a different actual image.
             wrong_image = subprocess.run([*command, *startup, "--label", A.REDIS_IMAGE, "redis:latest", "redis-server"],
@@ -169,6 +171,45 @@ class ConditionalQueryProofTests(unittest.TestCase):
             self.assertNotEqual(0, wrong_image.returncode)
             self.assertIn("requires the pinned Redis image", wrong_image.stderr)
             self.assertEqual("", wrong_image.stdout)
+
+            # Option value validation: --pull, --publish, and owner --label overrides.
+            for bad_args, message in (
+                (["--detach", "--pull", "always", "--publish", "127.0.0.1::6379", A.REDIS_IMAGE], "requires --pull never"),
+                (["--detach", "--pull", "never", "--publish", "0.0.0.0:6379:6379", A.REDIS_IMAGE], "requires loopback --publish"),
+                (["--detach", "--pull", "never", "--label", A.DOCKER_OWNER_LABEL + "=forged", A.REDIS_IMAGE], "refuses caller owner label override"),
+                (["--detach", "--pull", "never", "--label", A.DOCKER_OWNER_LABEL, A.REDIS_IMAGE], "refuses caller owner label override"),
+                (["--detach", "--pull"], "incomplete Docker run option"),
+            ):
+                with self.subTest(run_args=bad_args):
+                    refused = subprocess.run([*command, *bad_args], capture_output=True, text=True)
+                    self.assertNotEqual(0, refused.returncode)
+                    self.assertIn(message, refused.stderr)
+                    self.assertEqual("", refused.stdout)
+
+            # Constrained inspect, exec, and rm subcommands.
+            for allowed in (
+                ["inspect", "container-1"],
+                ["exec", "container-1", "redis-cli", "ping"],
+                ["rm", "--force", "container-1"],
+            ):
+                with self.subTest(allowed=allowed):
+                    result = subprocess.run([*command[:3], *allowed], check=True, capture_output=True, text=True)
+                    self.assertEqual(["--host", host, *allowed], json.loads(result.stdout))
+
+            for rejected, message in (
+                (["inspect", "--format", "{{.Id}}", "container-1"], "unexpected Docker inspect arguments"),
+                (["inspect", "--help"], "unexpected Docker inspect arguments"),
+                (["exec", "container-1", "sh", "-c", "id"], "unexpected Docker exec arguments"),
+                (["exec", "--privileged", "container-1", "redis-cli", "ping"], "unexpected Docker exec arguments"),
+                (["rm", "container-1"], "unexpected Docker rm arguments"),
+                (["rm", "--force", "container-1", "container-2"], "unexpected Docker rm arguments"),
+                (["rm", "--force", "--volumes"], "unexpected Docker rm arguments"),
+            ):
+                with self.subTest(rejected=rejected):
+                    refused = subprocess.run([*command[:3], *rejected], capture_output=True, text=True)
+                    self.assertNotEqual(0, refused.returncode)
+                    self.assertIn(message, refused.stderr)
+                    self.assertEqual("", refused.stdout)
 
             alias = subprocess.run([*command[:3], "container", "run", "redis:latest"], capture_output=True, text=True)
             self.assertNotEqual(0, alias.returncode)
@@ -182,6 +223,32 @@ class ConditionalQueryProofTests(unittest.TestCase):
             self.assertNotEqual(0, changed.returncode)
             self.assertIn("Docker socket changed", changed.stderr)
             self.assertEqual("", changed.stdout)
+
+    def test_native_topology_assigns_distinct_ports_and_preserves_primary_failure(self):
+        self.assertEqual(2, len(set(A.loopback_ports(2))))
+        endpoint = self.root / "docker.sock"
+        fake_docker = self.root / "docker"
+        fake_docker.write_text("#!/bin/sh\nexit 0\n")
+        fake_docker.chmod(0o700)
+        runtime = {
+            "images": {
+                "placement": A.CANDIDATE_IDENTITIES["images"]["placement"],
+                "scheduler": A.CANDIDATE_IDENTITIES["images"]["scheduler"],
+                "redis": A.REDIS_IMAGE,
+            },
+        }
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(endpoint))
+            with mock.patch.object(A, "require_executable", return_value=fake_docker), \
+                 mock.patch.object(A, "Path", return_value=endpoint), \
+                 mock.patch.object(A, "execute_bounded", return_value=("a" * 64 + "\n").encode()), \
+                 mock.patch.object(A, "wait_for_control_ports"), \
+                 mock.patch.object(A.Source, "cleanup_owned_containers",
+                                   side_effect=C.Refusal("STORY_EVIDENCE_FAILED", "cleanup failed")):
+                with self.assertRaisesRegex(C.Refusal, "primary failure") as caught:
+                    with A.native_topology(self.root, runtime):
+                        raise C.Refusal("STORY_EVIDENCE_LIMIT", "primary failure")
+                self.assertEqual("STORY_EVIDENCE_LIMIT", caught.exception.code)
 
     def private_checkout(self, repository, files, gitlinks=()):
         repository.mkdir(parents=True, exist_ok=True)
@@ -306,6 +373,108 @@ class GuardedCompletionRefusals(unittest.TestCase):
                     with self.assertRaises(C.Refusal) as caught:
                         control.evaluate()
                 self.assertIs(retained, control.result("evaluate", [caught.exception.code])["story_evidence"])
+
+    def test_level_mismatch_in_prerequisites_clears_story_2_18_evidence(self):
+        self.select("spec")
+        control = C.Control(self.fixture.root, self.fixture.request, None)
+        control.required = "independent"
+        control.achieved = "single-maintainer-attested"
+        control.story = self.fixture.request["story"]
+
+        def populate_evidence(ctrl):
+            ctrl.story_evidence = {"result": "PASS"}
+
+        with mock.patch.object(control, "prepare"), mock.patch.object(control, "check_approvals"), \
+             mock.patch.object(A, "evaluate", side_effect=populate_evidence):
+            with self.assertRaises(C.Refusal) as caught:
+                control.evaluate()
+        self.assertEqual("LEVEL_MISMATCH", caught.exception.code)
+        self.assertIsNone(control.result("evaluate", [caught.exception.code])["story_evidence"])
+
+    def test_consume_reconfirmation_and_refusals_clear_story_2_18_evidence(self):
+        self.select("spec")
+        tree = "c" * 40
+        manifest = {"head": T.HEAD, "root_tree": tree, "submodules": [{"commit": "b" * 40}]}
+        execution = {
+            "dotnet_sdk": "11.0.100",
+            "packages_sha256": "a" * 64,
+            "runtime": {
+                "version": A.RUNTIME,
+                "daprd_sha256": A.CANDIDATE_IDENTITIES["binarySha256"],
+                "images": {
+                    "placement": A.CANDIDATE_IDENTITIES["images"]["placement"],
+                    "scheduler": A.CANDIDATE_IDENTITIES["images"]["scheduler"],
+                    "redis": A.REDIS_IMAGE,
+                },
+            },
+            "cases": [
+                {"component": component, "declarative": declarative, "legacy_finite": legacy, "result": "PASS"}
+                for component, declarative, legacy in A.CASES
+            ],
+        }
+        import os
+        import phase_4_transport_fixture as HTTP
+
+        with mock.patch.dict(os.environ, self.writer.environment()), \
+             mock.patch("urllib.request.build_opener", return_value=HTTP.Transport()), \
+             mock.patch.object(A, "inventory", return_value=manifest), \
+             mock.patch.object(A, "run", return_value=execution), \
+             mock.patch.object(A, "assert_stable"):
+            candidate = C.Control(self.fixture.root, self.fixture.request, C.GitHub()).evaluate()
+
+            # 1. Candidate result mismatch clears story_evidence.
+            tampered = copy.deepcopy(candidate)
+            tampered["story_evidence"]["packages_sha256"] = "f" * 64
+            self.fixture.artifact(candidate=tampered)
+            self.fixture.state_path.write_text(json.dumps(self.fixture.state))
+            control = C.Control(self.fixture.root, self.fixture.request, C.GitHub())
+            with self.assertRaises(C.Refusal) as caught:
+                control.consume(7, 2)
+            self.assertEqual("RESULT_MISMATCH", caught.exception.code)
+            self.assertIsNone(control.story_evidence)
+            self.assertIsNone(control.result("consume", [caught.exception.code])["story_evidence"])
+
+            # Restore matching candidate for post-evaluate reconfirmation refusals.
+            self.fixture.artifact(candidate=candidate)
+            self.fixture.state_path.write_text(json.dumps(self.fixture.state))
+            for name, method, refusal in (
+                ("reconfirm_candidate", "reconfirm_candidate", C.Refusal("RESULT_MISMATCH", "artifact changed")),
+                ("reconfirm_approvals", "reconfirm_approvals", C.Refusal("APPROVAL_INVALID", "approvals changed")),
+                ("superseded_attempt", "current_attempt", C.Refusal("RUN_NOT_SUCCESSFUL", "attempt superseded")),
+                ("post_proof_head", "current_head", C.Refusal("SOURCE_MISMATCH", "main advanced")),
+            ):
+                with self.subTest(failure=name):
+                    control = C.Control(self.fixture.root, self.fixture.request, C.GitHub())
+                    if method == "current_attempt":
+                        real_attempt = control.current_attempt
+                        calls = {"count": 0}
+
+                        def fail_second_attempt(run_id, attempt):
+                            calls["count"] += 1
+                            if calls["count"] == 1:
+                                return real_attempt(run_id, attempt)
+                            raise refusal
+
+                        patch = mock.patch.object(control, method, side_effect=fail_second_attempt)
+                    elif method == "current_head":
+                        real_head = control.current_head
+                        calls = {"count": 0}
+
+                        def fail_final_head():
+                            calls["count"] += 1
+                            if calls["count"] < 3:
+                                return real_head()
+                            raise refusal
+
+                        patch = mock.patch.object(control, method, side_effect=fail_final_head)
+                    else:
+                        patch = mock.patch.object(control, method, side_effect=refusal)
+                    with patch:
+                        with self.assertRaises(C.Refusal) as caught:
+                            control.consume(7, 2)
+                    self.assertEqual(refusal.code, caught.exception.code)
+                    self.assertIsNone(control.story_evidence)
+                    self.assertIsNone(control.result("consume", [caught.exception.code])["story_evidence"])
 
 
 if __name__ == "__main__":

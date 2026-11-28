@@ -7001,3 +7001,7 @@ status: open
 
 - The existing default-paging entry also covers this review. `QueriesController` can return `304` for a request without explicit paging and lose producer paging metadata because the response has no carrier for it.
 - The existing dotted-validator entry also covers this review. Different decodable prefixes on quoted opaque tags can skip a valid match because the decoder accepts any nonempty suffix.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Ensure `.github/workflows/phase-4-high-risk-nfr-story-done.yml` emits `$RUNNER_TEMP/phase-4-transition` diagnostics if Story 2.18 pre-provisioning fails (and align pre-provisioning with CiCd ownership).
+  evidence: In `.github/workflows/phase-4-high-risk-nfr-story-done.yml`, `Provision pinned Story 2.18 evidence inputs` runs before `Verify this guarded attempt` creates `$RUNNER_TEMP/phase-4-transition/`; if provisioning fails, `Upload attempt diagnostics` (`if-no-files-found: error`) also fails with no diagnostic artifact. Workflow edits are owned by `Hexalith.CiCd`.

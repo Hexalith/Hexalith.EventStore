@@ -907,8 +907,8 @@ class Control:
     def evaluate(self):
         self.prepare()
         self.check_approvals()
-        self.prerequisites()
         try:
+            self.prerequisites()
             self.current_head()
         except Refusal:
             if self.conditional_story:

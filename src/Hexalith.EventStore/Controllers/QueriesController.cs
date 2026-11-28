@@ -71,6 +71,7 @@ public partial class QueriesController : ControllerBase {
     private Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority { get; }
 
     /// <summary>Creates a catalog-enforced runtime entry point.</summary>
+    /// <remarks>The <c>eTagService</c> parameter is retained only for constructor compatibility and is not called during query submission.</remarks>
     public QueriesController(
         Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority authority,
         IMediator mediator,
@@ -88,6 +89,7 @@ public partial class QueriesController : ControllerBase {
     }
 
     /// <summary>Explicit friend-only composition seam for existing isolated protocol tests.</summary>
+    /// <remarks>The <c>eTagService</c> parameter is retained only for constructor compatibility and is not called during query submission.</remarks>
     internal QueriesController(
         IMediator mediator,
         IETagService eTagService,
@@ -452,7 +454,7 @@ public partial class QueriesController : ControllerBase {
             return false;
         }
 
-        if (ifNoneMatch.AsSpan().Trim().SequenceEqual("*".AsSpan())) {
+        if (ifNoneMatch.AsSpan().Trim(" \t").SequenceEqual("*".AsSpan())) {
             Log.ETagPreCheckMiss(logger, correlationId, true, true);
             return false;
         }
@@ -659,8 +661,8 @@ public partial class QueriesController : ControllerBase {
             }
 
             if (candidate.StartsWith('"')) {
-                if (candidate.Length < 2 || candidate.Length > MaxMetadataHeaderValueLength + 2
-                    || !candidate.EndsWith('"') || !candidate[1..^1].All(IsOpaqueETagCharacter)) {
+                if (candidate.Length < 2 || !candidate.EndsWith('"')
+                    || !IsStrongETagToken(candidate[1..^1])) {
                     return false;
                 }
             }
@@ -762,7 +764,7 @@ public partial class QueriesController : ControllerBase {
         [LoggerMessage(
             EventId = 1062,
             Level = LogLevel.Debug,
-            Message = "ETag pre-check match. Returning HTTP 304: CorrelationId={CorrelationId}, ETag={ETagPrefix}, Stage=ETagPreCheckMatch")]
+            Message = "Post-routing conditional ETag match. Returning HTTP 304: CorrelationId={CorrelationId}, ETag={ETagPrefix}, Stage=ConditionalETagMatch")]
         public static partial void ETagPreCheckMatch(ILogger logger, string correlationId, string eTagPrefix);
 
         [LoggerMessage(
@@ -772,21 +774,15 @@ public partial class QueriesController : ControllerBase {
         public static partial void ETagPreCheckMiss(ILogger logger, string correlationId, bool hasCurrentETag, bool hasIfNoneMatch);
 
         [LoggerMessage(
-            EventId = 1064,
-            Level = LogLevel.Warning,
-            Message = "If-None-Match contained too many values. ParsedValueCount={ParsedValueCount}, MaximumAllowed={MaximumAllowed}. Skipping Gate 1 pre-check.")]
-        public static partial void TooManyIfNoneMatchValues(ILogger logger, int parsedValueCount, int maximumAllowed);
-
-        [LoggerMessage(
             EventId = 1067,
             Level = LogLevel.Debug,
-            Message = "Gate 1 skipped because If-None-Match contains decodable ETags for multiple projection types. CorrelationId={CorrelationId}.")]
+            Message = "Post-routing conditional comparison skipped because If-None-Match contains decodable ETags for multiple projection types. CorrelationId={CorrelationId}.")]
         public static partial void MixedProjectionTypesSkipped(ILogger logger, string correlationId);
 
         [LoggerMessage(
             EventId = 1068,
             Level = LogLevel.Debug,
-            Message = "ETag pre-check skipped because request carries explicit query policy inputs or non-empty payload. CorrelationId={CorrelationId}.")]
+            Message = "Post-routing conditional comparison skipped because request carries explicit query policy inputs or non-empty payload. CorrelationId={CorrelationId}.")]
         public static partial void ETagPreCheckSkippedForPolicyInputs(ILogger logger, string correlationId);
 
         [LoggerMessage(
