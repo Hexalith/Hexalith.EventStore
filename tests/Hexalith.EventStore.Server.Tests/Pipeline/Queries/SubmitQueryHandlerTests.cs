@@ -160,6 +160,7 @@ public class SubmitQueryHandlerTests {
         ex.Domain.ShouldBe("orders");
         ex.AggregateId.ShouldBe("order-1");
         ex.QueryType.ShouldBe("GetOrderStatus");
+        ex.CorrelationId.ShouldBe("corr-1");
     }
 
     [Fact]
@@ -176,7 +177,7 @@ public class SubmitQueryHandlerTests {
             () => handler.Handle(CreateTestQuery(), CancellationToken.None));
 
         ex.StatusCode.ShouldBe(500);
-        ex.Detail.ShouldBe("projection unavailable");
+        ex.Detail.ShouldBe("Projection query execution failed.");
     }
 
     [Theory]
@@ -184,6 +185,7 @@ public class SubmitQueryHandlerTests {
     [InlineData(QueryAdapterFailureReason.SerializationFailure)]
     [InlineData(QueryAdapterFailureReason.ResponseMismatch)]
     [InlineData(QueryAdapterFailureReason.QueryExecutionFailure)]
+    [InlineData(QueryAdapterFailureReason.ReadModelUnavailable)]
     public async Task Handle_AdapterEdgeFailureReason_ThrowsQueryExecutionFailedException(string failureReason) {
         // Arrange
         IQueryRouter router = Substitute.For<IQueryRouter>();
@@ -197,7 +199,8 @@ public class SubmitQueryHandlerTests {
             () => handler.Handle(CreateTestQuery(), CancellationToken.None));
 
         ex.StatusCode.ShouldBe(500);
-        ex.Detail.ShouldBe(failureReason);
+        ex.Detail.ShouldBe("Projection query execution failed.");
+        ex.AdapterFailureReason.ShouldBe(failureReason);
     }
 
     [Theory]
@@ -216,7 +219,8 @@ public class SubmitQueryHandlerTests {
             () => handler.Handle(CreateTestQuery(), CancellationToken.None));
 
         ex.StatusCode.ShouldBe(501);
-        ex.Detail.ShouldBe(failureReason);
+        ex.Detail.ShouldBe("The requested operation is not yet implemented.");
+        ex.AdapterFailureReason.ShouldBe(failureReason);
     }
 
     [Fact]
@@ -305,9 +309,9 @@ public class SubmitQueryHandlerTests {
     }
 
     [Theory]
-    [InlineData(QueryAdapterFailureReason.InvalidCursor)]
-    [InlineData(QueryAdapterFailureReason.InvalidEnvelope)]
-    public async Task Handle_ClientInputSentinel_ThrowsQueryExecutionFailedExceptionWith400(string failureReason) {
+    [InlineData(QueryAdapterFailureReason.InvalidCursor, "The supplied cursor is invalid.")]
+    [InlineData(QueryAdapterFailureReason.InvalidEnvelope, "The supplied query request is invalid.")]
+    public async Task Handle_ClientInputSentinel_ThrowsQueryExecutionFailedExceptionWith400(string failureReason, string expectedDetail) {
         // Arrange
         IQueryRouter router = Substitute.For<IQueryRouter>();
         _ = router.RouteQueryAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
@@ -320,18 +324,11 @@ public class SubmitQueryHandlerTests {
             () => handler.Handle(CreateTestQuery(), CancellationToken.None));
 
         ex.StatusCode.ShouldBe(400);
-        ex.Detail.ShouldBe(
-            failureReason == QueryAdapterFailureReason.InvalidCursor
-                ? "The supplied cursor is invalid."
-                : failureReason);
+        ex.Detail.ShouldBe(expectedDetail);
     }
 
     [Fact]
-    public async Task Handle_InvalidEnvelopeSentinelWithDetailContainingNotFound_MapsTo400NotNotFound() {
-        // Regression (review E1): a "sentinel: detail" message carries caller-supplied text (e.g. an
-        // invalid audit category value). A detail that happens to contain "not found" must NOT be
-        // hijacked by the fuzzy IsNotFound check into a 404 — the exact/prefix sentinel classification
-        // runs first and yields the intended 400.
+    public async Task Handle_InvalidEnvelopeSentinel_RedactsDetailFromException() {
         IQueryRouter router = Substitute.For<IQueryRouter>();
         string errorMessage = QueryAdapterFailureReason.InvalidEnvelope + ": Invalid audit category: not found";
         _ = router.RouteQueryAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
@@ -344,13 +341,12 @@ public class SubmitQueryHandlerTests {
             () => handler.Handle(CreateTestQuery(), CancellationToken.None));
 
         ex.StatusCode.ShouldBe(400);
-        ex.Detail.ShouldBe(errorMessage);
+        ex.Detail.ShouldBe("The supplied query request is invalid.");
+        ex.Message.ShouldBe(ex.Detail);
     }
 
     [Fact]
     public async Task Handle_InvalidCursorSentinelWithDetailContainingNotImplemented_MapsTo400NotNotImplementedAndDoesNotEchoDetail() {
-        // Regression (review E1): same hijack class for the invalid-cursor sentinel vs. the fuzzy
-        // IsNotImplemented check.
         IQueryRouter router = Substitute.For<IQueryRouter>();
         string errorMessage = QueryAdapterFailureReason.InvalidCursor + ": cursor is not implemented for this stream";
         _ = router.RouteQueryAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())

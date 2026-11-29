@@ -4,6 +4,7 @@ using System.Net;
 
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Server.DomainServices;
+using Hexalith.EventStore.Server.Queries;
 
 namespace Hexalith.EventStore.Queries;
 
@@ -79,7 +80,7 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
             .ResolveAsync(query.TenantId, query.Domain, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         if (registration is null) {
-            return QueryResult.Failure($"No domain service is registered for tenant '{query.TenantId}', domain '{query.Domain}'.");
+            return QueryResult.Failure(QueryAdapterFailureReason.ReadModelUnavailable);
         }
 
         try {
@@ -101,8 +102,12 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
                 .ReadFromJsonAsync<QueryResult>(cancellationToken)
                 .ConfigureAwait(false);
             if (httpResponse.StatusCode == HttpStatusCode.BadRequest)
-                return QueryResult.Failure(result?.ErrorMessage is QueryAdapterFailureReason.InvalidEnvelope or QueryAdapterFailureReason.InvalidCursor
-                    ? result.ErrorMessage : QueryAdapterFailureReason.QueryExecutionFailure);
+            {
+                var failure = QueryAdapterFailureClassifier.Classify(result is { Success: false } ? result.ErrorMessage : null);
+                return QueryResult.Failure(failure.StatusCode == StatusCodes.Status400BadRequest && failure.AdapterFailureReason is { } reason
+                    ? reason
+                    : QueryAdapterFailureReason.QueryExecutionFailure);
+            }
             if (committed is { } captured && result is { Success: true } && result.ProjectionType != captured.Declaration.ProjectionType)
                 throw new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogUnavailableException("The query response disagrees with its committed projection identity.");
             return result ?? QueryResult.Failure(QueryAdapterFailureReason.ResponseMismatch);

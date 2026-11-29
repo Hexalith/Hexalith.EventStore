@@ -119,7 +119,7 @@ public sealed class HandlerAwareQueryRouter : IQueryRouter {
         }
 
         if (result.PayloadBytes is not { Length: > 0 }) {
-            return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: "Domain query handler returned an empty payload.");
+            return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: QueryAdapterFailureReason.MissingPayload);
         }
 
         try {
@@ -136,7 +136,7 @@ public sealed class HandlerAwareQueryRouter : IQueryRouter {
                 Metadata: isProjectionBacked ? result.Metadata : StampHandlerComputed(result.Metadata));
         }
         catch (JsonException) {
-            return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: "Domain query handler returned a malformed payload.");
+            return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: QueryAdapterFailureReason.SerializationFailure);
         }
     }
 

@@ -351,7 +351,7 @@ public partial class EventReplayProjectionActor(
 
         if (!result.HasValue) {
             Log.NoPersistedState(logger, Id.GetId());
-            return QueryResult.Failure("No projection state available for this aggregate");
+            return QueryResult.Failure(QueryAdapterFailureReason.MissingProjectionState);
         }
 
         ProjectionState state = result.Value;

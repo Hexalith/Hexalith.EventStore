@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 using Dapr.Client;
@@ -232,6 +233,25 @@ public sealed class HandlerAwareQueryRouterTests {
         result.Success.ShouldBeFalse();
         result.ErrorMessage.ShouldBe("domain unavailable");
         result.Metadata.ShouldBe(metadata);
+    }
+
+    [Theory]
+    [InlineData("", QueryAdapterFailureReason.MissingPayload)]
+    [InlineData("not-json", QueryAdapterFailureReason.SerializationFailure)]
+    public async Task RouteQueryAsync_HandlerReturnsInvalidSuccessPayload_ReturnsCanonicalFailure(string payload, string reason) {
+        IDomainQueryHandlerRegistry registry = Substitute.For<IDomainQueryHandlerRegistry>();
+        _ = registry.SupportsQueryAsync("widget", "get-widget", Arg.Any<CancellationToken>()).Returns(true);
+        IDomainQueryInvoker invoker = Substitute.For<IDomainQueryInvoker>();
+        _ = invoker.InvokeAsync(Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
+            .Returns(new QueryResult(Success: true, PayloadBytes: Encoding.UTF8.GetBytes(payload)));
+        var router = new HandlerAwareQueryRouter(Substitute.For<IQueryRouter>(), registry, invoker, NullLogger<HandlerAwareQueryRouter>.Instance);
+
+        QueryRouterResult result = await router.RouteQueryAsync(Query("widget", "get-widget"));
+
+        result.Success.ShouldBeFalse();
+        result.NotFound.ShouldBeFalse();
+        result.Payload.ShouldBeNull();
+        result.ErrorMessage.ShouldBe(reason);
     }
 
     [Fact]

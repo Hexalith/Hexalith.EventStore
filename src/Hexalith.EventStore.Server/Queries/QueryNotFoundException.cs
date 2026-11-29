@@ -33,4 +33,7 @@ public class QueryNotFoundException : Exception {
     public string AggregateId { get; } = string.Empty;
 
     public string QueryType { get; } = string.Empty;
+
+    /// <summary>Gets the correlation identifier when the query pipeline supplied one.</summary>
+    internal string? CorrelationId { get; init; }
 }

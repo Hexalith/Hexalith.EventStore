@@ -17,6 +17,7 @@ using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Server.Queries;
+using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.Testing.Http;
 
 using Microsoft.Extensions.Logging;
@@ -382,6 +383,65 @@ public class QueryRouterTests {
         LogEntry warning = logs.Single(entry => entry.Level == LogLevel.Warning);
         warning.Message.ShouldEndWith("ErrorMessage=invalid-page, Stage=QueryExecutionFailed");
         warning.Message.ShouldNotContain("protected.cursor.payload");
+    }
+
+    [Theory]
+    [InlineData("invalid-envelope: ", QueryAdapterFailureReason.InvalidEnvelope)]
+    [InlineData("unsupported-query-type: ", QueryAdapterFailureReason.UnsupportedQueryType)]
+    [InlineData("actor-not-found-infrastructure: ", QueryAdapterFailureReason.ReadModelUnavailable)]
+    [InlineData("Config key not found: ", "unknown-adapter-failure")]
+    [InlineData("Not implemented: ", "unknown-adapter-failure")]
+    public async Task RouteQueryAsync_AdapterFailure_LogsOnlyCanonicalToken(string prefix, string token)
+    {
+        const string marker = "protected-router-marker";
+        using var logs = new CapturingLoggerProvider();
+        using ILoggerFactory loggerFactory = LoggerFactory.Create(builder => builder.AddProvider(logs));
+        IProjectionActorInvoker invoker = Substitute.For<IProjectionActorInvoker>();
+        _ = invoker.InvokeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
+            .Returns(QueryResult.Failure(prefix + marker));
+        var router = new QueryRouter(invoker, loggerFactory.CreateLogger<QueryRouter>());
+
+        QueryRouterResult result = await router.RouteQueryAsync(CreateTestQuery());
+
+        result.Success.ShouldBeFalse();
+        result.ErrorMessage.ShouldBe(prefix + marker);
+        var entry = logs.Entries.Single(item => item.EventId.Id == 1204);
+        entry.Properties.Single(property => property.Key == "ErrorMessage").Value.ShouldBe(token);
+        entry.Properties.ShouldAllBe(property => property.Value == null || !property.Value.ToString()!.Contains(marker, StringComparison.Ordinal));
+        entry.Message.ShouldNotContain(marker);
+        entry.Exception.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RouteQueryAsync_ActorInvocationException_LogsRedactedDiagnostic(bool wrapped)
+    {
+        const string marker = "protected-actor-exception-marker";
+        using var logs = new CapturingLoggerProvider();
+        using ILoggerFactory loggerFactory = LoggerFactory.Create(builder => builder.AddProvider(logs));
+        Exception exception = new InvalidOperationException(marker);
+        if (wrapped)
+        {
+            exception = new ActorMethodInvocationException(marker, exception, false);
+        }
+
+        IProjectionActorInvoker invoker = Substitute.For<IProjectionActorInvoker>();
+        _ = invoker.InvokeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(exception);
+        var router = new QueryRouter(invoker, loggerFactory.CreateLogger<QueryRouter>());
+
+        QueryRouterResult result = await router.RouteQueryAsync(CreateTestQuery());
+
+        result.ErrorMessage.ShouldBe(QueryAdapterFailureReason.QueryExecutionFailure);
+        result.NotFound.ShouldBeFalse();
+        var entry = logs.Entries.Single(item => item.EventId.Id == 1202);
+        string diagnostic = entry.Properties.Single(property => property.Key == "Diagnostic").Value.ShouldBeOfType<string>();
+        diagnostic.ShouldContain("protected-data-diagnostic-redacted");
+        diagnostic.ShouldContain("Stage=ActorInvocationFailed.");
+        entry.Properties.ShouldAllBe(property => property.Value == null || !property.Value.ToString()!.Contains(marker, StringComparison.Ordinal));
+        entry.Message.ShouldNotContain(marker);
+        entry.Exception.ShouldBeNull();
     }
 
     [Fact]

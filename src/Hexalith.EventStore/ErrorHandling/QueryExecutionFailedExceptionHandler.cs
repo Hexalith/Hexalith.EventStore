@@ -14,8 +14,6 @@ namespace Hexalith.EventStore.ErrorHandling;
 
 public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedExceptionHandler> logger) : IExceptionHandler {
     private const string ProblemJsonContentType = "application/problem+json";
-    private const string InvalidCursorDetail = "The supplied cursor is invalid.";
-    private const string InvalidPageDetail = "The supplied page is invalid.";
 
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(httpContext);
@@ -37,7 +35,9 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
             queryFailure.QueryType,
             queryFailure.StatusCode);
 
-        string detail = GetSafeDetail(queryFailure);
+        string reasonCode = GetSafeReasonCode(queryFailure.StatusCode, queryFailure.ReasonCode);
+        string detail = QueryAdapterFailureClassifier.GetSafeDetail(
+            queryFailure.StatusCode, reasonCode, queryFailure.AdapterFailureReason);
 
         var problemDetails = new ProblemDetails {
             Status = queryFailure.StatusCode,
@@ -48,8 +48,7 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
             Extensions =
             {
                 [GatewayProblemDetailsExtensions.CorrelationId] = correlationId,
-                [GatewayProblemDetailsExtensions.ReasonCode] = queryFailure.ReasonCode
-                    ?? GetReasonCode(queryFailure.StatusCode),
+                [GatewayProblemDetailsExtensions.ReasonCode] = reasonCode,
             },
         };
 
@@ -65,9 +64,9 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
             problemDetails.Extensions[GatewayProblemDetailsExtensions.TenantId] = queryFailure.Tenant;
         }
 
-        if (IsInvalidPagingFailure(queryFailure))
+        if (reasonCode == QueryProblemReasonCodes.InvalidPage)
         {
-            problemDetails.Extensions[GatewayProblemDetailsExtensions.Reason] = IsInvalidPageFailure(queryFailure)
+            problemDetails.Extensions[GatewayProblemDetailsExtensions.Reason] = queryFailure.AdapterFailureReason == QueryAdapterFailureReason.InvalidPage
                 ? QueryAdapterFailureReason.InvalidPage
                 : QueryAdapterFailureReason.InvalidCursor;
         }
@@ -81,39 +80,32 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
         => statusCode switch {
             StatusCodes.Status400BadRequest => "Bad Request",
             StatusCodes.Status403Forbidden => "Forbidden",
+            StatusCodes.Status404NotFound => "Not Found",
             StatusCodes.Status501NotImplemented => "Not Implemented",
             _ => "Query Failed",
         };
-
-    private static string GetSafeDetail(QueryExecutionFailedException queryFailure)
-        => queryFailure.StatusCode switch {
-            StatusCodes.Status400BadRequest when string.Equals(queryFailure.ReasonCode, QueryProblemReasonCodes.InvalidPage, StringComparison.Ordinal) =>
-                IsInvalidPageFailure(queryFailure) ? InvalidPageDetail : InvalidCursorDetail,
-            StatusCodes.Status403Forbidden => AuthorizationExceptionHandler.SanitizeForbiddenTerms(queryFailure.Detail),
-            _ => queryFailure.Detail,
-        };
-
-    private static bool IsInvalidPagingFailure(QueryExecutionFailedException queryFailure)
-        => queryFailure.StatusCode == StatusCodes.Status400BadRequest
-            && string.Equals(queryFailure.ReasonCode, QueryProblemReasonCodes.InvalidPage, StringComparison.Ordinal);
-
-    private static bool IsInvalidPageFailure(QueryExecutionFailedException queryFailure)
-        => IsInvalidPagingFailure(queryFailure)
-            && string.Equals(queryFailure.AdapterFailureReason, QueryAdapterFailureReason.InvalidPage, StringComparison.Ordinal);
 
     private static string GetProblemTypeUri(int statusCode)
         => statusCode switch {
             StatusCodes.Status400BadRequest => ProblemTypeUris.BadRequest,
             StatusCodes.Status403Forbidden => ProblemTypeUris.Forbidden,
+            StatusCodes.Status404NotFound => ProblemTypeUris.NotFound,
             StatusCodes.Status501NotImplemented => ProblemTypeUris.NotImplemented,
             _ => ProblemTypeUris.InternalServerError,
         };
 
-    private static string GetReasonCode(int statusCode)
-        => statusCode switch {
-            StatusCodes.Status400BadRequest => QueryProblemReasonCodes.MalformedRequest,
-            StatusCodes.Status403Forbidden => AuthorizationFailureReasonExtensions.InsufficientPermission,
-            StatusCodes.Status501NotImplemented => QueryProblemReasonCodes.NotImplemented,
+    private static string GetSafeReasonCode(int statusCode, string? reasonCode)
+        => (statusCode, reasonCode) switch {
+            (StatusCodes.Status400BadRequest, QueryProblemReasonCodes.InvalidPage
+                or QueryProblemReasonCodes.ProjectionStale
+                or QueryProblemReasonCodes.UnsupportedFilter
+                or QueryProblemReasonCodes.UnsupportedSearch
+                or QueryProblemReasonCodes.UnsupportedOrder) => reasonCode,
+            (StatusCodes.Status400BadRequest, _) => QueryProblemReasonCodes.MalformedRequest,
+            (StatusCodes.Status403Forbidden, _) => AuthorizationFailureReasonExtensions.InsufficientPermission,
+            (StatusCodes.Status404NotFound, _) => QueryProblemReasonCodes.ProjectionMissing,
+            (StatusCodes.Status500InternalServerError, QueryProblemReasonCodes.MalformedProjectionResponse) => reasonCode,
+            (StatusCodes.Status501NotImplemented, _) => QueryProblemReasonCodes.NotImplemented,
             _ => QueryProblemReasonCodes.InternalError,
         };
 }

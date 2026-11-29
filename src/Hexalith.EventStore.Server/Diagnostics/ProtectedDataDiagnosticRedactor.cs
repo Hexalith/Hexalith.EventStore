@@ -123,6 +123,7 @@ internal static class ProtectedDataDiagnosticRedactor {
             "command-status" => "command-status",
             "dead-letter-publication" => "dead-letter-publication",
             "drain" => "drain",
+            "ActorInvocationFailed" => "ActorInvocationFailed",
             nameof(CommandStatus.Processing) => nameof(CommandStatus.Processing),
             nameof(CommandStatus.EventsStored) => nameof(CommandStatus.EventsStored),
             nameof(CommandStatus.EventsPublished) => nameof(CommandStatus.EventsPublished),

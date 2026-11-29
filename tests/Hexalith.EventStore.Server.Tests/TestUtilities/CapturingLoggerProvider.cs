@@ -5,27 +5,32 @@ using Microsoft.Extensions.Logging;
 namespace Hexalith.EventStore.Server.Tests.TestUtilities;
 
 /// <summary>
-/// Captures formatted log messages emitted by an in-process host.
+/// Captures formatted messages and structured log entries emitted by an in-process host.
 /// </summary>
 public sealed class CapturingLoggerProvider : ILoggerProvider
 {
-    private readonly ConcurrentQueue<string> _messages = new();
+    private readonly ConcurrentQueue<(EventId EventId, string Message, KeyValuePair<string, object?>[] Properties, Exception? Exception)> _entries = new();
 
     /// <summary>Gets the captured messages.</summary>
-    public IReadOnlyCollection<string> Messages => [.. _messages];
+    public IReadOnlyCollection<string> Messages => [.. _entries.Select(entry => entry.Message)];
+
+    /// <summary>Gets the captured messages, event IDs, structured log properties, and exceptions.</summary>
+    public IReadOnlyCollection<(EventId EventId, string Message, KeyValuePair<string, object?>[] Properties, Exception? Exception)> Entries
+        => [.. _entries];
 
     /// <summary>Clears the captured messages.</summary>
-    public void Clear() => _messages.Clear();
+    public void Clear() => _entries.Clear();
 
     /// <inheritdoc />
-    public ILogger CreateLogger(string categoryName) => new CapturingLogger(_messages);
+    public ILogger CreateLogger(string categoryName) => new CapturingLogger(_entries);
 
     /// <inheritdoc />
     public void Dispose()
     {
     }
 
-    private sealed class CapturingLogger(ConcurrentQueue<string> messages) : ILogger
+    private sealed class CapturingLogger(
+        ConcurrentQueue<(EventId EventId, string Message, KeyValuePair<string, object?>[] Properties, Exception? Exception)> entries) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull
@@ -41,7 +46,11 @@ public sealed class CapturingLoggerProvider : ILoggerProvider
             Func<TState, Exception?, string> formatter)
         {
             ArgumentNullException.ThrowIfNull(formatter);
-            messages.Enqueue(formatter(state, exception) + (exception is null ? string.Empty : " | " + exception));
+            entries.Enqueue((
+                eventId,
+                formatter(state, exception) + (exception is null ? string.Empty : " | " + exception),
+                state is IEnumerable<KeyValuePair<string, object?>> properties ? [.. properties] : [],
+                exception));
         }
     }
 }

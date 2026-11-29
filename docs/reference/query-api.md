@@ -98,11 +98,7 @@ support a narrower range; Parties list/search handlers retain a maximum of 100.
 A handler signals unsupported paging options with
 `QueryAdapterFailureReason.InvalidPage` (`invalid-page`). Exact sentinels and
 colon-prefixed details map to HTTP 400 with `reasonCode = query_invalid_page`,
-`reason = invalid-page`, and the generic detail `The supplied page is invalid.`.
-Adapter detail text is discarded from the response and sanitized in query-routing
-and submission logs, including details containing protected input or words such
-as “not found” or “not implemented”. Other strings that merely contain the marker
-are not classified as this sentinel.
+`reason = invalid-page`, and the fixed detail `The supplied page is invalid.`.
 
 Cursor failures continue to use `invalid-cursor`, HTTP 400,
 `reasonCode = query_invalid_page`, `reason = invalid-cursor`, and
@@ -199,11 +195,13 @@ When the validator changes, the API returns `200 OK` with a new response body an
 | Status                  | Condition                                           | Body                                              |
 | ----------------------- | --------------------------------------------------- | ------------------------------------------------- |
 | 304 Not Modified        | A route-selected `ProjectionBacked` representation matches `If-None-Match` | Empty body; provenance header remains present |
-| 400 Bad Request         | Validation failure or malformed request             | RFC 7807 ProblemDetails with `errors` dictionary  |
+| 400 Bad Request         | Invalid query input or unsatisfied freshness policy | RFC 7807 ProblemDetails with `errors` for validation failures |
 | 401 Unauthorized        | Missing or invalid JWT token                        | —                                                 |
 | 403 Forbidden           | User lacks tenant or query permission               | RFC 7807 ProblemDetails                           |
 | 404 Not Found           | Projection/query target not found                   | RFC 7807 ProblemDetails                           |
 | 429 Too Many Requests   | Per-tenant rate limit exceeded                      | RFC 7807 ProblemDetails with `Retry-After` header |
+| 500 Internal Server Error | Query adapter execution failure                   | RFC 7807 ProblemDetails with `Retry-After: 30`    |
+| 501 Not Implemented     | Query type is unsupported or unknown to the adapter | RFC 7807 ProblemDetails                           |
 | 503 Service Unavailable | Query dependencies unavailable                      | RFC 7807 ProblemDetails                           |
 
 Stable gateway ProblemDetails extension names are `correlationId`, `tenantId`, `errors`, `reason`, `reasonCode`, and `retryAfter`. The .NET gateway client exposes these through named properties on `EventStoreGatewayException`. Any non-standard extensions returned by the gateway (for example `traceCode` or custom diagnostic fields) are preserved verbatim in `EventStoreGatewayException.Extensions` as `IReadOnlyDictionary<string, JsonElement>` and are excluded from the named properties to avoid duplication.
@@ -225,7 +223,29 @@ Non-auth query ProblemDetails use these stable `reasonCode` values:
 | `query_not_implemented`               | 501            | The query type or projection behavior is not implemented. |
 | `query_internal_error`                | 500            | The query failed with an internal server error. |
 
-Invalid cursor responses use HTTP `400`, problem type `https://hexalith.io/problems/bad-request`, and reason code `query_invalid_page`. ProblemDetails are support-safe: the response does not echo the raw cursor, decoded scope, protected payload, or decoded position.
+#### Query Adapter Failures
+
+The query submission handler classifies the outcomes it receives after routing. Each response below includes `correlationId` and the listed fixed detail. Problem type paths are relative to `https://hexalith.io`.
+
+| Adapter outcome | HTTP status and problem type | `reasonCode` | Fixed detail |
+| --- | --- | --- | --- |
+| Exact `Forbidden` (case-insensitive) | `403 /problems/forbidden` | `insufficient_permission` | Forbidden |
+| `invalid-page` | `400 /problems/bad-request` | `query_invalid_page` | The supplied page is invalid. |
+| `invalid-cursor` | `400 /problems/bad-request` | `query_invalid_page` | The supplied cursor is invalid. |
+| `invalid-envelope` | `400 /problems/bad-request` | `query_malformed_request` | The supplied query request is invalid. |
+| Missing projection state or router not-found result | `404 /problems/not-found` | `query_projection_missing` | The requested resource was not found. |
+| `unsupported-query-type` or `unknown-query-type` | `501 /problems/not-implemented` | `query_not_implemented` | The requested operation is not yet implemented. |
+| `missing-payload`, `actor-response-mismatch`, `serialization-failure`, `actor-exception`, `actor-not-found-infrastructure`, or unrecognized failure | `500 /problems/internal-server-error` | `query_internal_error` | Projection query execution failed. |
+
+The gateway recognizes paging, envelope, missing-state, unsupported-query, and infrastructure sentinels either bare or followed by a colon. It discards the suffix before producing response details or routing and submission logs. Paging responses include the canonical sentinel as `reason`, and adapter permission denials include `tenantId`. Adapter `500` responses include `Retry-After: 30`, `retryAfter: "30"`, `degradation: "projection-query-unavailable"`, and a fixed retry explanation in `reason`.
+
+The legacy values `Tenant not found`, `No projection state available`, and `Not found` map to `404`. The legacy values `Not implemented` and `Not yet implemented` map to `501`. These matches are case-insensitive and require the complete string. Their log tokens are `legacy-not-found` and `legacy-not-implemented`.
+
+Unrecognized adapter text, including blank failure messages and messages such as `Config key not found: …` or `Not implemented: …`, returns the generic `500` response and logs `unknown-adapter-failure`. Raw adapter text, cursor data, and actor exception messages are omitted from ProblemDetails and log properties.
+
+Before submission, opted-in safe-denial routes normalize an exact `Forbidden` or missing-projection-state result to the same not-found outcome as a missing resource. For domain-handler routes, the Dapr invoker maps upstream HTTP `403` and `404` to that same outcome. The projection actor router likewise produces a not-found result when it recognizes Dapr's actor-not-found signals.
+
+For an upstream HTTP `400`, the Dapr domain query invoker passes through a bare `invalid-envelope`, `invalid-cursor`, or `invalid-page` sentinel only when an unsuccessful query result carries that sentinel. It accepts a colon suffix and drops it. A malformed or contradictory body, or any other failure reason on HTTP `400`, falls back to `actor-exception` and becomes the generic query `500` at submission.
 
 ## Projection Query Actor Contract
 
@@ -265,6 +285,8 @@ public sealed class PartyProjectionActor : Actor, IPartyProjectionActor
 | `actor-exception`                | Actor invocation failed before a valid adapter response was returned.    |
 | `unknown-query-type`             | Query type is unknown to the projection adapter.                         |
 | `actor-not-found-infrastructure` | DAPR actor runtime reported missing actor registration or actor address. |
+| `Forbidden`                      | The caller lacks permission to execute the query.                        |
+| `No projection state available for this aggregate` | The target aggregate has no projection state.       |
 
 Story 22.4 owns non-auth query taxonomy, paging/filter/freshness policy, and detailed query behavior. Story 22.3 owns tenant/RBAC enforcement before query actor invocation, ETag comparison, cache lookup, and any not-found/missing-projection response.
 

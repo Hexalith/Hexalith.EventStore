@@ -12,6 +12,7 @@ using Grpc.Core;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Server.Actors;
+using Hexalith.EventStore.Server.Diagnostics;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Projections;
 
@@ -166,7 +167,7 @@ public partial class QueryRouter : IQueryRouter {
                 }
 
                 if (!result.Success) {
-                    Log.QueryExecutionFailed(_logger, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, query.QueryType, actorId, GetSafeLogErrorMessage(result.ErrorMessage));
+                    Log.QueryExecutionFailed(_logger, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, query.QueryType, actorId, QueryAdapterFailureClassifier.GetSafeLogToken(result.ErrorMessage));
                     return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: result.ErrorMessage, Metadata: result.Metadata);
                 }
 
@@ -265,12 +266,9 @@ public partial class QueryRouter : IQueryRouter {
             Log.ProjectionActorNotFound(_logger, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, actorId);
             return new QueryRouterResult(Success: false, Payload: null, NotFound: true);
         }
-        catch (Dapr.Actors.ActorMethodInvocationException ex) {
-            Log.ActorInvocationFailed(_logger, ex, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, query.QueryType, actorId);
-            return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: QueryAdapterFailureReason.QueryExecutionFailure);
-        }
         catch (Exception ex) {
-            Log.ActorInvocationFailed(_logger, ex, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, query.QueryType, actorId);
+            string diagnostic = ProtectedDataDiagnosticRedactor.RedactException(ex, "ActorInvocationFailed");
+            Log.ActorInvocationFailed(_logger, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, query.QueryType, actorId, diagnostic);
             return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: QueryAdapterFailureReason.QueryExecutionFailure);
         }
     }
@@ -488,18 +486,6 @@ public partial class QueryRouter : IQueryRouter {
         return false;
     }
 
-    private static string? GetSafeLogErrorMessage(string? errorMessage)
-        => IsSentinel(errorMessage, QueryAdapterFailureReason.InvalidCursor)
-            ? QueryAdapterFailureReason.InvalidCursor
-            : IsSentinel(errorMessage, QueryAdapterFailureReason.InvalidPage)
-                ? QueryAdapterFailureReason.InvalidPage
-                : errorMessage;
-
-    private static bool IsSentinel(string? errorMessage, string sentinel)
-        => !string.IsNullOrEmpty(errorMessage)
-            && (string.Equals(errorMessage, sentinel, StringComparison.Ordinal)
-                || errorMessage.StartsWith(sentinel + ":", StringComparison.Ordinal));
-
     private static void ThrowFirstCancellationException(Exception exception) {
         ArgumentNullException.ThrowIfNull(exception);
 
@@ -574,7 +560,7 @@ public partial class QueryRouter : IQueryRouter {
             string aggregateId,
             string queryType,
             string actorId,
-            string? errorMessage);
+            string errorMessage);
 
         [LoggerMessage(
             EventId = 1205,
@@ -589,16 +575,16 @@ public partial class QueryRouter : IQueryRouter {
         [LoggerMessage(
             EventId = 1202,
             Level = LogLevel.Error,
-            Message = "Projection actor invocation failed: CorrelationId={CorrelationId}, TenantId={TenantId}, Domain={Domain}, AggregateId={AggregateId}, QueryType={QueryType}, ActorId={ActorId}, Stage=ActorInvocationFailed")]
+            Message = "Projection actor invocation failed: CorrelationId={CorrelationId}, TenantId={TenantId}, Domain={Domain}, AggregateId={AggregateId}, QueryType={QueryType}, ActorId={ActorId}, Diagnostic={Diagnostic}, Stage=ActorInvocationFailed")]
         public static partial void ActorInvocationFailed(
             ILogger logger,
-            Exception ex,
             string correlationId,
             string tenantId,
             string domain,
             string aggregateId,
             string queryType,
-            string actorId);
+            string actorId,
+            string diagnostic);
 
         [LoggerMessage(
             EventId = 1203,

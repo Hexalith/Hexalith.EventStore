@@ -294,7 +294,7 @@ public partial class EventReplayProjectionActorTests {
         QueryResult result = await actor.QueryAsync(envelope);
 
         result.Success.ShouldBeFalse();
-        result.ErrorMessage.ShouldNotBeNullOrWhiteSpace();
+        result.ErrorMessage.ShouldBe(QueryAdapterFailureReason.MissingProjectionState);
     }
 
     [Fact]

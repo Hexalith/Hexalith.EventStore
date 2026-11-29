@@ -17,11 +17,13 @@ public class QueryNotFoundExceptionHandler(ILogger<QueryNotFoundExceptionHandler
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(httpContext);
 
-        if (exception is not QueryNotFoundException) {
+        if (exception is not QueryNotFoundException queryFailure) {
             return false;
         }
 
-        string correlationId = httpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString() ?? "unknown";
+        string correlationId = httpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString()
+            ?? queryFailure.CorrelationId
+            ?? "unknown";
 
         logger.LogWarning(
             "Query not found: CorrelationId={CorrelationId}",
