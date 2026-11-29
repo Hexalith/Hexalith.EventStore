@@ -2,14 +2,20 @@
 
 ## Current Verdict
 
-**BLOCKED — the implementation baseline and production profile are not authorized.** Story 3.13
-now records the rejected `v3.94.1` disposition, Story 3.14 records the corrective release, and
-Story 3.15 is present and `in-progress`; the former missing-row blocker is superseded. Readiness
-still fails because `epics.md` contains no AD-26 through AD-33 ownership and directly conflicts with
-amended AD-16 and new AD-28; its matching digest fields are an unapproved hash-only refresh under
-PRD OR14. The governing architecture is draft and AD-26 is an unratified assumption. Production
-promotion, traffic, consumer migration, and readiness claims remain prohibited until owners accept
-a production profile and all gates below pass. An absent, stale, or partial verdict is blocked.
+**Planning ready. Runtime qualification and production promotion remain blocked.** The
+complete canonical production profile and applicable qualification evidence are outstanding.
+Use the Path C1 story for execution where earlier epic wording diverges.
+[Current reconciliation](architecture-reconciliation.md)
+
+| Gate | Required evidence |
+| --- | --- |
+| Architecture and handoff | Trace the final AD-1 through AD-36 to accountable stories and applicable evidence. Use the finalized spine and Story 4.16 when earlier epic text conflicts. |
+| G-APPEND | Story 4.16 AC1–AC11 prove the PostgreSQL write-once trigger, revision CAS, atomic rollback, failover, authorized erasure, role isolation and removal of each tested barrier. Use fresh owning-actor Dapr readback on the bound profile. Story 4.5's race observation supplies historical evidence only. |
+| AD-26 and G-PUBLICATION-AUTH | Bind the canonical Platform profile, exact runtime, PostgreSQL/Kafka components, Path C1 trigger, roles, `StateRevision`, erasure and writer inventory, deployed topology, OpenBao, workload issuer, active catalog and restore posture. Qualify on the production path and obtain maintainer PR/release approval with green CI. |
+| Applicable PRD gates | Use the active technical gates in PRD §11.4 and the finalized spine's verification rules. |
+
+The remaining sections retain the September 2026 evidence and planning baseline as historical
+traceability. Dated authority workflows and gate dispositions belong to that baseline.
 
 ## Deployed-Parity Authority
 
@@ -21,7 +27,7 @@ a production profile and all gates below pass. An absent, stale, or partial verd
 | Story 3.14 | Provenance correction and a separately authorized later release | Authenticated, durable, unexpired, one-use release authority | Story 3.15 acceptance, deployment, or consumer removal |
 | Story 3.15 | Independent positive deployed-runtime parity | Completed Stories 1.20 and 3.14 | Deployment or consumer removal |
 
-## Blocking Gates
+## September Blocking Gates
 
 | Gate | Required evidence |
 | --- | --- |
@@ -97,7 +103,7 @@ assigns those decisions to focused stories.
 | NFR3 | 5.3 |
 | NFR4 | 5.3, 7.6 |
 | NFR6 | 1.13, 7.1 |
-| NFR7 | 4.1, 4.2, 4.4, 4.5, 4.9-4.15, 5.1 |
+| NFR7 | 4.1, 4.2, 4.4, 4.5, 4.9-4.15, 5.1 (September baseline). Story 4.16 owns current class (c) prevention. |
 | NFR8 | 1.16, 1.19, 6.2-6.4 |
 | NFR9 | 3.5, 3.8, 3.11-3.14 |
 | NFR10 | 3.1, 3.11, 7.10 |

@@ -2,7 +2,7 @@
 title: '2.15 MessageId-only command-status identity'
 type: 'feature'
 created: '2026-11-18'
-status: 'in-review'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 0
 baseline_commit: 'def48eb38f87ad4a0e0be832d0e7f5a6ffca6866'
@@ -186,6 +186,11 @@ Rejected (pass 4):
 - The two documentation patches passed Markdown lint and `git diff --check`. The fallback search returned no matches.
 - Four focused Release projects built with zero warnings and errors. All 355 selected tests passed, including the grammar, compiled controller, generated status response, sample host, declaration and gateway scope cases. The local G-STATUS-ID verifier matched all 166 required cases in their xUnit TRX reports.
 - The gate risk matrix reported no G-STATUS-ID binding finding. Its assurance findings remain `SEAL_MISSING`, `ATTESTATION_MISSING` and `ACHIEVED_BELOW_REQUIRED`.
+
+**Closure disposition (2026-11-29)**
+
+- Story 2.15 (generated-REST `Location` slice, `G-STATUS-ID`) is closed `done` by owner approval ([sprint-change-proposal-2026-11-29-readiness-decisions.md](../planning-artifacts/sprint-change-proposal-2026-11-29-readiness-decisions.md)). All four review passes and 11,512 Release tests passed; the custom Story 9.2 seal hold (`SEAL_MISSING` / `ATTESTATION_MISSING` / `ACHIEVED_BELOW_REQUIRED`) was retired by [sprint-change-proposal-2026-11-29.md](../planning-artifacts/sprint-change-proposal-2026-11-29.md).
+- The separate gateway `GET /api/v1/commands/status/{messageId}` correlation-index fallback is scheduled for retirement under NFR12 in dedicated **Story 2.20** (`OR21`).
 
 ## Review Triage Log
 

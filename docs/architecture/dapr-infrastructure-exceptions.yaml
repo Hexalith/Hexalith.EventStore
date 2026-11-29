@@ -1,6 +1,6 @@
 # Preliminary planning register; Story 3.17 owns the final validated schema/guard.
 schema_version: 1
-updated: '2026-11-03'
+updated: '2026-11-29'
 status: preliminary-unqualified
 policy: _bmad-output/planning-artifacts/prd.md#84-dapr-infrastructure-boundary
 inventory_owner_story: 3-17-dapr-boundary-inventory-and-enforcement
@@ -153,4 +153,57 @@ accepted_exceptions:
       profile supplies every required guarantee and passes the same real-service
       compatibility, rotation and rollback suite under approved migration authority.
       No automatic switch, production eligibility, release, Server activation or G5 is granted.
+  - id: postgresql-append-write-once-trigger
+    disposition: accepted-scoped-exception
+    accepted: '2026-11-29'
+    owner: EventStore maintainer and Platform deployment owner (Story 4.16 with Stories 5.6/5.7)
+    owner_story: 4-16-append-write-once-conformance-through-enforced-envelope
+    decision: >-
+      Owner approved Path C1 on 2026-11-29 (sprint-change-proposal-2026-11-29-readiness-decisions.md,
+      single-maintainer-attested), superseding 2026-11-25 Path A (upstream Dapr 1.20 RC wait)
+      and retiring the 2026-11-01 in-daprd HMAC erasure-capability verifier.
+    purpose: >-
+      Enforces NFR7 class (c) append write-once immutability and optimistic StateRevision CAS
+      on Dapr's PostgreSQL actor state table for the MVP PostgreSQL production profile while
+      preserving standard upstream Dapr and IActorStateManager ownership in EventStore C# code.
+    operations:
+      - actor-event-append-write-once-and-revision-cas
+      - authorized-erasure-delete-gate
+    missing_guarantees:
+      - >-
+        Dapr 1.19.x actor state transactions (state.postgresql v1) do not provide a mandatory
+        create-once event-identity primitive or unconditional durable-revision CAS that rejects
+        unconditional upsert, overwrite, TTL, or raw delete across concurrent writers and
+        placement failover (upstream tracking issue dapr/dapr#11244).
+    alternatives:
+      - Path A (wait for upstream Dapr 1.20 RC): indefinite schedule block with no upstream release commitment.
+      - Path B (private Dapr fork across daprd, components-contrib, and dotnet-sdk): unsustainable maintenance and CVE rebase burden.
+      - Path C2 (operating envelope without storage constraints): fails under multi-replica failover without sacrificing HA.
+    isolated_adapter: >-
+      Zero application SQL, database drivers, or provider credentials in EventStore C# code.
+      EventStore increments monotonic long AggregateMetadata.StateRevision through standard
+      IActorStateManager. Platform owns a DBA/migration-role PL/pgSQL trigger on Dapr's state
+      table enforcing BEFORE UPDATE rejection on :events:*, BEFORE INSERT rejection of non-null
+      expiredate and post-erasure inserts, BEFORE UPDATE NEW.stateRevision = OLD.stateRevision + 1
+      and non-regressing currentSequence on :metadata, and BEFORE DELETE on :events:* allowed
+      only when sourceErasurePending = true.
+    credential_boundary: >-
+      Platform provisions separate PostgreSQL roles (Stories 5.6/5.7): the DBA/migration role
+      owns the trigger and DDL; the eventstore runtime role holds DML only (cannot alter or drop
+      triggers); eventstore-admin holds read-only SELECT. Application processes never receive
+      database credentials (Dapr component consumes credentials solely via AD-24 OpenBao secretKeyRef).
+    allowed_paths:
+      - src/Hexalith.EventStore.Server/Actors/
+      - deploy/dapr/
+    not_granted:
+      - Application SQL, database drivers, or direct database connections in EventStore C# code.
+      - Non-PostgreSQL write-store profiles (any additional write store must supply equivalent store-level enforcement before admission).
+      - Production eligibility or G-APPEND closure prior to passing Story 4.16 prevention, adversarial, and barrier-removal proof with Stories 5.6/5.7 role isolation.
+    evidence: _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-29-readiness-decisions.md
+    guard_handoff: 3-17-dapr-boundary-inventory-and-enforcement
+    review_removal_trigger: >-
+      Review whenever Dapr state.postgresql v1 schema or runtime minor version changes, or
+      when an upstream Dapr release delivers mandatory actor create-once and durable-revision
+      CAS primitives (dapr/dapr#11244). Remove only after the native Dapr primitive passes
+      Story 4.16's full positive-control, adversarial, failover, and authorized-erasure suite.
 unresolved: []

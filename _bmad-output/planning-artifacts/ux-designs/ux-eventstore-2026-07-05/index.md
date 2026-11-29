@@ -1,7 +1,7 @@
 # Hexalith.EventStore UX Index
 
 Status: final
-Updated: 2026-11-09
+Updated: 2026-11-29
 
 This folder is the canonical UX source for Hexalith.EventStore. It is updated
 against repository revision `c60503c13069fde13f329f2166ff39c90c3661c4`
@@ -22,12 +22,13 @@ second host.
 
 `DESIGN.md` and `EXPERIENCE.md` win on conflict with mockups, screenshots,
 validation artifacts, or legacy `Admin.UI` behavior. UX document finality never
-authorizes implementation or readiness; the current PRD remains `blocked` /
-`reject`.
+authorizes release, deployment, or `READY` status; the current PRD readiness
+verdict is `CONCERNS` (superseding the historical 2026-10-06 `blocked` /
+`reject` assessment).
 
 ## Reconciliation And Validation
 
-The October 7 source update is recorded in [Current-source reconciliation](reconcile-current-sources-2026-10-07.md); its revision and input hashes are retained as historical observations. The [approved 2026-11-09 correction](../../sprint-change-proposal-2026-11-09-readiness-recovery.md) updates planning handoffs without a visual or behavioral redesign. AD-16 and Story 5.14 now reflect PRD NFR1's enumerated UI-host exception class; this is a planning-contract alignment, not tested UI conformance or production eligibility. Story 7.14's acceptance list includes /types and the existing Type Catalog tab/default policy; the route-manifest implementation and tests remain pending. OR14 and Story 9.3 still own substantive source reconciliation, lifecycle agreement, final input renewal and approval. Document finality confers no readiness or release authority.
+The October 7 source update is recorded in [Current-source reconciliation](reconcile-current-sources-2026-10-07.md); its revision and input hashes are retained as historical observations. The [approved 2026-11-09 correction](../../sprint-change-proposal-2026-11-09-readiness-recovery.md) updates planning handoffs without a visual or behavioral redesign. AD-16 and Story 5.14 now reflect PRD NFR1's enumerated UI-host exception class; this is a planning-contract alignment, not tested UI conformance or production eligibility. Story 7.14's acceptance list includes /types and the existing Type Catalog tab/default policy; the route-manifest implementation and tests remain pending. Per [sprint-change-proposal-2026-11-29.md](../../sprint-change-proposal-2026-11-29.md), Story 9.3 and custom G-BASELINE tooling are retired; planning alignment is maintained via normal BMAD planning reviews, GitHub PRs, and maintainer approval, while OR14 retains AD-26 architecture ratification before production promotion. Document finality confers no readiness or release authority.
 
 Prior lens reviews are historical evidence; superseded bodies are recoverable from Git history.
 

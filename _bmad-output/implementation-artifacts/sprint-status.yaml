@@ -97,7 +97,8 @@ development_status:
   # 2.13: closed 2026-10-25 by an owner-accepted SignalR Redis exception; no Dapr replacement.
   2-14-canonical-tenant-boundary-in-generated-and-tenants-hosts: in-progress
   # do 5.12 before
-  2-15-messageid-only-command-status-identity: review
+  # 2026-11-29: closed done (generated-REST Location slice verified; 4 review passes, 11,512 tests; custom 9.2 seal retired).
+  2-15-messageid-only-command-status-identity: done
   # 2026-11-06: NFR5 local conformance 178/178 server + 63/63 client; independent review complete.
   # CI green on run 42288133749 (23252aef5). Code review 2026-11-06: 3 test patches applied, 178/178 locally.
   # Commands/results: spec-2-16-bounded-signalr-detail-metadata.md.
@@ -110,6 +111,8 @@ development_status:
   2-17-generated-code-and-generator-build-quality: done
   2-18-bind-conditional-queries-to-the-returned-representation: review
   2-19-classify-and-redact-query-adapter-failures: backlog
+  # Added 2026-11-29 (sprint-change-proposal-2026-11-29-readiness-decisions.md): OR21 gateway GET correlation fallback retirement under NFR12.
+  2-20-retire-gateway-command-status-correlation-fallback: backlog
   epic-2-retrospective: done
 
   epic-3: in-progress
@@ -159,6 +162,8 @@ development_status:
   # + CI recorded in the story/spec; committed evidence and its machinery removed).
   3-22-bounded-qualification-evidence-production-and-admission: done
   3-23-retire-bulky-qualification-evidence: done
+  # Added 2026-11-29 (sprint-change-proposal-2026-11-29-readiness-decisions.md): OR30 replace MediatR 15.0.0 (RPL-1.5/commercial) in Host, Gateway, and Server (NFR12 SemVer-major with 3.18).
+  3-24-replace-mediatr-pipeline-in-eventstore-server-and-gateway: backlog
   epic-3-retrospective: done
 
   epic-4: in-progress
@@ -167,7 +172,9 @@ development_status:
   4-3-deterministic-replay-dispatch-and-serialization: done
   4-4-committed-event-publication-recovery: done
   4-5-append-durability-race-evidence: in-progress
-  4-6-global-position-sharding-spec-renegotiation: awaiting-operator
+  # 2026-11-29: closed done for planning-only spec renegotiation (jpiquot approved v2 spec 2026-10-31; local mechanics 34/34).
+  # Frozen v1 stays runtime authority; Section 7 empirical qualification and v2 implementation are deferred post-MVP per PRD §9.2.
+  4-6-global-position-sharding-spec-renegotiation: done
   # Coordinated Tenants follow-up only; EventStore platform prerequisite is Story 1.2.
   # Corrected 2026-09-09 (code review, Story 4.15 Group C). The row read 'done'
   # while spec-4-7 frontmatter records status: 'in-progress'. The spec is the
@@ -190,17 +197,19 @@ development_status:
   # Scope: ../planning-artifacts/sprint-change-proposal-2026-11-01-story-4-16-atomic-conflicting-writes.md
   # Final proof waits for qualified capability, 5.6/5.7 isolation/migration and ratified AD-26; lifecycle stays backlog.
   # 2026-11-09 scope/ownership: ../planning-artifacts/sprint-change-proposal-2026-11-09.md
-  # Backend-neutral Dapr tests consume Platform profiles; missing mandatory primitive keeps G-APPEND FAIL/BLOCKED.
+  # 2026-11-29 owner decision (sprint-change-proposal-2026-11-29-readiness-decisions.md): Path C1 selected (PostgreSQL storage trigger + StateRevision + 5.6/5.7 DB role isolation under AD-34 exception), superseding Dapr 1.20 RC wait; routed to bmad-architecture for AD-5/AD-26/AD-34 amendment. G-APPEND remains FAIL/BLOCKED.
   4-16-append-write-once-conformance-through-enforced-envelope: backlog
-  # 2026-11-10: local immutable authority import verified; 111 focused tests + offline check + actionlint pass.
-  # Source baseline b2cab541ee3227e1e7a1600cb1d3da83f407dbf0; uncommitted implementation; dedicated CI pending authorized push.
-  # Proof/limits: spec-4-17-oq8-governing-design-authority-import.md. Three review passes resolved; bounded implementation complete, other gates unchanged.
-  4-17-oq8-governing-design-authority-import: review
+  # 2026-11-10: immutable authority import verified; 111 focused tests + offline check + actionlint pass.
+  # 2026-11-29: reconciled review -> done. Committed (b882c1005), hosted oq8-governing-design.yml passed
+  # (runs 44775644088, 44726206620, 44780280952), spec-4-17 records status: 'done', and manual Phase 4 seal retired.
+  4-17-oq8-governing-design-authority-import: done
   epic-4-retrospective: optional
 
   epic-5: in-progress
   5-1-infrastructure-failure-cache-clear: done
-  5-2-admin-endpoint-authorization-and-tenant-filters: review
+  # 2026-11-29: reconciled review -> done. spec-5-2 completed review loop 3 (followup_review_recommended: false,
+  # status: 'done') with Admin Server/Host/UI/inventory verification; custom Phase 4 seal retired 2026-11-29.
+  5-2-admin-endpoint-authorization-and-tenant-filters: done
   # Corrected 2026-09-08 (correct-course OR2). Commit c83cc4c3 flipped this row
   # 'backlog' -> 'done' in a test-only change whose subject and body never mention
   # a status change, and whose story spec forbids it from touching this file.
@@ -656,7 +665,8 @@ action_items:
     action: "Implement the approved folded snapshot contract, including bounded bytes
       and automatic/manual replay parity (AGG-1; `epics.md:4913-4974`)."
     owner: "EventStore runtime owner"
-    status: open
+    status: done
+    note: "Closed 2026-11-29: Story 6.2 (6-2-folded-snapshot-implementation) is done with spec-6-2-folded-snapshot-implementation-2.md verified."
     ref: "_bmad-output/implementation-artifacts/epic-6-retro-2026-10-10.md"
   - id: "epic-6-retro-item-2-approve-story-6-3"
     epic: 6
@@ -686,14 +696,16 @@ action_items:
     action: "Review `docs/reference/aot-and-trimming-posture.md` at SHA-256 `99395b0adf8f86c8c18bf58f57e863c52f91bf03d068eca7f000965972126a61`
       and record an explicit attestation for those bytes, or reopen 6.7 (AGG-3)."
     owner: "AOT posture owner"
-    status: open
+    status: done
+    note: "Closed 2026-11-29: single-maintainer-attested owner review recorded in spec-6-7, prd.md (OR6/G-NFR18), and sprint-change-proposal-2026-11-29-readiness-decisions.md."
     ref: "_bmad-output/implementation-artifacts/epic-6-retro-2026-10-10.md"
   - id: "epic-6-retro-item-6-reconcile-story-6-7-planning"
     epic: 6
     action: "Correct the stale 6.7 backlog sentence after its acceptance state is
       resolved (AGG-4)."
     owner: "Epic planning owner"
-    status: open
+    status: done
+    note: "Closed 2026-11-29: epics.md Story 6.7, prd.md G-NFR18/OR6, and architecture.md reconciled."
     ref: "_bmad-output/implementation-artifacts/epic-6-retro-2026-10-10.md"
   - id: "epic-6-retro-item-7-test-projection-upcast-boundaries"
     epic: 6

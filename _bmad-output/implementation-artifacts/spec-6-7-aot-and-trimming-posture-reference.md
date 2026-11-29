@@ -138,6 +138,7 @@ The inventory omissions share one incomplete inventory root cause and were corre
   - `MissingOrDisplacedPostureMarkerFailsClosed` now runs through `EvaluateViolations`. A mutation check that removed the marker check from the guard path turned it red.
   - The page gained a single-file-publish note (`Assembly.Location`) and a sentence on the guard's MSBuild-only scope. `nuget-packages.md` now links the page.
   - Verification: Release build with `-warnaserror` passed with 0 warnings and 0 errors. `AotTrimmingPostureTests`: 8 passed. `ReleasePackageManifestTests`: 127 passed. markdownlint on the touched pages: 0 issues. Offline lychee: 0 errors.
-  - The page SHA-256 is now `99395b0adf8f86c8c18bf58f57e863c52f91bf03d068eca7f000965972126a61`. The owner attestation above covers `babd1cd1…`, so re-attestation of this digest is pending.
+  - The page SHA-256 is now `99395b0adf8f86c8c18bf58f57e863c52f91bf03d068eca7f000965972126a61`.
+- **Owner re-review (2026-11-29):** `single-maintainer-attested` by `Administrator` (`jpiquot`). Verified `docs/reference/aot-and-trimming-posture.md` at SHA-256 `99395b0adf8f86c8c18bf58f57e863c52f91bf03d068eca7f000965972126a61` (post-closure additions: single-file-publish `Assembly.Location` note and MSBuild-only guard scope note). Closes PRD §12 `OR6` and satisfies `G-NFR18` ([sprint-change-proposal-2026-11-29-readiness-decisions.md](../planning-artifacts/sprint-change-proposal-2026-11-29-readiness-decisions.md)). This is an owner review, not an independent review.
 
 ## Implementation Notes

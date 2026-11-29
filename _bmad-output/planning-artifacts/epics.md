@@ -5,6 +5,7 @@ stepsCompleted:
   - step-03-create-stories
   - step-04-final-validation
 inputDocuments:
+  - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-29-artifact-reconciliation.md
   - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-29.md
   - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-09-readiness-recovery.md
   - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-08.md
@@ -398,7 +399,7 @@ Domain authors can build complete EventStore-backed services without recreating 
 Developers can expose typed external REST APIs and build interactive clients through supported gateway contracts while preserving metadata, scoping, and projection truth.
 **Primary users:** External API host developers, interactive UI developers, and domain integrators
 **FRs covered:** FR11-FR16
-**Story set.** 2.1–2.19. Story 2.13 closed on 2026-10-25 under the accepted SignalR Redis exception. It supports FR16, NFR5, NFR12, NFR15, NFR16 and PRD §8.4. Story 2.8 owns the notification contract. Story 2.14 owns G-TENANT for FR12-C2 and FR15's platform-operation and tenant-boundary slice. Story 2.15 owns G-STATUS-ID for FR12-C3 and FR12-C4. Stories 2.16 and 2.17 own NFR5 and NFR13 respectively. On 2026-11-20 the tracker records 2.14 as `in-progress`, 2.15 as `review`, and both 2.18 (conditional query validators) and 2.19 (query failure classification and redaction) as `backlog`. [October assignments](sprint-change-proposal-2026-10-07.md) · [Sprint tracker](../implementation-artifacts/sprint-status.yaml)
+**Story set.** 2.1–2.20. Story 2.13 closed on 2026-10-25 under the accepted SignalR Redis exception. It supports FR16, NFR5, NFR12, NFR15, NFR16 and PRD §8.4. Story 2.8 owns the notification contract. Story 2.14 owns G-TENANT for FR12-C2 and FR15's platform-operation and tenant-boundary slice. Story 2.15 (`done` 2026-11-29) owns G-STATUS-ID for FR12-C3 and FR12-C4 (generated-REST slice), and Story 2.20 (`backlog`, added 2026-11-29) owns retiring the gateway GET correlation fallback under OR21/NFR12. Stories 2.16 and 2.17 own NFR5 and NFR13 respectively. Stories 2.18 (conditional query validators) and 2.19 (query failure classification and redaction) remain tracked in the sprint tracker. [October assignments](sprint-change-proposal-2026-10-07.md) · [2026-11-29 readiness decisions](sprint-change-proposal-2026-11-29-readiness-decisions.md) · [Sprint tracker](../implementation-artifacts/sprint-status.yaml)
 **Cross-cutting coverage:** NFR2, NFR5, NFR12-NFR16; UX-DR42, with shared consumer-flow acceptance coverage for UX-DR20, UX-DR25-UX-DR27, UX-DR30, UX-DR38, and UX-DR40
 **Implementation notes:** Build on the completed gateway and metadata seams from Epic 1, but deliver dedicated external API hosts and client-only interactive hosts as a complete, independently usable integration pattern. Preserve route-bound query provenance, gateway-authoritative absolute-or-absent command-status locations, and handler-owned replacement of outbound DAPR control-plane headers.
 
@@ -406,7 +407,7 @@ Developers can expose typed external REST APIs and build interactive clients thr
 Maintainers can build, test, package, publish, and verify EventStore independently of local checkout state, reject invalid candidates without granting authority, and prove exact package and deployed-runtime lineage for a conforming release.
 **Primary users:** Release maintainers, platform maintainers, deployment operators, and consuming-module owners
 **FRs covered:** FR17-FR22, FR25, FR36 deployed-runtime parity (FR36-C2) and the FR36-C3 to FR36-C5 publication and consumer-removal authority slices
-**Story set:** 3.1–3.23; backlog 3.17 supports FR5/FR8/FR32/FR34, NFR12/NFR17 and PRD §8.4 through evaluated boundary inventory/enforcement. Backlog 3.18 owns G-COMPAT and NFR12's public-surface inventory slice; 3.19 (in progress) owns FR36-C3 and G-PUBLICATION-AUTH; 3.20 owns FR36-C4, FR36-C5, and G-CONSUMER (`sprint-change-proposal-2026-10-07.md`). Story 3.21 (in progress; [qualification spec](../implementation-artifacts/spec-3-21-production-dapr-runtime-pin-and-durable-broker-qualification.md)) qualifies the DAPR runtime pin and durable-broker candidates for the AD-26 profile (`sprint-change-proposal-2026-10-07-architecture-routing.md`).
+**Story set:** 3.1–3.24; backlog 3.17 supports FR5/FR8/FR32/FR34, NFR12/NFR17 and PRD §8.4 through evaluated boundary inventory/enforcement. Backlog 3.18 owns G-COMPAT and NFR12's public-surface inventory slice; 3.19 (in progress) owns FR36-C3 and G-PUBLICATION-AUTH; 3.20 owns FR36-C4, FR36-C5, and G-CONSUMER (`sprint-change-proposal-2026-10-07.md`). Story 3.21 (in progress; [qualification spec](../implementation-artifacts/spec-3-21-production-dapr-runtime-pin-and-durable-broker-qualification.md)) qualifies the DAPR runtime pin and durable-broker candidates for the AD-26 profile (`sprint-change-proposal-2026-10-07-architecture-routing.md`). Backlog 3.24 (added 2026-11-29, [readiness decisions](sprint-change-proposal-2026-11-29-readiness-decisions.md)) owns OR30 MediatR removal across EventStore Host, Gateway, and Server.
 **Evidence-storage correction (2026-10-21):** Backlog 3.22 bounds qualification output and Git admission; 3.23 retires selected bulky evidence after consumer migration and verified durable retrieval. Hexalith.AI.Tools owns the shared `/pushall` prerequisite; these stories do not reopen completed runtime stories.
 **Evidence-storage simplification (2026-10-23):** The owner replaced that plan with one rule — proof is the repository's tests plus CI, recorded in the story or spec — and the [evidence-storage simplification spec](../implementation-artifacts/spec-evidence-storage-simplification.md) removed all committed evidence and its machinery. Stories 3.22 and 3.23 are closed `done` as superseded; no external store, manifest or materialization lane is built.
 **Cross-cutting coverage:** NFR9-NFR11, NFR16-NFR17; supporting NFR12 for 3.17 boundary compatibility
@@ -416,7 +417,7 @@ Maintainers can build, test, package, publish, and verify EventStore independent
 Operators can rely on stable event identity, durable idempotency admission, deterministic replay, crash recovery, and evidence-driven append behavior under concurrency and failure.
 **Primary users:** Platform operators, domain authors, and reliability engineers
 **FRs covered:** FR23, FR24, FR27, FR29-FR31
-**Story set:** 4.1–4.17; backlog 4.16 owns G-APPEND through the owner-approved mandatory atomic conflict-protection contract (2026-11-01; supported Dapr capability and final proof pending) and 4.17 owns G-OQ8 governing-design authority (`sprint-change-proposal-2026-10-07.md`).
+**Story set:** 4.1–4.17; Story 4.6 (`done` 2026-11-29 for planning-only specification renegotiation; v1 stays runtime authority and v2 implementation is post-MVP per PRD §9.2); backlog 4.16 owns G-APPEND under the 2026-11-29 Path C1 decision (PostgreSQL storage-level trigger + `StateRevision` + 5.6/5.7 DB role isolation under AD-34 exception, pending `bmad-architecture` amendment; [readiness decisions](sprint-change-proposal-2026-11-29-readiness-decisions.md)) and 4.17 owns G-OQ8 governing-design authority (`sprint-change-proposal-2026-10-07.md`).
 **Cross-cutting coverage:** NFR6-NFR7, NFR16
 **Implementation notes:** Apply the approved OQ8 authority and its strict internal sequence. Global-position sharding and append fencing remain specification/evidence-first; no later story may retroactively make an earlier unsafe outcome executable.
 
@@ -489,7 +490,7 @@ Domain modules can opt into an EventStore-owned, provider-neutral payload-protec
 
 **Dapr policy application (2026-10-05):** This bounded planning slice adds 2.13/3.17 and conditional 8.6 qualification, preserving all existing primary requirement identities, historical approvals, tracker values, readiness/production blocks, shared authority/fixtures/validators and 8.3 frozen intent. The draft crypto amendment is unapproved. Input/evidence digests remain unchanged; this slice does not close OR8/OR14 or establish a renewed approved baseline.
 
-**Source-drift rule:** The frontmatter records SHA-256 digests for all five confirmed input documents before story generation. Final validation recomputes every digest and fails visibly on drift; changed inputs require reconciliation and renewed approval rather than silent continuation.
+**Source-drift rule (retired by supersession 2026-11-29):** The frontmatter `inputDocumentDigests` map is retained as a historical snapshot only. Per [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md), custom Story 9.3 / `G-BASELINE` digest-recomputation drift checks are retired; planning changes are reconciled via standard BMAD planning reviews, GitHub PRs, and explicit maintainer approval.
 
 ## Epic 1: Domain Authors Can Ship Domain-Centric Services
 
@@ -2190,7 +2191,7 @@ So that the generator never builds a status link from a correlation identifier.
 **And** with a configured valid gateway status base and a version-valid `MessageId`, the link uses that `MessageId` even when `CorrelationId` differs
 **And** explicit v1 compatibility is preserved, the manifest records an NFR12 compatibility classification for every changed public surface, and approval uses the G-HIGH-RISK Assurance Control at its computed level.
 
-**Current reconciliation (2026-11-20).** The tracker records `review` and the spec records `in-review`. G-STATUS-ID still requires assurance for the generated-link contract. OR21 tracks the separate gateway GET compatibility decision.
+**Current reconciliation (2026-11-29).** Done. Owner closed Story 2.15 for the generated-REST `Location` slice ([sprint-change-proposal-2026-11-29-readiness-decisions.md](sprint-change-proposal-2026-11-29-readiness-decisions.md); custom Story 9.2 seal hold retired `2026-11-29`; 4 review passes and 11,512 Release tests passing). Story 2.20 owns retiring the gateway `GET /api/v1/commands/status/{messageId}` correlation fallback under NFR12 (`OR21`).
 
 ### Story 2.16: Bounded SignalR Detail Metadata
 
@@ -2272,6 +2273,33 @@ As an API consumer, I want a stable failure code and correlation ID that support
 - Map supported adapter reason codes to the documented status, problem type and safe detail. Map legacy sentinels through an explicit allowlist. Treat arbitrary legacy text as an internal failure even when it contains words such as “not found”. Carry the correlation ID through both paths.
 - Drive a known reason, a legacy sentinel and an unknown failure containing a synthetic marker through the ordinary handler and HTTP error pipeline. Verify the expected status and reason. Inspect both serialized ProblemDetails and captured structured log properties for the marker. Neither surface may contain the marker or the original free text.
 - Run the existing paging, authorization, unsupported-query and missing-resource cases alongside the new cases. Preserve their documented status and safe diagnostic fields when the producer supplies recognized evidence.
+
+### Story 2.20: Retire Gateway Command-Status Correlation Fallback
+
+As an API maintainer,
+I want the gateway `GET /api/v1/commands/status/{messageId}` endpoint to resolve status strictly by `MessageId` without falling back to `ICommandCorrelationIndex`,
+So that command-status identity is consistent endpoint-wide under AD-17 and AD-32 with explicit NFR12 compatibility disclosure.
+
+**Requirements coverage:** Primary OR21 gateway compatibility closure; supports FR12-C3, FR12-C4, NFR12; gate G-STATUS-ID (endpoint-wide conformance).
+
+**Architecture constraints:** AD-17 and AD-32 (`CorrelationId` is diagnostic only and never addresses a status resource); NFR12 deprecation/breaking-change policy coordinated with Story 3.18.
+
+**Dependencies:** Completed Story 2.15 (`done`); Story 3.18 NFR12 compatibility classification for affected clients.
+
+**Acceptance Criteria:**
+
+**Given** a command accepted with distinct `MessageId` and `CorrelationId`
+**When** a caller requests `GET /api/v1/commands/status/{correlationId}` directly on the gateway
+**Then** the gateway returns `404 Not Found` and does not fall back to `ICommandCorrelationIndex`
+**And** `GET /api/v1/commands/status/{messageId}` continues to return the authorized command status record.
+
+**Given** existing `CommandStatusController` and gateway integration tests
+**When** the correlation fallback is retired
+**Then** `CommandStatusController` no longer depends on `ICommandCorrelationIndex` for status resolution
+**And** direct GET negative tests prove correlation-ID lookup fails closed beside a valid `MessageId` positive control
+**And** affected callers, migration guidance, and the NFR12 classification (SemVer / deprecation impact) are documented in the story spec and `docs/reference/command-api.md`.
+
+**Current reconciliation (2026-11-29):** Backlog. Added by [sprint-change-proposal-2026-11-29-readiness-decisions.md](sprint-change-proposal-2026-11-29-readiness-decisions.md) per owner decision on PRD §12 `OR21`.
 
 ## Epic 3: Maintainers Can Release Reproducible, Verifiable Artifacts
 
@@ -3277,9 +3305,9 @@ So that no evidence result is ever relabelled as release or promotion authority.
 
 **Requirements coverage:** Primary FR36-C3, OR29, and gate G-PUBLICATION-AUTH.
 
-**Architecture constraints:** AD-26 (once ratified) and AD-11.
+**Architecture constraints:** AD-26 (`[ADOPTED]` 2026-11-29) and AD-11.
 
-**Dependencies:** Owner ratification of AD-26 or an approved replacement; Story 5.7 for the production component contents; Story 3.15 (`done` for FR36-C2); Story 9.2 for the Assurance Control; the owner’s scoped authorization recorded in the owning spec under AD-12 for gate G-PUBLICATION-AUTH. **Issue-step prerequisites** (`sprint-change-proposal-2026-10-07-architecture-routing.md`): the build step does not wait for them, but no `release-available` or `production-promoted` record is issued until each is met. They are Story 3.21 (DAPR runtime pin and selected broker); Story 7.22 (restore posture including scheduler state); Story 5.13 (activated route and idempotency catalog digests); and `ReleaseEvidenceCodec`, which the Hexalith.Builds owner delivers in the SHA-pinned shared Builds publisher/validator and EventStore consumes at a pinned gitlink, and which was absent everywhere on 2026-10-07.
+**Dependencies:** Adopted AD-26 production target (`2026-11-29`); Story 5.7 for the production component contents; Story 3.15 (`done` for FR36-C2); standard GitHub PR + required green CI + maintainer approval under AD-11/AD-12 (custom Story 9.2 seal machinery retired `2026-11-29`). **Issue-step prerequisites** (`sprint-change-proposal-2026-10-07-architecture-routing.md`): the build step does not wait for them, but no `release-available` or `production-promoted` record is issued until each is met. They are Story 3.21 (DAPR runtime pin and Kafka qualification); Story 4.16 (Path C1 PostgreSQL trigger + `StateRevision` + DB role isolation); Story 7.22 (restore posture including scheduler state); Story 5.13 (activated route and idempotency catalog digests); and `ReleaseEvidenceCodec`, which the Hexalith.Builds owner delivers in the SHA-pinned shared Builds publisher/validator and EventStore consumes at a pinned gitlink.
 
 **Acceptance Criteria:**
 
@@ -3309,6 +3337,8 @@ So that no evidence result is ever relabelled as release or promotion authority.
 **And** templates, partial bindings, development manifests and second profile files cannot substitute for the full actual app/component/physical target/runtime/issuer/catalog/restore/envelope inventory.
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md` as the FR36-C3 owner required by OR29. Issue-step prerequisites named 2026-10-07 by `sprint-change-proposal-2026-10-07-architecture-routing.md`.
+
+**Current reconciliation (2026-11-29):** In-progress. AD-26's architectural target (self-managed Kubernetes, per-app `state.postgresql` v1, Kafka, OpenBao, provider-neutral OIDC, `oq8-postgresql-v1`) is `[ADOPTED]` (`architecture.md`, `status: final`) and custom Story 9.2 seal machinery is retired (`sprint-change-proposal-2026-11-29.md`). Before `deploy/dapr/production-profile.yaml` can validate and issue promotion authority, Story 3.19 must reconcile `tools/publication_authority.py` (dropping retired `owner-role-registry.json` / 24h-window checks) and `ProductionProfileValidator` (admitting Kafka TLS endpoint schemes, rejecting deferred `pubsub.rabbitmq`/`pubsub.redis`, and generalizing Keycloak-specific realm digest fields to provider-neutral OIDC), and bind Platform's resolved inventory alongside passing 3.21/4.16/5.7/7.6/7.22 evidence.
 
 ### Story 3.20: Consumer-Removal Authority Manifest And Validator
 
@@ -3463,6 +3493,33 @@ So that updated checkouts shrink while historical proof and regression behavior 
 **Current reconciliation (2026-10-21):** Backlog. Approved as the second EventStore storage work package. No file deletion, fixture migration or artifact upload is claimed by this planning update. Git history remains intact; report measured current-tree savings only after the enumerated removals pass their dependent checks.
 
 **Current reconciliation (2026-10-23):** Done — superseded by the [evidence-storage simplification spec](../implementation-artifacts/spec-evidence-storage-simplification.md), which removed all committed evidence together with the validators, seals and closure tests that only re-verified it, instead of a manifest-driven migration. Rewriting `main` history to reclaim the stored bytes is a separate, explicitly confirmed owner step.
+
+### Story 3.24: Replace MediatR Pipeline In EventStore Server And Gateway
+
+As a platform maintainer,
+I want `MediatR` (`15.0.0`, RPL-1.5 / commercial license) removed from `Hexalith.EventStore`, `Hexalith.EventStore.Gateway`, and `Hexalith.EventStore.Server` and replaced with a lightweight EventStore-owned request pipeline,
+So that EventStore's MIT-licensed release packages carry no RPL-1.5 or commercial license obligation.
+
+**Requirements coverage:** Primary OR30; supports NFR11, NFR12; coordinated with Story 3.18 (`G-COMPAT`).
+
+**Architecture constraints:** Preserve the exact command/query pipeline ordering (`LoggingBehavior` → `ValidationBehavior` → `AuthorizationBehavior` → `RouteCatalogEligibilityBehavior` → handler) and all structured logging, validation, authorization, and error semantics. No third-party mediator replacement with non-permissive licensing is introduced.
+
+**Dependencies:** None to start implementation; NFR12 SemVer-major public-surface classification coordinated with Story 3.18 before release publication; optional `Hexalith.Builds` catalog cleanup if no other module depends on `MediatR`.
+
+**Acceptance Criteria:**
+
+**Given** `src/Hexalith.EventStore`, `src/Hexalith.EventStore.Gateway`, and `src/Hexalith.EventStore.Server`
+**When** the MediatR replacement is complete
+**Then** `SubmitCommand`, `SubmitQuery`, `SubmitCommandHandler`, `SubmitQueryHandler`, the four pipeline behaviors, and `CommandsController`/`QueriesController`/`ReplayController` use an EventStore-owned typed request/pipeline abstraction
+**And** no `<PackageReference Include="MediatR" />` or `"LuckyPennySoftware.MediatR.License"` entry remains in EventStore source or release packages (`tools/release-packages.json`)
+**And** restored `project.assets.json` for all 14 release packages contains zero `MediatR` or `MediatR.Contracts` references.
+
+**Given** existing `Server.Tests`, `Gateway`/`EventStore` pipeline tests, and `Contracts.Tests`
+**When** the Release build and suites execute
+**Then** pipeline ordering, authorization short-circuiting, validation, route-catalog eligibility, and structured logging tests pass with zero warnings and zero regressions
+**And** the removal of `MediatR` interfaces from public `Server` and `Gateway` types is explicitly classified under NFR12 (SemVer-major breaking change) with migration notes for Story 3.18.
+
+**Current reconciliation (2026-11-29):** Backlog. Added by [sprint-change-proposal-2026-11-29-readiness-decisions.md](sprint-change-proposal-2026-11-29-readiness-decisions.md) per owner disposition on PRD §12 `OR30`.
 
 ## Epic 4: Operators Can Trust Command and Event Integrity
 
@@ -3752,7 +3809,7 @@ So that ordering metadata can scale without silently violating the frozen global
 
 **Dependencies:** Completed Story 4.1 establishes the current non-zero, unique, gappy global-position and stable MessageId contracts. Story 4.5 becomes a prerequisite only if the selected design also changes append fencing or provider write semantics.
 
-**Current reconciliation:** Story 4.6 is awaiting operator approval, not backlog and not done (reconciled 2026-09-08, correct-course OR3). The renegotiated successor `spec-dapr-global-event-ordering-v2.md` is complete at review loop 5, but `spec-4-6` records `approval_state: absent` and `implementation_authorized: false` with three outstanding operator actions: bind every architecture-owner approval to the exact committed successor identity, commission the successor's section 7 production-provider and topology evidence, and only then authorize a separately reviewed implementation story. `sprint-status.yaml` recorded this row `done` between commit 8d6f7dac and 2026-09-08; that row has been corrected to `awaiting-operator`. The existing frozen `spec-dapr-global-event-ordering.md` remains completed authority for the single global allocator until the successor is approved, and cannot be edited or superseded through implementation convenience.
+**Current reconciliation (2026-11-29):** Done for planning-only specification renegotiation ([sprint-change-proposal-2026-11-29-readiness-decisions.md](sprint-change-proposal-2026-11-29-readiness-decisions.md)). `spec-4-6-global-position-sharding-spec-renegotiation-2.md` records `jpiquot`'s `2026-10-31` planning approval of `spec-dapr-global-event-ordering-v2.md` (normative SHA-256 `995fcecd16b3421ec9ff666d0884bfb5e436932aa49529c152fb7c439172a1fd`) and passing local mechanics (`34/34`). Frozen `spec-dapr-global-event-ordering.md` (v1 single global allocator) remains the sole runtime authority; Section 7 empirical production-provider qualification and v2 sharded-allocator runtime implementation are explicitly deferred post-MVP per PRD §9.2 and require a separate implementation story.
 
 **Acceptance Criteria:**
 
@@ -4312,6 +4369,8 @@ All prevention oracles use fresh logical reads through the owning Dapr actor bou
 
 **Current reconciliation (2026-11-25):** Backlog. Dapr runtime 1.19.2, components-contrib 1.19.2 and .NET SDK 1.19.1 make optional ETag and `first-write` checks consistent, but the actor path still has no mandatory revision or create-once condition ([4.16 recheck](../implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md#capability-recheck--1192-tuple-2026-11-25)). Platform's PLAT-ES416-QH Q2 R4 design awaits receipts R-P1, R-B1 and R-E1. On 2026-11-25 the owner selected capability path A, a supported upstream Dapr release, with the first Dapr 1.20 release candidate as its review trigger, and deferred R-E1 until a candidate exists ([proposal](sprint-change-proposal-2026-11-25.md)). G-APPEND remains FAIL/BLOCKED.
 
+**Current reconciliation (2026-11-29):** Backlog (**Path C1 architecture amendment complete**). Per [sprint-change-proposal-2026-11-29-readiness-decisions.md](sprint-change-proposal-2026-11-29-readiness-decisions.md), the owner superseded 2026-11-25 Decision D1 (Path A / Dapr 1.20 RC wait; upstream issue `dapr/dapr#11244` stays open as future reference only) and selected **Path C1 (PostgreSQL storage-level immutability trigger + `StateRevision` CAS + 5.6/5.7 DB role isolation under an AD-34 PostgreSQL profile exception)**, retiring the in-`daprd` HMAC verifier requirement. On `2026-11-29`, `bmad-architecture` finalized the amendments to `AD-5`, `AD-24`, `AD-26`, `AD-34`, and `docs/architecture/dapr-infrastructure-exceptions.yaml` (`postgresql-append-write-once-trigger`). Next step: update `spec-4-16` frozen intent and `AC1–AC11` via `/bmad-spec` for Path C1 implementation. `G-APPEND` remains `FAIL/BLOCKED`.
+
 ### Story 4.17: OQ8 Governing-Design Authority Import
 
 As an architecture owner,
@@ -4356,7 +4415,7 @@ local-design: docs/architecture/oq8/oq8-idempotency-design.md
 **Then** only the verified availability gap closes, conditional on a passing dedicated CI run on delivered source
 **And** runtime conformance, G-BASELINE, G-HIGH-RISK and other gates retain their dispositions; no readiness, release, deployment, consumer migration or Folders closure authority is granted.
 
-**Current reconciliation (2026-11-20).** The dedicated fixture and live evaluation jobs passed for the committed revision identified in PRD §1.1. The manual assured-decision job was skipped. Each changed candidate needs fresh hosted checks. Runtime conformance, assurance and Epic 4 completion remain open.
+**Current reconciliation (2026-11-29).** Done. The dedicated fixture and live evaluation jobs in `.github/workflows/oq8-governing-design.yml` passed on committed source (`44775644088`, `44726206620`, `44780280952`; PRD §1.1), and `spec-4-17-oq8-governing-design-authority-import.md` records `status: 'done'`. The previously skipped manual assured-decision seal job was retired on 2026-11-29 ([sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md)). Tracker synchronized to `done`. Each changed candidate still requires fresh hosted `oq8-governing-design.yml` checks; runtime conformance and Epic 4 completion remain separate.
 
 <!-- Epic 4 story set confirmed complete for planning. -->
 
@@ -4426,7 +4485,7 @@ So that anonymous, cross-tenant, over-privileged, or resource-exhausting request
 
 **Dependencies:** Story 5.1 establishes the preceding Phase 0 staged-state safety gate. This story does not depend on later authentication-host, internal-boundary, or topology changes and must preserve the existing Admin client contracts.
 
-**Current reconciliation (2026-10-07):** Story 5.2 is in review, neither backlog nor done (reconciled by `sprint-change-proposal-2026-10-07.md`, OR15). `spec-5-2` records status `in-review` at review loop 2. All seven execution tasks are checked, and the 2026-09-06 review pass returned 30 findings, 4 of them high, which the spec re-derived. The review that would close the story has not run. `sprint-status.yaml` recorded this row `done` from commit `57fa0909` until it was corrected to `review` on 2026-10-07; that commit is an unrelated IdempotencyChecker change whose subject never mentions a status change. The gaps this paragraph formerly listed (recent-command clamp, 1 MiB JSON cap, negative and boundary evidence for the endpoint matrix) are now spec tasks, but no accepted review covers them yet. **No NFR1 or NFR2 coverage may be claimed from this story until its review closes.**
+**Current reconciliation (2026-11-29):** Done. Following the 2026-10-08 re-derivation and review pass 3 (`review_loop_iteration: 3`, `followup_review_recommended: false`, `deferred: []`), `spec-5-2-admin-endpoint-authorization-and-tenant-filters.md` records `status: 'done'` with Admin Server, Host, UI, Release build, and `scripts/verify-admin-endpoint-inventory.py` verification. Custom Phase 4 seal prerequisites were retired on 2026-11-29 ([sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md)). Tracker synchronized to `done`. (All-host NFR3 conformance remains owned by Story 5.11, and storage-index tenant isolation by Story 5.15.)
 
 **Acceptance Criteria:**
 
@@ -4724,6 +4783,12 @@ So that tenant isolation and allowed operations do not change between local proo
 
 **Current reconciliation:** Story 5.7 remains backlog. Production files are broadly scoped and ACLs default deny, but material parity gaps remain visible: production state-store templates omit the local `keyPrefix: none` posture; the Admin Server production ACL has no policy for the AppHost-modeled `eventstore-admin-ui` caller; production and local caller/resource inventories differ; and example subscription/pub-sub scopes and topic grants are not yet reconciled as one executable topology. OpenBao is absent by design until Story 7.6 and cannot be claimed here. **Scope extension (2026-10-07):** peer ACL deny rules for channel-only routes and actor methods, and qualification of actor-invocation restriction, were added by `sprint-change-proposal-2026-10-07-architecture-routing.md` (Group 3). `/**` grants exist today in `deploy/dapr/accesscontrol.yaml` and four AppHost access-control files.
 
+**Current reconciliation (2026-11-29):** Backlog. Architecture spine finalized (`architecture.md`, `status: final`) with four Story 5.7 scope bindings:
+1. **AD-26 (`[ADOPTED]` 2026-11-29):** Production target is self-managed Kubernetes, per-app `state.postgresql` v1 (`actorStateStore: true`), **Kafka** MVP durable broker (RabbitMQ deferred), OpenBao, provider-neutral OIDC workload issuer, and `oq8-postgresql-v1`.
+2. **AD-5 Path C1 (`sprint-change-proposal-2026-11-29-readiness-decisions.md`):** Platform provisions PostgreSQL role separation (`eventstore` runtime role DML-only, unable to alter/drop the DBA-owned Path C1 write-once trigger; `eventstore-admin` read-only `SELECT`) alongside per-app physical actor targets.
+3. **AD-28 / AD-24 (`2026-11-29` Decision 2a):** EventStore maintainer owns the `Contracts`/`ServiceDefaults` asymmetric signing & Dapr-header execution-context contract (replacing the transitional symmetric AD-25 HMAC ring for actor contexts and gateway proofs) and enforcing signed, allow-listed execution contexts on every disclosing, admitting, or mutating actor method (`GetEventsAsync`, `RegenerateAsync`, admission, read, freshness, and platform-scoped actors, coordinated with `Hexalith.Tenants` for `ITenantValidatorActor`/`IRbacValidatorActor`); Story 7.6 owns OpenBao key custody/rotation and Story 3.18 classifies actor-interface compatibility.
+4. **AD-36 / AD-26 (`2026-11-29` Decision 3b):** Platform deployment and Security own selecting and provisioning the provider-neutral production OIDC authority (supporting EventStore's RFC 9396 `authorization_details` profile `https://hexalith.com/security/workload-binding/v1`, `azp`, `eventstore:operation`, optional scopes, and lifetime ceiling), coordinated with `Hexalith.Tenants` to align global-administrator bootstrap consumption off Keycloak-specific ROPC (`grant_type=password`).
+
 **Acceptance Criteria:**
 
 **Given** Story 4.16's qualified mandatory SDK/runtime/component contract and existing history without protected revisions
@@ -4779,7 +4844,7 @@ So that tenant isolation and allowed operations do not change between local proo
 **Given** the question whether the profile restricts actor invocation and channel-only routes to their hosting app ID
 **When** it is qualified on the Story 3.21 candidate runtime
 **Then** the result is recorded as a Story 3.17 inventory row, with exact runtime and component versions and observed evidence
-**And** the result neither adopts nor rejects the AD-28 `[ASSUMPTION]` about actor-method execution contexts, which the owner resolves through `bmad-architecture`.
+**And** until that row proves runtime-enforced per-actor-type denial, Story 5.7 enforces signed, allow-listed asymmetric actor execution contexts (AD-28, `[ADOPTED]`) using dedicated OpenBao keypairs owned by Story 7.6.
 
 **Given** Story 5.7 completion is requested
 **When** structured validation parses all production DAPR YAML variants and exercises representative allowed and denied service-invocation, state-store, publish, subscribe, dead-letter, and app-health paths
@@ -5138,10 +5203,11 @@ As a tenant administrator, I want storage totals, hot streams and policy or job 
 - Contain the legacy collision before cutover. For tenant `all`, never fall back to the ambiguous legacy bucket. Withhold unverifiable data using the existing unavailable or missing-evidence contract. Document reader/writer rollout order, how mixed versions are constrained and how rollback keeps the unsafe legacy read disabled.
 - Rebuild ambiguous derived values from authoritative tenant-scoped sources through supported Dapr paths. Re-running or resuming after interruption must produce the same totals and rows. If a family has no authoritative source, expose its unavailable state and record how it can be repopulated. Do not copy the ambiguous bucket into either scope.
 - Seed two tenants including `all`, issue scoped and authorized global requests through Admin, and inspect persisted index keys and returned rows/totals. Repeat with poisoned legacy data, missing versioned data and an interrupted migration. Verify exact per-tenant counts and the global union without double counting.
+- **Admin correlation-ID hardening (`2026-11-29` reconciliation, AD-32):** Fix `Admin.Server.Host` `CorrelationIdMiddleware` so valid non-GUID correlation IDs (including ULIDs per AD-32) are preserved instead of rejected/replaced by `Guid.TryParse` (remaining defect tracked here after Story 5.4 closed `done`).
 
 <!-- Epic 5 story set confirmed complete for planning. -->
 
-## Epic 6: Bounded Cost And Event Evolution
+## Epic 6: Long-Lived Streams Remain Efficient and Evolvable
 
 Platform users can operate long-lived streams with bounded snapshot and projection cost, sequence-safe projection updates, event schema versioning/upcasting, validated event metadata, and cancellation-aware processing seams.
 
@@ -5655,7 +5721,7 @@ So that no package claims AOT or trimming compatibility while reflection convent
 **Then** it fails if any release package declares `IsAotCompatible` or `IsTrimmable` as true while the posture says AOT and trimming are not targets
 **And** a seeded violation proves the guard fails.
 
-**October 7 assignment.** Story 6.7 entered the backlog as the NFR18 owner required by OR6. The November 20 tracker and the [story spec](../implementation-artifacts/spec-6-7-aot-and-trimming-posture-reference.md) record the reference and build guard as done. The posture owner must attest the revised page or reopen the story. The Epic 6 planning owner reconciles acceptance after that decision.
+**Current reconciliation (2026-11-29):** Done and attested. Story 6.7 delivered `docs/reference/aot-and-trimming-posture.md` and `AotTrimmingPostureTests` (8/8 passing; `ReleasePackageManifestTests` 127/127 passing). On `2026-11-29`, the owner (`Administrator` / `jpiquot`) recorded `single-maintainer-attested` review of the current page bytes at SHA-256 `99395b0adf8f86c8c18bf58f57e863c52f91bf03d068eca7f000965972126a61` ([sprint-change-proposal-2026-11-29-readiness-decisions.md](sprint-change-proposal-2026-11-29-readiness-decisions.md)), closing PRD §12 `OR6`, `G-NFR18`, and Epic 6 retrospective items 5 and 6.
 
 <!-- Epic 6 story set confirmed complete for planning. -->
 
@@ -6003,12 +6069,17 @@ So that applications remain provider-independent and Kubernetes Secrets are not 
 
 **Current reconciliation:** Story 7.6 remains backlog. The repository has DAPR `GetSecretAsync` usage for the idempotency digest key, but no canonical `openbao` component, secret contract, AppHost resource, per-app secret scopes, policy artifacts, readiness gate, or real OpenBao-through-DAPR test. Current Kubernetes documentation recommends Kubernetes Secrets as the primary store and Azure guidance selects Key Vault/managed identity, contradicting AD-24's production posture rather than proving it.
 
+**Current reconciliation (2026-11-29):** Backlog. Architecture spine finalized (`architecture.md`, `status: final`) with three Story 7.6 updates:
+1. **Path C1 retirement (`sprint-change-proposal-2026-11-29-readiness-decisions.md`):** The `2026-11-01` Story 4.16 in-`daprd` HMAC erasure-capability verifier custody requirement below is retired in favor of Path C1 PostgreSQL DB-role isolation (Story 5.7) and the `sourceErasurePending` trigger gate (AD-5).
+2. **AD-28 / AD-24 dedicated key custody (`2026-11-29` Decision 2a):** Platform deployment and Security own `deploy/dapr/openbao-secret-contract.yaml` entries, least-privilege signing-private vs verification-only public key grants, and rotation for the dedicated asymmetric actor execution-context and gateway-proof keypairs implemented by EventStore in Story 5.7.
+3. **AD-36 / AD-26 OIDC & bootstrap credentials (`2026-11-29` Decision 3b):** Platform deployment and Security own OpenBao secret-contract custody and rotation for the provider-neutral production OIDC workload client credentials (`Authentication:WorkloadIssuer` for EventStore and trusted-effect submitters) and the global-administrator bootstrap credential consumed by `Hexalith.Tenants`.
+
 **Acceptance Criteria:**
 
-**Given** the owner-approved Story 4.16 erasure transport/HMAC-verifier custody extension
-**When** existing lifecycle key-ring generations are supplied to the enforcing Dapr verifier through OpenBao/Dapr secrets
-**Then** the changed signing-capable trust set, purpose/partition/inventory/expiry checks, rotation and minimal completion-state retention are explicitly qualified; HMAC material is never described as verification-only
-**And** no new issuer, key system or control service is created, no API token or unsigned progress record grants erasure, and this planning acceptance itself distributes no key or production credential. Existing AD-24/AD-28 dedicated internal-proof and actor-context work is not closed by this lifecycle-capability amendment.
+**Given** the dedicated AD-28/AD-24 asymmetric actor execution-context and gateway-proof keypairs and the provider-neutral AD-36 OIDC workload client and bootstrap credentials
+**When** `deploy/dapr/openbao-secret-contract.yaml` and per-app OpenBao policies are validated
+**Then** each asymmetric issuer app holds least-privilege access only to its own signing private key while receivers hold verification-only public material (so no verifier can mint a context or proof), and each workload client and bootstrap credential is scoped strictly to its consuming app ID
+**And** the retired `2026-11-01` Story 4.16 in-`daprd` HMAC erasure verifier requires no key distribution (superseded by Path C1 DB-role isolation and the PostgreSQL `sourceErasurePending` trigger gate).
 
 **Given** the production secret inventory is defined
 **When** `deploy/dapr/openbao-secret-contract.yaml` is validated

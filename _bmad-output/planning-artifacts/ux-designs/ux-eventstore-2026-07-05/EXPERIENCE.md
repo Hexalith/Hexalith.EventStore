@@ -2,7 +2,7 @@
 name: Hexalith.EventStore Admin
 status: final
 created: 2026-07-05
-updated: 2026-11-09
+updated: 2026-11-29
 reviewed_repository_revision: c60503c13069fde13f329f2166ff39c90c3661c4
 sources:
   - docs/brownfield/architecture.md
@@ -47,7 +47,7 @@ Authority flows one way: the PRD defines product intent and current readiness st
 | `_bmad-output/planning-artifacts/epics.md` | `0697679b32390edf4d8719e5e1423e8dcbd77d01c6fc7ba50f2d754e11d1565f` |
 | `_bmad-output/planning-artifacts/prds/prd-eventstore-2026-07-05/validation-report.md` | `e50d939cc701d9484ce0d23ebcab68a6b76f143ee7f0cd9ebc2d2c1fe9169575` |
 
-The reviewed source-snapshot base is `c60503c13069fde13f329f2166ff39c90c3661c4`; the digests identify the exact working-tree source bytes examined. Later source-byte changes reopen reconciliation; a later commit with unchanged inputs does not alter their captured identity or establish approval. PRD implementation readiness remains `blocked` / `reject`, and architecture remains `draft`. This UX update neither repins epics nor closes planning-source drift: OR14 and Story 9.3 own upstream baseline renewal and approval.
+The reviewed source-snapshot base `c60503c13069fde13f329f2166ff39c90c3661c4` and the digests above are retained as historical October 7 observation records. As of 2026-11-29, PRD implementation readiness is `CONCERNS` (superseding the historical 2026-10-06 `blocked` / `reject` verdict), architecture remains `draft` pending AD-26 ratification under OR14, and Story 9.3 / custom `G-BASELINE` drift tooling is retired per [sprint-change-proposal-2026-11-29.md](../../sprint-change-proposal-2026-11-29.md); planning alignment is maintained via standard BMAD planning reviews, GitHub PRs, and maintainer approval.
 
 The [owner-approved 2026-11-09 planning alignment](../../sprint-change-proposal-2026-11-09-readiness-recovery.md) updates the security and route handoffs only. The October 7 source-snapshot revision and hashes above remain historical observations; this is no new full-source UX validation or baseline approval.
 
@@ -413,9 +413,9 @@ Existing decisions reject a custom EventStore palette or type ramp, duplicate sh
 
 ## Handoff Boundaries
 
-- AD-16 and Story 5.14 now reflect PRD NFR1's enumerated UI-host exception class; this is a planning-contract alignment, not tested UI conformance or production eligibility. Story 7.14's acceptance list includes /types and the existing Type Catalog tab/default policy; the route-manifest implementation and tests remain pending. OR14 and Story 9.3 still own substantive source reconciliation, lifecycle agreement, final input renewal and approval. Document finality confers no readiness or release authority.
-- OR14 and Story 9.3 own atomic source reconciliation, drift validation, digest renewal, and approval. Fresh snapshot hashes here are observation evidence; epics pins remain stale and are not repinned by UX finalization.
-- The typed freshness horizon, capability availability, and production-profile/issuer qualification remain implementation prerequisites. No local horizon, performance budget, RTO/RPO, provider guarantee, or gate result is invented. Document finality does not satisfy implementation readiness, which remains blocked/reject.
+- AD-16 and Story 5.14 now reflect PRD NFR1's enumerated UI-host exception class; this is a planning-contract alignment, not tested UI conformance or production eligibility. Story 7.14's acceptance list includes /types and the existing Type Catalog tab/default policy; the route-manifest implementation and tests remain pending. Document finality confers no readiness or release authority.
+- Story 9.3 and custom `G-BASELINE` drift-guard tooling were retired on 2026-11-29 ([sprint-change-proposal-2026-11-29.md](../../sprint-change-proposal-2026-11-29.md)); planning alignment is maintained via standard BMAD planning reviews, GitHub PRs, and maintainer approval, while OR14 retains AD-26 architecture ratification before production promotion. Historical snapshot hashes and epics input digests are retained as archival records.
+- The typed freshness horizon, capability availability, and production-profile/issuer qualification remain implementation prerequisites. No local horizon, performance budget, RTO/RPO, provider guarantee, or gate result is invented. Document finality does not satisfy implementation readiness (currently `CONCERNS`, with open technical and architecture prerequisites tracked in PRD §11.4 and [implementation-readiness.md](../../implementation-readiness.md)).
 
 ## Key Flows
 

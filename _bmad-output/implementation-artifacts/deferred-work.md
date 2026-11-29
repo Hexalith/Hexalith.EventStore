@@ -6827,8 +6827,8 @@ followup_2026_11_01: The release-maintenance task repairs both owner defects: so
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-15-messageid-only-command-status-identity.md`
   summary: Reconcile the gateway status lookup's bounded correlation-index compatibility with AD-17/AD-32, which say a correlation identifier is never status identity (medium).
   evidence: `src/Hexalith.EventStore/Controllers/CommandStatusController.cs` serves `GET /api/v1/commands/status/{messageId}` and, after an exact message-key miss, resolves the path value through `ICommandCorrelationIndex` (Story 4.2's documented compatibility). Story 2.15 removes every `MessageId ?? CorrelationId` fallback from generated REST hosts, so no generated `Location` addresses status by correlation, but a client that sends a correlation ID to the gateway endpoint can still resolve a status record.
-  reason: Owner decision on 2026-11-18: FR12 is the generated-REST slice, and the gateway lookup stays out of Story 2.15's scope. Its `CommandsController` and `CommandStatusController` are unchanged. Retiring or bounding the correlation path needs its own story with a consumer-compatibility decision.
-  status: open
+  reason: Owner decision on 2026-11-18: FR12 is the generated-REST slice, and the gateway lookup stays out of Story 2.15's scope. Its `CommandsController` and `CommandStatusController` are unchanged. On 2026-11-29 (`sprint-change-proposal-2026-11-29-readiness-decisions.md`), the owner decided to retire the gateway GET correlation fallback under NFR12 and scheduled **Story 2.20** (`2-20-retire-gateway-command-status-correlation-fallback`).
+  status: open (scheduled in Story 2.20)
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-15-messageid-only-command-status-identity.md`
   summary: Align `docs/reference/problems/command-status-not-found.md` with MessageId-only status identity; it still describes lookup by correlation ID with GUID examples (low).
   evidence: Lines 10-54 say "No command status record was found for the correlation ID" and tell callers to retry with the `correlationId`, while `CommandStatusController` routes `{messageId}` and AD-17/AD-32 make `messageId` the status identity. This is pre-existing, outside Story 2.15's three cited docs, and tied to the open gateway correlation-lookup entry above.
@@ -6990,7 +6990,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-15-messageid-only-command-status-identity.md`
   summary: Enforce G-STATUS-ID assurance at the Story 2.15 completion writer.
   evidence: Read-only completion checks for both targets returned `ordinary-slice` with no verification even though G-STATUS-ID has no owner attestation or completed seal. The Phase 4 completion owner needs to bind Story 2.15 to verified gate consumption before allowing either `done` write.
-  status: open
+  status: superseded 2026-11-29
+  resolution: Custom Phase 4 completion writer, gate risk matrix, and Story 9.2 seal machinery were retired by `sprint-change-proposal-2026-11-29.md`; Story 2.15 closed `done` on 2026-11-29 via `sprint-change-proposal-2026-11-29-readiness-decisions.md`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-15-messageid-only-command-status-identity.md`
   summary: Update `docs/reference/problems/forbidden.md` for explicit-scope command-status refusals (low).

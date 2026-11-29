@@ -1,11 +1,14 @@
 # Requirements Traceability
 
-The authoritative requirement text is in [`prd.md`](../../planning-artifacts/prd.md): functional
-requirements in section 6 and non-functional requirements in section 7. This companion contains
-identifiers, anchors, capability ownership, and the current story coverage only. The story tables
-are not AD-26 through AD-33 completion authority until `epics.md` is reconciled as required by
-[`architecture-reconciliation.md`](architecture-reconciliation.md). The architecture currently
-governs as a draft; AD-26 is an unratified assumption, while the other listed decisions are adopted.
+The [PRD](../../planning-artifacts/prd.md) owns requirement wording. The
+[finalized spine](../../planning-artifacts/architecture.md) owns the adopted ADs and their
+current implementation owners. The dated story registries below preserve the September 2026
+handoff. Use the finalized spine and current story artifacts for acceptance.
+
+| Current requirement | Story and evidence |
+| --- | --- |
+| NFR7 class (c), FR31, SM11, OR4, G-APPEND | Story 4.5 observed the overwrite. Story 4.16 owns Path C1 prevention under AD-5/AD-26/AD-34, with 5.6/5.7 isolation and 3.17 writer inventory. |
+| AD-26 production qualification | Story 3.19 owns canonical profile validation and binding, using 3.21 runtime/Kafka, 4.16 append, 5.7 deployment isolation and 7.22 restore evidence. |
 
 ## Capability To Requirement Coverage
 
@@ -14,11 +17,11 @@ governs as a draft; AD-26 is an unratified assumption, while the other listed de
 | CAP-1 Domain author self-service platform | FR1-FR10; FR36 source/package and consumer parity; AD-2, AD-7, AD-22, AD-27-AD-28, AD-32-AD-33; supporting NFR2, NFR6-NFR9, NFR12, NFR14, NFR16 |
 | CAP-2 External integration surfaces | FR11-FR16; AD-3-AD-4, AD-14-AD-18, AD-27-AD-28, AD-32-AD-33; supporting NFR2, NFR5, NFR8, NFR12-NFR16 |
 | CAP-3 Release and repository reliability | FR17-FR22, FR25; FR36 Story 3.14 corrective provenance; AD-9, AD-11-AD-12, AD-22, AD-26, AD-31, AD-33; supporting NFR9-NFR11, NFR16-NFR17 |
-| CAP-4 Event correctness and recovery | FR23-FR24, FR27, FR29-FR31; AD-5-AD-8, AD-19-AD-20, AD-25, AD-30-AD-33; supporting NFR7, NFR16 |
+| CAP-4 Event correctness and recovery | FR23-FR24, FR27, FR29-FR31; AD-5-AD-8, AD-19-AD-20, AD-25, AD-30-AD-34; supporting NFR7, NFR16 |
 | CAP-5 Security and tenant isolation | FR26, FR28, FR32; AD-9-AD-10, AD-16, AD-18, AD-24, AD-26-AD-29, AD-32-AD-33; supporting NFR1-NFR4, NFR16-NFR17 |
 | CAP-6 Bounded cost and event evolution | FR33; supporting NFR8, NFR12-NFR13, NFR16 |
 | CAP-7 Operator trust, admin honesty, and future backlog | FR34-FR35; AD-8, AD-10, AD-21, AD-24, AD-26-AD-33; supporting NFR1-NFR2, NFR4, NFR7, NFR10-NFR17 |
-| CAP-8 Readiness recovery package | FR36 planning/evidence handoff, AD-1-AD-33 reconciliation, both dated migration crosswalks, production/readiness gates, and the implementation-readiness assessment |
+| CAP-8 Readiness recovery package | FR36 planning/evidence handoff, AD-1-AD-36 reconciliation, both dated migration crosswalks, production/readiness gates, and the implementation-readiness assessment |
 | CAP-9 Shared payload protection | FR37/NFR19; AD-23-AD-24, AD-30; supporting NFR1-NFR4, NFR7, NFR9-NFR12, NFR16-NFR17 |
 
 ## Functional Requirement Registry
@@ -90,11 +93,9 @@ readiness set in `readiness-gates.md` mirrors PRD section 11.2 and does not repl
 | NFR18 | PRD §7 | Architecture/project-context AOT exclusion; applies to all reflection-based seams |
 | NFR19 | PRD §7 | 8.1-8.11 |
 
-## Pending AD-26 Through AD-33 Epic Ownership
+## September AD-26 Through AD-33 Epic Ownership
 
-The architecture maps these decisions to existing FR/NFR scope, but the current epic plan assigns
-no decision references or complete evidence owner. These rows are required inputs to the epic
-update; they do not invent story completion.
+These were the September handoff candidates. Current assignments are in the finalized spine.
 
 | Decision | Existing requirement scope | Current story candidates; final slicing pending |
 | --- | --- | --- |
@@ -107,7 +108,7 @@ update; they do not invent story completion.
 | AD-32 Correlation identity | FR11-FR16, FR27-FR31, FR34; NFR12-NFR15 | 2.9-2.10, 5.4, 7.3, 7.19 and all downstream propagation boundaries |
 | AD-33 Unified route catalog | FR1-FR16, FR19-FR20, FR32-FR34; NFR2, NFR14-NFR17 | 1.17, 2.1-2.12, 4.9-4.15, 5.6-5.9, 7.1; requires one cross-cutting activation owner |
 
-## AD-11 Release Identity And AD-22 Approval Authority
+## August AD-11 Release Identity And AD-22 Approval Authority
 
 The governing draft architecture companion owns the complete AD-11 and AD-22 decisions. These
 consequences are binding for the 2026-08-16 deployed-runtime correction:

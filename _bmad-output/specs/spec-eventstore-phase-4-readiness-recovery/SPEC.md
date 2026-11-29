@@ -24,12 +24,9 @@ sources:
 > preservation-validated contract for what to build, test, and validate. Source documents listed
 > in frontmatter are for traceability only.
 
-> **Current verdict: BLOCKED for implementation readiness and production authority.** Existing
-> spec and story identities remain valid, but `epics.md` has not reconciled AD-26 through AD-33 and
-> still contains rules superseded by amended AD-16 and new AD-28. The governing architecture is
-> draft and AD-26 remains an unratified assumption. Production promotion, traffic, consumer
-> migration, and readiness claims stay blocked until owners adopt a production profile and every
-> applicable content-bound evidence gate passes.
+> **Planning ready. Runtime qualification and production promotion remain blocked.** The final
+> spine adopts the MVP production target. The canonical profile and required evidence, including
+> Story 4.16 Path C1, are outstanding. [Readiness assessment](../../planning-artifacts/implementation-readiness.md)
 
 # EventStore Phase 4 Implementation Readiness Recovery
 
@@ -56,11 +53,11 @@ spec must follow the same architecture before readiness or production authority 
 
 - **CAP-4**
   - **intent:** Operators and consumers can trust event identity, idempotency admission, fencing, replay, dispatch, append behavior, global positions, and crash recovery under duplicates, concurrency, and failures.
-  - **success:** Tests prove stable CloudEvent identity, exact duplicate results, fail-closed admission and migration, one current nonzero fence for every production aggregate side effect, replay equivalence, stored-but-unpublished recovery, and a shared routing/idempotency catalog fingerprint.
+  - **success:** Tests prove stable CloudEvent identity, exact duplicate results, fail-closed admission and migration, one current nonzero fence for every production aggregate side effect, replay equivalence, stored-but-unpublished recovery, and a shared routing/idempotency catalog fingerprint. Story 4.16 proves write-once append, whole-batch conflict rejection, failover and authorized erasure on the bound MVP PostgreSQL profile.
 
 - **CAP-5**
   - **intent:** Public, internal, domain-service, projection-notification, Admin, and generated REST surfaces fail closed and preserve tenant isolation.
-  - **success:** Every boundary uses one explicit canonical tenant; every non-Development DAPR app endpoint authenticates the app channel; Production always rejects symmetric JWT mode; and neither caller app ID, mTLS, ACLs, `system` subjects, nor inferred wildcards create tenant or administrator authority.
+  - **success:** Each boundary validates the declared tenant or cataloged platform scope. Channel-protected DAPR endpoints authenticate the app channel, service calls authenticate the declared credential kind, and protected actor methods validate signed contexts as required by AD-28. Production rejects symmetric JWT mode.
 
 - **CAP-6**
   - **intent:** Long-lived streams can evolve with bounded snapshot and projection cost, sequence-safe projection updates, event versioning and upcasting, validated identity metadata, and cancellation-aware public seams.
@@ -72,7 +69,7 @@ spec must follow the same architecture before readiness or production authority 
 
 - **CAP-8**
   - **intent:** Phase 4 has one coherent planning and implementation baseline.
-  - **success:** Stable spec, capability, AD, epic, and story identities remain traceable; every AD-1 through AD-33 consequence has an implementation owner and evidence gate; stale or contradictory artifacts grant no completion or production authority; and a fresh readiness assessment passes the reconciled set.
+  - **success:** Stable spec, capability, AD, epic, and story identities remain traceable; every AD-1 through AD-36 consequence has an implementation owner and evidence gate; stale or contradictory artifacts grant no completion or production authority; and a fresh readiness assessment passes the reconciled set.
 
 - **CAP-9**
   - **intent:** EventStore can provide an optional reusable byte-stable payload-protection engine while domains retain legal policy and operators retain key custody.
@@ -83,20 +80,21 @@ spec must follow the same architecture before readiness or production authority 
 ### Authority and readiness
 
 - The PRD owns FR/NFR truth; `architecture.md` owns component, integration, topology, and AD gates; UX owns interaction rules; `epics.md` owns story slicing and handoff.
-- The governing draft architecture has SHA-256 `7e3dbc7bd335034bd9b98cadfed8b14650b7d811321b326b8f32e1b280960d51`; its decision-authority memlog has SHA-256 `7fc7acfbc3f5ae838a9922eab9553f15a95a4f3b788ef044f82c1e09119a98df`. Exactly AD-1 through AD-33 govern; AD-1 through AD-25 and AD-27 through AD-33 are adopted, AD-26 is an assumption, and later wording under an existing ID supersedes earlier wording without changing the ID.
-- Prior specifications and evidence retain their identities and historical conclusions only within the environment and claim they actually proved. Architecture changes narrow future authority; they do not rewrite historical bytes or silently promote a completed story.
-- AD-26 provisionally proposes self-managed Kubernetes with independent DAPR sidecars, `statestore` using stable `state.postgresql` v1 with `actorStateStore: true`, the production resiliency policy, an approved durable broker, AD-24 OpenBao, and OQ8 profile `oq8-postgresql-v1`. Redis remains Development/test only; Cosmos and other templates remain non-authorizing. The proposed actor-state provider and profile require owner ratification before they can authorize production.
-- If AD-26 is ratified, the Platform deployment owner must publish one canonical `deploy/dapr/production-profile.yaml` whose retained-byte digest binds runtime, topology, components, identities, ACLs, resiliency, OpenBao, catalogs, restore posture, and required evidence. A separately authorized candidate can produce evidence but cannot authorize production.
+- The adopted [final architecture spine](../../planning-artifacts/architecture.md) has SHA-256 `08589f38a6c1e9493a3e715261fafe72e4b005841ff076effef6e6a3fc97ded4`. AD-1 through AD-36 are adopted. Later wording under an existing ID supersedes earlier wording without changing the ID.
+- Historical proofs retain the environment and claim they established.
+- AD-26 adopts self-managed Kubernetes, per-app DAPR sidecars and isolated `state.postgresql` v1 actor-state components, Kafka, production resiliency, OpenBao, provider-neutral OIDC and `oq8-postgresql-v1`. Redis is Development/test only. Cosmos templates confer no authority.
+- Production promotion requires the Platform-owned canonical `deploy/dapr/production-profile.yaml`, exact runtime and component qualification, Path C1, broker, restore, catalog and the other applicable AD-26 evidence, plus standard PR/release review, green CI and explicit maintainer approval. A separately authorized candidate can produce evidence only.
 - Story 3.13 remains the rejected `v3.94.1` disposition; Story 3.14 owns a separately authorized corrective release; Story 3.15 remains the independent positive deployed-runtime gate. None authorizes deployment or consumer removal by status alone.
-- `architecture-reconciliation.md` records the PRD and epic changes still required. Until those owners reconcile and validate their artifacts, the architecture governs any disagreement and readiness remains blocked.
+- Apply the finalized spine where earlier planning text conflicts with its adopted decisions. The current reconciliation records remaining handoff drift. [Architecture reconciliation](architecture-reconciliation.md)
 
 ### Runtime, identity, and delivery
 
 - EventStore remains a DAPR-backed hexagonal event-sourcing platform: the gateway is the policy edge, `AggregateActor` is the sole append coordinator, and domain services remain pure domain adapters.
 - Every production aggregate mutation or side effect requires a nonempty opaque idempotency key, successful AD-25 admission, and the current nonzero fence before domain, persistence, projection, audit, provider, repository, or scheduling work. Unfenced compatibility seams fail closed or remain unmapped outside Development.
+- For NFR7 class (c), Path C1 combines a Platform-owned PostgreSQL write-once and revision trigger, actor-owned `StateRevision`, the `sourceErasurePending` delete gate and 5.6/5.7 database role isolation. The AD-34 exception covers the MVP PostgreSQL write profile. Story 4.16 defines production-path proof. [Story 4.16](../../implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md)
 - AD-25 and AD-33 share one deployable `deploy/dapr/eventstore-routing-catalog.json` envelope. Stable route-entry IDs join command/query/projection routing and idempotency facets under one root digest and generation; activation is prepare/ready/commit with rollback to the prior complete generation.
 - Commands and queries map by `(Domain, MessageType)` and projections by `(Domain, ProjectionType)` to one app ID, method, and contract version. Exact keys precede bounded cataloged fallbacks; duplicate, missing, ambiguous, partial, untrusted, or mismatched entries fail readiness, and runtime overrides are Development-only.
-- Every sidecar-routed gateway client explicitly chains `.AddEventStoreDaprServiceInvocation(appId, apiToken)` last so its platform handler is innermost and replaces, never appends, `dapr-app-id` and `dapr-api-token`. Omission is currently fail-open, so structural host scans must reject non-Development readiness when the call is absent or reimplemented per host.
+- Every sidecar-routed gateway client explicitly chains `.AddEventStoreDaprServiceInvocation(appId, apiToken)` last so its platform handler is innermost and replaces, never appends, `dapr-app-id` and `dapr-api-token`. The typed client refuses a send to the configured Dapr endpoint if that handler is missing or out of order. Structural checks cover all host wiring.
 - Read models use `IReadModelStore` plus `ReadModelWritePolicy`; cursors use `IQueryCursorCodec` plus `QueryCursorScope`; projection lifecycle, opaque route-bound version tokens, and rebuild checkpoints remain persisted authorities.
 - `ProjectionDispatchResponse` v2 with `ProjectionDispatchOutcome` is the only cross-service projection carrier. The server owns the persisted normalized per-route outcome and checkpoint matrix; no separate public `ProjectionDispatchResult` family is implied.
 - Pub/sub is at-least-once and unordered. A poison or terminally rejected message is acknowledged only after the AD-31 tenant/domain durable sink accepts a record keyed by stable `MessageId`; unknown, failed, conflicting, or unretainable capture remains retryable or enters separately proven durable quarantine.
@@ -105,10 +103,10 @@ spec must follow the same architecture before readiness or production authority 
 
 ### Security and operations
 
-- Every HTTP host installs the platform authenticated `FallbackPolicy`. Only `/health`, `/alive`, and `/ready` carry explicit `AllowAnonymous` metadata and support-safe responses.
+- Every HTTP host denies unclassified endpoints. AD-16 limits explicit anonymous exceptions to support-safe probes and enumerated data-free static assets and auth callbacks on interactive UI hosts. Interactive UI hosts stay outside the canonical MVP production profile until required human login exists.
 - The shared JWT contract owns issuer, audience, signature, lifetime, roles, tenant validation, 60-second skew, HTTPS metadata, and the closed algorithm allowlist. Production rejects symmetric mode even when break-glass is enabled; HS256 is limited to Development or an explicitly enabled environment that is neither Development nor Production.
-- `Contracts` owns tenant canonicalization. Every boundary requires exactly one explicit request tenant and matching `eventstore:tenant` grant, normalized lowercase to 1-64 characters using `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`; missing, duplicate, conflicting, invalid, public `system`, or inferred wildcard scope fails before routing or state access.
-- Every non-Development DAPR app endpoint validates exactly one `dapr-api-token` against startup `APP_API_TOKEN` through shared constant-time middleware. The token authenticates the channel, not claimed caller identity; sidecar-established attribution plus catalog and ACL authorization are still required.
+- `Contracts` owns tenant canonicalization. Each boundary requires one canonical tenant or an expressly cataloged platform-operation scope. Tenant values normalize to lowercase and satisfy the 1-64 character `AggregateIdentity` grammar. Tenant grants and assertion bindings constrain the declared scope. Public `system`, inferred wildcards and ambiguous or invalid scopes fail before routing or state access.
+- Every channel-protected endpoint validates exactly one `dapr-api-token` against its own startup `APP_API_TOKEN` in every environment. Service invocation also requires the declared AD-36 credential and catalog and ACL authorization. AD-28 requires qualifying actor methods to validate signed, allow-listed execution contexts.
 - Admin mutations preserve either the authenticated operator or a validated bounded delegation binding human subject, service principal, tenant, operation, reason, request, correlation and message IDs, issuer, and expiry. Mutation and audit use resumable prepare/effect/commit/recovery states; audit failure cannot silently permit the effect.
 - AD-24 production secrets use one value-free OpenBao contract, DAPR Secrets API access, `auth.secretStore: openbao`, `secretKeyRef`, default-deny grants, TLS verification, required-secret readiness, and acknowledged rollout-based rotation. Digest-key retirement also requires the AD-25/AD-33 catalog to prove zero live references.
 - `Hexalith.EventStore.Operations` owns poison capture and replay under app ID `eventstore-operations`, but remains non-production until AppHost/deployment wiring, immutable release identity, AD-28 authentication, AD-29 audit, tenant/target validation, common catalog fingerprint, and capture-before-ack evidence pass.
@@ -122,7 +120,7 @@ spec must follow the same architecture before readiness or production authority 
 - Release remains manifest-governed; canonical retained bytes, exact OCI lineage, provenance, platform smokes, release authority, parity approval, deployment authority, and Consumer-owner removal authority remain separate fail-closed decisions. Published success and failure tags are immutable and are corrected only by a later semantic version, never by deletion or repointing.
 - The release inventory remains 14 packages until Story 8.8 atomically creates, inventories, and proves the approved 16-package payload-protection set; package presence or a partial inventory change grants no release or production authority.
 - Stories 4.14-4.15 own only the EventStore source-side AD-25 platform packet. Folders owns the canonical `oq8-idempotency-evidence.yaml` and OQ8 closure; EventStore completion grants no Folders closure, package/pin, release, or consumer-migration authority.
-- Cost, sequence, snapshot, and upcaster changes remain spec-first. Existing paged-rebuild correctness remains binding, but Redis proof is Development/test evidence and cannot satisfy any ratified AD-26 production profile.
+- Cost, sequence, snapshot, and upcaster changes remain spec-first. Existing paged-rebuild correctness remains binding, but Redis proof is Development/test evidence.
 - `Hexalith.EventStore.Admin.UI` remains the only EventStore UI host. FrontComposer and Fluent UI versions come from the live Builds catalog; a dated literal in a specification is not package authority.
 - The dated story-migration crosswalks preserve existing story identities and evidence. A split or amended story inherits no new completion claim without focused evidence and its required owner approvals.
 - Use `Hexalith.EventStore.slnx` for restore/build, run tests per project, keep package versions centralized, preserve ULID-safe envelope IDs, and do not recurse or modify submodules without explicit approval.
@@ -138,17 +136,12 @@ spec must follow the same architecture before readiness or production authority 
 
 ## Success signal
 
-A fresh readiness assessment can trace every FR1-FR37 and NFR1-NFR19 obligation through one
-governing AD-1 through AD-33 baseline to stable implementation-spec identities, unambiguous epic
-owners, and persisted evidence. Production authority is granted only after owners ratify the
-production profile and its exact identity, AD-33 catalog generation, workload authentication,
-tenant, delivery, attribution, recovery, and release gates all pass without Development-only proof.
-
-## Assumptions
-
-- Existing implementation-spec files remain historical records; reconciliation adds governing constraints and follow-up ownership rather than rewriting their completed evidence sections.
-- AD-26 is a proposed production target, not an accepted or delivered production decision.
+A fresh readiness assessment traces FR1-FR37 and NFR1-NFR19 through AD-1 through AD-36 to
+stable implementation specs, accountable owners and persisted evidence. A production promotion
+record binds the exact AD-26 profile and applicable passing evidence, including Story 4.16
+Path C1, and carries explicit maintainer approval.
 
 ## Open Questions
 
-- Will the product, architecture, Platform deployment, and Platform Operations owners ratify the AD-26 actor-state provider and production profile; if so, which durable broker, retention/RTO/RPO and restore posture, OpenBao topology, and telemetry exporter/cardinality budgets will they bind?
+- Which enrolled paths and persisted evidence demonstrate the AC7 lifecycle boundary while authorized erasure is pending?
+- What retention and RTO/RPO will Platform bind in the restore posture, and which production exporter, sampling and cardinality settings will Observability qualify?

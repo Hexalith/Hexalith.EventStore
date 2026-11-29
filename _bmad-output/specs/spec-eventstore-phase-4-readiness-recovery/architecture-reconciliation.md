@@ -1,19 +1,28 @@
 # Architecture Reconciliation
 
-## Authority
+## Current authority — 2026-11-29
 
-`_bmad-output/planning-artifacts/architecture.md` is the governing draft architecture at SHA-256
-`7e3dbc7bd335034bd9b98cadfed8b14650b7d811321b326b8f32e1b280960d51`; its decision memlog is
-`7fc7acfbc3f5ae838a9922eab9553f15a95a4f3b788ef044f82c1e09119a98df`. Exactly AD-1 through
-AD-33 govern. AD-1 through AD-25 and AD-27 through AD-33 are adopted; AD-26 is an unratified
-assumption. Later wording within an existing AD supersedes earlier wording without renumbering the
-decision, capability, story, or implementation-spec identity.
+The [final architecture spine](../../planning-artifacts/architecture.md) governs AD-1 through AD-36.
+Its SHA-256 for this adoption is `08589f38a6c1e9493a3e715261fafe72e4b005841ff076effef6e6a3fc97ded4`.
+AD-26 adopts the production target. Production qualification still requires the canonical
+Platform profile, exact runtime and deployment evidence, green CI and maintainer approval.
 
-Existing implementation specifications remain historical records. Where a prior spec conflicts
-with this table, its identity and evidence stay intact but the conflicting rule cannot authorize new
-implementation, completion, production readiness, deployment, or consumer migration.
+| Decision | Current handoff |
+| --- | --- |
+| AD-5, AD-26 and AD-34 | Story 4.16 implements and proves Path C1 against the Platform-owned PostgreSQL trigger. Stories 5.6/5.7 supply per-app isolation and role separation. Story 3.17 inventories paths and consumes exact qualification, Story 3.21 binds the qualified runtime and broker, Story 7.22 supplies restore evidence, and Story 3.19 binds the canonical profile. |
+| AD-24 and AD-28 | Story 5.7 owns the actor context and internal-proof signing contract. Story 7.6 owns credential provisioning grants and rotation with Platform and Security. The in-`daprd` erasure verifier was retired under Path C1. |
+| AD-35 | The Hexalith.McpCli adoption decision governs CLI/MCP ownership and requires owner-approved retirement of legacy surfaces. |
+| AD-36 and AD-26 | Stories 5.5/5.11 own the workload-issuer and bootstrap-consumption contract. Platform and Security provision the issuer and scoped credentials through Stories 5.7, 7.6 and 3.19. |
 
-## Decision Dispositions
+The readiness assessment records a planning-only pass. The latest Story 4.16 epic reconciliation
+records the completed amendment. Its summary and older dependency and acceptance text still
+carry superseded upstream requirements. Use the finalized spine and owning story for execution.
+[Story 4.16 Path C1 contract](../../implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md)
+
+The sections below preserve the September 2026 assessment and evidence limits as historical
+traceability. Use the finalized spine and current story specs for implementation and promotion.
+
+## September Decision Dispositions
 
 | Decision | Reconciled implementation-spec consequence | Upstream disposition |
 | --- | --- | --- |
@@ -72,7 +81,7 @@ No focused `spec-5-5`, `spec-7-1`, or `spec-7-3` artifact and no unified AD-33 c
 implementation spec currently exists. The epic update must create focused successors with new
 identities rather than repurposing a completed historical spec.
 
-## Conflicts Requiring Upstream Updates
+## September Conflicts Requiring Upstream Updates
 
 ### PRD
 
