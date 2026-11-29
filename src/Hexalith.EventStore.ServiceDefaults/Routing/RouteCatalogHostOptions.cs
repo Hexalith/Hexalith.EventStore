@@ -40,6 +40,11 @@ public sealed class RouteCatalogHostOptions
     /// <remarks>Default 2 seconds (bounded to 0..10 seconds) when <see cref="ScopedDecodeReuse"/> and <see cref="RetainValidatedCatalogBytes"/> are enabled; set to <see cref="TimeSpan.Zero"/> to require a full host capture on every admission. Standalone acquisitions (<c>AcquireAsync</c>), CAS retries, lifecycle transitions, readback, configuration reloads, endpoint-source changes, and identity/profile/coordinate/generation drift always force a fresh host capture.</remarks>
     public TimeSpan HostObservationReuseWindow { get; set; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>Gets or sets whether overlapping technical HTTP dispatches share a single active-generation durable fence.</summary>
+    /// <remarks>Default true to preserve co-sourced SM4 performance. Set to false during mixed-version rolling upgrades
+    /// with pre-Axis 3B authority writers so this host emits only standalone fences without <c>SharedAdmissionSealed</c>.</remarks>
+    public bool ShareActiveGenerationFences { get; set; } = true;
+
     /// <summary>Gets or sets explicit private Debug/Development reuse of this authority's live receiver scope for nested metadata transport.</summary>
     /// <remarks>Default false; independent receivers still acquire fresh authority, and the parent's actual fence and remote enrollment remain owned by its receiver.</remarks>
     public bool ReuseHeldMetadataDispatch { get; set; }

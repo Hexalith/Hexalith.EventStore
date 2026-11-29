@@ -1,5 +1,11 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
+
+using Dapr;
+using Dapr.Client;
+
+using Grpc.Core;
 
 using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Client.Events;
@@ -12,6 +18,7 @@ using Hexalith.EventStore.Contracts.Streams;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 using NSubstitute;
 
@@ -71,6 +78,264 @@ public class EventStoreDomainEventProcessorTests {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class SyntheticNoEffectException(string message)
+        : InvalidOperationException(message), IEventStoreNoEffectDeliveryException;
+
+    private sealed class SyntheticCanceledNoEffectException(string message)
+        : OperationCanceledException(message), IEventStoreNoEffectDeliveryException;
+
+    private sealed class NoEffectFailingOnceHandler : IEventStoreDomainEventHandler<TestEvent> {
+        private bool _shouldFail = true;
+
+        public int InvocationCount { get; private set; }
+
+        public Task HandleAsync(TestEvent @event, EventStoreDomainEventContext context, CancellationToken cancellationToken = default) {
+            InvocationCount++;
+            if (_shouldFail) {
+                _shouldFail = false;
+                throw new SyntheticNoEffectException("confirmed optimistic concurrency conflict with no side effect");
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class CanceledNoEffectHandler(CancellationTokenSource? source, bool throwOperationCanceled)
+        : IEventStoreDomainEventHandler<TestEvent> {
+        public int InvocationCount { get; private set; }
+
+        public Task HandleAsync(TestEvent @event, EventStoreDomainEventContext context, CancellationToken cancellationToken = default) {
+            InvocationCount++;
+            if (source is not null) {
+                source.Cancel();
+            }
+
+            if (throwOperationCanceled) {
+                throw new SyntheticCanceledNoEffectException("canceled no-effect exception");
+            }
+
+            throw new SyntheticNoEffectException("no-effect exception after cancellation");
+        }
+    }
+
+    private sealed class FencedDurableStyleMarkerStore : IEventStoreDomainEventMarkerStore {
+        private readonly Dictionary<string, EventStoreDomainEventMarkerRecord> _records = new(StringComparer.Ordinal);
+
+        public bool SupportsContentBoundAdmission => true;
+
+        public bool IsDurable => true;
+
+        public int ReleaseFenceCount { get; private set; }
+
+        public List<EventStoreDomainEventMarkerLease> ReleasedLeases { get; } = [];
+
+        public Task<EventStoreDomainEventMarkerAdmission> TryAcquireContentAsync(
+            string messageId,
+            string fingerprint,
+            CancellationToken cancellationToken = default) {
+            if (_records.TryGetValue(messageId, out EventStoreDomainEventMarkerRecord? existing)) {
+                if (existing.Fingerprint != fingerprint || existing.Fence == Guid.Empty) {
+                    return Task.FromResult(new EventStoreDomainEventMarkerAdmission(
+                        EventStoreDomainEventMarkerAcquisitionResult.ContentConflict));
+                }
+
+                if (existing.State != EventStoreDomainEventMarkerState.Released) {
+                    return Task.FromResult(existing.State switch {
+                        EventStoreDomainEventMarkerState.Completed => new EventStoreDomainEventMarkerAdmission(
+                            EventStoreDomainEventMarkerAcquisitionResult.Completed),
+                        EventStoreDomainEventMarkerState.Dispatched => new EventStoreDomainEventMarkerAdmission(
+                            EventStoreDomainEventMarkerAcquisitionResult.CompletionPending,
+                            new EventStoreDomainEventMarkerLease(messageId, fingerprint, existing.Fence)),
+                        _ => new EventStoreDomainEventMarkerAdmission(
+                            EventStoreDomainEventMarkerAcquisitionResult.InProgress),
+                    });
+                }
+            }
+
+            var lease = new EventStoreDomainEventMarkerLease(messageId, fingerprint, Guid.NewGuid());
+            _records[messageId] = EventStoreDomainEventMarkerRecord.InProgress(DateTimeOffset.UtcNow) with {
+                Fingerprint = fingerprint,
+                Fence = lease.Fence,
+            };
+            return Task.FromResult(new EventStoreDomainEventMarkerAdmission(
+                EventStoreDomainEventMarkerAcquisitionResult.Acquired,
+                lease));
+        }
+
+        public Task<bool> MarkFencedDispatchedAsync(
+            EventStoreDomainEventMarkerLease lease,
+            CancellationToken cancellationToken = default) {
+            EventStoreDomainEventMarkerRecord current = _records[lease.MessageId];
+            if (current.State != EventStoreDomainEventMarkerState.InProgress
+                || current.Fingerprint != lease.Fingerprint
+                || current.Fence != lease.Fence) {
+                throw new InvalidOperationException("Invalid fenced dispatch transition.");
+            }
+
+            _records[lease.MessageId] = current with {
+                State = EventStoreDomainEventMarkerState.Dispatched,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            return Task.FromResult(true);
+        }
+
+        public Task MarkFencedCompletedAsync(
+            EventStoreDomainEventMarkerLease lease,
+            CancellationToken cancellationToken = default) {
+            EventStoreDomainEventMarkerRecord current = _records[lease.MessageId];
+            if (current.State != EventStoreDomainEventMarkerState.Dispatched
+                || current.Fingerprint != lease.Fingerprint
+                || current.Fence != lease.Fence) {
+                throw new InvalidOperationException("Invalid fenced completion transition.");
+            }
+
+            _records[lease.MessageId] = current with {
+                State = EventStoreDomainEventMarkerState.Completed,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            return Task.CompletedTask;
+        }
+
+        public Task ReleaseFenceAsync(
+            EventStoreDomainEventMarkerLease lease,
+            CancellationToken cancellationToken = default) {
+            if (_records.TryGetValue(lease.MessageId, out EventStoreDomainEventMarkerRecord? current)
+                && current.State == EventStoreDomainEventMarkerState.InProgress
+                && current.Fingerprint == lease.Fingerprint
+                && current.Fence == lease.Fence) {
+                _records[lease.MessageId] = current with {
+                    State = EventStoreDomainEventMarkerState.Released,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                };
+                ReleaseFenceCount++;
+                ReleasedLeases.Add(lease);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task<EventStoreDomainEventMarkerAcquisitionResult> TryAcquireAsync(
+            string messageId,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("Content-bound admission is required.");
+
+        public Task MarkCompletedAsync(string messageId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("Fenced completion is required.");
+
+        public Task ReleaseAsync(string messageId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("Fenced release is required.");
+    }
+
+    private sealed class ThrowingReleaseFenceMarkerStore : IEventStoreDomainEventMarkerStore {
+        public bool SupportsContentBoundAdmission => true;
+
+        public bool IsDurable => true;
+
+        public int ReleaseFenceAttempts { get; private set; }
+
+        public Task<EventStoreDomainEventMarkerAdmission> TryAcquireContentAsync(
+            string messageId,
+            string fingerprint,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(new EventStoreDomainEventMarkerAdmission(
+                EventStoreDomainEventMarkerAcquisitionResult.Acquired,
+                new EventStoreDomainEventMarkerLease(messageId, fingerprint, Guid.NewGuid())));
+
+        public Task<bool> MarkFencedDispatchedAsync(EventStoreDomainEventMarkerLease lease, CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+
+        public Task MarkFencedCompletedAsync(EventStoreDomainEventMarkerLease lease, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task ReleaseFenceAsync(EventStoreDomainEventMarkerLease lease, CancellationToken cancellationToken = default) {
+            ReleaseFenceAttempts++;
+            throw new IOException("simulated marker store release failure");
+        }
+
+        public Task<EventStoreDomainEventMarkerAcquisitionResult> TryAcquireAsync(string messageId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task MarkCompletedAsync(string messageId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task ReleaseAsync(string messageId, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private static DaprEventStoreDomainEventMarkerStore CreateRealDaprMarkerStore(
+        out Dictionary<string, (EventStoreDomainEventMarkerRecord Record, string ETag)> state) {
+        var backingState = new Dictionary<string, (EventStoreDomainEventMarkerRecord Record, string ETag)>(StringComparer.Ordinal);
+        state = backingState;
+        int version = 0;
+        const string redisScriptHash = "0123456789abcdef0123456789abcdef01234567";
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        _ = daprClient.GetMetadataAsync(Arg.Any<CancellationToken>()).Returns(new DaprMetadata(
+            "subscriber",
+            [],
+            new Dictionary<string, string>(),
+            [new DaprComponentsMetadata("markers", "state.redis", "v1", ["ETAG"])]));
+        _ = daprClient.TrySaveStateAsync(
+                "markers",
+                Arg.Any<string>(),
+                Arg.Any<EventStoreDomainEventMarkerRecord>(),
+                Arg.Any<string>(),
+                Arg.Any<StateOptions>(),
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => {
+                string key = call.ArgAt<string>(1);
+                string etag = call.ArgAt<string>(3);
+                if (backingState.TryGetValue(key, out var existing)) {
+                    if (string.IsNullOrEmpty(etag)) {
+                        return Task.FromException<bool>(new DaprException(
+                            "State save failed.",
+                            new RpcException(new Status(
+                                StatusCode.Internal,
+                                $"ERR Error running script (call to f_{redisScriptHash}): @user_script:14: user_script:14: failed to set key {key} script: {redisScriptHash}, on @user_script:14."))));
+                    }
+
+                    if (!string.Equals(existing.ETag, etag, StringComparison.Ordinal)) {
+                        return Task.FromResult(false);
+                    }
+                }
+                else if (!string.IsNullOrEmpty(etag)) {
+                    return Task.FromResult(false);
+                }
+
+                backingState[key] = (call.ArgAt<EventStoreDomainEventMarkerRecord>(2), (++version).ToString(CultureInfo.InvariantCulture));
+                return Task.FromResult(true);
+            });
+        _ = daprClient.GetStateAndETagAsync<EventStoreDomainEventMarkerRecord?>(
+                "markers",
+                Arg.Any<string>(),
+                Arg.Any<ConsistencyMode?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => backingState.TryGetValue(call.ArgAt<string>(1), out var current)
+                ? ((EventStoreDomainEventMarkerRecord?, string))(current.Record, current.ETag)
+                : ((EventStoreDomainEventMarkerRecord?, string))(null, string.Empty));
+        _ = daprClient.TryDeleteStateAsync(
+                "markers",
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<StateOptions>(),
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => backingState.TryGetValue(call.ArgAt<string>(1), out var current)
+                && current.ETag == call.ArgAt<string>(2)
+                && backingState.Remove(call.ArgAt<string>(1)));
+
+        return new DaprEventStoreDomainEventMarkerStore(
+            daprClient,
+            Options.Create(new EventStoreDomainEventsOptions {
+                MarkerStateStoreName = "markers",
+                MarkerKeyPrefix = "domain-event:",
+                PubSubName = "pubsub",
+                TopicName = "my-domain.events",
+                SubscriptionRoute = "/my-domain/events",
+            }));
     }
 
     private sealed class CompletionFailingMarkerStore : IEventStoreDomainEventMarkerStore {
@@ -992,5 +1257,256 @@ public class EventStoreDomainEventProcessorTests {
         result.ShouldBe(EventStoreDomainEventProcessingResult.RetryableInProgress);
         markerStore.MarkCompletedCount.ShouldBe(0);
         handler.Handled.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ProcessAsync_FirstHandlerNoEffectException_ReleasesInMemoryMarkerAndAllowsExactRedelivery() {
+        var handler = new NoEffectFailingOnceHandler();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            new InMemoryEventStoreDomainEventMarkerStore(),
+            NullLogger<EventStoreDomainEventProcessor>.Instance);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+
+        _ = await Should.ThrowAsync<SyntheticNoEffectException>(() => processor.ProcessAsync(envelope));
+        EventStoreDomainEventProcessingResult retry = await processor.ProcessAsync(envelope);
+        EventStoreDomainEventProcessingResult duplicate = await processor.ProcessAsync(envelope);
+
+        retry.ShouldBe(EventStoreDomainEventProcessingResult.Processed);
+        duplicate.ShouldBe(EventStoreDomainEventProcessingResult.Duplicate);
+        handler.InvocationCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_FirstHandlerNoEffectException_ReleasesDurableFenceWhileRetainingContentConflictProtection() {
+        var handler = new NoEffectFailingOnceHandler();
+        var markerStore = new FencedDurableStyleMarkerStore();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            markerStore,
+            NullLogger<EventStoreDomainEventProcessor>.Instance);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+        EventStoreDomainEventEnvelope conflicting = envelope with { Payload = PayloadFor("t1", 99) };
+
+        _ = await Should.ThrowAsync<SyntheticNoEffectException>(() => processor.ProcessAsync(envelope));
+        markerStore.ReleaseFenceCount.ShouldBe(1);
+        markerStore.ReleasedLeases.ShouldHaveSingleItem().MessageId.ShouldBe(s_messageId);
+
+        // Released durable marker retains the original fingerprint so altered content cannot hijack the slot.
+        EventStoreDomainEventProcessingResult conflict = await processor.ProcessAsync(conflicting);
+        conflict.ShouldBe(EventStoreDomainEventProcessingResult.RetryableContentConflict);
+        handler.InvocationCount.ShouldBe(1);
+
+        // Exact redelivery acquires a fresh fence and completes cleanly.
+        EventStoreDomainEventProcessingResult retry = await processor.ProcessAsync(envelope);
+        EventStoreDomainEventProcessingResult duplicate = await processor.ProcessAsync(envelope);
+
+        retry.ShouldBe(EventStoreDomainEventProcessingResult.Processed);
+        duplicate.ShouldBe(EventStoreDomainEventProcessingResult.Duplicate);
+        handler.InvocationCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_SecondHandlerNoEffectExceptionAfterFirstSucceeded_KeepsMarkerOwnedWithoutRedispatch() {
+        var firstHandler = new CapturingHandler();
+        var secondHandler = new NoEffectFailingOnceHandler();
+        var markerStore = new FencedDurableStyleMarkerStore();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(firstHandler)
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(secondHandler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            markerStore,
+            NullLogger<EventStoreDomainEventProcessor>.Instance);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+
+        _ = await Should.ThrowAsync<SyntheticNoEffectException>(() => processor.ProcessAsync(envelope));
+        EventStoreDomainEventProcessingResult retry = await processor.ProcessAsync(envelope);
+
+        retry.ShouldBe(EventStoreDomainEventProcessingResult.RetryableInProgress);
+        markerStore.ReleaseFenceCount.ShouldBe(0);
+        firstHandler.Handled.Count.ShouldBe(1);
+        secondHandler.InvocationCount.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ProcessAsync_OperationCanceledOrCanceledTokenNoEffectException_KeepsMarkerOwnedWithoutRedispatch(
+        bool throwOperationCanceled,
+        bool cancelToken) {
+        using var cancellation = new CancellationTokenSource();
+        var handler = new CanceledNoEffectHandler(cancelToken ? cancellation : null, throwOperationCanceled);
+        var markerStore = new FencedDurableStyleMarkerStore();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            markerStore,
+            NullLogger<EventStoreDomainEventProcessor>.Instance);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+
+        _ = await Should.ThrowAsync<Exception>(() => processor.ProcessAsync(envelope, cancellation.Token));
+        EventStoreDomainEventProcessingResult retry = await processor.ProcessAsync(envelope);
+
+        retry.ShouldBe(EventStoreDomainEventProcessingResult.RetryableInProgress);
+        markerStore.ReleaseFenceCount.ShouldBe(0);
+        handler.InvocationCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_RealDaprMarkerStore_FirstHandlerNoEffectException_ReleasesDurableFenceLogsDebugAndAllowsExactRedelivery() {
+        var handler = new NoEffectFailingOnceHandler();
+        var logger = new CapturingLogger<EventStoreDomainEventProcessor>();
+        DaprEventStoreDomainEventMarkerStore markerStore = CreateRealDaprMarkerStore(out Dictionary<string, (EventStoreDomainEventMarkerRecord Record, string ETag)> state);
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            markerStore,
+            logger);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+        EventStoreDomainEventEnvelope conflicting = envelope with { Payload = PayloadFor("t1", 99) };
+
+        _ = await Should.ThrowAsync<SyntheticNoEffectException>(() => processor.ProcessAsync(envelope));
+
+        // Real Dapr marker transitions to Released while preserving fingerprint and fence for conflict detection.
+        EventStoreDomainEventMarkerRecord releasedRecord = state.Values.ShouldHaveSingleItem().Record;
+        releasedRecord.State.ShouldBe(EventStoreDomainEventMarkerState.Released);
+        releasedRecord.Fingerprint.ShouldNotBeNullOrWhiteSpace();
+        releasedRecord.Fence.ShouldNotBe(Guid.Empty);
+
+        // Metadata-only Debug log recorded for confirmed no-effect marker release.
+        Enumerable.Range(0, logger.StructuredLevels.Count)
+            .Where(index => logger.StructuredLevels[index] == LogLevel.Debug
+                && Equals(logger.StructuredEntries[index].GetValueOrDefault("MessageId"), s_messageId)
+                && Equals(logger.StructuredEntries[index].GetValueOrDefault("ExceptionType"), nameof(SyntheticNoEffectException)))
+            .ShouldHaveSingleItem();
+
+        (await processor.ProcessAsync(conflicting)).ShouldBe(EventStoreDomainEventProcessingResult.RetryableContentConflict);
+        handler.InvocationCount.ShouldBe(1);
+
+        (await processor.ProcessAsync(envelope)).ShouldBe(EventStoreDomainEventProcessingResult.Processed);
+        (await processor.ProcessAsync(envelope)).ShouldBe(EventStoreDomainEventProcessingResult.Duplicate);
+        handler.InvocationCount.ShouldBe(2);
+        state.Values.ShouldHaveSingleItem().Record.State.ShouldBe(EventStoreDomainEventMarkerState.Completed);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_FirstHandlerNoEffectException_ShortCircuitsSubsequentHandlerAndAllowsExactRedelivery() {
+        var firstHandler = new NoEffectFailingOnceHandler();
+        var secondHandler = new CapturingHandler();
+        var markerStore = new FencedDurableStyleMarkerStore();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(firstHandler)
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(secondHandler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            markerStore,
+            NullLogger<EventStoreDomainEventProcessor>.Instance);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+
+        _ = await Should.ThrowAsync<SyntheticNoEffectException>(() => processor.ProcessAsync(envelope));
+
+        // Handler #1 must not run on the failed attempt.
+        secondHandler.Handled.ShouldBeEmpty();
+        markerStore.ReleaseFenceCount.ShouldBe(1);
+
+        EventStoreDomainEventProcessingResult retry = await processor.ProcessAsync(envelope);
+        retry.ShouldBe(EventStoreDomainEventProcessingResult.Processed);
+        firstHandler.InvocationCount.ShouldBe(2);
+        secondHandler.Handled.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_RealDaprMarkerStore_FirstHandlerNonNoEffectException_KeepsDurableFenceHeldWithoutDebugReleaseLog() {
+        var handler = new FailingOnceHandler();
+        var logger = new CapturingLogger<EventStoreDomainEventProcessor>();
+        DaprEventStoreDomainEventMarkerStore markerStore = CreateRealDaprMarkerStore(out Dictionary<string, (EventStoreDomainEventMarkerRecord Record, string ETag)> state);
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            markerStore,
+            logger);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => processor.ProcessAsync(envelope));
+
+        EventStoreDomainEventMarkerRecord retained = state.Values.ShouldHaveSingleItem().Record;
+        retained.State.ShouldBe(EventStoreDomainEventMarkerState.InProgress);
+        Enumerable.Range(0, logger.StructuredLevels.Count)
+            .Where(index => logger.StructuredLevels[index] == LogLevel.Debug
+                && logger.StructuredEntries[index].ContainsKey("ExceptionType"))
+            .ShouldBeEmpty();
+
+        (await processor.ProcessAsync(envelope)).ShouldBe(EventStoreDomainEventProcessingResult.RetryableInProgress);
+        handler.InvocationCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_ReleaseFenceFailureDuringNoEffectRelease_LogsWarningWithoutMaskingOriginalException() {
+        var handler = new NoEffectFailingOnceHandler();
+        var logger = new CapturingLogger<EventStoreDomainEventProcessor>();
+        var markerStore = new ThrowingReleaseFenceMarkerStore();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var processor = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            markerStore,
+            logger);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+
+        _ = await Should.ThrowAsync<SyntheticNoEffectException>(() => processor.ProcessAsync(envelope));
+
+        markerStore.ReleaseFenceAttempts.ShouldBe(1);
+        WarningsWith(logger, "ExceptionType").ShouldContain(entry =>
+            Equals(entry.GetValueOrDefault("MessageId"), s_messageId)
+            && Equals(entry.GetValueOrDefault("ExceptionType"), nameof(IOException)));
     }
 }

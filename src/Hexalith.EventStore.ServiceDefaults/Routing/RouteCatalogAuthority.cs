@@ -311,10 +311,17 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
             bool completed = false;
             try
             {
-                RouteCatalogDispatchLease? lease = shareActiveGeneration
+                bool effectiveShare = shareActiveGeneration && options.Value.ShareActiveGenerationFences;
+                RouteCatalogDispatchLease? lease = effectiveShare
                     ? await TryAcquireActiveGenerationAsync(cancellationToken, diagnostics, admission, shortAdmission).ConfigureAwait(false)
                     : null;
-                lease ??= await AcquireCoreAsync(cancellationToken, diagnostics, admission, shortAdmission, shareActiveGeneration).ConfigureAwait(false);
+                lease ??= await AcquireCoreAsync(
+                    cancellationToken,
+                    diagnostics,
+                    admission,
+                    shortAdmission,
+                    effectiveShare,
+                    allowBoundedObservationReuse: shareActiveGeneration).ConfigureAwait(false);
                 completed = true;
                 return lease;
             }
@@ -561,7 +568,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
     }
 
     private async Task<RouteCatalogDispatchLease> AcquireCoreAsync(CancellationToken cancellationToken, DispatchDiagnostics? diagnostics,
-        RouteCatalogAdmissionGate admission, bool shortAdmission, bool shareActiveGeneration)
+        RouteCatalogAdmissionGate admission, bool shortAdmission, bool shareActiveGeneration, bool allowBoundedObservationReuse)
     {
         RequireLocalIdentity();
         RouteCatalogActivation? captured = null;
@@ -593,7 +600,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
             RouteCatalogActivation observed = Freeze(candidate);
             // Validation binds this copy before exposing it to either observer. The private
             // candidate has the same initial bytes and is retained for this attempt alone.
-            string candidateBinding = await ValidateAsync(observed, cancellationToken, diagnostics, allowBoundedObservationReuse: shareActiveGeneration && attempt == 0).ConfigureAwait(false);
+            string candidateBinding = await ValidateAsync(observed, cancellationToken, diagnostics, allowBoundedObservationReuse: allowBoundedObservationReuse && attempt == 0).ConfigureAwait(false);
             if (shortAdmission)
             {
                 await WaitForLocalAdmissionAsync(cancellationToken, diagnostics).ConfigureAwait(false);
@@ -851,7 +858,9 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
             if (!state.Leases.Any(lease => lease.LeaseId == leaseId)) return;
             if (expected is not null && (state.Epoch != expected.Epoch || state.Committed?.RootDigest != expected.RootDigest
                 || state.LastLease < expected.Sequence || state.Leases.Count(lease => lease.LeaseId == leaseId) != 1
-                || !state.Leases.Any(lease => lease == expected || lease == (expected with { SharedAdmissionSealed = true }))))
+                || !state.Leases.Any(lease => lease == expected
+                    || lease == (expected with { SharedAdmissionSealed = true })
+                    || lease == (expected with { SharedAdmissionSealed = null }))))
                 throw new RouteCatalogUnavailableException("The shared generation fence changed before its final release.");
             var next = state with { Leases = [.. state.Leases.Where(lease => lease.LeaseId != leaseId)] };
             if (await store.CompareExchangeAsync(next, etag, CancellationToken.None).ConfigureAwait(false)) return;

@@ -197,6 +197,7 @@ public class EventStoreDomainEventProcessor {
         }
 
         bool releaseMarkerOnFailure = true;
+        bool confirmedNoEffectFailure = false;
 
         try {
             if (!dispatchAllowed)
@@ -348,7 +349,7 @@ public class EventStoreDomainEventProcessor {
             MethodInfo genericDispatch = s_dispatchMethod.MakeGenericMethod(eventType);
             using IServiceScope scope = _serviceScopeFactory.CreateScope();
             int handlerCount = await ((Task<int>)genericDispatch.Invoke(null,
-                [scope.ServiceProvider, @event, context, (Action)(() => releaseMarkerOnFailure = false), cancellationToken])!)
+                [scope.ServiceProvider, @event, context, (Action)(() => releaseMarkerOnFailure = false), (Action)(() => { releaseMarkerOnFailure = true; confirmedNoEffectFailure = true; }), cancellationToken])!)
                 .ConfigureAwait(false);
             if (handlerCount == 0) {
                 _logger.LogWarning("No handlers registered for event type '{EventTypeName}' — skipping", envelope.EventTypeName);
@@ -364,8 +365,15 @@ public class EventStoreDomainEventProcessor {
 
             return EventStoreDomainEventProcessingResult.Processed;
         }
-        catch {
+        catch (Exception exception) {
             if (releaseMarkerOnFailure) {
+                if (confirmedNoEffectFailure) {
+                    _logger.LogDebug(
+                        "Releasing delivery marker for event {MessageId} after confirmed no-effect handler failure ({ExceptionType}).",
+                        envelope.MessageId,
+                        exception.GetType().Name);
+                }
+
                 await ReleaseSafelyAsync(envelope.MessageId, lease).ConfigureAwait(false);
             }
 
@@ -387,6 +395,7 @@ public class EventStoreDomainEventProcessor {
         TEvent @event,
         EventStoreDomainEventContext context,
         Action onDispatchStarted,
+        Action onConfirmedNoEffectFailure,
         CancellationToken cancellationToken)
         where TEvent : IEventPayload {
         IEventStoreDomainEventHandler<TEvent>[] handlers = serviceProvider.GetServices<IEventStoreDomainEventHandler<TEvent>>().ToArray();
@@ -397,8 +406,19 @@ public class EventStoreDomainEventProcessor {
             onDispatchStarted();
         }
 
+        int completedHandlers = 0;
         foreach (IEventStoreDomainEventHandler<TEvent> handler in handlers) {
-            await handler.HandleAsync(@event, context, cancellationToken).ConfigureAwait(false);
+            try {
+                await handler.HandleAsync(@event, context, cancellationToken).ConfigureAwait(false);
+                completedHandlers++;
+            }
+            catch (Exception exception) when (completedHandlers == 0
+                && exception is IEventStoreNoEffectDeliveryException
+                && exception is not OperationCanceledException
+                && !cancellationToken.IsCancellationRequested) {
+                onConfirmedNoEffectFailure();
+                throw;
+            }
         }
 
         return handlers.Length;
