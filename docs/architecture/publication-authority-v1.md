@@ -188,7 +188,7 @@ with the promotion/subject bindings. Package IDs, versions and digests match the
 profile's package artifacts; the server package digest belongs to that set.
 Extensions, catalog content and runtime image digests also agree exactly. These
 are declaration associations, with qualification and build-input proofs separate. Changing a deployment, profile,
-source, workflow, inputs, registry or revocation state invalidates consumption.
+source, workflow, bound inputs or revocation state invalidates consumption.
 
 ## Fixed authority boundary
 
