@@ -1,11 +1,10 @@
 """Closed publication lifecycle construction and fixed, fail-closed authority adapter.
 
 No record issuer, executable plug-in, success override or publication operation exists.
-Structural success only checks declarations; authenticated dedicated consumption is separate.
+Structural success only checks declarations. PR and CI evidence requires authenticated verification.
 """
 
 import argparse
-import copy
 import datetime as dt
 import hashlib
 import json
@@ -17,37 +16,35 @@ import subprocess
 
 import profile_bridge_build as B
 
-SCHEMA = "hexalith.eventstore.publication-authority.v1"
-RESULT_SCHEMA = "hexalith.eventstore.publication-authority-result.v1"
+SCHEMA = "hexalith.eventstore.publication-authority.v2"
+RESULT_SCHEMA = "hexalith.eventstore.publication-authority-result.v2"
 STATES = ("built", "evidence-candidate-published", "evidence-validated", "release-available", "production-promoted")
 ROLES = ("eventstore-owner", "release-owner", "test-owner", "release-owner", "deployment-owner")
 LEVELS = ("none", "single-maintainer-attested", "independent")
 PROFILE = "deploy/dapr/production-profile.yaml"
 INVENTORY = "deploy/dapr/production-composing-inventory.json"
 RECORDS = "deploy/dapr/publication-authority.json"
-REGISTRY = "_bmad-output/implementation-artifacts/owner-role-registry.json"
+ARCHITECTURE = "_bmad-output/planning-artifacts/architecture.md"
 RELEASE_WORKFLOW = ".github/workflows/release.yml"
 CONTROL_FILES = ("tools/publication_authority.py", "tools/validate-publication-authority.py",
                  "tools/publication-authority.schema.json", *B.CONTROLS,
                  "docs/architecture/publication-authority-v1.md", "docs/architecture/production-profile-v1.md",
-                 "docs/architecture/production-profile-v2.md",
+                 "docs/architecture/production-profile-v2.md", ARCHITECTURE,
                  RELEASE_WORKFLOW, "global.json", "nuget.config", ".gitmodules",
                  "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
                  "src/Hexalith.EventStore.Contracts/Hexalith.EventStore.Contracts.csproj")
-INVALIDATION = ["subject", "source", "workflow", "inputs", "profile", "deployment", "registry", "revocation"]
+INVALIDATION = ["subject", "source", "workflow", "inputs", "profile", "deployment", "approval", "revocation"]
 MAX_BYTES = 1024 * 1024
 MAX_PROFILE = 4 * MAX_BYTES
 MAX_DEPTH = 32
-WINDOW_SECONDS = 24 * 60 * 60
 BUILD_INPUT_PROOF = "PROFILE_BUILD_INPUT_PROOF_UNAVAILABLE"
 FIXED_MISSING = (
     "G_RUNTIME_PARITY_VERIFIER_UNAVAILABLE", "STORY_3_21_QUALIFICATION_VERIFIER_UNAVAILABLE",
     "STORY_5_7_COMPONENTS_VERIFIER_UNAVAILABLE", "STORY_5_13_ACTIVATION_VERIFIER_UNAVAILABLE",
-    "STORY_7_22_RESTORE_VERIFIER_UNAVAILABLE", "AD26_RATIFICATION_VERIFIER_UNAVAILABLE",
-    "APPEND_PROTECTION_VERIFIER_UNAVAILABLE", "WORKLOAD_ISSUER_APPROVAL_VERIFIER_UNAVAILABLE",
-    "CORRECTIVE_AUTHORIZATION_VERIFIER_UNAVAILABLE", "SEALED_PREDECESSOR_VERIFIER_UNAVAILABLE")
+    "STORY_7_22_RESTORE_VERIFIER_UNAVAILABLE",
+    "APPEND_PROTECTION_VERIFIER_UNAVAILABLE", "WORKLOAD_ISSUER_APPROVAL_VERIFIER_UNAVAILABLE")
 RECORD_KEYS = {"schema", "version", "id", "state", "subject", "candidate", "validator", "predecessor_sha256",
-               "issuer", "approval", "registry", "outcome", "validity", "assurance", "promotion", "publisher"}
+               "issuer", "approval", "outcome", "validity", "assurance", "promotion", "publisher"}
 
 
 class Refusal(Exception):
@@ -71,15 +68,7 @@ def digest(content):
 
 
 def record_digest(record):
-    return digest(canonical({"purpose": "publication-authority-record", "schemaVersion": 1, "record": record}))
-
-
-def claim_digest(record):
-    claim = copy.deepcopy(record)
-    claim["approval"]["comment_id"] = None
-    claim["approval"]["body_sha256"] = None
-    claim["issuer"]["authentication_evidence_sha256"] = None
-    return digest(canonical({"purpose": "publication-authority-approval", "schemaVersion": 1, "record": claim}))
+    return digest(canonical({"purpose": "publication-authority-record", "schemaVersion": 2, "record": record}))
 
 
 def closed(value, keys):
@@ -163,7 +152,7 @@ def read(root, path, limit=MAX_BYTES):
 
 def validate_record(record):
     closed(record, RECORD_KEYS)
-    require(record["schema"] == SCHEMA and type(record["version"]) is int and record["version"] == 1)
+    require(record["schema"] == SCHEMA and type(record["version"]) is int and record["version"] == 2)
     text(record["id"])
     require(record["state"] in STATES, "STATE_UNKNOWN", 1)
     subject = record["subject"]
@@ -192,23 +181,29 @@ def validate_record(record):
     for key in ("sha256", "result_sha256", "receipt_set_sha256"): sha(validator[key])
     if record["predecessor_sha256"] is not None: sha(record["predecessor_sha256"])
     issuer = record["issuer"]
-    closed(issuer, ("id", "role", "github_id", "authentication_evidence_sha256"))
+    closed(issuer, ("id", "role", "github_id"))
     text(issuer["id"]); text(issuer["role"])
     require(type(issuer["github_id"]) is int and issuer["github_id"] > 0)
-    sha(issuer["authentication_evidence_sha256"])
     expected_role = ROLES[STATES.index(record["state"])]
     if subject["kind"] == "platform-composed-host" and record["state"] == "built": expected_role = "deployment-owner"
     require(issuer["role"] == expected_role, "ISSUER_ROLE_MISMATCH", 1)
-    closed(record["approval"], ("comment_id", "body_sha256"))
-    require(type(record["approval"]["comment_id"]) is int and record["approval"]["comment_id"] > 0)
-    sha(record["approval"]["body_sha256"])
-    require(issuer["authentication_evidence_sha256"] == record["approval"]["body_sha256"], "AUTHENTICATION_MISMATCH", 1)
-    binding(record["registry"])
-    require(record["registry"]["path"] == REGISTRY)
+    approval = record["approval"]
+    closed(approval, ("repository", "pr_number", "head_sha", "merge_commit_sha", "ci_run_id",
+                      "ci_conclusion", "approver_github_id", "approved_at"))
+    require(approval["repository"] == subject["source_repository"], "APPROVAL_REPOSITORY_MISMATCH", 1)
+    for key in ("pr_number", "ci_run_id", "approver_github_id"):
+        require(type(approval[key]) is int and approval[key] > 0)
+    sha(approval["head_sha"], 40)
+    sha(approval["merge_commit_sha"], 40)
+    require(approval["head_sha"] == subject["source_sha"], "APPROVAL_SUBJECT_MISMATCH", 1)
+    require(approval["ci_conclusion"] == "success", "APPROVAL_CI_FAILED", 1)
+    require(approval["approver_github_id"] == issuer["github_id"], "AUTHENTICATION_MISMATCH", 1)
     require(record["outcome"] == record["state"], "OUTCOME_MISMATCH", 1)
     validity = record["validity"]
     closed(validity, ("issued_at", "expires_at", "revoked", "invalidated", "invalidation_rules"))
     require(moment(validity["issued_at"]) < moment(validity["expires_at"]))
+    require(moment(validity["issued_at"]) <= moment(approval["approved_at"]) < moment(validity["expires_at"]),
+            "APPROVAL_TIME_OUT_OF_WINDOW", 1)
     require(type(validity["revoked"]) is bool and type(validity["invalidated"]) is bool)
     require(validity["invalidation_rules"] == INVALIDATION)
     assurance = record["assurance"]
@@ -251,7 +246,7 @@ def validate_chain(document, now=None):
         require(record["state"] == STATES[index], "CHAIN_ORDER", 1)
         require(record["predecessor_sha256"] == (record_digest(records[index - 1]) if index else None), "CHAIN_PREDECESSOR", 1)
         require(record["subject"] == records[0]["subject"] and record["candidate"] == records[0]["candidate"], "CHAIN_SUBJECT", 1)
-        require(record["registry"] == records[0]["registry"] and record["publisher"] == records[0]["publisher"], "CHAIN_INPUTS", 1)
+        require(record["publisher"] == records[0]["publisher"], "CHAIN_INPUTS", 1)
         require(record["id"] not in {r["id"] for r in records[:index]}, "CHAIN_DUPLICATE", 1)
         require(not index or moment(record["validity"]["issued_at"]) >= moment(records[index - 1]["validity"]["issued_at"]), "CHAIN_TIME", 1)
         validity = record["validity"]
@@ -284,7 +279,30 @@ def publisher_identity(root, head):
     return {"repository": "Hexalith/Hexalith.Builds", "commit": pins[0], "gitlink_commit": match[1]}
 
 
-def missing_prerequisites(root, head, records=(), build_proof=None):
+def ad26_status_codes(root):
+    try:
+        content = read(root, ARCHITECTURE, MAX_PROFILE)
+    except Refusal:
+        return ["AD26_STATUS_INVALID"]
+    return architecture_status_codes(content)
+
+
+def architecture_status_codes(content):
+    try:
+        architecture = content.decode("utf-8")
+    except (AttributeError, UnicodeError):
+        return ["AD26_STATUS_INVALID"]
+    headings = re.findall(r"^###[ \t]+AD-26\b[^\r\n]*", architecture, re.MULTILINE)
+    if len(headings) != 1:
+        return ["AD26_STATUS_INVALID"]
+    status = re.fullmatch(r"### AD-26 - Production Runs Only On A Proven Fail-Closed Profile \[(ASSUMPTION|ADOPTED)\]",
+                          headings[0])
+    if status is None:
+        return ["AD26_STATUS_INVALID"]
+    return ["AD26_NOT_ADOPTED"] if status[1] == "ASSUMPTION" else []
+
+
+def missing_prerequisites(root, head, records=(), build_proof=None, *, authenticated=None):
     codes = []
     try:
         identity = publisher_identity(root, head)
@@ -292,6 +310,10 @@ def missing_prerequisites(root, head, records=(), build_proof=None):
     except Refusal as error:
         identity = None
         codes.append(error.code)
+    if authenticated is None:
+        codes.extend(ad26_status_codes(root))
+    else:
+        codes.extend(architecture_status_codes(authenticated.api.file(head, ARCHITECTURE)))
     # There is no approved owner codec API to invoke today. A file named like a
     # codec or ReleaseRecordCodec is never evidence of availability or verification.
     codes.append("RELEASE_EVIDENCE_CODEC_UNAVAILABLE")
@@ -311,103 +333,85 @@ def api_moment(value):
         raise Refusal("API_INVALID", 1) from error
 
 
-def subject_digest(files):
-    """SHA-256 of the sorted `<sha256>  <path>` lines."""
-    lines = sorted(f"{checksum}  {path}\n" for path, checksum in files)
-    return digest("".join(lines).encode("utf-8"))
+def api_object(value):
+    require(isinstance(value, dict), "API_INVALID", 1)
+    return value
 
 
-def changed_push(control):
-    require(control.subject is not None, "HISTORY_UNAVAILABLE", 1)
-    current = control.head
-    records = (record for page in control.api.iter_pages("/activity?ref=refs%2Fheads%2Fmain&per_page=100") for record in page)
-    previous_time = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
-    seen = set()
+def human_actor(event, user, github_id):
+    return (isinstance(user, dict) and type(user.get("id")) is int and user["id"] == github_id
+            and user.get("type") == "User" and event.get("performed_via_github_app") is None)
+
+
+def approval_review(api, pull_path, head, approver, merged_at):
+    latest = None
+    for page in api.iter_pages(pull_path + "/reviews?per_page=100"):
+        require(isinstance(page, list), "API_INVALID", 1)
+        for item in page:
+            review = api_object(item)
+            if not human_actor(review, review.get("user"), approver):
+                continue
+            if review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                submitted = api_moment(review.get("submitted_at"))
+                if submitted <= merged_at and (latest is None or submitted >= latest[0]):
+                    latest = (submitted, review)
+    if latest is not None and latest[1].get("state") == "APPROVED" and latest[1].get("commit_id") == head:
+        return latest
+
+
+def verify_pr_approvals(control, records):
+    api = control.api
+    seen_states, seen_approvals = set(), set()
     for record in records:
-        require(isinstance(record, dict) and record.get("ref") == "refs/heads/main" and record.get("activity_type") in
-                ("push", "force_push", "pr_merge", "merge_queue_merge", "branch_creation", "branch_deletion"),
-                "HISTORY_UNAVAILABLE", 1)
-        pushed = api_moment(record.get("timestamp"))
-        require(pushed <= previous_time and pushed <= dt.datetime.now(dt.timezone.utc),
-                "HISTORY_UNAVAILABLE", 1)
-        previous_time = pushed
-        after, before = record.get("after"), record.get("before")
-        require(isinstance(after, str) and re.fullmatch(r"[0-9a-f]{40}", after) is not None
-                and isinstance(before, str) and re.fullmatch(r"[0-9a-f]{40}", before) is not None
-                and after == current and after not in seen,
-                "HISTORY_UNAVAILABLE", 1)
-        seen.add(after)
-        require(control.subject_at(after) == control.subject, "HISTORY_UNAVAILABLE", 1)
-        if before == "0" * 40 or control.subject_at(before, allow_absent=True) != control.subject:
-            return pushed
-        current = before
-    raise Refusal("HISTORY_UNAVAILABLE", 1)
-
-
-def lifecycle_subject_at(control, commit, allow_absent=False, record_id=None):
-    """Authored claims define the window; raw receipt attachments remain seal inputs."""
-    files = []
-    for item in control.request["subjects"]:
-        content = control.api.file(commit, item["path"], allow_absent)
-        if content is None:
-            return None
-        if item["path"] == RECORDS:
-            document = parse(content)
-            closed(document, ("schema", "records"))
-            require(document["schema"] == SCHEMA and isinstance(document["records"], list)
-                    and 1 <= len(document["records"]) <= 5)
-            records = document["records"]
-            if record_id is not None:
-                records = [record for record in records if record.get("id") == record_id]
-                if not records:
-                    return None
-                require(len(records) == 1)
-            claims = [{"id": record["id"], "claim_sha256": claim_digest(record)} for record in records]
-            require(len({claim["id"] for claim in claims}) == len(claims))
-            content = canonical({"purpose": "publication-authority-window", "schemaVersion": 1, "claims": claims})
-        files.append((item["path"], digest(content)))
-    return subject_digest(files)
-
-
-def record_changed_push(control, record):
-    """Later lifecycle records never rewrite an earlier record's issuance window."""
-    scoped = copy.copy(control)
-    scoped.subject_at = lambda commit, allow_absent=False: lifecycle_subject_at(control, commit, allow_absent, record["id"])
-    scoped.subject = scoped.subject_at(control.head)
-    require(scoped.subject is not None, "HISTORY_UNAVAILABLE", 1)
-    return changed_push(scoped)
-
-
-def authenticate_records(control, records):
-    seen = set()
-    for record in records:
-        changed = record_changed_push(control, record)
-        issuer, reference = record["issuer"], record["approval"]
-        require(reference["comment_id"] not in seen, "AUTHENTICATION_REUSED", 1)
-        seen.add(reference["comment_id"])
-        require(record["registry"]["sha256"] == digest(control.local(REGISTRY)), "REGISTRY_MISMATCH", 1)
-        holder = control.registry["identities"].get(issuer["id"], {})
-        require(holder.get("kind") == "human" and holder.get("github_id") == issuer["github_id"]
-                and issuer["id"] in control.registry["roles"].get(issuer["role"], []), "ISSUER_UNREGISTERED", 1)
-        comment = control.api.get("/issues/comments/" + str(reference["comment_id"]))
-        require(comment.get("id") == reference["comment_id"] and isinstance(comment.get("body"), str)
-                and digest(comment["body"].encode()) == reference["body_sha256"], "AUTHENTICATION_CHANGED", 1)
-        user = comment.get("user", {})
-        require(user.get("type") == "User" and user.get("id") == issuer["github_id"]
-                and comment.get("performed_via_github_app") is None, "ISSUER_UNREGISTERED", 1)
-        require(re.fullmatch(re.escape(control.api.prefix) + r"/issues/[1-9][0-9]*", comment.get("issue_url", "")) is not None,
-                "AUTHENTICATION_INVALID", 1)
-        require(comment.get("created_at") == comment.get("updated_at"), "AUTHENTICATION_EDITED", 1)
-        created = api_moment(comment.get("created_at"))
-        require(changed + dt.timedelta(seconds=WINDOW_SECONDS) <= created <= dt.datetime.now(dt.timezone.utc), "AUTHENTICATION_WINDOW", 1)
-        require(moment(record["validity"]["issued_at"]) <= created < moment(record["validity"]["expires_at"]), "AUTHENTICATION_WINDOW", 1)
-        expected = {"schema": "hexalith.eventstore.publication-authority-approval.v1", "record_claim_sha256": claim_digest(record),
-                    "role": issuer["role"], "subject_sha256": record["subject"]["subject_sha256"], "decision": "approved"}
-        require(parse(comment["body"].encode()) == expected, "AUTHENTICATION_INVALID", 1)
-        require(record["assurance"]["required"] == control.required and record["assurance"]["achieved"] == control.achieved
-                and all(LEVELS.index(level) >= LEVELS.index(control.required) for level in record["assurance"]["inputs"]),
+        approval, assurance = record["approval"], record["assurance"]
+        require(assurance["required"] == control.required and assurance["achieved"] == control.achieved
+                and all(LEVELS.index(level) >= LEVELS.index(control.achieved) for level in assurance["inputs"]),
                 "ASSURANCE_MISMATCH", 1)
-        require(control.required != "independent" or issuer["github_id"] != control.author_id, "ASSURANCE_MISMATCH", 1)
+        repository, number, approver = approval["repository"], approval["pr_number"], approval["approver_github_id"]
+        state_key = (repository, number, record["state"])
+        approval_key = (repository, number, approver, approval["approved_at"])
+        require(state_key not in seen_states and approval_key not in seen_approvals, "AUTHENTICATION_REUSED", 1)
+        seen_states.add(state_key)
+        seen_approvals.add(approval_key)
+
+        pull_path = f"/pulls/{number}"
+        pr = api_object(api.get(pull_path))
+        base = api_object(pr.get("base", {}))
+        require(pr.get("state") == "closed" and pr.get("merged") is True and base.get("ref") == "main"
+                and api_object(base.get("repo", {})).get("full_name") == repository
+                and api_object(pr.get("head", {})).get("sha") == approval["head_sha"]
+                and pr.get("merge_commit_sha") == approval["merge_commit_sha"], "PR_NOT_MERGED_OR_MISMATCH", 1)
+        merged_at = api_moment(pr.get("merged_at"))
+        require(merged_at <= dt.datetime.now(dt.timezone.utc), "API_INVALID", 1)
+
+        run = api_object(api.get(f"/actions/runs/{approval['ci_run_id']}"))
+        require(type(run.get("id")) is int and run["id"] == approval["ci_run_id"]
+                and run.get("head_sha") in (approval["head_sha"], approval["merge_commit_sha"])
+                and run.get("status") == "completed" and run.get("conclusion") == "success",
+                "CI_CHECK_FAILED_OR_MISMATCH", 1)
+
+        approved_at = moment(approval["approved_at"])
+        merger = pr.get("merged_by")
+        if (control.required == control.achieved == "single-maintainer-attested"
+                and approved_at == merged_at and human_actor(pr, merger, approver)):
+            actor = merger
+        else:
+            author = api_object(pr.get("user"))
+            require(type(author.get("id")) is int and author["id"] > 0, "API_INVALID", 1)
+            independent = control.achieved == "independent"
+            review_code = "INDEPENDENT_REVIEW_REQUIRED" if independent else "PR_APPROVAL_MISSING_OR_MISMATCH"
+            require(author["id"] != approver, review_code, 1)
+            review = approval_review(api, pull_path, approval["head_sha"], approver, merged_at)
+            require(review is not None and review[0] == approved_at, review_code, 1)
+            actor = review[1]["user"]
+
+        login = actor.get("login")
+        require(isinstance(login, str) and re.fullmatch(r"[A-Za-z0-9-]+", login) is not None,
+                "API_INVALID", 1)
+        permissions = api_object(api.get(f"/collaborators/{login}/permission"))
+        require(human_actor(permissions, permissions.get("user"), approver)
+                and permissions.get("role_name", permissions.get("permission")) in ("admin", "maintain"),
+                "APPROVER_NOT_MAINTAINER", 1)
 
 
 def transition_inputs(control):
@@ -444,12 +448,12 @@ def evaluate_transition(control):
     document = transition_inputs(control)
     records = document["records"]
     require(records[-1]["state"] == control.request["transition"], "STATE_MISMATCH", 1)
-    authenticate_records(control, records)
+    verify_pr_approvals(control, records)
     proofs = []
     profile_check(control.root, records[-1], authenticated=control, proofs=proofs)
     require(len(proofs) == 1 and B.proved(proofs[0]), BUILD_INPUT_PROOF, 1)
     control.current_head()
-    _, missing = missing_prerequisites(control.root, control.head, records, build_proof=proofs[0])
+    _, missing = missing_prerequisites(control.root, control.head, records, build_proof=proofs[0], authenticated=control)
     # Every unrelated fixed authority prerequisite remains mandatory.
     require(not missing, missing[0] if missing else BUILD_INPUT_PROOF, 1)
 
@@ -492,7 +496,7 @@ def profile_check(root, record, *, authenticated=None, proofs=None):
             for path in set(CONTROL_FILES) | set(captured_files) | {RECORDS}:
                 bound_content = captured_files.get(path)
                 if bound_content is None:
-                    bound_content = B.read(root, path)
+                    bound_content = B.read(root, path, MAX_PROFILE if path == ARCHITECTURE else MAX_BYTES)
                 require(digest(bound_content) == bindings.get(path) == subjects.get(path)
                         == digest(authenticated.local(path))
                         == digest(authenticated.api.file(authenticated.head, path)), BUILD_INPUT_PROOF, 1)
@@ -566,9 +570,9 @@ def live(root):
     except Refusal: head = "0" * 40
     identity, missing = missing_prerequisites(root, head, records, build_proof=proofs[0] if len(proofs) == 1 else None)
     codes.extend(missing)
-    codes.append("AUTHENTICATED_DEDICATED_CONSUMPTION_REQUIRED")
+    codes.append("PR_APPROVAL_VERIFICATION_REQUIRED")
     return {"schema": RESULT_SCHEMA, "result": "FAIL", "authority": "unproven", "head_sha": head,
-            "publisher": identity, "codes": list(dict.fromkeys(codes)), "seal": None}, status
+            "publisher": identity, "codes": list(dict.fromkeys(codes))}, status
 
 
 def main(argv=None):
@@ -590,7 +594,7 @@ def main(argv=None):
             result, code = live(args.root.resolve())
     except (Refusal, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
         refusal = error if isinstance(error, Refusal) else Refusal("INPUT_INVALID", 2)
-        result, code = {"schema": RESULT_SCHEMA, "result": "FAIL", "authority": "unproven", "codes": [refusal.code], "seal": None}, refusal.exit_code
+        result, code = {"schema": RESULT_SCHEMA, "result": "FAIL", "authority": "unproven", "codes": [refusal.code]}, refusal.exit_code
     content = json.dumps(result, sort_keys=True, indent=2) + "\n"
     if args.result:
         try:
@@ -605,7 +609,7 @@ def main(argv=None):
             with destination.open("x", encoding="utf-8") as output:
                 output.write(content)
         except (OSError, Refusal):
-            print('{"result":"FAIL","codes":["OUTPUT_INVALID"],"seal":null}')
+            print(json.dumps({"schema": RESULT_SCHEMA, "result": "FAIL", "authority": "unproven", "codes": ["OUTPUT_INVALID"]}))
             return 2
     print(content, end="")
     return code

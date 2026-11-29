@@ -59,15 +59,18 @@ The [investigation](investigations/story-2-14-code-map.md) gives paths/tests. Re
 - [x] `A/Authorization/`, `A/Controllers/AdminStreamsController.cs`, `A/Services/DaprStreamQueryService.cs` — remove inference; share comparisons.
 - [x] `M/src/Hexalith.McpCli.Core/`, `M/src/Hexalith.McpCli.Abstractions/`, `M/tests/` — declare operation platform scope, reject public `system`, and test exact forwarding and conflict refusals.
 - [x] `T/src/Hexalith.Tenants.Contracts/Routing/TenantCatalogDeclarations.cs`, `T/src/` investigation paths — declare read scopes; migrate API, UI, bootstrap, authority, McpCli; preserve identities/audits.
-- [ ] `tests/`, `T/tests/`, `.github/workflows/integration.yml`, `T/.github/workflows/ci.yml` — run matrix and Dapr-path legacy readback in CI.
-- [x] `tools/phase_4_story_2_14.py`, `tools/phase_4_story_completion.py`, `tools/tests/` — provide the NFR2 story-completion adapter, registered in `tools/phase_4_story_completion.py`. It consumes the authenticated G-TENANT gate decision for the exact EventStore and Tenants subjects and refuses on a mismatched subject, a missing seal or a missing attestation, for both spec and tracker targets, with a positive control using synthetic platform responses. Added 2026-11-25 by the [sprint change proposal](../planning-artifacts/sprint-change-proposal-2026-11-25.md), edit P-12.
+- [ ] `tests/`, `T/tests/`, `.github/workflows/{ci,integration}.yml`, `T/.github/workflows/{ci,source-reference}.yml` — run the boundary matrix, shipping package lanes, and disposable Dapr legacy readback for the exact EventStore and Tenants qualification pair.
 
 **Acceptance Criteria:**
 - Given compiled hosts, when the matrix runs, then scope agrees and invalid input causes zero downstream work.
 - Given legacy histories, when platform replay runs, then Dapr readback preserves events, topics and audit owners.
-- Given completion review, when NFR12, CI and G-HIGH-RISK pass, then FR12-C2 and FR15's boundary slice close.
+- Given the recorded NFR12 classification, when the exact qualification revisions pass G-TENANT in standard CI and a maintainer approves or merges the story PR, then FR12-C2 and FR15's boundary slice close.
 
 ## Implementation Notes
+
+### Current completion policy (2026-11-29)
+
+G-TENANT still requires the compiled boundary matrix, shipping package qualification, and disposable Dapr readback on the qualified revisions. Closure requires green CI on the exact commits and explicit maintainer PR approval or merge. The approved governance change supersedes the frozen block's G-HIGH-RISK reference and the dated seal and attestation requirements below. The NFR2 completion adapter introduced by edit P-12 passed its tests on 2026-11-28 before retirement with Story 9.2. [Original adapter requirement](../planning-artifacts/sprint-change-proposal-2026-11-25.md), [approved governance change](../planning-artifacts/sprint-change-proposal-2026-11-29.md)
 
 ### Authorized dependency adoption and qualification resumption (2026-11-14)
 
@@ -144,6 +147,30 @@ The starting EventStore HEAD is `486fd9f1a22f78a22b052375009866a8e6239a99`. The 
 - 2026-10-27: Applied the owner-approved declaration/runtime split to this frozen prerequisite only. Story 5.13 retains strict runtime enforcement, exhaustive parity and activation, including stable declared targets or rejection during metadata outages. Existing migration/inventory, compatibility, assurance and package gates remain open; status stays draft.
 
 ## Verification
+
+### Current qualification (2026-11-29)
+
+Tenants `b5cce6f814e692f41c7c91ff6adbe6626d19fb38` passes both hosted product lanes. Its source lane checks out EventStore `0a224fb7536472439b6647e282061f2a3a352c71`. Its Release package lane selects EventStore 5.6.0 (published producer `295b5a6ba584167f21cfef40787477b8814e32da`) through Builds `ebf333f3c9a4503c74ea9cdd09b7fa9820101204`. The authenticated package test reports show 9/9 REST, 7/7 persisted, 3/3 authenticated UI and 6/6 anonymous UI tests, with 73/73 bootstrap guards in each live-route lane. The separate Story Guards run failed at `Validate changed story gitlinks`. [Tenants CI 46122156362](https://github.com/Hexalith/Hexalith.Tenants/actions/runs/46122156362), [Story Guards 46122156235](https://github.com/Hexalith/Hexalith.Tenants/actions/runs/46122156235)
+
+The source workflow ran `SourceCatalogOwnerProfileTests` in Debug source mode with `--minimum-expected-tests 1 --fail-skips on` and passed. Authenticated artifact 15255150419 matches ZIP SHA-256 `b712783bb7fb5c9c3c2bfa10382ed5eb83300870d6b18e98aff90aafb4fbe7e8`. Its receipts bind the pinned SDK, published producer and Builds revisions above and attest a fresh, empty Dapr backend before provisioning, four hosts, 25 operations, seven actual REST reads, persisted tenant effects, retained tenant and global histories, the shared legacy topic, distinct audit owners, public-`system` denial and zero remaining leases. EventStore CI and Integration both passed on that SDK source. The Integration test report contains 342 passes and four existing skips in the live-sidecar suite. [Tenants source CI 46122156253](https://github.com/Hexalith/Hexalith.Tenants/actions/runs/46122156253), [pinned EventStore CI 45991774617](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/45991774617), [pinned EventStore Integration 45991773982](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/45991773982)
+
+EventStore `9cc8b5a87937326bd39631ca34709628ebafb5bc` includes later canonicalizer, REST generator and gateway query changes. Its hosted Integration canonicalizer and generated-controller step passed. Three jobs outside the required branch checks still invoke retired Phase 4 fixtures or scripts in CiCd-owned workflows and failed. [Current EventStore CI 46263088191](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/46263088191), [current EventStore Integration 46263087961](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/46263087961)
+
+On that EventStore revision, `dotnet build <project> -c Debug -m:1 -nr:false -p:UseHexalithProjectReferences=true` and built test assembly `-class` selections passed all 419 tests without skips. The selections cover `TenantCanonicalizerTests` (36), `RestApiGeneratedControllerErrorSemanticsTests` (175), `ClaimsTenantValidatorTests` (15), `ProjectionChangedHubTests` (103), `PlatformScopeGrantPreflightTests` (10), `WorkloadCommandStatusTenantBoundaryTests` (20), the Admin.Server `AdminTenantAuthorizationFilterTests` (23) and `DaprStreamQueryServiceTests` (37).
+
+The EventStore native sidecar restart and actor readback also passed 1/1 against its disposable Redis backend. The default 1.18.7 profile first refused the installed 1.19.1 binary at its checksum check. The retry selected the locked 1.19.1 profile with the matching checksum:
+
+```bash
+EVENTSTORE_DAPR_RUNTIME_PROFILE=1.19.1 dotnet tests/Hexalith.EventStore.Server.LiveSidecar.Tests/bin/Debug/net11.0/Hexalith.EventStore.Server.LiveSidecar.Tests.dll -method Hexalith.EventStore.Server.LiveSidecar.Tests.Integration.RouteCatalogHostedLiveTests.PublicDevelopmentTransportAuthenticatesPeersAndPersistsActorsAcrossNativeRestart
+```
+
+The Tenants source workflow provides the separate retained tenant and global history, topic and audit-owner readback on the pinned SDK revision above.
+
+A fresh-cache local Release build of `tests/Hexalith.Tenants.IntegrationTests/Hexalith.Tenants.IntegrationTests.csproj` from Tenants `b5cce6f814e692f41c7c91ff6adbe6626d19fb38` selected EventStore 5.6.0, FrontComposer 6.2.0 and Memories 4.1.4 from the pinned Builds catalog. `dotnet build <project> -c Release -warnaserror -m:1 -nr:false --disable-build-servers -p:UseHexalithProjectReferences=false -p:UseNuGetDeps=true -p:HexalithEventStoreFromSource=false -p:HexalithFrontComposerFromSource=false -p:HexalithMemoriesFromSource=false` passed with four existing Aspire obsolescence warnings and zero errors. `dotnet test <project> -c Release --no-build --no-restore` with the same package properties and `--fail-skips on` passed the combined `--filter-class` selection of `TenantsApiGeneratedControllerTests` and `TenantOwnerSourceGatewayTests` (107/107) and the separate `--filter-method '*BoundBootstrap*'` selection (15/15). Both Dapr endpoints pointed to unavailable loopback port 1 during these local tests.
+
+The local combined source graph uses the current EventStore root and its exact gitlinks, including Builds `388e2f73887dbac852fac21cd7f917ef38726eab` and FrontComposer `782e40e036d742b16579c876594395d3afdedb1e`. The first `dotnet build tests/Hexalith.Tenants.IntegrationTests/Hexalith.Tenants.IntegrationTests.csproj -c Debug -warnaserror -m:1 -nr:false --disable-build-servers -p:UseHexalithProjectReferences=true -p:UseNuGetDeps=false` exited 1 at restore with one error and zero warnings. The Tenants project evaluated EventStore 5.7.0. FrontComposer.Contracts selected 5.6.0 and refused it at its 5.7.0 requirement in `Directory.Build.targets:90`. With the same build arguments, `src/Hexalith.Tenants.Api/Hexalith.Tenants.Api.csproj` built the generated API against current EventStore source with zero warnings or errors.
+
+The current EventStore head still needs corresponding Tenants source/readback evidence and exact-head green required checks. Tenants PR 77 merged an earlier revision. The current revisions have no associated PR approval in the inspected GitHub metadata. The CI execution task and both lifecycle labels remain in progress. [Tenants PR 77](https://github.com/Hexalith/Hexalith.Tenants/pull/77)
 
 ### Authentic Tenants 8.0.0 publication and remaining adoption boundary (2026-11-14)
 
