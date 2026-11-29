@@ -117,8 +117,10 @@ public sealed class TerminalRefusalOrdinaryHttpTests
     public async Task ScopedServicesAreIsolatedAcrossConcurrentRequestsAndDisposedByTheirRequestScopes()
     {
         var servicesSeen = new ConcurrentBag<TerminalRefusalScopedService>();
+        var servicesByCorrelation = new ConcurrentDictionary<string, TerminalRefusalScopedService>(StringComparer.Ordinal);
         var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int callbacks = 0;
         await using var fixture = new TerminalRefusalHttpFixture(ordinaryReceiver: true);
         await fixture.StartAsync(registerRule: false, configure: services =>
@@ -133,26 +135,62 @@ public sealed class TerminalRefusalOrdinaryHttpTests
                 context.Extensions["SurfaceOrigin"].ShouldBe("");
                 context.Extensions["actorType"].ShouldBeNull();
                 context.Extensions["serviceClientId"].ShouldBe("{malformed");
+                servicesByCorrelation[context.CorrelationId] = service;
+                bool isFirst = string.Equals(context.CorrelationId, "correlation-first", StringComparison.Ordinal);
                 if (Interlocked.Increment(ref callbacks) == 2) bothEntered.TrySetResult();
-                await release.Task.WaitAsync(token);
+                await (isFirst ? releaseFirst : releaseSecond).Task.WaitAsync(token);
                 return DomainServiceTerminalRefusal.Reject(new TerminalRefusalRejected("unsupported"));
             });
         });
         var body = TerminalRefusalHttpFixture.Command();
         body = body with { Command = body.Command with { Extensions = new(StringComparer.Ordinal)
         { ["taskId"] = "safe-task", ["surfaceOrigin"] = "relay", ["SurfaceOrigin"] = "", ["actorType"] = null!, ["serviceClientId"] = "{malformed" } } };
-        Task<HttpResponseMessage> first = SendThroughSdkAsync(fixture, body), second = SendThroughSdkAsync(fixture, body);
+        var firstBody = body with { Command = body.Command with { CorrelationId = "correlation-first" } };
+        var secondBody = body with { Command = body.Command with { CorrelationId = "correlation-second" } };
+        Task<HttpResponseMessage> first = SendThroughSdkAsync(fixture, firstBody), second = SendThroughSdkAsync(fixture, secondBody);
         try
         {
             await bothEntered.Task.WaitAsync(TestContext.Current.CancellationToken);
             servicesSeen.Count.ShouldBe(2);
             servicesSeen.Select(service => service.Id).Distinct().Count().ShouldBe(2);
             servicesSeen.ShouldAllBe(service => !service.Disposed.Task.IsCompleted);
-            (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.Count.ShouldBe(4);
+            IReadOnlyList<RouteCatalogDispatchFence> leases = (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases;
+            leases.Count.ShouldBe(3);
+            leases.ShouldAllBe(lease => !string.IsNullOrWhiteSpace(lease.LeaseId));
+            leases.Select(lease => lease.LeaseId).Distinct().Count().ShouldBe(3);
+            leases.ShouldAllBe(lease => lease.RootDigest == fixture.Activation.RootDigest && lease.Epoch == 1);
+            RouteCatalogDispatchFence senderLease = leases.Single(lease => lease.HostId == fixture.Catalog.Hosts[0].HostId);
+            senderLease.SharedAdmissionSealed.ShouldBe(false);
+            string receiverHostId = fixture.Catalog.Hosts.Single(host => host.AppId == "sample").HostId;
+            RouteCatalogDispatchFence[] receiverLeases = [.. leases.Where(lease => lease.HostId == receiverHostId)];
+            receiverLeases.Length.ShouldBe(2);
+            receiverLeases.ShouldAllBe(lease => lease.SharedAdmissionSealed == null);
+
+            releaseFirst.TrySetResult();
+            using HttpResponseMessage firstResponse = await first;
+            await AssertRejectionAsync(firstResponse);
+            TerminalRefusalScopedService firstService = servicesByCorrelation["correlation-first"];
+            TerminalRefusalScopedService secondService = servicesByCorrelation["correlation-second"];
+            await firstService.Disposed.Task.WaitAsync(TestContext.Current.CancellationToken);
+            secondService.Disposed.Task.IsCompleted.ShouldBeFalse();
+
+            IReadOnlyList<RouteCatalogDispatchFence> remainingLeases = (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases;
+            remainingLeases.Count.ShouldBe(2);
+            remainingLeases.ShouldAllBe(lease => lease.RootDigest == fixture.Activation.RootDigest && lease.Epoch == 1);
+            RouteCatalogDispatchFence remainingSenderLease = remainingLeases.Single(lease => lease.HostId == fixture.Catalog.Hosts[0].HostId);
+            remainingSenderLease.LeaseId.ShouldBe(senderLease.LeaseId);
+            remainingSenderLease.SharedAdmissionSealed.ShouldBe(false);
+            RouteCatalogDispatchFence remainingReceiverLease = remainingLeases.Single(lease => lease.HostId == receiverHostId);
+            receiverLeases.Select(lease => lease.LeaseId).ShouldContain(remainingReceiverLease.LeaseId);
+            remainingReceiverLease.SharedAdmissionSealed.ShouldBeNull();
         }
-        finally { release.TrySetResult(); }
-        using var firstResponse = await first; using var secondResponse = await second;
-        await AssertRejectionAsync(firstResponse); await AssertRejectionAsync(secondResponse);
+        finally
+        {
+            releaseFirst.TrySetResult();
+            releaseSecond.TrySetResult();
+        }
+        using HttpResponseMessage secondResponse = await second;
+        await AssertRejectionAsync(secondResponse);
         await Task.WhenAll(servicesSeen.Select(service => service.Disposed.Task)).WaitAsync(TestContext.Current.CancellationToken);
         callbacks.ShouldBe(2);
         await fixture.AssertNoEffectsAsync(0);

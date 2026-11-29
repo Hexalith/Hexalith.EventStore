@@ -1350,7 +1350,7 @@ public sealed class Sm4RouteCatalogOptimizationTests
                 ["EventStore:RouteCatalog:DevelopmentBootstrap:SelectedAppIds:0"] = "eventstore",
                 ["EventStore:RouteCatalog:DevelopmentActorStateOwners:0:AppId"] = "eventstore",
                 ["EventStore:RouteCatalog:DevelopmentActorStateOwners:0:HttpEndpoint"] = "http://127.0.0.1:3500",
-                ["EventStore:RouteCatalog:DevelopmentActorStateOwners:0:ApiToken"] = "secret-token",
+                ["EventStore:RouteCatalog:DevelopmentActorStateOwners:0:ApiToken"] = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
                 ["AdminServer:EventStoreAppId"] = "eventstore",
                 ["AdminServer:EventStoreDaprHttpEndpoint"] = "http://127.0.0.1:3500",
             });
