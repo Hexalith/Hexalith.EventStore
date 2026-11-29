@@ -133,9 +133,8 @@ public class IdempotencyAdmissionActorTests
         session.Decision.ShouldBe(IdempotencyAdmissionDecision.Execute);
         JsonSerializer.Serialize(new { Session = session, Request = capturedRequest })
             .ShouldNotContain("opaque-secret-key");
-        _ = factory.Received().CreateActorProxy<IIdempotencyAdmissionActor>(
-            Arg.Is<ActorId>(actorId => !actorId.ToString().Contains("opaque-secret-key", StringComparison.Ordinal)),
-            IdempotencyAdmissionActor.ActorTypeName);
+        _ = factory.DidNotReceiveWithAnyArgs().CreateActorProxy<IIdempotencyAdmissionActor>(default!, default!);
+        _ = await proxy.DidNotReceive().InspectAsync();
         _ = await lifecycle.Received(1).AdmitAsync(
             Arg.Is<IdempotencyTenantLifecycleAdmissionRequest>(request =>
                 !request.Admission.KeyDigest.Contains("opaque-secret-key", StringComparison.Ordinal)
@@ -602,6 +601,11 @@ public class IdempotencyAdmissionActorTests
 
         session.ActorId.ShouldBe(active.ActorId);
         session.Decision.ShouldBe(IdempotencyAdmissionDecision.Replay);
+        _ = await directory.Received(1).ResolveAsync(
+            Arg.Is<IdempotencyAdmissionDirectoryRequest>(request =>
+                request.ExistingActorId == retained.ActorId
+                && request.ActiveActorId == active.ActorId
+                && request.Aliases.Length == 2));
         calls.ShouldBe([
             "classify",
             "prepare",

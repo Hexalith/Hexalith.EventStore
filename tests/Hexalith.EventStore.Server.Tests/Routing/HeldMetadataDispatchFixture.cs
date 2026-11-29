@@ -30,12 +30,12 @@ internal sealed class HeldMetadataDispatchFixture : IAsyncDisposable
     internal int Writes => Store.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IRouteCatalogStateStore.CompareExchangeAsync));
 
     /// <summary>Starts the actual SDK MVC inventory and issues leases from the selected local host identity.</summary>
-    internal async Task StartAsync(string localApp = "eventstore")
+    internal async Task StartAsync(string localApp = "eventstore", IReadOnlyList<RouteCatalogDeclaredInvocation>? invocations = null)
     {
         await Receiver.StartAsync(TestContext.Current.CancellationToken,
             services: services => services.AddControllers().ConfigureApplicationPartManager(manager => manager.FeatureProviders.Add(new HeldMetadataStreamFeatureProvider())),
             fullInventory: true, activate: false,
-            inventoryAssembly: "Hexalith.EventStore.Gateway", invocations: [new(localApp, "api/v1/streams/read/workload", ["POST"])]).ConfigureAwait(false);
+            inventoryAssembly: "Hexalith.EventStore.Gateway", invocations: invocations ?? [new(localApp, "api/v1/streams/read/workload", ["POST"])]).ConfigureAwait(false);
         var auxiliary = new RouteCatalogAuxiliaryOperation("eventstore", "api/v1/streams/read/workload", "eventstore:stream-read", "gateway");
         Receiver.Catalog.UpdateObservation(0, Receiver.Catalog.Observations[0] with { AuxiliaryOperations = [auxiliary] });
         var candidate = Receiver.Catalog.Candidate() with { AuxiliaryOperations = [auxiliary] };

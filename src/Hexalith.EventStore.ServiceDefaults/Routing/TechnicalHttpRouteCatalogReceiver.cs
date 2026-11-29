@@ -24,6 +24,7 @@ public sealed class TechnicalHttpRouteCatalogReceiver
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Func<IEnumerable<Endpoint>>? _endpoints;
     private readonly List<EndpointDataSource> _mvcSources = [];
+    private ICollection<EndpointDataSource>? _sources;
     private Func<RouteEndpoint, string?>? _core;
     private IServiceProvider? _services;
     private IDevelopmentNativeActorReceiver? _native;
@@ -99,6 +100,7 @@ public sealed class TechnicalHttpRouteCatalogReceiver
                     && source.GetType().FullName == "Microsoft.AspNetCore.Mvc.Routing.ControllerActionEndpointDataSource")
                     fence._mvcSources.Add(cached);
             }
+            Volatile.Write(ref fence._sources, sources);
             fence._endpoints = () => sources.SelectMany(source => source.Endpoints);
             return next;
         });
@@ -170,7 +172,9 @@ public sealed class TechnicalHttpRouteCatalogReceiver
                         var authority = context.RequestServices.GetRequiredService<IRouteCatalogAuthority>();
                         bool commandSubmit = selectedAction?.ControllerTypeInfo.FullName == "Hexalith.EventStore.Controllers.CommandsController"
                             && selectedAction.ActionName is "Submit" or "SubmitWorkload" or "SubmitBoundWorkload";
-                        lease = await AcquireDispatchAsync(authority, IsReadOnlyStreamWorkloadEndpoint(context, description),
+                        bool readOnly = await IsReadOnlyStreamWorkloadEndpointAsync(
+                            context, description, captured, selectedAction, context.RequestAborted).ConfigureAwait(false);
+                        lease = await AcquireDispatchAsync(authority, readOnly,
                             commandSubmit, context.RequestAborted).ConfigureAwait(false);
                         stage?.Complete();
                     }
@@ -270,6 +274,17 @@ public sealed class TechnicalHttpRouteCatalogReceiver
 
     /// <summary>Waits within the owning startup bound for real installed endpoint capture.</summary>
     public Task WaitForCaptureAsync(CancellationToken token) => _ready.Task.WaitAsync(token);
+
+    /// <summary>Returns a change token that signals whenever any installed endpoint data source changes.</summary>
+    internal Microsoft.Extensions.Primitives.IChangeToken? GetChangeToken()
+    {
+        ICollection<EndpointDataSource>? liveSources = Volatile.Read(ref _sources);
+        if (liveSources is null) return null;
+        EndpointDataSource[] sources = [.. liveSources];
+        if (sources.Length == 0) return null;
+        Microsoft.Extensions.Primitives.IChangeToken[] tokens = sources.Select(source => source.GetChangeToken()).ToArray();
+        return tokens.Length == 1 ? tokens[0] : new Microsoft.Extensions.Primitives.CompositeChangeToken(tokens);
+    }
 
     /// <summary>Recaptures every real endpoint, retaining admission only for unchanged installed action identities.</summary>
     public RouteCatalogReceiverSurface Observe()
@@ -477,11 +492,136 @@ public sealed class TechnicalHttpRouteCatalogReceiver
     private static string[] Methods(RouteEndpoint endpoint) => endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Order(StringComparer.Ordinal).ToArray() ?? [];
     private static string[] Policies(RouteEndpoint endpoint) => endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(data => data.Policy ?? string.Empty).Order(StringComparer.Ordinal).ToArray();
 
-    internal static bool IsReadOnlyStreamWorkloadEndpoint(HttpContext context, RouteCatalogTechnicalHttpEndpoint? description)
+    internal static bool IsReadOnlyStreamWorkloadEndpoint(
+        HttpContext context,
+        RouteCatalogTechnicalHttpEndpoint? description)
         => HttpMethods.IsPost(context.Request.Method)
             && string.Equals(context.Request.Path.Value?.Trim('/'), RouteCatalogMetadataRequest.Method, StringComparison.Ordinal)
             && description is { CredentialKind: "workload" }
             && description.ActionIdentity.StartsWith("Hexalith.EventStore.Gateway,", StringComparison.Ordinal);
+
+    internal static async Task<bool> IsReadOnlyStreamWorkloadEndpointAsync(
+        HttpContext context,
+        RouteCatalogTechnicalHttpEndpoint? description,
+        string? captured,
+        Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor? selectedAction,
+        CancellationToken cancellationToken = default)
+    {
+        if (!HttpMethods.IsPost(context.Request.Method)
+            || !string.Equals(context.Request.Path.Value?.Trim('/'), RouteCatalogMetadataRequest.Method, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (IsReadOnlyStreamWorkloadEndpoint(context, description))
+        {
+            return true;
+        }
+
+        if (!IsCoreGatewayReadWorkloadStreamAction(captured, selectedAction))
+        {
+            return false;
+        }
+
+        return await HasBoundedNativeProofTrueBodyAsync(context, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static bool IsCoreGatewayReadWorkloadStreamAction(
+        string? captured,
+        Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor? selectedAction)
+        => captured is not null
+            && captured.StartsWith("core:", StringComparison.Ordinal)
+            && selectedAction is not null
+            && selectedAction.MethodInfo.DeclaringType == selectedAction.ControllerTypeInfo.AsType()
+            && string.Equals(selectedAction.ControllerTypeInfo.Assembly.GetName().Name, "Hexalith.EventStore.Gateway", StringComparison.Ordinal)
+            && string.Equals(selectedAction.ControllerTypeInfo.FullName, "Hexalith.EventStore.Controllers.StreamsController", StringComparison.Ordinal)
+            && string.Equals(selectedAction.MethodInfo.Name, "ReadWorkloadStreamAsync", StringComparison.Ordinal);
+
+    private static async Task<bool> HasBoundedNativeProofTrueBodyAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        const int maximumBodyBytes = 32768;
+        if (context.Request.Headers.ContainsKey("Content-Encoding") || context.Request.ContentLength is > maximumBodyBytes)
+        {
+            return false;
+        }
+
+        string? contentType = context.Request.ContentType;
+        if (string.IsNullOrWhiteSpace(contentType)
+            || !System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(contentType, out var mediaType)
+            || !string.Equals(mediaType.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)
+            || mediaType.CharSet is not null && !string.Equals(mediaType.CharSet.Trim('"'), "utf-8", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        context.Request.EnableBuffering(bufferThreshold: maximumBodyBytes + 1, bufferLimit: maximumBodyBytes + 1);
+        Stream body = context.Request.Body;
+        if (!body.CanSeek)
+        {
+            return false;
+        }
+
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(maximumBodyBytes + 1);
+        try
+        {
+            body.Position = 0;
+            int totalRead = 0;
+            while (totalRead <= maximumBodyBytes)
+            {
+                int read = await body.ReadAsync(buffer.AsMemory(totalRead, (maximumBodyBytes + 1) - totalRead), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                totalRead += read;
+            }
+
+            if (totalRead is 0 or > maximumBodyBytes)
+            {
+                return false;
+            }
+
+            using var document = System.Text.Json.JsonDocument.Parse(
+                buffer.AsMemory(0, totalRead),
+                new System.Text.Json.JsonDocumentOptions { MaxDepth = 16 });
+            var root = document.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            int matches = 0;
+            bool isTrue = false;
+            foreach (var property in root.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "requireNativeProof", StringComparison.OrdinalIgnoreCase))
+                {
+                    matches++;
+                    if (matches > 1)
+                    {
+                        return false;
+                    }
+
+                    isTrue = property.Value.ValueKind == System.Text.Json.JsonValueKind.True;
+                }
+            }
+
+            return matches == 1 && isTrue;
+        }
+        catch (Exception failure) when (failure is System.Text.Json.JsonException or IOException or BadHttpRequestException)
+        {
+            return false;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            if (body.CanSeek)
+            {
+                body.Position = 0;
+            }
+        }
+    }
 
     internal static bool IsReadOnlyAggregateActorMethod(HttpContext context, RouteCatalogNativeActorTransport? native)
     {

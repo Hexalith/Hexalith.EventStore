@@ -33,6 +33,13 @@ public sealed class RouteCatalogHostOptions
     /// <remarks>Default true; reuse requires current complete input equality. No state, ETag, host admission, trust, permission or dispatch result is retained.</remarks>
     public bool RetainValidatedCatalogBytes { get; set; } = true;
 
+    /// <summary>Maximum allowed bounded freshness window for reusing a verified local host observation.</summary>
+    internal static readonly TimeSpan MaximumHostObservationReuseWindow = TimeSpan.FromSeconds(10);
+
+    /// <summary>Gets or sets the bounded freshness window for reusing a verified local host observation within an unchanged committed generation on hot-path read-only and active-generation admissions.</summary>
+    /// <remarks>Default 2 seconds (bounded to 0..10 seconds) when <see cref="ScopedDecodeReuse"/> and <see cref="RetainValidatedCatalogBytes"/> are enabled; set to <see cref="TimeSpan.Zero"/> to require a full host capture on every admission. Standalone acquisitions (<c>AcquireAsync</c>), CAS retries, lifecycle transitions, readback, configuration reloads, endpoint-source changes, and identity/profile/coordinate/generation drift always force a fresh host capture.</remarks>
+    public TimeSpan HostObservationReuseWindow { get; set; } = TimeSpan.FromSeconds(2);
+
     /// <summary>Gets or sets explicit private Debug/Development reuse of this authority's live receiver scope for nested metadata transport.</summary>
     /// <remarks>Default false; independent receivers still acquire fresh authority, and the parent's actual fence and remote enrollment remain owned by its receiver.</remarks>
     public bool ReuseHeldMetadataDispatch { get; set; }

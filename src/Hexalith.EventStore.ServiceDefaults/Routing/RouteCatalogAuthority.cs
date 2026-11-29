@@ -56,6 +56,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
             _disposed = true;
             _cachedSnapshot = null;
         }
+        (observer as ObservedRouteCatalogHost)?.Invalidate();
         _canonicalHashes.Dispose();
         _validatedBytes.Dispose();
         _bindingComputations.Dispose();
@@ -77,7 +78,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         using var bindingBoundary = RouteCatalogBindingScope.Suppress();
         using var imageBoundary = RouteCatalogImageDigestScope.Suppress();
         candidate = Freeze(candidate);
-        string candidateBinding = await ValidateAsync(candidate, cancellationToken).ConfigureAwait(false);
+        string candidateBinding = await ValidateAsync(candidate, cancellationToken, invalidateObservation: true).ConfigureAwait(false);
         await UpdateAsync(state =>
         {
             if (state.Pending is { } pending)
@@ -105,7 +106,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         await UpdateAsync(async state =>
         {
             RouteCatalogActivation pending = Freeze(RequirePending(state, attemptId));
-            string binding = await ValidateAsync(pending, cancellationToken).ConfigureAwait(false);
+            string binding = await ValidateAsync(pending, cancellationToken, invalidateObservation: true).ConfigureAwait(false);
             if (state.Leases.Count != 0) throw new RouteCatalogUnavailableException("Prior dispatch is still draining.", RouteCatalogRefusalReason.Draining);
             RouteCatalogEnvelope envelope = Catalog(pending);
             RouteCatalogHostIdentity host = options.Value.Identity!;
@@ -126,11 +127,11 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         {
             if (state.Pending is null && state.Committed?.AttemptId == attemptId)
             {
-                await ValidateAsync(Freeze(state.Committed), cancellationToken).ConfigureAwait(false);
+                await ValidateAsync(Freeze(state.Committed), cancellationToken, invalidateObservation: true).ConfigureAwait(false);
                 return state;
             }
             RouteCatalogActivation pending = Freeze(RequirePending(state, attemptId));
-            string binding = await ValidateAsync(pending, cancellationToken).ConfigureAwait(false);
+            string binding = await ValidateAsync(pending, cancellationToken, invalidateObservation: true).ConfigureAwait(false);
             RouteCatalogEnvelope envelope = Catalog(pending);
             if (state.Leases.Count != 0 || state.Ready.Count != pending.RequiredHosts.Count
                 || pending.RequiredHosts.Any(host => !state.Ready.Any(r => r.Host == host && r.BindingDigest == binding
@@ -147,6 +148,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
     public async Task RollbackAsync(RouteCatalogRollbackRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        (observer as ObservedRouteCatalogHost)?.Invalidate();
         using var decodingBoundary = RouteCatalogDecodeScope.Suppress();
         using var bindingBoundary = RouteCatalogBindingScope.Suppress();
         using var imageBoundary = RouteCatalogImageDigestScope.Suppress();
@@ -166,7 +168,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
                 || committed.AttemptId != request.AttemptId || RouteCatalogActivationBinding.ComputeDigest(committed) != request.BindingDigest
                 || state.Previous is not { } previous || state.Leases.Count != 0)
                 throw new RouteCatalogUnavailableException("Rollback requires the exact drained committed attempt and retained complete predecessor.");
-            await ValidateAsync(Freeze(previous), cancellationToken).ConfigureAwait(false);
+            await ValidateAsync(Freeze(previous), cancellationToken, invalidateObservation: true).ConfigureAwait(false);
             return state with { Epoch = checked(state.Epoch + 1), Committed = previous, Previous = null, Ready = [],
                 CompletedTransitions = [.. state.CompletedTransitions, request] };
         }, cancellationToken).ConfigureAwait(false);
@@ -195,10 +197,10 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
                     if (successor.PredecessorRootDigest != committed.RootDigest || Catalog(successor).Generation <= Catalog(committed).Generation
                         || Catalog(committed).Profile != options.Value.Profile)
                         throw new RouteCatalogUnavailableException("Quiescence requires the exact trusted committed predecessor of this successor.");
-                    await ValidateAsync(Freeze(successor), cancellationToken).ConfigureAwait(false);
+                    await ValidateAsync(Freeze(successor), cancellationToken, invalidateObservation: true).ConfigureAwait(false);
                     await trust.ValidateAsync(Freeze(committed), RouteCatalogActivationBinding.ComputeDigest(committed), cancellationToken).ConfigureAwait(false);
                 }
-                else await ValidateAsync(Freeze(committed), cancellationToken).ConfigureAwait(false);
+                else await ValidateAsync(Freeze(committed), cancellationToken, invalidateObservation: true).ConfigureAwait(false);
                 RouteCatalogDispatchFence fence = state.Leases.SingleOrDefault(l => l.LeaseId == request.LeaseId)
                     ?? throw new RouteCatalogUnavailableException("The exact durable dispatch fence does not exist.");
                 if (Volatile.Read(ref _activeGeneration) is { } activeGeneration
@@ -228,6 +230,28 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         if (authority is RouteCatalogAuthority concrete && concrete.TryBorrowActiveLease(cancellationToken) is { } borrowed)
             return Task.FromResult(borrowed);
         return authority.AcquireAsync(cancellationToken);
+    }
+
+    /// <summary>Borrows an open durable dispatch lease already held by this exact authority on the current execution flow, or acquires a shared active-generation fence.</summary>
+    /// <param name="authority">The catalog authority to borrow from or acquire against.</param>
+    /// <param name="cancellationToken">A cancellation token for the acquisition.</param>
+    /// <returns>A borrowed durable lease or a shared active-generation dispatch lease.</returns>
+    public static Task<RouteCatalogDispatchLease> AcquireActiveGenerationOrBorrowScopeAsync(IRouteCatalogAuthority authority, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        return AcquireActiveGenerationOrBorrowScopeCoreAsync(authority, cancellationToken);
+    }
+
+    private static async Task<RouteCatalogDispatchLease> AcquireActiveGenerationOrBorrowScopeCoreAsync(IRouteCatalogAuthority authority, CancellationToken cancellationToken)
+    {
+        if (authority is RouteCatalogAuthority concrete)
+        {
+            if (concrete.TryBorrowActiveLease(cancellationToken) is { } borrowed)
+                return borrowed;
+            return await concrete.AcquireActiveGenerationAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return await authority.AcquireAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal RouteCatalogDispatchLease? TryBorrowActiveLease(CancellationToken cancellationToken)
@@ -414,7 +438,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         string profile = options.Value.Profile;
         RouteCatalogStateCoordinates? coordinates = store.Coordinates;
         RouteCatalogActivation observed = Freeze(candidate);
-        string candidateBinding = await ValidateAsync(observed, cancellationToken, diagnostics).ConfigureAwait(false);
+        string candidateBinding = await ValidateAsync(observed, cancellationToken, diagnostics, allowBoundedObservationReuse: true).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (!SameAdmissionActivation(candidate, candidateBinding, observed))
             throw new RouteCatalogUnavailableException("The observed catalog activation changed during read verification.");
@@ -498,7 +522,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         // and a strong authority read still precede every new independent dispatch.
         if (shortAdmission) admission.Release();
         RouteCatalogActivation observed = Freeze(group.Activation);
-        string binding = await ValidateAsync(observed, cancellationToken, diagnostics).ConfigureAwait(false);
+        string binding = await ValidateAsync(observed, cancellationToken, diagnostics, allowBoundedObservationReuse: true).ConfigureAwait(false);
         if (binding != group.BindingDigest || !SameAdmissionActivation(group.Activation, group.BindingDigest, observed))
             throw new RouteCatalogUnavailableException("The observed catalog changed during active dispatch admission.");
         return await TryEnrollActiveGenerationAsync(group, Freeze(group.Activation), identity, profile, coordinates,
@@ -569,7 +593,7 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
             RouteCatalogActivation observed = Freeze(candidate);
             // Validation binds this copy before exposing it to either observer. The private
             // candidate has the same initial bytes and is retained for this attempt alone.
-            string candidateBinding = await ValidateAsync(observed, cancellationToken, diagnostics).ConfigureAwait(false);
+            string candidateBinding = await ValidateAsync(observed, cancellationToken, diagnostics, allowBoundedObservationReuse: shareActiveGeneration && attempt == 0).ConfigureAwait(false);
             if (shortAdmission)
             {
                 await WaitForLocalAdmissionAsync(cancellationToken, diagnostics).ConfigureAwait(false);
@@ -835,7 +859,8 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         }
     }
 
-    private async Task<string> ValidateAsync(RouteCatalogActivation activation, CancellationToken cancellationToken, DispatchDiagnostics? diagnostics = null)
+    private async Task<string> ValidateAsync(RouteCatalogActivation activation, CancellationToken cancellationToken,
+        DispatchDiagnostics? diagnostics = null, bool allowBoundedObservationReuse = false, bool invalidateObservation = false)
     {
         long phase = RouteCatalogDecodeScope.Current is null ? 0 : Stopwatch.GetTimestamp();
         RequireLocalIdentity();
@@ -847,16 +872,39 @@ public sealed class RouteCatalogAuthority(IRouteCatalogStateStore store, IRouteC
         }
         phase = ReportDecodePhase("binding", phase);
         RouteCatalogHostOptions local = options.Value;
+        if (local.HostObservationReuseWindow < TimeSpan.Zero
+            || local.HostObservationReuseWindow > RouteCatalogHostOptions.MaximumHostObservationReuseWindow)
+            throw new RouteCatalogUnavailableException("The configured host observation reuse window is outside its permitted bound.", RouteCatalogRefusalReason.Configuration);
+        local.ActorStateOwnerBoundary?.RequireUnchanged(local.DevelopmentActorStateOwners);
         if (local.Identity is null || RouteCatalogCodec.ReadProfile(activation.CanonicalCatalog, activation.RootDigest) != local.Profile
             || !activation.RequiredHosts.Contains(local.Identity))
             throw new RouteCatalogUnavailableException("Local host inventory, topology, authentication or profile disagrees with the exact required host set.");
         phase = ReportDecodePhase("profile", phase);
         using (var stage = diagnostics?.Start(DispatchStageName.CatalogHostCapture))
         {
-            if (store.Coordinates is not { } coordinates || observer is null
-                || (observer is ObservedRouteCatalogHost observedHost
-                    ? await observedHost.ObserveWithValidatedBindingAsync(activation, binding, coordinates, cancellationToken).ConfigureAwait(false)
-                    : await observer.ObserveAsync(activation, coordinates, cancellationToken).ConfigureAwait(false)) != local.Identity)
+            if (store.Coordinates is not { } coordinates || observer is null)
+                throw new RouteCatalogUnavailableException("Configured host identity lacks matching independent registration, topology and authentication observations.", RouteCatalogRefusalReason.Inventory);
+            RouteCatalogHostIdentity observedIdentity;
+            if (observer is ObservedRouteCatalogHost observedHost)
+            {
+                if (invalidateObservation)
+                {
+                    observedHost.Invalidate();
+                }
+
+                TimeSpan reuseWindow = allowBoundedObservationReuse && PrivateHostMemoEnabled()
+                    ? local.HostObservationReuseWindow
+                    : TimeSpan.Zero;
+                observedIdentity = reuseWindow > TimeSpan.Zero
+                    ? await observedHost.ObserveBoundedWithValidatedBindingAsync(activation, binding, local.Identity, coordinates, reuseWindow, cancellationToken).ConfigureAwait(false)
+                    : await observedHost.ObserveWithValidatedBindingAsync(activation, binding, coordinates, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                observedIdentity = await observer.ObserveAsync(activation, coordinates, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (observedIdentity != local.Identity)
                 throw new RouteCatalogUnavailableException("Configured host identity lacks matching independent registration, topology and authentication observations.", RouteCatalogRefusalReason.Inventory);
             stage?.Complete();
         }

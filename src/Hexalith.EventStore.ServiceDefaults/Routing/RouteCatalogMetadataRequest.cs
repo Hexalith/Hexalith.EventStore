@@ -23,7 +23,9 @@ internal static class RouteCatalogMetadataRequest
             && receiver.Endpoints.Any(endpoint => endpoint.ActionIdentity.StartsWith("Hexalith.EventStore.Gateway,", StringComparison.Ordinal))).ToArray();
         if (gateways.Length != 1 || gateways[0].AppId != appId
             || gateways[0].Invocations?.Any(invocation => invocation.CallerAppId == snapshot.LocalAppId
-                && invocation.Method == Method && invocation.HttpMethods.Contains("POST", StringComparer.Ordinal)) != true) return false;
+                && invocation.Method is not null
+                && DevelopmentTechnicalHttpTransport.GrantAllows(invocation.Method, method)
+                && invocation.HttpMethods?.Contains("POST", StringComparer.Ordinal) == true) != true) return false;
         var actions = snapshot.AuxiliaryOperations.Where(action => action.Method == Method && action.Domain == "gateway"
             && action.Operation == "eventstore:stream-read" && action.DomainAuxiliary is null && action.Sidecar is null
             && action.Http is null && action.NativeActor is null && action.DaprCallback is null).ToArray();

@@ -23,8 +23,35 @@ public static class RouteCatalogServiceCollectionExtensions
             var coordinates = provider.GetRequiredService<IRouteCatalogStateStore>().Coordinates
                 ?? throw new RouteCatalogUnavailableException("The authority state store has no independently selected coordinates.", RouteCatalogRefusalReason.Configuration);
             return actual with { AuthorityCoordinates = coordinates };
-        }));
+        },
+        getChangeToken: () => CreateHostObservationChangeToken(provider)));
         return services;
+    }
+
+    private static Microsoft.Extensions.Primitives.IChangeToken? CreateHostObservationChangeToken(IServiceProvider provider)
+    {
+        List<Microsoft.Extensions.Primitives.IChangeToken> tokens = [];
+        if (provider.GetService<IConfiguration>() is { } configuration)
+        {
+            tokens.Add(configuration.GetReloadToken());
+        }
+
+        if (provider.GetService<TechnicalHttpRouteCatalogReceiver>()?.GetChangeToken() is { } receiverToken)
+        {
+            tokens.Add(receiverToken);
+        }
+
+        foreach (Microsoft.AspNetCore.Routing.EndpointDataSource source in provider.GetServices<Microsoft.AspNetCore.Routing.EndpointDataSource>())
+        {
+            tokens.Add(source.GetChangeToken());
+        }
+
+        return tokens.Count switch
+        {
+            0 => null,
+            1 => tokens[0],
+            _ => new Microsoft.Extensions.Primitives.CompositeChangeToken(tokens),
+        };
     }
 
     /// <summary>Registers shared Dapr activation without inferring activation from declarations or configuration.</summary>

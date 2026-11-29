@@ -26,7 +26,9 @@ public sealed class RouteCatalogEligibilityBehavior<TRequest, TResponse>(IHttpCo
             SubmitQuery query => ("query", query.Tenant, query.Domain, query.QueryType),
             _ => throw new InvalidOperationException(),
         };
-        var lease = await RouteCatalogAuthority.AcquireOrBorrowScopeAsync(authority, cancellationToken).ConfigureAwait(false);
+        var lease = request is SubmitCommand
+            ? await RouteCatalogAuthority.AcquireActiveGenerationOrBorrowScopeAsync(authority, cancellationToken).ConfigureAwait(false)
+            : await RouteCatalogAuthority.AcquireOrBorrowScopeAsync(authority, cancellationToken).ConfigureAwait(false);
         await using var release = new RouteCatalogLeaseReleaser(lease).ConfigureAwait(false);
         if (lease.Snapshot.Envelope.SchemaVersion == 3)
         {

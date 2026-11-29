@@ -563,6 +563,12 @@ public sealed class IdempotencyAdmissionCoordinator : IIdempotencyAdmissionCoord
         IdempotencyProtectedIdentitySet identities,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (identities.Aliases.Count <= 1)
+        {
+            return null;
+        }
+
         var existing = new List<(IdempotencyProtectedIdentity Identity, IdempotencyAdmissionInspection Inspection)>();
         IEnumerable<IdempotencyProtectedIdentity> readerFirst = identities.Aliases.Skip(1)
             .Concat(identities.Aliases.Take(1));

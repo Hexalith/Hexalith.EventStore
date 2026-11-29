@@ -75,7 +75,9 @@ public partial class DomainServiceResolver : IDomainServiceResolver {
 
         if (catalogAuthority is not null)
         {
-            var lease = await catalogAuthority.AcquireAsync(cancellationToken).ConfigureAwait(false);
+            var lease = await Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogAuthority
+                .AcquireOrBorrowScopeAsync(catalogAuthority, cancellationToken)
+                .ConfigureAwait(false);
             await using var catalogRelease = lease.ConfigureAwait(false);
             var envelope = lease.Snapshot.Envelope;
             var targets = envelope.Routes.Where(route => route.ContractVersion == version

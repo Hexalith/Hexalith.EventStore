@@ -196,6 +196,12 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
                     lease = await _authority.AcquireAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
+            else if (_authority is RouteCatalogAuthority concreteProcess
+                && request.Method == HttpMethod.Post
+                && string.Equals(method, "process", StringComparison.Ordinal))
+            {
+                lease = await concreteProcess.AcquireActiveGenerationAsync(cancellationToken).ConfigureAwait(false);
+            }
             else
             {
                 lease = await _authority.AcquireAsync(cancellationToken).ConfigureAwait(false);
