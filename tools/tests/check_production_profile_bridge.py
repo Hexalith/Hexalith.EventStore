@@ -71,8 +71,7 @@ def poison_build_ancestors(ancestors):
 def check_evaluated_restore_sources(root, data):
     """Inspect SDK-evaluated sources; no package or restore target is exercised."""
     import publication_authority as P
-    import phase_4_transition as T
-    bounded = T.Control.bounded_process
+    bounded = P.B.bounded_process
     evaluated = RuntimeError('evaluation complete')
     names = ('RestoreSources', 'RestoreAdditionalProjectSources', 'RestoreFallbackFolders',
              'RestoreAdditionalProjectFallbackFolders')
@@ -95,7 +94,7 @@ def check_evaluated_restore_sources(root, data):
         assert str(library_packs) in values[0]['RestoreAdditionalProjectSources'].split(';'), values[0]
         assert set(values[1]) == set(names) and all(value == '' for value in values[1].values()), values[1]
         raise evaluated
-    with mock.patch.object(T.Control, 'bounded_process', side_effect=observed):
+    with mock.patch.object(P.B, 'bounded_process', side_effect=observed):
         try:
             P.B.execute(P.B.capture(root, data), P.digest(data[P.INVENTORY]), P.digest(data[P.PROFILE]), '-')
         except RuntimeError as error:
@@ -108,7 +107,6 @@ def check_evaluated_restore_sources(root, data):
 def check_missing_targeting_pack(root, dotnet, scratch):
     """Relocate the selected installed SDK without its reference packs."""
     import publication_authority as P
-    import phase_4_transition as T
     incomplete = scratch / 'sdk-without-packs'
     incomplete.mkdir()
     shutil.copy2(dotnet, incomplete / 'dotnet')
@@ -119,15 +117,15 @@ def check_missing_targeting_pack(root, dotnet, scratch):
     # Linking the SDK itself would resolve its original installation's packs.
     copy_installed_tree(Path(dotnet).parent / 'sdk' / selected, incomplete / 'sdk' / selected)
     diagnostics = []
-    bounded = T.Control.bounded_process
+    bounded = P.B.bounded_process
     def observed(command, private, filename, **kwargs):
         try:
             return bounded(command, private, filename, **kwargs)
-        except T.Refusal:
+        except P.B.Refusal:
             diagnostics.append((private / filename).read_bytes())
             raise
     with mock.patch.object(P.B.shutil, 'which', return_value=str(incomplete / 'dotnet')), \
-         mock.patch.object(T.Control, 'bounded_process', side_effect=observed):
+         mock.patch.object(P.B, 'bounded_process', side_effect=observed):
         try:
             P.profile_check(root, None)
         except P.Refusal as error:
@@ -145,9 +143,8 @@ def check_missing_targeting_pack(root, dotnet, scratch):
 def check_resolution_controls(root, data, scratch):
     """Poison real resolution channels and remove guards in disposable inputs."""
     import publication_authority as P
-    import phase_4_transition as T
     captured = P.B.capture(root, data)
-    bounded = T.Control.bounded_process
+    bounded = P.B.bounded_process
     traces = []
     poison = '<Project><Target Name="Poison" BeforeTargets="PrepareForBuild"><Error Text="uncontrolled-input" /></Target></Project>'
     resolver = root / 'poison-resolvers'
@@ -173,7 +170,7 @@ def check_resolution_controls(root, data, scratch):
             'MSBUILDADDITIONALSDKRESOLVERSFOLDER': str(resolver),
             'DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR': str(resolver),
             'DOTNET_STARTUP_HOOKS': str(resolver / 'startup.dll')}), \
-         mock.patch.object(T.Control, 'bounded_process', side_effect=observed):
+         mock.patch.object(P.B, 'bounded_process', side_effect=observed):
         result = P.B.execute(captured, P.digest(data[P.INVENTORY]), P.digest(data[P.PROFILE]), '-')
     assert P.B.proved(result) and len(traces) == 7
     assert all('workload' not in ' '.join(execution) for receipt in traces for execution in receipt['executions'])
@@ -191,7 +188,7 @@ def check_resolution_controls(root, data, scratch):
         finally:
             if filename == 'build.log':
                 assert not (private / 'proof/build.tasks').exists(), 'SDK build launched after generated input mutation'
-    with mock.patch.object(T.Control, 'bounded_process', side_effect=tampered):
+    with mock.patch.object(P.B, 'bounded_process', side_effect=tampered):
         try:
             P.B.execute(captured, P.digest(data[P.INVENTORY]), P.digest(data[P.PROFILE]), '-')
         except P.B.Refusal as error:
@@ -209,7 +206,7 @@ def check_resolution_controls(root, data, scratch):
         finally:
             if filename == 'run.log':
                 assert not (private / 'proof/run.trace').exists(), 'owner launched with an unproduced runtime input'
-    with mock.patch.object(T.Control, 'bounded_process', side_effect=added_runtime_input):
+    with mock.patch.object(P.B, 'bounded_process', side_effect=added_runtime_input):
         try:
             P.B.execute(captured, P.digest(data[P.INVENTORY]), P.digest(data[P.PROFILE]), '-')
         except P.B.Refusal as error:
@@ -233,7 +230,7 @@ def check_resolution_controls(root, data, scratch):
             path = private / 'proof/refusal.json'
             if path.exists(): refusals.append(json.loads(path.read_bytes()))
     with mock.patch.object(P.B, 'fixed_environment', side_effect=no_advertising_guard), \
-         mock.patch.object(T.Control, 'bounded_process', side_effect=advertised):
+         mock.patch.object(P.B, 'bounded_process', side_effect=advertised):
         try:
             P.B.execute(captured, P.digest(data[P.INVENTORY]), P.digest(data[P.PROFILE]), '-')
         except P.B.Refusal as error:
@@ -252,7 +249,7 @@ def check_resolution_controls(root, data, scratch):
         helper.write_bytes(original.replace(b'return [dotnet, "--version"]',
             b'return [dotnet, "workload", "update", "--advertising-manifests-only", "--source", "https://127.0.0.1:9"]'))
         network_probe = P.B.capture(root, data)
-        with mock.patch.object(T.Control, 'bounded_process', side_effect=advertised):
+        with mock.patch.object(P.B, 'bounded_process', side_effect=advertised):
             try:
                 P.B.execute(network_probe, P.digest(data[P.INVENTORY]), P.digest(data[P.PROFILE]), '-')
             except P.B.Refusal as error:
@@ -289,7 +286,6 @@ def check_resolution_controls(root, data, scratch):
 def check_authenticated_capability_handoff(root, data):
     """Only the external authentication boundary is synthetic; SDK and handoff are real."""
     import publication_authority as P
-    import phase_4_transition as T
     from test_publication_authority import chain
     records_path = root / P.RECORDS
     original = records_path.read_bytes() if records_path.exists() else None
@@ -302,7 +298,7 @@ def check_authenticated_capability_handoff(root, data):
             record['publisher'] = publisher
             record['predecessor_sha256'] = P.record_digest(document['records'][index-1]) if index else None
         records_path.write_bytes(P.canonical(document))
-        paths = set(P.CONTROL_FILES) | set(P.B.SOURCES) | set(data) | {P.RECORDS, P.REGISTRY}
+        paths = set(P.CONTROL_FILES) | set(P.B.SOURCES) | set(data) | {P.RECORDS}
         contents = {path: P.B.read(root, path, P.MAX_PROFILE) for path in paths}
         bindings = [{'path': path, 'sha256': P.digest(content)} for path, content in sorted(contents.items())]
         def current_head():
@@ -321,9 +317,8 @@ def check_authenticated_capability_handoff(root, data):
                  mock.patch.object(P.B, 'execute', wraps=P.B.execute) as genuine:
                 try:
                     P.evaluate_transition(control)
-                except T.Refusal as error:
-                    assert error.code == 'BUSINESS_PREREQUISITE_MISSING'
-                    assert str(error) == 'RELEASE_EVIDENCE_CODEC_UNAVAILABLE', str(error)
+                except P.Refusal as error:
+                    assert error.code == 'RELEASE_EVIDENCE_CODEC_UNAVAILABLE', error.code
                 else:
                     raise AssertionError('synthetic caller unexpectedly obtained authority')
                 external_authentication.assert_called_once()
@@ -352,10 +347,9 @@ def check_authenticated_capability_handoff(root, data):
 def check_stopped_compiler_controls(root, data, scratch):
     """Mutate the real SDK response/environment/inputs while csc exec is stopped."""
     import publication_authority as P
-    import phase_4_transition as T
     helper, targets = root / 'tools/profile_bridge_build.py', root / P.B.TARGETS
     original_helper, original_targets = helper.read_text(), targets.read_text()
-    bounded = T.Control.bounded_process
+    bounded = P.B.bounded_process
     def insert_before(source, needle, statements):
         line = next(line for line in source.splitlines(keepends=True) if line.strip() == needle)
         indent = line[:len(line)-len(line.lstrip())]
@@ -379,7 +373,7 @@ def check_stopped_compiler_controls(root, data, scratch):
                     path = private/'proof/refusal.json'
                     if path.exists(): reasons.append(json.loads(path.read_bytes()))
         with mock.patch.object(P.B, 'PROOF_TARGETS', target_text or original_targets), \
-             mock.patch.object(T.Control, 'bounded_process', side_effect=observed), \
+             mock.patch.object(P.B, 'bounded_process', side_effect=observed), \
              mock.patch.object(P.B.shutil, 'which', wraps=P.B.shutil.which) as executable:
             if dotnet is not None: executable.return_value = str(dotnet)
             try:
@@ -457,7 +451,6 @@ def main():
         copy_repository(original, root)
         sys.path.insert(0, str(root / 'tools'))
         import publication_authority as P
-        import phase_4_transition as T
         # These inputs must never be compiled/imported. No Builds/Commons/Tenants
         # checkout exists in this private workspace (and no nested checkout runs).
         (root / 'src/Hexalith.EventStore.Contracts/UnrelatedPoison.cs').write_text('#error unrelated Contracts must never compile')
@@ -495,7 +488,7 @@ def main():
                 data = {P.PROFILE: profile_path.read_bytes(), P.INVENTORY: inventory_path.read_bytes(),
                         composition.relative_to(root).as_posix(): composition.read_bytes()}
                 outputs = []
-                bounded = T.Control.bounded_process
+                bounded = P.B.bounded_process
                 def observed(command, private, filename, **kwargs):
                     assert private.parent == scratch
                     constructor = subprocess.Popen
@@ -512,7 +505,7 @@ def main():
                             receipt=json.loads((private/'proof/run.trace').read_bytes())
                             outputs.append(((private/filename).read_bytes(),receipt['exit_code']))
                 try:
-                    with mock.patch.object(T.Control, 'bounded_process', side_effect=observed):
+                    with mock.patch.object(P.B, 'bounded_process', side_effect=observed):
                         output = P.B.execute(P.B.capture(root, data), P.digest(inventory_path.read_bytes()),
                                              resolved or digests['resolved'], digests['infrastructure'])
                 except P.B.Refusal as error:

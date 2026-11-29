@@ -13,7 +13,6 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import profile_bridge_build as B
-import phase_4_transition as T
 
 
 class ProfileBridgeBuildTests(unittest.TestCase):
@@ -35,7 +34,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
             destination.write_bytes(content)
 
     def assert_refused_before_child(self, action):
-        with mock.patch.object(T.Control, 'bounded_process') as child:
+        with mock.patch.object(B, 'bounded_process') as child:
             with self.assertRaises(B.Refusal):
                 action()
             child.assert_not_called()
@@ -291,7 +290,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                         self.assertIn(flag,receipt['command'])
             with mock.patch.dict(os.environ,{'CI':ci,'GITHUB_TOKEN':'secret','MSBuildSDKsPath':'/poison'}), \
                  mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-                 mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,check)):
+                 mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,check)):
                 result=B.execute(captured,'a'*64,'b'*64,'-')
             self.assertEqual(['sdk','preprocess','evaluate','restore','plan','build','run'],calls)
             self.assertEqual(b'{"synthetic":"result"}',result)
@@ -317,7 +316,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                     path=sdk/'Microsoft.Build.Tasks.Core.dll' if target=='installation' else scratch/target
                     path.write_bytes(b'mutated execution input')
             with self.subTest(target=target), mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-                 mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,change)):
+                 mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,change)):
                 with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
             self.assertEqual(['sdk','preprocess','evaluate','restore'],calls)
             (sdk/'Microsoft.Build.Tasks.Core.dll').write_bytes(original)
@@ -336,7 +335,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                                      (after.st_ino,after.st_size,after.st_mtime_ns))
                     self.assertNotEqual(before.st_ctime_ns,after.st_ctime_ns)
             with self.subTest(path=path), mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-                 mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,mutate)):
+                 mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,mutate)):
                 with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
             self.assertNotIn('plan',calls)
             path.write_bytes(original)
@@ -350,14 +349,14 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                 (nested/'Late.targets').write_text('<Project />')
                 os.utime(nested,ns=(before.st_atime_ns,before.st_mtime_ns))
         with mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-             mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,mutate)):
+             mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,mutate)):
             with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
         self.assertEqual(['sdk','preprocess'],calls)
 
     def test_capability_cannot_be_transferred_or_reused_for_another_invocation(self):
         captured=B.capture(self.root,self.data);dotnet,sdk,runtime=self.fake_installation();calls=[]
         with mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-             mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls)):
+             mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls)):
             first=B.execute(captured,'a'*64,'b'*64,'-')
             self.assertTrue(B.proved(first,captured=captured))
             self.assertFalse(B.proved(first,captured=B.Capture(captured.files,captured.hashes)))
@@ -401,7 +400,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                     if case=='network':receipt['network_attempts']=1
                     path.write_text(json.dumps(receipt))
             with self.subTest(case=case), mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-                 mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,change)):
+                 mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,change)):
                 with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
             self.assertNotIn('run',calls)
             if case in ('missing-trace','stale-invocation','incomplete','network'):self.assertEqual(['sdk'],calls)
@@ -428,7 +427,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
             return result
         with mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
              mock.patch.object(B,'fixed_environment',side_effect=incomplete), \
-             mock.patch.object(T.Control,'bounded_process') as child:
+             mock.patch.object(B,'bounded_process') as child:
             with self.assertRaises(B.Refusal) as caught:B.execute(captured,'a'*64,'b'*64,'-')
             self.assertEqual(B.PROOF_UNAVAILABLE,caught.exception.code)
             child.assert_not_called()
@@ -438,10 +437,11 @@ class ProfileBridgeBuildTests(unittest.TestCase):
         dotnet,_,_=self.fake_installation()
         with mock.patch.object(B.shutil,'which',return_value=None):
             self.assert_refused_before_child(lambda:B.execute(captured,'a'*64,'b'*64,'-'))
-        for effect in (None,T.Refusal('PROFILE_BRIDGE_UNAVAILABLE','bounded')):
+        for effect in (None,B.Refusal('PROFILE_BRIDGE_UNAVAILABLE')):
             with mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-                 mock.patch.object(T.Control,'bounded_process',side_effect=effect,return_value=b'') as child:
-                with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
+                 mock.patch.object(B,'bounded_process',side_effect=effect,return_value=b'') as child:
+                with self.assertRaises(B.Refusal) as caught:B.execute(captured,'a'*64,'b'*64,'-')
+                self.assertEqual(B.PROOF_UNAVAILABLE,caught.exception.code)
                 self.assertEqual(1,child.call_count)
 
     def test_generated_input_mutation_is_caught_before_build_launch(self):
@@ -456,7 +456,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                     (snapshot.parent/'obj/generated.cs').write_bytes(b'tampered after producer observation')
         with mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
              mock.patch.object(B,'verify',side_effect=verify), \
-             mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls)):
+             mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls)):
             with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
         self.assertEqual(['sdk','preprocess','evaluate','restore','plan'],calls)
 
@@ -471,7 +471,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                     (snapshot.parent/'bin/ProductionProfileBridge.runtimeconfig.dev.json').write_bytes(b'{"unbound":true}')
         with mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
              mock.patch.object(B,'verify',side_effect=verify), \
-             mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls)):
+             mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls)):
             with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
         self.assertEqual(['sdk','preprocess','evaluate','restore','plan','build'],calls)
 
@@ -483,7 +483,7 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                 path=scratch/'proof/preprocessed.xml'
                 path.write_text(path.read_text().replace(str(sdk/'Microsoft.Build.Tasks.Core.dll'),'/outside/task.dll'))
         with mock.patch.object(B.shutil,'which',return_value=str(dotnet)), \
-             mock.patch.object(T.Control,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,poison)):
+             mock.patch.object(B,'bounded_process',side_effect=self.fixture_child(dotnet,sdk,runtime,calls,poison)):
             with self.assertRaises(B.Refusal):B.execute(captured,'a'*64,'b'*64,'-')
         self.assertNotIn('restore',calls)
 
@@ -500,6 +500,105 @@ class ProfileBridgeBuildTests(unittest.TestCase):
                         response.replace(reference.encode(),b'/outside/ref.dll'),response.replace(source.encode(),b'')):
             with self.subTest(response=changed), self.assertRaises(B.Refusal):
                 B.verify_compiler_response(changed,scratch,plan)
+
+    def test_bounded_process_enforces_output_cap_and_reaps_detached_descendants(self):
+        import ctypes, time
+        libc = ctypes.CDLL(None, use_errno=True)
+        def subreaper_state():
+            value = ctypes.c_int()
+            self.assertEqual(0, libc.prctl(37, ctypes.byref(value), 0, 0, 0))
+            return value.value
+        initial_subreaper = subreaper_state()
+        scratch = self.base / 'bounded-scratch'
+        scratch.mkdir()
+        self.assertEqual(
+            b'ok\n',
+            B.bounded_process([sys.executable, '-c', 'print("ok")'], scratch, 'ok.log'),
+        )
+        self.assertEqual(b'ok\n', (scratch / 'ok.log').read_bytes())
+        # Environment token/PYTHONPATH stripping.
+        with mock.patch.dict(os.environ, {'GH_TOKEN': 'secret-gh', 'GITHUB_TOKEN': 'secret-gha', 'PYTHONPATH': '/poison'}):
+            env_out = B.bounded_process(
+                [sys.executable, '-c', 'import json, os; print(json.dumps({k: k in os.environ for k in ("GH_TOKEN", "GITHUB_TOKEN", "PYTHONPATH")}))'],
+                scratch,
+                'env.log',
+            )
+        self.assertEqual({'GH_TOKEN': False, 'GITHUB_TOKEN': False, 'PYTHONPATH': False}, json.loads(env_out))
+        with self.assertRaises(B.Refusal) as failed:
+            B.bounded_process([sys.executable, '-c', 'import sys; sys.exit(1)'], scratch, 'fail.log')
+        self.assertEqual(B.PROOF_UNAVAILABLE, failed.exception.code)
+        self.assertEqual(initial_subreaper, subreaper_state())
+        self.assertEqual(
+            b'',
+            B.bounded_process([sys.executable, '-c', 'import sys; sys.exit(1)'], scratch, 'accept.log', accept_failure=True),
+        )
+        exact = B.bounded_process(
+            [sys.executable, '-c', f'import sys; sys.stdout.buffer.write(b"x" * {B.MAX_FILE})'],
+            scratch,
+            'exact.log',
+        )
+        self.assertEqual(B.MAX_FILE, len(exact))
+        with self.assertRaises(B.Refusal) as oversized:
+            B.bounded_process(
+                [sys.executable, '-c', f'import sys; sys.stdout.buffer.write(b"x" * ({B.MAX_FILE} + 1))'],
+                scratch,
+                'oversized.log',
+                limit_code='PROFILE_BRIDGE_UNAVAILABLE',
+            )
+        self.assertEqual('PROFILE_BRIDGE_UNAVAILABLE', oversized.exception.code)
+        self.assertEqual(initial_subreaper, subreaper_state())
+        # Mid-loop streaming cap terminates long-running child promptly without waiting for timeout.
+        started = time.monotonic()
+        with self.assertRaises(B.Refusal) as streaming:
+            B.bounded_process(
+                [sys.executable, '-c', f'import sys, time; sys.stdout.buffer.write(b"x" * ({B.MAX_FILE} + 1)); sys.stdout.buffer.flush(); time.sleep(30)'],
+                scratch,
+                'streaming.log',
+                timeout_seconds=10,
+                limit_code='PROFILE_BRIDGE_UNAVAILABLE',
+            )
+        self.assertEqual('PROFILE_BRIDGE_UNAVAILABLE', streaming.exception.code)
+        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertEqual(initial_subreaper, subreaper_state())
+        # Child unlinking/replacing output filename in scratch cannot bypass the descriptor output cap.
+        bypass = (
+            'import os, sys; '
+            f'sys.stdout.buffer.write(b"x" * ({B.MAX_FILE} + 1)); sys.stdout.buffer.flush(); '
+            'os.unlink("unlink.log"); '
+            'open("unlink.log", "wb").write(b"small")'
+        )
+        with self.assertRaises(B.Refusal) as unlinked:
+            B.bounded_process(
+                [sys.executable, '-c', bypass],
+                scratch,
+                'unlink.log',
+                limit_code='PROFILE_BRIDGE_UNAVAILABLE',
+            )
+        self.assertEqual('PROFILE_BRIDGE_UNAVAILABLE', unlinked.exception.code)
+        self.assertEqual(initial_subreaper, subreaper_state())
+        # Atomic PID publication + detached grandchild reaping on timeout.
+        pid_file = scratch / 'grandchild.pid'
+        pid_tmp = scratch / 'grandchild.pid.tmp'
+        spawner = (
+            'import os, subprocess, sys, time; '
+            'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True); '
+            f'open({str(pid_tmp)!r}, "w").write(str(p.pid)); '
+            f'os.replace({str(pid_tmp)!r}, {str(pid_file)!r}); '
+            'time.sleep(30)'
+        )
+        with self.assertRaises(B.Refusal) as timed_out:
+            B.bounded_process(
+                [sys.executable, '-c', spawner],
+                scratch,
+                'timeout.log',
+                timeout_seconds=1.5,
+                limit_code='PROFILE_BRIDGE_UNAVAILABLE',
+            )
+        self.assertEqual('PROFILE_BRIDGE_UNAVAILABLE', timed_out.exception.code)
+        self.assertEqual(initial_subreaper, subreaper_state())
+        grandchild_pid = int(pid_file.read_text().strip())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(grandchild_pid, 0)
 
 
 if __name__ == '__main__':

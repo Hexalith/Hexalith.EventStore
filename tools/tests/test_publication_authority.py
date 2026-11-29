@@ -236,7 +236,6 @@ class PublicationAuthorityTests(unittest.TestCase):
                 self.refusal('PROFILE_OWNER_RESULT_INVALID',lambda:P.validate_owner_result(output,resolved,infrastructure,infrastructure))
 
     def test_profile_check_validates_owner_output_after_fresh_assembly(self):
-        import phase_4_transition as T
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             fixture=json.loads((ROOT/'tests/Hexalith.EventStore.Contracts.Tests/Deployment/Fixtures/SyntheticProfile.v1.json').read_bytes())
@@ -385,7 +384,6 @@ class PublicationAuthorityTests(unittest.TestCase):
             self.refusal('SELF_DERIVED_INVENTORY',lambda:P.profile_check(root,record))
 
     def test_explicit_inventory_versions_preserve_source_binding_and_owner_boundary(self):
-        import phase_4_transition as T
         for version in (1, 2):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
                 root=Path(directory)
@@ -436,15 +434,13 @@ class PublicationAuthorityTests(unittest.TestCase):
             return types.SimpleNamespace(root=ROOT,binding={'inputs':[{'path':p} for p in paths]},
                 request={'subject_mode':'files','subjects':[{'path':p} for p in paths]},local=lambda path:values[path])
         self.assertEqual(document,P.transition_inputs(control(required)))
-        import phase_4_transition as T
         candidate=control(required)
         candidate.request['transition']='built'
         # Even a passing authentication control cannot launch an unproven graph.
-        with mock.patch.object(P,'authenticate_records'), mock.patch.object(T.Control,'bounded_process') as child:
-            with self.assertRaises(T.Refusal) as caught:
+        with mock.patch.object(P,'authenticate_records'), mock.patch.object(P.B,'bounded_process') as child:
+            with self.assertRaises(P.Refusal) as caught:
                 P.evaluate_transition(candidate)
-            self.assertEqual('BUSINESS_PREREQUISITE_MISSING',caught.exception.code)
-            self.assertEqual('PROFILE_MISSING',str(caught.exception))
+            self.assertEqual('PROFILE_MISSING',caught.exception.code)
             child.assert_not_called()
         for path in (*P.B.CONTROLS, 'docs/architecture/production-profile-v2.md',
                      'src/Hexalith.EventStore.Contracts/Deployment/ProductionProfileV2Codec.cs',
@@ -467,7 +463,6 @@ class PublicationAuthorityTests(unittest.TestCase):
                 child.assert_not_called()
 
     def test_authenticated_capture_rechecks_all_controls_against_exact_head_before_preflight(self):
-        import phase_4_transition as T
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             for path in set(P.CONTROL_FILES)|set(P.B.BUILD_INPUTS):
@@ -495,7 +490,7 @@ class PublicationAuthorityTests(unittest.TestCase):
                 self.assertEqual('composition.json',P.profile_check(root,None,authenticated=control))
                 child.assert_called_once()
             for path in (*P.B.CONTROLS,'tools/publication_authority.py','global.json',P.B.SOURCES[0],P.PROFILE):
-                with self.subTest(path=path), mock.patch.object(T.Control,'bounded_process') as child:
+                with self.subTest(path=path), mock.patch.object(P.B,'bounded_process') as child:
                     baseline=original[path]
                     # Keep capture syntactically valid where possible: the
                     # authenticated bindings still reject changed control bytes.
@@ -508,7 +503,7 @@ class PublicationAuthorityTests(unittest.TestCase):
                 if key=='binding':candidate.binding={'inputs':[x for x in bindings if x['path']!=P.B.TARGETS]}
                 if key=='subject':candidate.request={'subjects':[x for x in bindings if x['path']!=P.B.TARGETS]}
                 if key=='head':candidate.api=types.SimpleNamespace(file=lambda head,path:b'stale authenticated head')
-                with self.subTest(key=key), mock.patch.object(T.Control,'bounded_process') as child:
+                with self.subTest(key=key), mock.patch.object(P.B,'bounded_process') as child:
                     self.refusal(P.BUILD_INPUT_PROOF,lambda:P.profile_check(root,None,authenticated=candidate))
                     child.assert_not_called()
 
@@ -522,13 +517,11 @@ class PublicationAuthorityTests(unittest.TestCase):
             with mock.patch.object(P,'transition_inputs',return_value=document), \
                  mock.patch.object(P,'authenticate_records'), \
                  mock.patch.object(P.B,'execute',return_value=result) as child:
-                with self.assertRaises(T.Refusal) as caught:P.evaluate_transition(candidate)
-                self.assertEqual('BUSINESS_PREREQUISITE_MISSING',caught.exception.code)
-                self.assertEqual(P.BUILD_INPUT_PROOF,str(caught.exception))
+                with self.assertRaises(P.Refusal) as caught:P.evaluate_transition(candidate)
+                self.assertEqual(P.BUILD_INPUT_PROOF,caught.exception.code)
                 self.assertEqual(0,child.call_count)
 
     def test_evaluation_rejects_forged_proof_and_retains_other_barriers_after_fixed_success(self):
-        import phase_4_transition as T
         document=chain();document['records']=document['records'][:4]
         control=types.SimpleNamespace(root=ROOT,head=P.git(ROOT,'rev-parse','HEAD'),
             request={'transition':'release-available'},current_head=mock.Mock())
@@ -537,15 +530,15 @@ class PublicationAuthorityTests(unittest.TestCase):
             kwargs['proofs'].append(b'caller-saved-output')
         with mock.patch.object(P,'transition_inputs',return_value=document), \
              mock.patch.object(P,'authenticate_records'), mock.patch.object(P,'profile_check',side_effect=owner), \
-             mock.patch.object(T.Control,'bounded_process') as child:
-            with self.assertRaises(T.Refusal) as caught:P.evaluate_transition(control)
-            self.assertEqual(P.BUILD_INPUT_PROOF,str(caught.exception))
+             mock.patch.object(P.B,'bounded_process') as child:
+            with self.assertRaises(P.Refusal) as caught:P.evaluate_transition(control)
+            self.assertEqual(P.BUILD_INPUT_PROOF,caught.exception.code)
             child.assert_not_called()
             # Isolate the authority adapter from the fixed verifier, whose
             # genuine execution is required by the integration suite.
             with mock.patch.object(P.B,'proved',return_value=True):
-                with self.assertRaises(T.Refusal) as caught:P.evaluate_transition(control)
-                self.assertIn(str(caught.exception),('RELEASE_EVIDENCE_CODEC_UNAVAILABLE','BUILDS_RECORD_IDENTITY_MISMATCH'))
+                with self.assertRaises(P.Refusal) as caught:P.evaluate_transition(control)
+                self.assertIn(caught.exception.code,('RELEASE_EVIDENCE_CODEC_UNAVAILABLE','BUILDS_RECORD_IDENTITY_MISMATCH'))
                 _,missing=P.missing_prerequisites(ROOT,control.head,build_proof=b'synthetic')
                 self.assertNotIn(P.BUILD_INPUT_PROOF,missing)
                 self.assertTrue(set(P.FIXED_MISSING)<=set(missing))
@@ -557,6 +550,92 @@ class PublicationAuthorityTests(unittest.TestCase):
         self.assertEqual(list(P.STATES),schema['$defs']['record']['properties']['state']['enum'])
         self.assertEqual(set(P.RECORD_KEYS),set(schema['$defs']['record']['required']))
         for value in schema['$defs'].values(): self.assertFalse(value['additionalProperties'])
+
+    def test_changed_push_rejection_branches_root_termination_and_api_timestamps(self):
+        def make_control(pages, subjects, head='a'*40, subject='subj-1'):
+            return types.SimpleNamespace(
+                head=head,
+                subject=subject,
+                subject_at=lambda commit, allow_absent=False: subjects.get(commit),
+                api=types.SimpleNamespace(iter_pages=lambda _: pages),
+            )
+
+        base = {'ref': 'refs/heads/main', 'activity_type': 'push', 'after': 'a'*40,
+                'before': 'b'*40, 'timestamp': '2026-01-02T00:00:00Z'}
+        # Root push ("0" * 40) terminates without looking up the zero SHA.
+        root_record = {**base, 'before': '0'*40}
+        self.assertEqual(
+            dt.datetime(2026, 1, 2, tzinfo=dt.timezone.utc),
+            P.changed_push(make_control([[root_record]], {'a'*40: 'subj-1'})),
+        )
+        # HISTORY_UNAVAILABLE (exit 1) rejection branches.
+        bad_cases = (
+            ('empty-activity', [], {'a'*40: 'subj-1'}, 'subj-1'),
+            ('non-dict-record', [['not-a-dict']], {'a'*40: 'subj-1'}, 'subj-1'),
+            ('wrong-ref', [[{**base, 'ref': 'refs/heads/other'}]], {'a'*40: 'subj-1'}, 'subj-1'),
+            ('invalid-activity-type', [[{**base, 'activity_type': 'tag'}]], {'a'*40: 'subj-1'}, 'subj-1'),
+            ('unordered-timestamps', [[
+                {**base, 'timestamp': '2026-01-01T00:00:00Z'},
+                {**base, 'after': 'b'*40, 'before': 'c'*40, 'timestamp': '2026-01-02T00:00:00Z'},
+            ]], {'a'*40: 'subj-1', 'b'*40: 'subj-1'}, 'subj-1'),
+            ('future-timestamp', [[{**base, 'timestamp': '2999-01-01T00:00:00Z'}]], {'a'*40: 'subj-1'}, 'subj-1'),
+            ('malformed-after-sha', [[{**base, 'after': 'not-a-sha'}]], {'a'*40: 'subj-1'}, 'subj-1'),
+            ('malformed-before-sha', [[{**base, 'before': 'short'}]], {'a'*40: 'subj-1'}, 'subj-1'),
+            ('discontinuous-after', [[{**base, 'after': 'c'*40}]], {'a'*40: 'subj-1', 'c'*40: 'subj-1'}, 'subj-1'),
+            ('cyclic-history', [[
+                {**base, 'after': 'a'*40, 'before': 'b'*40, 'timestamp': '2026-01-03T00:00:00Z'},
+                {**base, 'after': 'b'*40, 'before': 'a'*40, 'timestamp': '2026-01-02T00:00:00Z'},
+                {**base, 'after': 'a'*40, 'before': 'c'*40, 'timestamp': '2026-01-01T00:00:00Z'},
+            ]], {'a'*40: 'subj-1', 'b'*40: 'subj-1'}, 'subj-1'),
+            ('subject-discontinuity', [[base]], {'a'*40: 'subj-other', 'b'*40: 'subj-0'}, 'subj-1'),
+            ('none-head-subject', [[base]], {'a'*40: None, 'b'*40: None}, None),
+        )
+        for label, pages, subjects, subject in bad_cases:
+            with self.subTest(case=label), self.assertRaises(P.Refusal) as caught:
+                P.changed_push(make_control(pages, subjects, subject=subject))
+            self.assertEqual('HISTORY_UNAVAILABLE', caught.exception.code)
+            self.assertEqual(1, caught.exception.exit_code)
+        # Missing/malformed record_changed_push head subject refuses with HISTORY_UNAVAILABLE (exit 1).
+        document = chain()
+        control, _ = self.authenticated_control(document)
+        control.api.file = lambda commit, path, allow_absent=False: None
+        with self.assertRaises(P.Refusal) as caught:
+            P.record_changed_push(control, document['records'][0])
+        self.assertEqual('HISTORY_UNAVAILABLE', caught.exception.code)
+        self.assertEqual(1, caught.exception.exit_code)
+        # Malformed/missing API timestamps raise API_INVALID (exit 1) in changed_push and authenticate_records.
+        for bad_ts in (None, '', '2026-13-99T00:00:00Z', 'not-a-timestamp'):
+            with self.subTest(changed_push_ts=bad_ts), self.assertRaises(P.Refusal) as caught:
+                P.changed_push(make_control([[{**base, 'timestamp': bad_ts}]], {'a'*40: 'subj-1'}))
+            self.assertEqual('API_INVALID', caught.exception.code)
+            self.assertEqual(1, caught.exception.exit_code)
+            document = chain()
+            control, comments = self.authenticated_control(document)
+            comments['/issues/comments/1000']['created_at'] = comments['/issues/comments/1000']['updated_at'] = bad_ts
+            with self.subTest(comment_ts=bad_ts), self.assertRaises(P.Refusal) as caught:
+                P.authenticate_records(control, document['records'])
+            self.assertEqual('API_INVALID', caught.exception.code)
+            self.assertEqual(1, caught.exception.exit_code)
+
+    def test_subject_digest_and_lifecycle_subject_at_are_order_independent_for_multiple_files(self):
+        first = ('z/file.txt', H('z'))
+        second = ('a/file.txt', H('a'))
+        expected = P.digest("".join(sorted((f"{H('z')}  z/file.txt\n", f"{H('a')}  a/file.txt\n"))).encode('utf-8'))
+        self.assertEqual(expected, P.subject_digest([first, second]))
+        self.assertEqual(expected, P.subject_digest([second, first]))
+        document = chain()
+        document['records'] = document['records'][:1]
+        blobs = {P.RECORDS: P.canonical(document), 'a/extra.txt': b'alpha', 'z/extra.txt': b'zeta'}
+        def make_control(order):
+            return types.SimpleNamespace(
+                request={'subjects': [{'path': path} for path in order]},
+                api=types.SimpleNamespace(file=lambda commit, path, allow_absent=False: blobs.get(path)),
+            )
+        digest_az = P.lifecycle_subject_at(make_control(['a/extra.txt', P.RECORDS, 'z/extra.txt']), 'a'*40)
+        digest_za = P.lifecycle_subject_at(make_control(['z/extra.txt', 'a/extra.txt', P.RECORDS]), 'a'*40)
+        self.assertEqual(digest_az, digest_za)
+        blobs['a/extra.txt'] = b'alpha-changed'
+        self.assertNotEqual(digest_az, P.lifecycle_subject_at(make_control(['a/extra.txt', P.RECORDS, 'z/extra.txt']), 'a'*40))
 
 
 if __name__=='__main__': unittest.main()

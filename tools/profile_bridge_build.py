@@ -4,15 +4,19 @@ Hashes detect incomplete copies and changes; source authentication belongs to
 the caller. Installed SDK/runtime/OS binaries remain trusted, not attested.
 """
 from dataclasses import dataclass
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 BRIDGE = "tools/ProductionProfileBridge"
@@ -713,9 +717,100 @@ def proved(output, *, captured=None):
             and (captured is None or captured is issued_capture))
 
 
+def bounded_process(argv, scratch, filename, *, timeout_seconds=30, environment_extra=None,
+                    failure_code=PROOF_UNAVAILABLE, limit_code="PROFILE_BRIDGE_UNAVAILABLE", accept_failure=False):
+    environment = {"PATH": os.defpath, "HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
+                   "TEMP": str(scratch), "LANG": "C.UTF-8"}
+    environment.update(environment_extra or {})
+    require(sys.platform.startswith("linux"), PROOF_UNAVAILABLE)
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    require(libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
+            and libc.prctl(36, 1, 0, 0, 0) == 0, PROOF_UNAVAILABLE)
+
+    def processes():
+        result = {}
+        for path in Path("/proc").iterdir():
+            if path.name.isdigit():
+                try:
+                    fields = (path / "stat").read_text().rpartition(")")[2].split()
+                    result[int(path.name)] = (int(fields[1]), fields[19])
+                except (OSError, ValueError, IndexError):
+                    continue
+        return result
+
+    baseline = {pid for pid, (parent, _) in processes().items() if parent == os.getpid()}
+    tracked = {}
+
+    def discover(process):
+        current = processes()
+        parents = {process.pid, *tracked}
+        for pid, (parent, started) in current.items():
+            if parent == os.getpid() and pid not in baseline:
+                tracked[pid] = started
+                parents.add(pid)
+        while True:
+            found = {pid for pid, (parent, _) in current.items() if parent in parents} - parents
+            if not found:
+                break
+            parents.update(found)
+        for pid in parents:
+            if pid in current:
+                tracked[pid] = current[pid][1]
+        return current
+
+    output = scratch / filename
+    try:
+        with output.open("w+b") as stream:
+            process = subprocess.Popen(argv, cwd=scratch, env=environment, stdin=subprocess.DEVNULL,
+                                       stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+            deadline, next_discovery = time.monotonic() + timeout_seconds, 0
+            try:
+                while process.poll() is None:
+                    if time.monotonic() > deadline or os.fstat(stream.fileno()).st_size > MAX_FILE:
+                        raise Refusal(limit_code)
+                    if time.monotonic() >= next_discovery:
+                        discover(process)
+                        next_discovery = time.monotonic() + 0.2
+                    time.sleep(0.02)
+            finally:
+                # Subreaping and /proc parentage also catch a descendant that
+                # calls setsid or double-forks away from the original group.
+                for _ in range(20):
+                    current = discover(process)
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    for pid, started in tracked.items():
+                        if pid in current and current[pid][1] == started:
+                            try:
+                                os.kill(pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                    process.wait()
+                    for pid in tracked:
+                        if pid != process.pid:
+                            try:
+                                os.waitpid(pid, os.WNOHANG)
+                            except ChildProcessError:
+                                pass
+                    remaining = discover(process)
+                    if not any(pid in remaining and remaining[pid][1] == started for pid, started in tracked.items()):
+                        break
+                    time.sleep(0.02)
+                require(not any(pid in remaining and remaining[pid][1] == started for pid, started in tracked.items()),
+                        limit_code)
+            require(os.fstat(stream.fileno()).st_size <= MAX_FILE, limit_code)
+            require(process.returncode == 0 or accept_failure and process.returncode == 1, failure_code)
+            stream.seek(0)
+            return stream.read()
+    finally:
+        libc.prctl(36, previous.value, 0, 0, 0)
+
+
 def _execute(captured, inventory_digest, resolved_digest, infrastructure_digest):
     """Prove this execution's closure before each fixed affected stage launches."""
-    import phase_4_transition as T
     digests = (inventory_digest, resolved_digest, infrastructure_digest)
     for index, checksum in enumerate(digests):
         require(index == 2 and checksum == "-" or isinstance(checksum, str)
@@ -790,9 +885,9 @@ def _execute(captured, inventory_digest, resolved_digest, infrastructure_digest)
             command = [sys.executable, "-I", "-B", str(snapshot / "tools/profile_bridge_build.py"),
                        "--trace-private", str(scratch), stage, invocation_digest, contract_digest]
             try:
-                output = T.Control.bounded_process(command, scratch, stage + ".log", timeout_seconds=60,
+                output = bounded_process(command, scratch, stage + ".log", timeout_seconds=60,
                     environment_extra=environment, failure_code=PROOF_UNAVAILABLE, limit_code="PROFILE_BRIDGE_UNAVAILABLE")
-            except T.Refusal as error:
+            except Refusal as error:
                 raise Refusal(PROOF_UNAVAILABLE) from error
             unchanged(allow_producer_outputs=stage in ("restore", "plan", "build"))
             try:

@@ -1,21 +1,13 @@
 [workflow]
 persistent_facts = ["""
-Mandatory Phase 4 completion boundary (spec and tracker): before any newly written
-spec-frontmatter `done` in step-05-present or step-oneshot, run
-`python3 -B tools/validate-phase-4-story-completion.py --spec {spec_file} --target spec --write`
-from {project-root}, passing a repository-relative spec path. This command is the
-completion writer; do not write `done` directly or accept a saved PASS report.
-For any tracker `done` write use the same command with `--target tracker --write`.
-Use a canonical bound transition request and completed run coordinates when
-governed assurance is needed. Missing story identity, ambiguous coverage, genuine
-NFR adapter, approval or seal refuses completion. On refusal keep the label open
-and report the diagnostic; never downgrade or omit coverage. Primary and supporting
-coverage comes from the bound PRD and epics, never caller `nfr_ids` alone.
-Normal sync-sprint-status to `review` remains unchanged; this command does not turn
-review into done. Slice completion never establishes parent-story or whole-NFR
-closure. Story 9.2 remains in-progress until its separately owned work is complete.
-For this bounded Story 9.2 slice retain the parent tracker in-progress even when a
-finalize step would normally synchronize its story_key to review.
-Unchanged historical labels remain historical and provide no reusable evidence;
-new consumption always reruns authenticated verification.
+Phase 4 story completion governance (2026-11-29, sprint-change-proposal-2026-11-29.md):
+Custom Phase 4 seal workflows, per-story Python completion adapters, JSON issue-comment
+approvals, whole-tree subject hashing, and the 24-hour post-push cooldown are retired.
+Story completion is governed by standard GitHub pull requests, required green CI checks
+on the exact commit SHA, and explicit maintainer PR approval/merge (enforcing independent
+peer review via GitHub branch protection once two or more human maintainers exist).
+Record exact verification commands, pass/fail counts, commit SHA, and CI run links in the
+story spec `Verification` section before marking a story `done` in its spec frontmatter
+and `sprint-status.yaml`. Do not commit `_bmad-output/**/evidence/` or `docs/evidence/`
+folders (`scripts/check-committed-files.sh` enforces this).
 """]

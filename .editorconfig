@@ -29,13 +29,6 @@ end_of_line = lf
 [/docs/architecture/oq8/LICENSE]
 end_of_line = lf
 
-# Story 9.2 gate risk matrix inputs are content-hashed; editor saves keep their LF bytes.
-[/_bmad-output/implementation-artifacts/phase-4-gate-risk-matrix.json]
-end_of_line = lf
-
-[/_bmad-output/implementation-artifacts/owner-role-registry.json]
-end_of_line = lf
-
 # Match the checkout policy for MSBuild and workflow source inputs.
 [*.{props,targets}]
 end_of_line = lf
@@ -43,14 +36,8 @@ end_of_line = lf
 [/.github/workflows/*.{yml,yaml}]
 end_of_line = lf
 
-# Explicit byte contracts checked by the gate fixture.
+# Explicit byte contracts checked by the OQ8 fixture.
 [/.github/workflows/oq8-governing-design.yml]
-end_of_line = lf
-
-[/.github/workflows/phase-4-gate-risk-matrix.yml]
-end_of_line = lf
-
-[/tools/phase-4-transition.schema.json]
 end_of_line = lf
 
 # C# files

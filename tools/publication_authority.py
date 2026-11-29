@@ -38,6 +38,7 @@ INVALIDATION = ["subject", "source", "workflow", "inputs", "profile", "deploymen
 MAX_BYTES = 1024 * 1024
 MAX_PROFILE = 4 * MAX_BYTES
 MAX_DEPTH = 32
+WINDOW_SECONDS = 24 * 60 * 60
 BUILD_INPUT_PROOF = "PROFILE_BUILD_INPUT_PROOF_UNAVAILABLE"
 FIXED_MISSING = (
     "G_RUNTIME_PARITY_VERIFIER_UNAVAILABLE", "STORY_3_21_QUALIFICATION_VERIFIER_UNAVAILABLE",
@@ -303,9 +304,48 @@ def missing_prerequisites(root, head, records=(), build_proof=None):
 
 
 
+def api_moment(value):
+    try:
+        return moment(value)
+    except Refusal as error:
+        raise Refusal("API_INVALID", 1) from error
+
+
+def subject_digest(files):
+    """SHA-256 of the sorted `<sha256>  <path>` lines."""
+    lines = sorted(f"{checksum}  {path}\n" for path, checksum in files)
+    return digest("".join(lines).encode("utf-8"))
+
+
+def changed_push(control):
+    require(control.subject is not None, "HISTORY_UNAVAILABLE", 1)
+    current = control.head
+    records = (record for page in control.api.iter_pages("/activity?ref=refs%2Fheads%2Fmain&per_page=100") for record in page)
+    previous_time = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    seen = set()
+    for record in records:
+        require(isinstance(record, dict) and record.get("ref") == "refs/heads/main" and record.get("activity_type") in
+                ("push", "force_push", "pr_merge", "merge_queue_merge", "branch_creation", "branch_deletion"),
+                "HISTORY_UNAVAILABLE", 1)
+        pushed = api_moment(record.get("timestamp"))
+        require(pushed <= previous_time and pushed <= dt.datetime.now(dt.timezone.utc),
+                "HISTORY_UNAVAILABLE", 1)
+        previous_time = pushed
+        after, before = record.get("after"), record.get("before")
+        require(isinstance(after, str) and re.fullmatch(r"[0-9a-f]{40}", after) is not None
+                and isinstance(before, str) and re.fullmatch(r"[0-9a-f]{40}", before) is not None
+                and after == current and after not in seen,
+                "HISTORY_UNAVAILABLE", 1)
+        seen.add(after)
+        require(control.subject_at(after) == control.subject, "HISTORY_UNAVAILABLE", 1)
+        if before == "0" * 40 or control.subject_at(before, allow_absent=True) != control.subject:
+            return pushed
+        current = before
+    raise Refusal("HISTORY_UNAVAILABLE", 1)
+
+
 def lifecycle_subject_at(control, commit, allow_absent=False, record_id=None):
     """Authored claims define the window; raw receipt attachments remain seal inputs."""
-    import phase_4_transition as T
     files = []
     for item in control.request["subjects"]:
         content = control.api.file(commit, item["path"], allow_absent)
@@ -326,20 +366,19 @@ def lifecycle_subject_at(control, commit, allow_absent=False, record_id=None):
             require(len({claim["id"] for claim in claims}) == len(claims))
             content = canonical({"purpose": "publication-authority-window", "schemaVersion": 1, "claims": claims})
         files.append((item["path"], digest(content)))
-    return T.M.subject_digest(files)
+    return subject_digest(files)
 
 
 def record_changed_push(control, record):
     """Later lifecycle records never rewrite an earlier record's issuance window."""
-    import phase_4_transition as T
     scoped = copy.copy(control)
     scoped.subject_at = lambda commit, allow_absent=False: lifecycle_subject_at(control, commit, allow_absent, record["id"])
     scoped.subject = scoped.subject_at(control.head)
-    return T.Control.changed_push(scoped)
+    require(scoped.subject is not None, "HISTORY_UNAVAILABLE", 1)
+    return changed_push(scoped)
 
 
 def authenticate_records(control, records):
-    import phase_4_transition as T
     seen = set()
     for record in records:
         changed = record_changed_push(control, record)
@@ -359,8 +398,8 @@ def authenticate_records(control, records):
         require(re.fullmatch(re.escape(control.api.prefix) + r"/issues/[1-9][0-9]*", comment.get("issue_url", "")) is not None,
                 "AUTHENTICATION_INVALID", 1)
         require(comment.get("created_at") == comment.get("updated_at"), "AUTHENTICATION_EDITED", 1)
-        created = T.timestamp(comment.get("created_at"))
-        require(changed + dt.timedelta(seconds=T.M.WINDOW_SECONDS) <= created <= dt.datetime.now(dt.timezone.utc), "AUTHENTICATION_WINDOW", 1)
+        created = api_moment(comment.get("created_at"))
+        require(changed + dt.timedelta(seconds=WINDOW_SECONDS) <= created <= dt.datetime.now(dt.timezone.utc), "AUTHENTICATION_WINDOW", 1)
         require(moment(record["validity"]["issued_at"]) <= created < moment(record["validity"]["expires_at"]), "AUTHENTICATION_WINDOW", 1)
         expected = {"schema": "hexalith.eventstore.publication-authority-approval.v1", "record_claim_sha256": claim_digest(record),
                     "role": issuer["role"], "subject_sha256": record["subject"]["subject_sha256"], "decision": "approved"}
@@ -402,21 +441,17 @@ def transition_inputs(control):
 
 
 def evaluate_transition(control):
-    import phase_4_transition as T
-    try:
-        document = transition_inputs(control)
-        records = document["records"]
-        require(records[-1]["state"] == control.request["transition"], "STATE_MISMATCH", 1)
-        authenticate_records(control, records)
-        proofs = []
-        profile_check(control.root, records[-1], authenticated=control, proofs=proofs)
-        require(len(proofs) == 1 and B.proved(proofs[0]), BUILD_INPUT_PROOF, 1)
-        control.current_head()
-        _, missing = missing_prerequisites(control.root, control.head, records, build_proof=proofs[0])
-        # Every unrelated fixed authority prerequisite remains mandatory.
-        require(not missing, missing[0] if missing else BUILD_INPUT_PROOF, 1)
-    except Refusal as error:
-        raise T.Refusal("BUSINESS_PREREQUISITE_MISSING", error.code, error.exit_code) from error
+    document = transition_inputs(control)
+    records = document["records"]
+    require(records[-1]["state"] == control.request["transition"], "STATE_MISMATCH", 1)
+    authenticate_records(control, records)
+    proofs = []
+    profile_check(control.root, records[-1], authenticated=control, proofs=proofs)
+    require(len(proofs) == 1 and B.proved(proofs[0]), BUILD_INPUT_PROOF, 1)
+    control.current_head()
+    _, missing = missing_prerequisites(control.root, control.head, records, build_proof=proofs[0])
+    # Every unrelated fixed authority prerequisite remains mandatory.
+    require(not missing, missing[0] if missing else BUILD_INPUT_PROOF, 1)
 
 
 def profile_check(root, record, *, authenticated=None, proofs=None):

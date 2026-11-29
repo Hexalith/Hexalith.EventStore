@@ -21,15 +21,9 @@ docs/architecture/oq8/LICENSE -text
 deploy/dapr/qualification/** text eol=lf
 # Public runtime identities (OCI indexes, pinned sources, chart archive) keep exact bytes.
 deploy/dapr/qualification/public-identities/** -text
-# Story 9.2 gate risk matrix inputs are bound by SHA-256 in every validator result.
-_bmad-output/implementation-artifacts/phase-4-gate-risk-matrix.json text eol=lf
-_bmad-output/implementation-artifacts/owner-role-registry.json text eol=lf
 .github/workflows/dapr-broker-qualification.yml text eol=lf
-# Explicit byte contracts for the authenticated gate subjects.
+# Explicit byte contract for the OQ8 governing-design workflow.
 .github/workflows/oq8-governing-design.yml text eol=lf
-.github/workflows/phase-4-gate-risk-matrix.yml text eol=lf
-.github/workflows/phase-4-*.yml text eol=lf
-tools/phase-4-transition.schema.json text eol=lf
 commitlint.config.mjs text eol=lf
 # Husky hooks execute through /bin/sh and must not acquire CRLF line endings.
 .husky/* text eol=lf

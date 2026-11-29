@@ -5,6 +5,7 @@ stepsCompleted:
   - step-03-create-stories
   - step-04-final-validation
 inputDocuments:
+  - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-29.md
   - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-09-readiness-recovery.md
   - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-08.md
   - _bmad-output/planning-artifacts/sprint-change-proposal-2026-11-01-story-4-16-atomic-conflicting-writes.md
@@ -26,6 +27,8 @@ inputDocumentDigests:
 
 **Evidence policy (2026-10-23).** Per the [evidence-storage simplification spec](../implementation-artifacts/spec-evidence-storage-simplification.md) and architecture AD-12, any acceptance criterion or task below that names a committed record under `_bmad-output/**/evidence/` or a tool that spec deleted is satisfied by the owning story or spec Verification section (commands run, pass/fail counts, commit SHA, CI run link) plus its CI run, and the owning story re-specifies any deleted validator when it is scheduled.
 
+**Governance policy (2026-11-29).** Per the approved [Phase 4 governance simplification proposal](sprint-change-proposal-2026-11-29.md) and [cleanup spec](../implementation-artifacts/spec-phase-4-governance-simplification.md), custom Phase 4 seal machinery (`phase-4-*.yml` seal workflows, per-story Python completion adapters, `phase-4-gate-risk-matrix.json`, `owner-role-registry.json`, JSON issue-comment approvals, whole-tree subject hashing, and the 24-hour post-push cooldown) and **Epic 9 (Stories 9.2–9.5)** are retired by supersession. Open stories across Epics 2–8 retain 100% of their product, runtime, and test acceptance criteria and close via **standard GitHub pull requests, required green CI checks on the exact commit SHA, and explicit maintainer PR approval/merge** (peer review via GitHub once ≥2 human maintainers exist), with verification commands, pass/fail counts, commit SHA, and CI run links recorded in the owning story spec.
+
 **Approved McpCli course correction (2026-09-27).** Stories 5.4 and 7.5 retain their Admin CLI security and typed-client evidence as compatibility requirements. `Hexalith.EventStore.Admin.Cli` and `.Admin.Mcp` are obsolete migration sources. McpCli Epic 5 inventories stream, subscription, cluster, and destructive operations and requires an approved generic admin contract, authorization, and parity proof before removal.
 
 
@@ -35,7 +38,7 @@ The [20 November audit course correction](sprint-change-proposal-2026-11-20.md) 
 
 This document provides the complete epic and story breakdown for eventstore, decomposing the requirements from the PRD, UX Design if it exists, and Architecture requirements into implementable stories.
 
-The [21 November course correction](sprint-change-proposal-2026-11-21.md) records the current input digests and outstanding decisions for Story 9.3. The five digests in the frontmatter identify the previous planning inputs. OR14 governs their renewal after architecture review and owner ratification.
+The [21 November course correction](sprint-change-proposal-2026-11-21.md) records the current input digests and outstanding decisions for Story 9.3. The five digests in the frontmatter identify the previous planning inputs. OR14 governs their renewal after architecture review and owner ratification (Story 9.3 and custom `G-BASELINE` tooling were retired on 2026-11-29 per [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md)).
 
 ## Requirements Inventory
 
@@ -448,13 +451,13 @@ Domain modules can opt into an EventStore-owned, provider-neutral payload-protec
 **Cross-cutting coverage:** NFR1-NFR4, NFR7, NFR9-NFR12, NFR16-NFR17, NFR19
 **Implementation notes:** This post-MVP epic is strictly sequential: the approved security specification authorizes implementation, predecessor evidence gates every later slice, and Story 8.11 alone may close G5 after production-backend, golden, dual-provider, release, and rollback proof.
 
-### Epic 9: Phase 4 Gate Decisions Are Machine-Enforced And Approved At A Declared Assurance Level
-Gate evaluators can prove which failed gate a corrective change is authorized to fix, and that every high-risk gate result was validated in sealed CI and approved at the Assurance Control level the owner-role registry requires, with that level labelled on every result.
+### Epic 9: Phase 4 Gate Decisions Are Machine-Enforced And Approved At A Declared Assurance Level *(Retired by supersession 2026-11-29)*
+*Historical intent:* Gate evaluators can prove which failed gate a corrective change is authorized to fix, and that every high-risk gate result was validated in sealed CI and approved at the Assurance Control level the owner-role registry requires, with that level labelled on every result.
 **Primary users:** Product owner, Test Architect, gate evaluators, release and deployment owners
-**FRs covered:** none (governance). **Refinements owned:** OR7, OR8, OR10, OR13, OR27, OR28; gates G-HIGH-RISK, G-CLAUSE, and G-MVP-COVERAGE; the G-BASELINE validator with the OR15 lifecycle guard; and the corrective-work authorization input to G-BASELINE
-**Story set:** 9.1–9.5
+**FRs covered:** none (governance). **Refinements owned:** OR7, OR8, OR10, OR13, OR27, OR28; gates G-HIGH-RISK, G-CLAUSE, G-MVP-COVERAGE, and G-BASELINE (all retired by supersession 2026-11-29)
+**Story set:** 9.1–9.5 (all closed `done` by supersession: 9.1 on 2026-10-23; 9.2–9.5 on 2026-11-29)
 **Cross-cutting coverage:** supporting NFR7, NFR12, NFR16 as listed by G-HIGH-RISK; closes none of them
-**Implementation notes:** Added by `sprint-change-proposal-2026-09-26.md`. MVP epic, independent of Epic 8. AD-12 and PRD §0 require the owner to record corrective scope and evidence in the owning spec. Story 9.1 is historical. While the registry names one human, Story 9.2 closes on sealed CI plus a time-separated owner attestation and is labelled `single-maintainer-attested` (Assurance Control, `sprint-change-proposal-2026-09-26-solo-maintainer-assurance.md`). Stories 9.3–9.5 were added by `sprint-change-proposal-2026-10-07.md`. No Epic 9 story grants readiness, release, deployment, or migration authority. **Truthful-FAIL CI rule (2026-10-07):** A gate validator's fixture suite runs as a blocking check. Its live gate evaluation runs on every push to `main` and publishes a retrievable PASS/FAIL result without blocking merges, so a truthful FAIL never blocks unrelated work. Gate validators use their dedicated workflows and never edit `.github/workflows/ci.yml` or `docs/ci.md` unless a Story 4.15 reseal is planned.
+**Implementation notes:** Added by `sprint-change-proposal-2026-09-26.md` and extended by `sprint-change-proposal-2026-10-07.md`. **Retired by supersession (2026-11-29):** Per [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md), custom Phase 4 seal workflows, per-story completion adapters, `phase-4-gate-risk-matrix.json`, `owner-role-registry.json`, JSON issue-comment approvals, the 24-hour cooldown, and custom Python baseline/clause/MVP-coverage validators (Stories 9.2–9.5) are retired in favor of standard GitHub PR + required green CI checks + explicit maintainer PR approval/merge. Epic 9 is closed `done` (retired by supersession).
 
 **Sequencing rule:** Epic numbers organize product outcomes; they do not grant blanket execution authority. Architecture decisions, safety prerequisites, exact evidence gates, and backward-only story dependencies govern implementation order. Relevant Epic 5 Phase 0 protections must precede exposed or administrative surfaces even when those surfaces have lower epic numbers.
 
@@ -7989,9 +7992,9 @@ So that on-premises payload protection uses the built-in component with exact hi
 
 <!-- Epic 8 story set confirmed complete for planning, including prerequisite Story 8.12. -->
 
-## Epic 9: Phase 4 Gate Decisions Are Machine-Enforced And Approved At A Declared Assurance Level
+## Epic 9: Phase 4 Gate Decisions Are Machine-Enforced And Approved At A Declared Assurance Level *(Retired by supersession 2026-11-29)*
 
-Gate evaluators can prove which failed gate a corrective change is authorized to fix, and that every high-risk gate result was validated in sealed CI and approved at the Assurance Control level the owner-role registry requires, with that level labelled on every result. Stories 9.1–9.2 were added by `sprint-change-proposal-2026-09-26.md`; Stories 9.3–9.5 by `sprint-change-proposal-2026-10-07.md`; all start in `backlog`.
+*Historical summary:* Gate evaluators can prove which failed gate a corrective change is authorized to fix, and that every high-risk gate result was validated in sealed CI and approved at the Assurance Control level the owner-role registry requires, with that level labelled on every result. Stories 9.1–9.2 were added by `sprint-change-proposal-2026-09-26.md`; Stories 9.3–9.5 by `sprint-change-proposal-2026-10-07.md`. Per [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md), Story 9.1 (retired 2026-10-23) and Stories 9.2–9.5 (retired 2026-11-29) are closed `done` by supersession in favor of standard GitHub PR + required green CI checks + explicit maintainer PR approval/merge.
 
 ### Story 9.1: Corrective-Work Authorization Record And Validator
 
@@ -8109,6 +8112,8 @@ So that no high-risk result overstates the assurance behind it.
 
 Story 9.2 stays in progress until every enrolled path has authenticated use on its exact subject ([proposal](sprint-change-proposal-2026-11-25.md)).
 
+**Current reconciliation (2026-11-29):** Superseded by [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md) and [spec-phase-4-governance-simplification.md](../implementation-artifacts/spec-phase-4-governance-simplification.md), which retired the custom Phase 4 risk-matrix, transition, story-completion, and gate-decision scripts, schema, data files, and tests in favor of standard GitHub PR + required green CI checks + explicit maintainer PR approval/merge; the row is closed `done` by supersession.
+
 ### Story 9.3: Planning Baseline Manifest And Drift Guard
 
 As a Product owner,
@@ -8158,6 +8163,8 @@ So that the PRD, architecture, UX, epics, tracker, and story records cannot sile
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md`. Extended 2026-10-07 by `sprint-change-proposal-2026-10-07-architecture-routing.md` (Group 5): the repin change carries the staged AD-ID propagation. Approved 2026-11-09 clarification: detailed UX is final; no digest is repinned by this correction. Substantive reconciliation, architecture closure/ratification, actual checks and final baseline approval remain pending under AD-12; Story 9.3 remains backlog.
 
+**Current reconciliation (2026-11-29):** Superseded by [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md); custom `G-BASELINE` planning-manifest and Python drift-guard tooling is retired in favor of normal BMAD planning reviews, story specs, and GitHub PR approval. The row is closed `done` by supersession.
+
 ### Story 9.4: Stable Clause Ledger And All-Clauses Validator
 
 As a Product owner,
@@ -8193,6 +8200,8 @@ So that no parent requirement closes on a status label or on a partial set of cl
 **And** the workflow follows the Epic 9 truthful-FAIL CI rule.
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md`.
+
+**Current reconciliation (2026-11-29):** Superseded by [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md); custom `G-CLAUSE` Python all-clauses validator tooling is retired in favor of story specs, tests, CI, and GitHub PR review. The row is closed `done` by supersession.
 
 ### Story 9.5: Phase 4 MVP Coverage Manifest And Validator
 
@@ -8234,3 +8243,5 @@ So that MVP completion and readiness are computed rather than asserted.
 **And** each rejection path is proven by a negative fixture beside a positive control, and the workflow follows the Epic 9 truthful-FAIL CI rule.
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md`.
+
+**Current reconciliation (2026-11-29):** Superseded by [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md); custom `G-MVP-COVERAGE` CI manifest and Python validator tooling is retired while FR1–FR36, NFR1–NFR18, and §7.1 clauses remain in scope via story specs, `sprint-status.yaml`, and CI. The row is closed `done` by supersession.

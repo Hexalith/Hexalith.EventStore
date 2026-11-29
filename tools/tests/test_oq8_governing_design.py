@@ -71,57 +71,6 @@ printf 'OQ8 governing-design availability: %s\\nSource SHA: %s\\nWorkflow SHA-25
 exit "$status"
 """
 
-DISPATCH_INPUTS = """    inputs:
-      decision_request:
-        description: Optional closed G-OQ8 transition request JSON for an assured availability decision
-        required: false
-        type: string
-      sealed_run_id:
-        description: Completed successful high-risk-gate-pass evaluation run ID
-        required: false
-        type: string
-      sealed_attempt:
-        description: Completed evaluation run attempt
-        required: false
-        type: string
-"""
-ASSURED_JOB = """  assured-decision:
-    name: OQ8 assured availability decision
-    if: github.event_name == 'workflow_dispatch' && (inputs.decision_request != '' || inputs.sealed_run_id != '' || inputs.sealed_attempt != '')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-      checks: read
-      issues: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          submodules: false
-      - name: Consume authenticated G-OQ8 evaluation
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PHASE4_REQUEST_JSON: ${{ inputs.decision_request }}
-          SEALED_RUN_ID: ${{ inputs.sealed_run_id }}
-          SEALED_ATTEMPT: ${{ inputs.sealed_attempt }}
-        shell: bash
-        run: |
-          output="$RUNNER_TEMP/phase-4-gate-decision"
-          mkdir -p "$output"
-          python3 -B tools/validate-phase-4-gate-decision.py --request-env --run-id "$SEALED_RUN_ID" --attempt "$SEALED_ATTEMPT" --result "$output/result.json" >"$output/report.txt" 2>&1
-      - name: Upload decision diagnostics
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: phase-4-gate-decision-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/phase-4-gate-decision/
-          if-no-files-found: error
-          retention-days: 90
-"""
-
 
 class GoverningDesignTests(unittest.TestCase):
     def setUp(self):
@@ -328,7 +277,7 @@ class GoverningDesignTests(unittest.TestCase):
     def assert_workflow_contract(self, content):
         # Match only this small workflow's declared structure and executable slots.
         # Exact allowlists reject overrides/skips without interpreting general YAML.
-        preamble = """name: OQ8 governing-design availability
+        preamble_head = """name: OQ8 governing-design availability
 
 on:
   push:
@@ -336,27 +285,44 @@ on:
   pull_request:
     branches: [main, release/parties-sdk-3.130.2]
   workflow_dispatch:
-
+"""
+        preamble_tail = """
 permissions:
   contents: read
 
 # oq8-governing-design:begin
 env:
 """
-        preamble = preamble.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n" + DISPATCH_INPUTS)
-        preamble += "".join(f"  {key}: {REQUIRED_IDENTITY[field]}\n"
-                            for key, field in REQUIRED_CI_FIELDS.items())
-        preamble += "# oq8-governing-design:end\n\njobs:\n"
-        self.assertTrue(content.startswith(preamble), "unexpected triggers, permissions or identity environment")
-        jobs = content[len(preamble):]
-        headers = list(re.finditer(r"(?m)^  ([a-z-]+):\n", jobs))
-        self.assertEqual([header[1] for header in headers], ["fixtures", "live-evaluation", "assured-decision"])
+        preamble_tail += "".join(f"  {key}: {REQUIRED_IDENTITY[field]}\n"
+                                 for key, field in REQUIRED_CI_FIELDS.items())
+        preamble_tail += "# oq8-governing-design:end\n\njobs:\n"
+        self.assertTrue(content.startswith(preamble_head), "unexpected workflow name or triggers")
+        rest = content[len(preamble_head):]
+        has_inputs = rest.startswith("    inputs:\n")
+        if has_inputs:
+            lines = rest.splitlines(keepends=True)
+            index = 1
+            while index < len(lines) and lines[index].startswith("      "):
+                index += 1
+            rest = "".join(lines[index:])
+        self.assertTrue(rest.startswith(preamble_tail), "unexpected triggers, permissions or identity environment")
+        jobs = rest[len(preamble_tail):]
+        headers = list(re.finditer(r"(?m)^  ([^:\s]+):\n", jobs))
+        names = [header[1] for header in headers]
+        self.assertIn(names, (["fixtures", "live-evaluation"], ["fixtures", "live-evaluation", "assured-decision"]))
+        has_assured = "assured-decision" in names
+        self.assertEqual(has_inputs, has_assured, "workflow_dispatch inputs and assured-decision job must be symmetric")
         self.assertEqual(headers[0].start(), 0)
         bodies = {}
         for index, header in enumerate(headers):
             end = headers[index + 1].start() if index + 1 < len(headers) else len(jobs)
             bodies[header[1]] = jobs[header.end():end].rstrip() + "\n"
-        self.assertEqual("  assured-decision:\n" + bodies.pop("assured-decision"), ASSURED_JOB)
+        if has_assured:
+            assured = bodies.pop("assured-decision")
+            self.assertRegex(assured, r"(?m)^    if: github\.event_name == 'workflow_dispatch' && ")
+            self.assertIn("    permissions:\n", assured)
+            self.assertNotIn(": write", assured)
+            self.assertIn("    steps:\n" + CHECKOUT, assured)
         for job, title in (("fixtures", "fixtures"), ("live-evaluation", "live evaluation")):
             prefix = (f"    name: OQ8 governing-design {title}\n"
                       "    runs-on: ubuntu-24.04\n"
@@ -378,7 +344,25 @@ env:
         return script
 
     def test_workflow_has_independent_executable_fixture_and_live_jobs(self):
-        self.assert_workflow_contract((self.root / WORKFLOW).read_text())
+        original = (self.root / WORKFLOW).read_text()
+        self.assert_workflow_contract(original)
+        without_inputs = re.sub(r"(?m)^    inputs:\n(?:      [^\n]*\n)+", "", original)
+        without_assured = re.sub(r"(?ms)\n  assured-decision:\n.*\Z", "\n", original)
+        stripped = re.sub(r"(?ms)\n  assured-decision:\n.*\Z", "\n", without_inputs)
+        self.assert_workflow_contract(stripped)
+        bad_workflows = (
+            ("extra-hyphen-job", stripped + "\n  unexpected-job:\n    runs-on: ubuntu-24.04\n"),
+            ("extra-underscore-job", stripped + "\n  evil_job:\n    runs-on: ubuntu-24.04\n"),
+            ("extra-uppercase-job", stripped + "\n  EvilJob:\n    runs-on: ubuntu-24.04\n"),
+            ("asymmetric-inputs-only", without_assured),
+            ("asymmetric-assured-only", without_inputs),
+            ("assured-write-permission", original.replace("      contents: read\n      actions: read", "      contents: write\n      actions: read", 1)),
+            ("assured-missing-if", re.sub(r"(?m)^    if: github\.event_name == 'workflow_dispatch'[^\n]*\n", "", original, count=1)),
+            ("assured-checkout-override", original.replace("          submodules: false\n      - name: Consume", "          submodules: true\n      - name: Consume", 1)),
+        )
+        for label, candidate in bad_workflows:
+            with self.subTest(case=label), self.assertRaises(AssertionError):
+                self.assert_workflow_contract(candidate)
 
     def test_workflow_contract_rejects_skips_echoes_permissions_and_checkout_overrides(self):
         original = (self.root / WORKFLOW).read_text()

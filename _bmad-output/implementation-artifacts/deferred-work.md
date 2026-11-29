@@ -7005,3 +7005,19 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Ensure `.github/workflows/phase-4-high-risk-nfr-story-done.yml` emits `$RUNNER_TEMP/phase-4-transition` diagnostics if Story 2.18 pre-provisioning fails (and align pre-provisioning with CiCd ownership).
   evidence: In `.github/workflows/phase-4-high-risk-nfr-story-done.yml`, `Provision pinned Story 2.18 evidence inputs` runs before `Verify this guarded attempt` creates `$RUNNER_TEMP/phase-4-transition/`; if provisioning fails, `Upload attempt diagnostics` (`if-no-files-found: error`) also fails with no diagnostic artifact. Workflow edits are owned by `Hexalith.CiCd`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phase-4-governance-simplification.md`
+  summary: Coordinate `Hexalith.CiCd` workflow cleanup to remove `.github/workflows/phase-4-*.yml`, strip `assured-decision` from `.github/workflows/oq8-governing-design.yml`, and remove the deleted `test_phase_4_transition.py` step from `.github/workflows/publication-authority.yml`.
+  evidence: Deleting the 30 Phase 4 files leaves `.github/workflows/publication-authority.yml:28-29` exiting `5` (`NO TESTS RAN`) before `check_production_profile_bridge.py` runs, and leaves `phase-4-transition-fixtures.yml`/`phase-4-gate-risk-matrix.yml` invoking deleted files. `.github/workflows/` is owned by `Hexalith.CiCd` and cannot be edited in EventStore.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phase-4-governance-simplification.md`
+  summary: Update Story 3.19's `tools/publication_authority.py` (`REGISTRY` / `authenticate_records()`) and `docs/architecture/publication-authority-v1.md` to drop the retired `owner-role-registry.json` and 24-hour JSON issue-comment approval contract.
+  evidence: `tools/publication_authority.py:28,207,379` still pins `owner-role-registry.json` and reads `control.local(REGISTRY)` in `authenticate_records()`, which is unreachable from CLI `live()`/`structural` today but will fail when Story 3.19 wires an unmocked caller against a real checkout.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phase-4-governance-simplification.md`
+  summary: Ensure local offline `microsoft.netcore.app.ref` `10.0.15` reference metadata is available or documented for `tools/tests/test_release_api_compatibility.py`.
+  evidence: `test_release_api_compatibility.RealApiCompatTests.test_actual_compatible_removed_member_and_named_argument_controls` fails locally with `Offline real control requires reference metadata 10.0.15` when that package is absent from the local NuGet cache (pre-existing in untouched compatibility verifier).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phase-4-governance-simplification.md`
+  summary: Add a 2026-11-29 supersession note to `_bmad-output/planning-artifacts/implementation-readiness.md` and finalize Story 2.18 (`spec-2-18` + `#410` + `sprint-status.yaml`) once CI replaces failed `b5e4215fc` run `46241850106`.
+  evidence: `implementation-readiness.md` still references retired `validate-phase-4-gate-risk-matrix.py` and `validate-phase-4-mvp-coverage.py`; Story 2.18 remains at `review`/`in-review` and `#410` open per Owner Decision Option A because `b5e4215fc` CI run `46241850106` failed on two unrelated `Hexalith.EventStore.Server.Tests` cases (while Integration Tests `46241849736` succeeded).
