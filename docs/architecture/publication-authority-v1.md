@@ -1,74 +1,69 @@
-# Publication authority v1
+# Publication authority v2
 
-This is Story 3.19's construction contract. It issues no records and grants no
-release, deployment or story-completion authority. Candidate references retain
-immutable identities, rather than committed proof packets. Historical 3.15 and
-9.2 conclusions stay on their original subjects.
+Story 3.19 validates publication records under the GitHub PR, CI and maintainer
+approval process adopted on 2026-11-29. These tools validate evidence and grant
+no release, deployment or story-completion authority.
 
-`tools/publication-authority.schema.json` defines closed version-1 JSON records.
-The stdlib validator additionally enforces relationships, ordered states,
-predecessor digests, time, role and assurance constraints. Bounds are five
-records, 1 MiB per record document, depth 32, 100 packages/extensions and 512
-characters per identifier. Duplicate or unknown fields, nonfinite numbers,
-unsafe paths, symlinks and oversized files refuse with safe stable codes.
+`tools/publication-authority.schema.json` defines closed records with
+`schema: hexalith.eventstore.publication-authority.v2` and `version: 2`.
+The Python validator also checks linked digests, validity, state-specific roles
+and assurance. Bounds include five records per chain, 1 MiB per document,
+depth 32, up to 100 packages or extensions and 512 characters per identifier.
+Duplicate or unknown fields, nonfinite numbers, unsafe paths, symlinks and
+oversized files refuse with stable codes.
 
-The only ordered chain is `built` → `evidence-candidate-published` →
-`evidence-validated` → `release-available` → `production-promoted`. Structural
-checks accept a complete prefix, beginning at `built`, and report
-`structural: PASS, authority: unevaluated`. Structural validation authenticates
-neither a synthetic fixture nor a real declaration. Authority evaluation today
-always reports truthful `FAIL`. Malformed input exits 2; an unproven prerequisite
-or invalid chain exits 1; structural success alone exits 0. No pass option or
-caller-selected executable adapter exists.
+The lifecycle is `built` → `evidence-candidate-published` →
+`evidence-validated` → `release-available` → `production-promoted`.
+The structural command checks each prefix and reports `authority: unevaluated`
+on success. Malformed input exits 2. An unproven prerequisite or invalid chain
+exits 1. Structural success exits 0.
 
-Each record binds its schema/version, unique ID/state, immutable subject and
-source, package identities and OCI index digest, candidate identity, validator
-repository/commit/path/code digest/result/receipt-set digest, predecessor digest,
-numeric human issuer/role, owner-written approval comment identity/body digest,
-role registry identity, matching state-specific outcome, issuance/expiry,
-revocation/invalidation and their rules, publisher/gitlink identities and required,
-achieved and input assurance levels. A record cannot exceed its lowest input or
-predecessor assurance. Expired, future, revoked and invalidated records refuse;
-there is no inherited authority from an earlier passing result.
+Each record binds its ID, state, immutable subject and source, package identities
+and OCI index digest, candidate, validator identity and result, receipt-set digest,
+predecessor, issuer and role, PR and CI evidence, matching outcome, issuance and
+expiry, revocation and invalidation, publisher and gitlink identities, and
+required, achieved and input assurance levels. Each successor binds its
+predecessor's full digest. Assurance cannot exceed the weakest input or
+predecessor. Expired, future, revoked and invalidated records fail.
 
-EventStore subjects have kind `eventstore-package` and owner/source repository
-`Hexalith/Hexalith.EventStore`. Platform subjects have kind
-`platform-composed-host` and owner/source repository `Hexalith/Hexalith.Platform`.
-The complete subject (including eligible server package, extensions, catalog and
-runtime) and candidate stay identical throughout a chain. Changing either starts
-a new chain at `built`. Package receipts cannot establish a composed host's state.
-Platform subject/issuer registration and extension API approvals have separate
-fixed missing-prerequisite refusals. Existing EventStore role registration never
-implies those Platform approvals.
+An `eventstore-package` subject belongs to `Hexalith/Hexalith.EventStore`.
+A `platform-composed-host` subject belongs to `Hexalith/Hexalith.Platform`.
+Its eligible EventStore package, extensions, catalog and runtime are part of
+the exact subject. Changing the subject or candidate starts a new chain at
+`built`. Platform issuer and extension API approvals apply separately to the
+composed host. EventStore package receipts stay on their original subject.
 
-The roles, in state order, are `eventstore-owner`, `release-owner`, `test-owner`,
-`release-owner`, `deployment-owner`; a Platform `built` record instead uses its
-registered `deployment-owner`. Separate content-bound records/comments are required
-for each role and state even if one human holds several roles. Production authority
-rechecks every record's current registry, unedited authenticated GitHub comment,
-numeric human issuer, exact claim and 24-hour push-based subject window through
-9.2's read-only transport. Tools, CI identities and fixture transports grant no
-human authority. Two-human registries retain independent-author separation.
+The issuer roles in state order are `eventstore-owner`, `release-owner`,
+`test-owner`, `release-owner` and `deployment-owner`. A Platform `built`
+record uses `deployment-owner`. The numeric GitHub issuer ID matches the
+approver's ID.
 
-## Canonical record and approval identities
+## Canonical record and PR approval identities
 
-Canonical JSON is ASCII UTF-8, sorted object keys, compact separators,
-`ensure_ascii=true`, decimal integers, no nonfinite values, no BOM or final LF.
-Arrays retain their declared order. This encoding applies only to these records;
-it never replaces production-profile or Builds release-evidence encodings.
+Canonical JSON uses ASCII UTF-8, sorted object keys, compact separators,
+`ensure_ascii=true`, decimal integers and ordered arrays. It excludes nonfinite
+values, a BOM and a final LF. The lowercase SHA-256 record digest hashes the
+canonical object `{"purpose":"publication-authority-record","schemaVersion":2,"record":R}`.
+The full preimage includes the approval object. Profile and Builds evidence
+use their own encodings.
 
-A record's lowercase SHA-256 preimage is the canonical object
-`{"purpose":"publication-authority-record","schemaVersion":1,"record":R}`.
-There is no serialized self-digest. Each successor binds this digest of the entire
-predecessor. To avoid a comment/record hash cycle, an approval claim uses
-`{"purpose":"publication-authority-approval","schemaVersion":1,"record":C}`,
-where C is R with `approval.comment_id`, `approval.body_sha256` and
-`issuer.authentication_evidence_sha256` set to null. The comment ID is attached
-only after the owner posts its immutable body. The immutable comment body is
-closed JSON with `schema: hexalith.eventstore.publication-authority-approval.v1`,
-`record_claim_sha256`, `role`, `subject_sha256`, `decision: approved`. Both record
-authentication digest fields bind SHA-256 of its exact body bytes. The full record
-digest still includes these authentication digests and the comment ID.
+Each approval binds `repository`, `pr_number`, `head_sha`,
+`merge_commit_sha`, `ci_run_id`, `ci_conclusion: success`,
+`approver_github_id` and `approved_at`. The PR targets `main` in the
+source repository and must be merged. The PR head equals the record's source
+SHA and the merge SHA matches GitHub's response. The referenced Actions run
+must be completed and successful on one of those exact SHAs. Required checks
+are governed through GitHub PR policy. Each predecessor's approval is checked
+and the same approval cannot be replayed for another state.
+
+The approver must be a human GitHub user with `admin` or `maintain` permission
+in the repository. At `single-maintainer-attested`, an exact-head approval
+review or explicit human merge attribution can satisfy the approval. At
+`independent`, the approver must have submitted an `APPROVED` review on the
+exact PR head and have a different GitHub ID from the author. GitHub peer
+review is required once there are at least two human maintainers. The approval
+timestamp must match the attributed review or merge and fall within the
+record's validity interval.
 
 ## Profile and deployment
 
@@ -197,36 +192,31 @@ source, workflow, inputs, registry or revocation state invalidates consumption.
 
 ## Fixed authority boundary
 
-The lifecycle adapter uses 9.2's authenticated evaluation and separate completed
-sealed-run consumption. Code/schema/owner profile sources, release workflow,
-record, sole profile, external inventory, source composition and rendered inputs
-must all bind exact current-head bytes and belong to the lifecycle subject used
-for the push window. Only the records slot uses an authored-claim projection:
-its window digest replaces each record with its ID and approval-claim digest,
-excluding the returned comment ID and the two body hashes. Attaching a receipt
-therefore preserves the window; every authored claim change resets it. Each record
-uses its own claim projection for its issuance window, so a later state does not
-rewrite an earlier issuance. Exact raw records bytes remain bound in the request
-and sealed result; consumption reruns these checks and
-rechecks main after evaluation. Seals belong only to dedicated dispatched
-release/promotion attempts. Main evaluation is non-promoting and never seals.
+Version 2 uses approval invalidation in the record rules for changes to the
+approval evidence. Each transition verifies its whole predecessor chain and
+authenticated PR and CI evidence. The validator also requires exact current-head
+bindings for implementation and schema, architecture and release workflow,
+owner profile sources, records, profile, composing inventory and its source,
+and rendered deployment inputs where applicable.
 
-Publisher SHA is resolved from the tracked release workflow's pinned Builds
-checkout; Builds gitlink SHA is resolved from the authenticated EventStore Git
-tree, never supplied as proof by a record. These revisions may differ: both exact
-identities are bound. A future approved integration must verify the Builds-owned
-`ReleaseEvidenceCodec` at both identities; neither a similarly named file nor
-`ReleaseRecordCodec` supplies that verification. No future codec API is assumed.
-Until an approved fixed integration exists, `RELEASE_EVIDENCE_CODEC_UNAVAILABLE`
-refuses all records beyond `evidence-validated`.
+The AD-26 status check reads the bound `architecture.md`. A single
+`[ADOPTED]` heading passes the status check. `[ASSUMPTION]` reports
+`AD26_NOT_ADOPTED`. A missing, duplicate or unrecognized heading reports
+`AD26_STATUS_INVALID`. The adopted production target still requires separate
+qualification proof. Offline `evaluate` reports
+`PR_APPROVAL_VERIFICATION_REQUIRED` and returns
+`hexalith.eventstore.publication-authority-result.v2` with `result: FAIL`
+and `authority: unproven`.
 
-After a complete invocation proof, the remaining fixed missing verifiers are G-RUNTIME-PARITY (3.15's historical closure
-is insufficient), 3.21 exact runtime/selected broker, 5.7 components/physical-target
-isolation, 5.13 activated catalogs, 7.22 complete scheduler/placement restore,
-AD-26 Architecture/Platform ratification, 4.16 append protection, workload issuer
-approval, applicable corrective authorization and sealed predecessor reruns.
-Platform subjects also need explicit issuer and extension API approvals.
-Registry/transition authentication and required/achieved/lowest-input assurance
-remain mandatory even after these future integrations exist. Saved results,
-planning status, package availability, approvals or fixture substitutions never
-replace any fixed prerequisite. No deleted 9.1/parity-packet machinery is restored.
+The tracked release workflow pins the Builds publisher revision. The EventStore
+Git tree pins the Builds gitlink. Both revisions must match the record.
+`RELEASE_EVIDENCE_CODEC_UNAVAILABLE` remains until the approved Builds
+`ReleaseEvidenceCodec` is integrated. Fresh verified profile bridge execution
+is required to clear `PROFILE_BUILD_INPUT_PROOF_UNAVAILABLE`.
+
+The remaining fixed verifiers cover G-RUNTIME-PARITY (Story 3.15), exact runtime
+and broker qualification (3.21), production components and physical-target
+isolation (5.7), activated catalogs (5.13), scheduler and placement restore (7.22),
+append protection (4.16) and workload issuer approval (AD-36). Composed hosts
+also require Platform issuer and extension API verifiers. Planning status,
+package availability and saved or synthetic results cannot satisfy those gates.

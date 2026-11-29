@@ -55,8 +55,23 @@ pressure fault cannot produce the required Produce error 89. Rotation still
 requires completion of earlier work on the same live old publisher or an accepted
 per-request discriminator and the authenticated principal and effective deny ACL
 join. Exact profile admission, Platform's separate hosted-attempt approval,
-staging/recovery proof and authenticated AD-26 decisions remain required.
+staging/recovery proof and the qualification and approval gates under adopted AD-26 remain required.
 [Broker evidence contract](../../docs/implementation/story-3-21-broker-remediation-evidence-contract.md)
+
+## AD-26 PR Ratification Alignment — 2026-11-29
+
+EventStore AD-26 is `[ADOPTED]` and establishes Kafka as the MVP durable broker
+target. The required promotion evidence includes independently verified passes
+for all 12 Kafka vectors, exact Dapr `1.19.2` runtime parity, Story 4.16
+append/conflict-protection capability proof and Platform Story 4.17 staging and
+Kubernetes rehearsal. The qualification CI results and the exact selected inputs
+must be bound in a GitHub PR with explicit maintainer approval and merge, with
+independent peer review once two or more human maintainers exist. This process
+supersedes the earlier per-role AD-26 record requirements.
+
+Historical runtime locks and their verifier remain bound to their original bytes.
+Reconcile the broker verifier's non-authorizing refusal wording and matching test
+when authoring the new versioned Kafka-only execution profile lock.
 
 ## Approved Story 4.16 Capability Handoff
 
@@ -83,18 +98,18 @@ Owner “approve and accept” (2026-11-01) accepts the [atomic conflict-protect
 - [x] `tests/Hexalith.EventStore.IntegrationTests/Fixtures/DurableBrokerQualificationFixture.cs` and `ContractTests/DurableBrokerQualificationTests.cs` — exercise each candidate through real Dapr hosts: crash/redelivery, broker restart, durable quarantine and failed diversion, retention/expiry, stable IDs, scopes, TLS/secrets/rotation, cancellation/backpressure and missing bindings. Require persisted application readback and broker diagnostics as separate evidence.
 - [x] `tools/validate-dapr-broker-qualification.py` and `tools/tests/test_dapr_broker_qualification.py` — validate identities, retained hashes, complete scenario outcomes and non-authority; mutation-prove below-floor/mutable pins, missing/false evidence and missing owner binding.
 - [x] `.github/workflows/dapr-broker-qualification.yml` — add an independent, manually invoked non-promoting qualification lane, with immutable tool/image inputs and retained sanitized receipts.
-- [ ] `deploy/dapr/qualification/` and owning producer/verifier — Retain the existing packets and profiles. After the Kafka pressure and rotation inputs are established, bind a versioned Kafka-only execution profile and verify that it enforces exactly the 12 Kafka vectors. Close the capture/preservation task only when the independent verifier accepts the complete executed capture and unrelated-resource preservation. Retain every rejected guarantee. Deliver proposed Story 3.17 rows, Story 5.9 drift and content-bound inputs to Platform's existing hosted qualification work. Platform owns the later exact production deployment/restore bundle. Accept Platform rehearsal receipts into Story 3.21 only when they bind the same qualified immutable runtime/component/broker inputs and the actual composed workload identity. After valid AD-26 records explicitly select a qualified candidate, retain accepted selected-component and runtime/profile-input handoff receipts for Stories 5.7/3.19.
+- [ ] `deploy/dapr/qualification/` and owning producer/verifier — Retain the existing packets and profiles. After the Kafka pressure and rotation inputs are established, bind a versioned Kafka-only execution profile and verify that it enforces exactly the 12 Kafka vectors. Close the capture/preservation task only when the independent verifier accepts the complete executed capture and unrelated-resource preservation. Retain every rejected guarantee. Deliver proposed Story 3.17 rows, Story 5.9 drift and content-bound inputs to Platform's existing hosted qualification work. Platform owns the later exact production deployment/restore bundle. Accept Platform rehearsal receipts into Story 3.21 only when they bind the same qualified immutable runtime/component/broker inputs and the actual composed workload identity. After passing qualification CI and explicit maintainer PR approval and merge bind the exact candidate under adopted AD-26, retain accepted selected-component and runtime/profile-input handoff receipts for Stories 5.7/3.19.
 
 **Acceptance Criteria:**
 
 - Given the Kafka-only successor, when the isolated lane completes, then all 12 Kafka vectors have observed bounded results. Technical qualification requires all 12 to be independently verified PASS.
 - Given a retained packet, when independently verified, then source/component/binary/OCI identities and scenario evidence reproduce without touching production or changing sealed workflows.
 - Given read-only inspection and a proposed rollout, when compared with retained baselines, then unrelated workspace bytes and workload specifications remain unchanged; production changes still require exact-bundle approval.
-- Given missing owner ratification, when eligibility is checked, then it reports truthful FAIL and no selected broker, promotion or story-done result.
+- Given missing AD-26 adoption, passing qualification CI or explicit maintainer PR approval, when eligibility is checked, then it reports truthful FAIL and withholds qualified-input handoff, promotion and story completion.
 
 - A complete, integrity-valid failed experiment may complete the separate ES-DIAG diagnostic slice. It never marks candidate qualification or Story 3.21 done. Missing observations, preservation failure or contradictory receipts fail even that capture milestone. Kafka pressure and rotation must meet their existing closure controls before Kafka qualifies. RabbitMQ pressure, rotation and missing bindings retain their original failures and separate qualification requirements.
 - Platform's rehearsal binds server/node versions, chart/rendered manifests, admission and sidecar injection, mTLS/trust domains, DNS, native TLS, OpenBao generations and grants, topic catalog, durable storage restart, scheduler/placement and isolated restore. Applicable Dapr delivery/security/fault vectors run against the actual shared host with target deviations retained; local SQLite readback is not PostgreSQL actor proof.
-- Story 3.21 stays in progress until qualified selected inputs, valid owner AD-26 records and accepted 5.7/3.19 input bindings exist. It does not wait for Story 3.19 to issue the downstream records that depend on it. Story 3.19 issuance and production execution remain separately blocked.
+- Story 3.21 stays in progress until adopted AD-26, qualified inputs with passing CI and explicit maintainer PR approval and merge, and accepted 5.7/3.19 input bindings are all verified. It does not wait for Story 3.19 to issue the downstream records that depend on it. Story 3.19 issuance and production execution remain separately blocked.
 
 ## Implementation Notes
 
@@ -102,7 +117,7 @@ The local Docker stage is implemented; it does not establish self-hosted Kuberne
 
 Twenty-five verifier tests pass. They include contradictory Dapr state readback, wrong loaded components/source identities, false security outcomes, rejected remote Docker endpoints with no cleanup mutation, and escaping input paths rejected before copying. Debug package-mode integration build passes with zero warnings/errors. The source-mode CS1704 blocker is retained separately without changing dependency pins.
 
-Actual broker failures and preservation blockers are retained rather than repaired by changing the pinned runtime or weakening gates. Production selection, Kubernetes rehearsal, protected prior-release inputs, restore/envelope proof, owner records and the exact production bundle remain outstanding. Story status stays `in-progress`.
+Actual broker failures and preservation blockers are retained rather than repaired by changing the pinned runtime or weakening gates. Production selection, Kubernetes rehearsal, protected prior-release inputs, restore/envelope proof, PR and CI approval evidence and the exact production bundle remain outstanding. Story status stays `in-progress`.
 
 EventStore's local Builds pins are now 6.8.5. The [Platform 4.17 toolchain handoff](#builds-adoption-and-toolchain-readback--2026-11-26) records the matching D5 source catalog, the clean SDK restore and the outstanding released-tool and execution readbacks.
 

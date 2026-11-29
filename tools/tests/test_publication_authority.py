@@ -19,6 +19,7 @@ import publication_authority as P
 
 H = lambda label: hashlib.sha256(label.encode()).hexdigest()
 NOW = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
+AD26_HEADING = '### AD-26 - Production Runs Only On A Proven Fail-Closed Profile'
 
 
 def copy_bridge_inputs(root):
@@ -34,7 +35,7 @@ def chain(kind='eventstore-package'):
     for index, state in enumerate(P.STATES):
         role = P.ROLES[index]
         if kind == 'platform-composed-host' and index == 0: role = 'deployment-owner'
-        record = {'schema': P.SCHEMA, 'version': 1, 'id': 'synthetic:' + state, 'state': state,
+        record = {'schema': P.SCHEMA, 'version': 2, 'id': 'synthetic:' + state, 'state': state,
                   'subject': {'kind': kind, 'owner': owner, 'source_repository': owner, 'source_sha': 'a'*40,
                               'subject_sha256': H('subject'), 'packages': [{'id': 'synthetic-package', 'version': '1.0.0', 'sha256': H('package')}],
                               'oci_index_sha256': H('oci'), 'server_package_sha256': H('package'), 'extensions_sha256': [],
@@ -43,9 +44,11 @@ def chain(kind='eventstore-package'):
                   'validator': {'repository': owner, 'commit': 'b'*40, 'path': 'synthetic/validator.py', 'sha256': H('validator'),
                                 'result_sha256': H('result'), 'receipt_set_sha256': H('receipts')},
                   'predecessor_sha256': P.record_digest(records[-1]) if records else None,
-                  'issuer': {'id': 'github:synthetic', 'role': role, 'github_id': 123, 'authentication_evidence_sha256': H('comment')},
-                  'approval': {'comment_id': 1000 + index, 'body_sha256': H('comment')},
-                  'registry': {'path': P.REGISTRY, 'sha256': H('registry')}, 'outcome': state,
+                  'issuer': {'id': 'github:synthetic', 'role': role, 'github_id': 123},
+                  'approval': {'repository': owner, 'pr_number': 1000 + index, 'head_sha': 'a'*40,
+                               'merge_commit_sha': 'e'*40, 'ci_run_id': 2000 + index, 'ci_conclusion': 'success',
+                               'approver_github_id': 123, 'approved_at': '2026-01-02T12:00:00Z'},
+                  'outcome': state,
                   'validity': {'issued_at': '2026-01-02T00:00:00Z', 'expires_at': '2030-01-01T00:00:00Z', 'revoked': False,
                                'invalidated': False, 'invalidation_rules': P.INVALIDATION},
                   'assurance': {'required': 'single-maintainer-attested', 'achieved': 'single-maintainer-attested',
@@ -80,26 +83,32 @@ class PublicationAuthorityTests(unittest.TestCase):
                     self.assertEqual('PASS', result['structural'])
                     self.assertEqual('unevaluated', result['authority'])
 
-    def test_record_digest_preimage_and_approval_hash_cycle_are_explicit(self):
+    def test_record_digest_binds_full_v2_approval(self):
         record = chain()['records'][0]
-        preimage = json.dumps({'purpose':'publication-authority-record','schemaVersion':1,'record':record}, sort_keys=True,
-                              separators=(',', ':'), ensure_ascii=True).encode()
+        preimage = json.dumps({'purpose': 'publication-authority-record', 'schemaVersion': 2, 'record': record},
+                              sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()
         self.assertEqual(hashlib.sha256(preimage).hexdigest(), P.record_digest(record))
-        claim = P.claim_digest(record)
-        record['approval']['body_sha256'] = H('changed')
-        record['issuer']['authentication_evidence_sha256'] = H('changed')
-        self.assertEqual(claim, P.claim_digest(record))
+        record['approval']['ci_run_id'] += 1
         self.assertNotEqual(hashlib.sha256(preimage).hexdigest(), P.record_digest(record))
-        before_post = copy.deepcopy(record)
-        before_post['approval']['comment_id'] = None
-        before_post['approval']['body_sha256'] = None
-        before_post['issuer']['authentication_evidence_sha256'] = None
-        pending_claim = P.claim_digest(before_post)
-        before_post['approval']['comment_id'] = 987654
-        before_post['approval']['body_sha256'] = H('posted-body')
-        before_post['issuer']['authentication_evidence_sha256'] = H('posted-body')
-        self.assertEqual(pending_claim, P.claim_digest(before_post))
-        self.assertNotEqual(P.record_digest(record), P.record_digest(before_post))
+
+    def test_record_approval_is_closed_and_matches_issuer_subject_and_validity(self):
+        cases = (
+            ('repository', 'Hexalith/Hexalith.Platform', 'APPROVAL_REPOSITORY_MISMATCH'),
+            ('pr_number', True, 'SCHEMA_INVALID'),
+            ('merge_commit_sha', 'b'*39, 'SCHEMA_INVALID'),
+            ('head_sha', 'f'*40, 'APPROVAL_SUBJECT_MISMATCH'),
+            ('ci_run_id', 0, 'SCHEMA_INVALID'),
+            ('ci_conclusion', 'failure', 'APPROVAL_CI_FAILED'),
+            ('approver_github_id', 124, 'AUTHENTICATION_MISMATCH'),
+            ('approved_at', '2026-01-01T00:00:00Z', 'APPROVAL_TIME_OUT_OF_WINDOW'),
+            ('approved_at', '2030-01-01T00:00:00Z', 'APPROVAL_TIME_OUT_OF_WINDOW'),
+            ('comment_id', 1, 'SCHEMA_INVALID'),
+        )
+        for key, value, code in cases:
+            record = chain()['records'][0]
+            record['approval'][key] = value
+            with self.subTest(key=key, value=value):
+                self.refusal(code, lambda: P.validate_record(record))
 
     def test_skips_duplicates_unknown_states_and_wrong_predecessors_refuse(self):
         for mutation, code in ((lambda d: d['records'].pop(1), 'CHAIN_ORDER'),
@@ -114,7 +123,12 @@ class PublicationAuthorityTests(unittest.TestCase):
     def test_wrong_subject_source_or_package_changes_require_new_built_chain(self):
         for key, value in (('source_sha', 'f'*40), ('subject_sha256', H('other')), ('oci_index_sha256', H('other')),
                            ('server_package_sha256', H('other')), ('runtime_sha256', H('other'))):
-            document = chain(); document['records'][2]['subject'][key] = value; relink(document)
+            document = chain()
+            record = document['records'][2]
+            record['subject'][key] = value
+            if key == 'source_sha':
+                record['approval']['head_sha'] = value
+            relink(document)
             with self.subTest(key=key): self.refusal('CHAIN_SUBJECT', lambda: P.validate_chain(document, NOW))
         document = chain(); document['records'][2]['candidate']['sha256'] = H('other'); relink(document)
         self.refusal('CHAIN_SUBJECT', lambda: P.validate_chain(document, NOW))
@@ -129,12 +143,13 @@ class PublicationAuthorityTests(unittest.TestCase):
     def test_wrong_role_expiry_revocation_invalidation_and_assurance_refuse(self):
         cases = [('issuer', 'role', 'deployment-owner', 'ISSUER_ROLE_MISMATCH'),
                  ('validity', 'expires_at', '2026-01-03T00:00:00Z', 'RECORD_EXPIRED_OR_FUTURE'),
-                 ('validity', 'issued_at', '2028-01-01T00:00:00Z', 'RECORD_EXPIRED_OR_FUTURE'),
                  ('validity', 'revoked', True, 'RECORD_REVOKED'), ('validity', 'invalidated', True, 'RECORD_INVALIDATED'),
                  ('assurance', 'achieved', 'independent', 'ASSURANCE_MISMATCH')]
         for section, key, value, code in cases:
             document=chain(); document['records'][0][section][key]=value; relink(document)
             with self.subTest(section=section,key=key): self.refusal(code, lambda: P.validate_chain(document, NOW))
+        before_issuance = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        self.refusal('RECORD_EXPIRED_OR_FUTURE', lambda: P.validate_chain(chain(), before_issuance))
 
     def test_alternate_profile_slot_or_digest_domain_substitution_refuses(self):
         document=chain(); document['records'][-1]['promotion']['profile']['path']='alternate.yaml'
@@ -180,15 +195,44 @@ class PublicationAuthorityTests(unittest.TestCase):
             for code in ('PROFILE_MISSING','AUTHORITY_RECORDS_MISSING','COMPOSING_INVENTORY_MISSING'):
                 self.assertIn(code,document['codes'])
 
-    def test_real_repository_smoke_remains_non_authorizing_with_or_without_inputs(self):
-        result=subprocess.run([sys.executable,'-B',str(ROOT/'tools/validate-publication-authority.py'),'evaluate','--root',str(ROOT)],
-                              capture_output=True,text=True,timeout=120)
-        self.assertIn(result.returncode,(1,2),result.stderr)
-        document=json.loads(result.stdout)
-        self.assertEqual('FAIL',document['result']); self.assertIsNone(document['seal'])
-        self.assertEqual('unproven',document['authority'])
-        self.assertIn('RELEASE_EVIDENCE_CODEC_UNAVAILABLE',document['codes'])
-        self.assertNotIn('Traceback',result.stderr)
+    def assert_v2_live_refusal(self, root, *, adopted):
+        result = subprocess.run(
+            [sys.executable, '-B', str(ROOT/'tools/validate-publication-authority.py'), 'evaluate', '--root', str(root)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(1, result.returncode, result.stderr)
+        document = json.loads(result.stdout)
+        self.assertEqual('hexalith.eventstore.publication-authority-result.v2', document['schema'])
+        self.assertEqual('FAIL', document['result'])
+        self.assertEqual('unproven', document['authority'])
+        self.assertNotIn('seal', document)
+        codes = set(document['codes'])
+        required = {
+            'PR_APPROVAL_VERIFICATION_REQUIRED', 'RELEASE_EVIDENCE_CODEC_UNAVAILABLE',
+            'PROFILE_BUILD_INPUT_PROOF_UNAVAILABLE', 'G_RUNTIME_PARITY_VERIFIER_UNAVAILABLE',
+            'STORY_3_21_QUALIFICATION_VERIFIER_UNAVAILABLE', 'STORY_5_7_COMPONENTS_VERIFIER_UNAVAILABLE',
+            'STORY_5_13_ACTIVATION_VERIFIER_UNAVAILABLE', 'STORY_7_22_RESTORE_VERIFIER_UNAVAILABLE',
+            'APPEND_PROTECTION_VERIFIER_UNAVAILABLE', 'WORKLOAD_ISSUER_APPROVAL_VERIFIER_UNAVAILABLE',
+        }
+        retired = {
+            'AD26_RATIFICATION_VERIFIER_UNAVAILABLE', 'SEALED_PREDECESSOR_VERIFIER_UNAVAILABLE',
+            'CORRECTIVE_AUTHORIZATION_VERIFIER_UNAVAILABLE', 'AUTHENTICATED_DEDICATED_CONSUMPTION_REQUIRED',
+        }
+        self.assertFalse(required - codes)
+        self.assertFalse(retired & codes)
+        self.assertEqual(not adopted, 'AD26_NOT_ADOPTED' in codes)
+        self.assertNotIn('AD26_STATUS_INVALID', codes)
+        self.assertNotIn('Traceback', result.stderr)
+
+    def test_real_repository_smoke_remains_non_authorizing_after_adoption(self):
+        self.assert_v2_live_refusal(ROOT, adopted=True)
+
+    def test_live_refuses_assumption_with_all_remaining_prerequisites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root/P.ARCHITECTURE
+            path.parent.mkdir(parents=True)
+            path.write_text(AD26_HEADING + ' [ASSUMPTION]\n')
+            self.assert_v2_live_refusal(root, adopted=False)
 
     def test_live_malformed_records_preserve_exit_two(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -289,83 +333,162 @@ class PublicationAuthorityTests(unittest.TestCase):
             self.assertEqual(['SCHEMA_INVALID'],json.loads(result.stdout)['codes'])
             self.assertNotIn('Traceback',result.stderr)
 
-    def authenticated_control(self, document):
-        comments={}
-        registry={'identities':{'github:synthetic':{'kind':'human','github_id':123}},'roles':{role:['github:synthetic'] for role in P.ROLES}}
-        control=types.SimpleNamespace(registry=registry, required='single-maintainer-attested',achieved='single-maintainer-attested',author_id=123,
-                                      local=lambda _: b'registry',changed_push=lambda: dt.datetime(2026,1,1,tzinfo=dt.timezone.utc))
-        for index, record in enumerate(document['records']):
-            record['predecessor_sha256'] = P.record_digest(document['records'][index-1]) if index else None
-            record['registry']['sha256']=P.digest(b'registry')
-            body=P.canonical({'schema':'hexalith.eventstore.publication-authority-approval.v1','record_claim_sha256':P.claim_digest(record),
-                              'role':record['issuer']['role'],'subject_sha256':record['subject']['subject_sha256'],'decision':'approved'}).decode()
-            record['approval']['body_sha256']=record['issuer']['authentication_evidence_sha256']=P.digest(body.encode())
-            comments['/issues/comments/'+str(record['approval']['comment_id'])]={'id':record['approval']['comment_id'],'body':body,
-                     'user':{'id':123,'type':'User'},'performed_via_github_app':None,'created_at':'2026-01-02T00:00:00Z',
-                     'updated_at':'2026-01-02T00:00:00Z','issue_url':'https://api.github.com/repos/Hexalith/Hexalith.EventStore/issues/42'}
-        control.head = 'a'*40
-        control.request = {'subjects': [{'path': P.RECORDS}]}
-        control.api=types.SimpleNamespace(prefix='https://api.github.com/repos/Hexalith/Hexalith.EventStore',get=lambda endpoint: comments.get(endpoint,{}),
-                     file=lambda commit,path,allow_absent=False: P.canonical(document) if commit==control.head else None,
-                     iter_pages=lambda _: [[{'ref':'refs/heads/main','activity_type':'push','after':'a'*40,'before':'b'*40,'timestamp':'2026-01-01T00:00:00Z'}]])
-        return control,comments
+    def approval_control(self, records, level='single-maintainer-attested'):
+        pulls, runs, reviews = {}, {}, {}
+        approver = {'id': 123, 'login': 'synthetic-maintainer', 'type': 'User'}
+        for record in records:
+            record['assurance'] = {'required': level, 'achieved': level, 'inputs': [level]}
+            approval = record['approval']
+            pull = f"/pulls/{approval['pr_number']}"
+            pulls[pull] = {
+                'state': 'closed', 'merged': True, 'base': {'ref': 'main', 'repo': {'full_name': approval['repository']}},
+                'head': {'sha': approval['head_sha']}, 'merge_commit_sha': approval['merge_commit_sha'],
+                'merged_at': approval['approved_at'], 'user': approver, 'merged_by': approver,
+            }
+            runs[f"/actions/runs/{approval['ci_run_id']}"] = {
+                'id': approval['ci_run_id'], 'head_sha': approval['head_sha'],
+                'status': 'completed', 'conclusion': 'success',
+            }
+            if level == 'independent':
+                pulls[pull].update(user={'id': 124, 'type': 'User'}, merged_at='2026-01-02T12:01:00Z')
+                reviews[pull + '/reviews?per_page=100'] = [
+                    [],
+                    [{'user': approver.copy(), 'state': 'APPROVED', 'commit_id': approval['head_sha'],
+                      'submitted_at': approval['approved_at']}],
+                ]
+        permission = {'permission': 'write', 'role_name': 'maintain', 'user': approver.copy()}
+        responses = pulls | runs | {'/collaborators/synthetic-maintainer/permission': permission}
+        api = types.SimpleNamespace(get=responses.__getitem__, iter_pages=lambda path: reviews.get(path, []))
+        control = types.SimpleNamespace(api=api, required=level, achieved=level)
+        return control, responses, reviews
 
-    def test_authenticated_comment_transport_control_and_changed_missing_edited_comments(self):
-        document=chain(); control,comments=self.authenticated_control(document)
-        P.authenticate_records(control,document['records'])
-        _,codes=P.missing_prerequisites(ROOT,P.git(ROOT,'rev-parse','HEAD'),document['records'])
-        self.assertIn('RELEASE_EVIDENCE_CODEC_UNAVAILABLE',codes)
-        self.assertIn('BUILDS_RECORD_IDENTITY_MISMATCH',codes)
-        endpoint='/issues/comments/1000'; original=copy.deepcopy(comments[endpoint])
-        for update,code in (({'body':'changed'},'AUTHENTICATION_CHANGED'), ({'updated_at':'2026-01-03T00:00:00Z'},'AUTHENTICATION_EDITED'),
-                            ({'user':{'id':124,'type':'User'}},'ISSUER_UNREGISTERED'),
-                            ({'created_at':'2026-01-01T23:59:59Z','updated_at':'2026-01-01T23:59:59Z'},'AUTHENTICATION_WINDOW')):
-            comments[endpoint]={**original,**update}
-            with self.subTest(update=update): self.refusal(code,lambda: P.authenticate_records(control,document['records']))
-        comments.pop(endpoint)
-        self.refusal('AUTHENTICATION_CHANGED',lambda: P.authenticate_records(control,document['records']))
+    def test_pr_approval_verifies_each_predecessor_in_both_assurance_modes(self):
+        for level in P.LEVELS[1:]:
+            records = chain()['records']
+            control, responses, _ = self.approval_control(records, level)
+            # CI can run on the exact merge commit as well as the PR head.
+            responses['/actions/runs/2001']['head_sha'] = records[1]['approval']['merge_commit_sha']
+            P.verify_pr_approvals(control, records)
+            responses['/actions/runs/2001']['conclusion'] = 'failure'
+            self.refusal('CI_CHECK_FAILED_OR_MISMATCH', lambda: P.verify_pr_approvals(control, records))
 
-    def test_hash_consistent_comments_cannot_approve_different_semantics(self):
-        for key,value in (('record_claim_sha256',H('other-claim')),('subject_sha256',H('other-subject')),
-                          ('role','deployment-owner'),('decision','rejected')):
-            document=chain(); control,comments=self.authenticated_control(document)
-            comment=comments['/issues/comments/1000']; body=json.loads(comment['body']); body[key]=value
-            comment['body']=P.canonical(body).decode()
-            record=document['records'][0]
-            record['approval']['body_sha256']=record['issuer']['authentication_evidence_sha256']=P.digest(comment['body'].encode())
-            with self.subTest(key=key): self.refusal('AUTHENTICATION_INVALID',lambda:P.authenticate_records(control,document['records']))
+    def test_single_maintainer_can_also_approve_another_authors_pr(self):
+        records = chain()['records'][:1]
+        control, _, _ = self.approval_control(records, 'independent')
+        control.required = control.achieved = 'single-maintainer-attested'
+        records[0]['assurance'] = {'required': control.required, 'achieved': control.achieved,
+                                  'inputs': [control.achieved]}
+        P.verify_pr_approvals(control, records)
 
-    def test_receipt_attachment_preserves_claim_window_but_raw_seal_binding_changes(self):
-        document = chain()
-        document['records'] = document['records'][:1]
-        control, _ = self.authenticated_control(document)
-        before = copy.deepcopy(document)
-        before['records'][0]['approval'] = {'comment_id': None, 'body_sha256': None}
-        before['records'][0]['issuer']['authentication_evidence_sha256'] = None
-        blobs = {'a'*40: P.canonical(document), 'b'*40: P.canonical(before)}
-        control.api.file = lambda commit,path,allow_absent=False: blobs.get(commit)
-        self.assertEqual(P.lifecycle_subject_at(control,'a'*40), P.lifecycle_subject_at(control,'b'*40))
-        self.assertNotEqual(P.digest(blobs['a'*40]), P.digest(blobs['b'*40]))
-        before['records'][0]['candidate']['sha256'] = H('authored-change')
-        blobs['b'*40] = P.canonical(before)
-        self.assertNotEqual(P.lifecycle_subject_at(control,'a'*40), P.lifecycle_subject_at(control,'b'*40))
+    def test_unmerged_wrong_branch_wrong_repository_and_sha_mismatches_refuse(self):
+        repository = chain()['records'][0]['approval']['repository']
+        for key, value in (
+            ('state', 'open'), ('merged', False), ('merged', 1),
+            ('base', {'ref': 'preview', 'repo': {'full_name': repository}}),
+            ('base', {'ref': 'main', 'repo': {'full_name': 'Hexalith/other'}}),
+            ('head', {'sha': 'c'*40}), ('merge_commit_sha', 'f'*40),
+        ):
+            records = chain()['records'][:1]
+            control, responses, _ = self.approval_control(records)
+            responses['/pulls/1000'][key] = value
+            with self.subTest(key=key, value=value):
+                self.refusal('PR_NOT_MERGED_OR_MISMATCH', lambda: P.verify_pr_approvals(control, records))
 
-    def test_successor_addition_retains_each_predecessor_authenticated_window(self):
-        document = chain()
-        control, comments = self.authenticated_control(document)
-        old = {'schema': P.SCHEMA, 'records': copy.deepcopy(document['records'][:3])}
-        blobs = {'a'*40: P.canonical(document), 'b'*40: P.canonical(old)}
-        control.api.file = lambda commit,path,allow_absent=False: blobs.get(commit)
-        control.api.iter_pages = lambda _: [[
-            {'ref':'refs/heads/main','activity_type':'push','after':'a'*40,'before':'b'*40,'timestamp':'2026-01-10T00:00:00Z'},
-            {'ref':'refs/heads/main','activity_type':'push','after':'b'*40,'before':'c'*40,'timestamp':'2026-01-01T00:00:00Z'}]]
-        for index in (3, 4):
-            comment=comments['/issues/comments/'+str(1000+index)]
-            comment['created_at']=comment['updated_at']='2026-01-11T00:00:00Z'
-        self.assertEqual(dt.datetime(2026,1,1,tzinfo=dt.timezone.utc), P.record_changed_push(control,document['records'][0]))
-        self.assertEqual(dt.datetime(2026,1,10,tzinfo=dt.timezone.utc), P.record_changed_push(control,document['records'][4]))
-        P.validate_chain(document, NOW)
-        P.authenticate_records(control, document['records'])
+    def test_failed_incomplete_or_unbound_ci_refuses(self):
+        for key, value in (('id', 2001), ('head_sha', 'f'*40), ('status', 'in_progress'), ('conclusion', 'failure')):
+            records = chain()['records'][:1]
+            control, responses, _ = self.approval_control(records)
+            responses['/actions/runs/2000'][key] = value
+            with self.subTest(key=key):
+                self.refusal('CI_CHECK_FAILED_OR_MISMATCH', lambda: P.verify_pr_approvals(control, records))
+
+    def test_permission_must_belong_to_the_same_human_maintainer(self):
+        for change in (
+            {'role_name': 'write'}, {'user': {'id': 124, 'type': 'User'}},
+            {'user': {'id': 123, 'type': 'Bot'}}, {'performed_via_github_app': {'id': 9}},
+        ):
+            records = chain()['records'][:1]
+            control, responses, _ = self.approval_control(records)
+            responses['/collaborators/synthetic-maintainer/permission'].update(change)
+            with self.subTest(change=change):
+                self.refusal('APPROVER_NOT_MAINTAINER', lambda: P.verify_pr_approvals(control, records))
+
+    def test_approval_replay_refuses_for_same_or_different_state(self):
+        for state in P.STATES[:2]:
+            records = chain()['records'][:2]
+            records[1]['state'] = state
+            records[1]['approval'] = records[0]['approval'].copy()
+            control, _, _ = self.approval_control(records)
+            with self.subTest(state=state):
+                self.refusal('AUTHENTICATION_REUSED', lambda: P.verify_pr_approvals(control, records))
+
+    def test_independent_requires_non_author_human_approval_on_exact_head(self):
+        for target, key, value in (
+            ('pr', 'user', {'id': 123, 'type': 'User'}), ('review', 'commit_id', 'f'*40),
+            ('review', 'state', 'DISMISSED'), ('review', 'user', {'id': 123, 'type': 'Bot'}),
+            ('review', 'performed_via_github_app', {'id': 9}),
+            ('review', 'submitted_at', '2026-01-02T11:59:59Z'),
+        ):
+            records = chain()['records'][:1]
+            control, responses, reviews = self.approval_control(records, 'independent')
+            review = reviews['/pulls/1000/reviews?per_page=100'][1][0]
+            (responses['/pulls/1000'] if target == 'pr' else review)[key] = value
+            with self.subTest(key=key):
+                self.refusal('INDEPENDENT_REVIEW_REQUIRED', lambda: P.verify_pr_approvals(control, records))
+
+    def test_later_changes_requested_supersede_an_approval(self):
+        records = chain()['records'][:1]
+        control, _, reviews = self.approval_control(records, 'independent')
+        pages = reviews['/pulls/1000/reviews?per_page=100']
+        pages.append([{**pages[1][0], 'state': 'CHANGES_REQUESTED', 'submitted_at': '2026-01-02T12:00:30Z'}])
+        self.refusal('INDEPENDENT_REVIEW_REQUIRED', lambda: P.verify_pr_approvals(control, records))
+
+    def test_merge_approval_requires_matching_time_and_human_attribution(self):
+        for key, value in (('merged_at', '2026-01-02T12:01:00Z'), ('performed_via_github_app', {'id': 9})):
+            records = chain()['records'][:1]
+            control, responses, _ = self.approval_control(records)
+            responses['/pulls/1000'][key] = value
+            with self.subTest(key=key):
+                self.refusal('PR_APPROVAL_MISSING_OR_MISMATCH', lambda: P.verify_pr_approvals(control, records))
+
+    def test_approval_assurance_must_match_control_policy(self):
+        records = chain()['records'][:1]
+        control, _, _ = self.approval_control(records)
+        control.required = 'independent'
+        self.refusal('ASSURANCE_MISMATCH', lambda: P.verify_pr_approvals(control, records))
+
+    def test_malformed_github_timestamps_refuse_with_exit_one(self):
+        for bad in (None, '', '2026-13-99T00:00:00Z', 'not-a-timestamp'):
+            for source in ('merge', 'review'):
+                records = chain()['records'][:1]
+                control, responses, reviews = self.approval_control(records, 'independent')
+                if source == 'merge':
+                    responses['/pulls/1000']['merged_at'] = bad
+                else:
+                    reviews['/pulls/1000/reviews?per_page=100'][1][0]['submitted_at'] = bad
+                with self.subTest(source=source, timestamp=bad), self.assertRaises(P.Refusal) as caught:
+                    P.verify_pr_approvals(control, records)
+                self.assertEqual('API_INVALID', caught.exception.code)
+                self.assertEqual(1, caught.exception.exit_code)
+
+    def test_ad26_status_requires_one_recognized_heading(self):
+        assumption, adopted = (AD26_HEADING + ' [' + status + ']' for status in ('ASSUMPTION', 'ADOPTED'))
+        cases = (
+            (assumption, ['AD26_NOT_ADOPTED']), (adopted, []),
+            (adopted + '\n' + assumption, ['AD26_STATUS_INVALID']),
+            (adopted + '\n' + AD26_HEADING + ' [DRAFT]', ['AD26_STATUS_INVALID']),
+            (AD26_HEADING + ' [DRAFT]', ['AD26_STATUS_INVALID']),
+            ('# Unrelated architecture', ['AD26_STATUS_INVALID']),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root/P.ARCHITECTURE
+            path.parent.mkdir(parents=True)
+            self.assertEqual(['AD26_STATUS_INVALID'], P.ad26_status_codes(root))
+            for content, expected in cases:
+                path.write_text('# Architecture\n\n' + content + '\n')
+                with self.subTest(content=content):
+                    self.assertEqual(expected, P.ad26_status_codes(root))
 
     def test_changed_deployment_environment_and_inventory_are_explicit_bindings(self):
         document=chain(); record=document['records'][-1]
@@ -437,12 +560,12 @@ class PublicationAuthorityTests(unittest.TestCase):
         candidate=control(required)
         candidate.request['transition']='built'
         # Even a passing authentication control cannot launch an unproven graph.
-        with mock.patch.object(P,'authenticate_records'), mock.patch.object(P.B,'bounded_process') as child:
+        with mock.patch.object(P,'verify_pr_approvals'), mock.patch.object(P.B,'bounded_process') as child:
             with self.assertRaises(P.Refusal) as caught:
                 P.evaluate_transition(candidate)
             self.assertEqual('PROFILE_MISSING',caught.exception.code)
             child.assert_not_called()
-        for path in (*P.B.CONTROLS, 'docs/architecture/production-profile-v2.md',
+        for path in (*P.B.CONTROLS, P.ARCHITECTURE, 'docs/architecture/production-profile-v2.md',
                      'src/Hexalith.EventStore.Contracts/Deployment/ProductionProfileV2Codec.cs',
                      'src/Hexalith.EventStore.Contracts/Deployment/ProductionProfileCanonicalJson.cs',
                      'src/Hexalith.EventStore.Contracts/Deployment/ProductionProfileValidationDocument.cs',source):
@@ -489,7 +612,7 @@ class PublicationAuthorityTests(unittest.TestCase):
             with mock.patch.object(P.B,'execute',return_value=result) as child:
                 self.assertEqual('composition.json',P.profile_check(root,None,authenticated=control))
                 child.assert_called_once()
-            for path in (*P.B.CONTROLS,'tools/publication_authority.py','global.json',P.B.SOURCES[0],P.PROFILE):
+            for path in (*P.B.CONTROLS,'tools/publication_authority.py',P.ARCHITECTURE,'global.json',P.B.SOURCES[0],P.PROFILE):
                 with self.subTest(path=path), mock.patch.object(P.B,'bounded_process') as child:
                     baseline=original[path]
                     # Keep capture syntactically valid where possible: the
@@ -515,7 +638,7 @@ class PublicationAuthorityTests(unittest.TestCase):
             candidate.request={**control.request,'transition':'release-available'}
             candidate.api=types.SimpleNamespace(file=lambda head,path:b'changed authenticated head')
             with mock.patch.object(P,'transition_inputs',return_value=document), \
-                 mock.patch.object(P,'authenticate_records'), \
+                 mock.patch.object(P,'verify_pr_approvals'), \
                  mock.patch.object(P.B,'execute',return_value=result) as child:
                 with self.assertRaises(P.Refusal) as caught:P.evaluate_transition(candidate)
                 self.assertEqual(P.BUILD_INPUT_PROOF,caught.exception.code)
@@ -524,12 +647,13 @@ class PublicationAuthorityTests(unittest.TestCase):
     def test_evaluation_rejects_forged_proof_and_retains_other_barriers_after_fixed_success(self):
         document=chain();document['records']=document['records'][:4]
         control=types.SimpleNamespace(root=ROOT,head=P.git(ROOT,'rev-parse','HEAD'),
-            request={'transition':'release-available'},current_head=mock.Mock())
+            request={'transition':'release-available'},current_head=mock.Mock(),
+            api=types.SimpleNamespace(file=lambda head, path: (ROOT/path).read_bytes()))
         def owner(root,record,**kwargs):
             self.assertIs(control,kwargs.get('authenticated'))
             kwargs['proofs'].append(b'caller-saved-output')
         with mock.patch.object(P,'transition_inputs',return_value=document), \
-             mock.patch.object(P,'authenticate_records'), mock.patch.object(P,'profile_check',side_effect=owner), \
+             mock.patch.object(P,'verify_pr_approvals'), mock.patch.object(P,'profile_check',side_effect=owner), \
              mock.patch.object(P.B,'bounded_process') as child:
             with self.assertRaises(P.Refusal) as caught:P.evaluate_transition(control)
             self.assertEqual(P.BUILD_INPUT_PROOF,caught.exception.code)
@@ -543,99 +667,25 @@ class PublicationAuthorityTests(unittest.TestCase):
                 self.assertNotIn(P.BUILD_INPUT_PROOF,missing)
                 self.assertTrue(set(P.FIXED_MISSING)<=set(missing))
                 self.assertIn('RELEASE_EVIDENCE_CODEC_UNAVAILABLE',missing)
+                # Authenticated evaluation uses the bound GitHub revision.
+                control.api.file = mock.Mock(return_value=(AD26_HEADING + ' [ASSUMPTION]\n').encode())
+                with mock.patch.object(P, 'publisher_identity', return_value=document['records'][0]['publisher']):
+                    self.refusal('AD26_NOT_ADOPTED', lambda: P.evaluate_transition(control))
+                control.api.file.assert_called_once_with(control.head, P.ARCHITECTURE)
             child.assert_not_called()
 
     def test_schema_is_closed_and_has_explicit_state_grammar(self):
         schema=json.loads((ROOT/'tools/publication-authority.schema.json').read_text())
         self.assertEqual(list(P.STATES),schema['$defs']['record']['properties']['state']['enum'])
         self.assertEqual(set(P.RECORD_KEYS),set(schema['$defs']['record']['required']))
+        definitions = schema['$defs']
+        record_properties = definitions['record']['properties']
+        self.assertEqual(P.SCHEMA, record_properties['schema']['const'])
+        self.assertEqual(2, record_properties['version']['const'])
+        self.assertEqual(list(chain()['records'][0]['approval']), definitions['approval']['required'])
+        self.assertEqual(P.INVALIDATION, definitions['validity']['properties']['invalidation_rules']['const'])
+        self.assertEqual([f'hexalith.eventstore.production-composing-inventory.v{i}' for i in (1, 2)],
+                         definitions['composing_inventory']['properties']['schema']['enum'])
         for value in schema['$defs'].values(): self.assertFalse(value['additionalProperties'])
-
-    def test_changed_push_rejection_branches_root_termination_and_api_timestamps(self):
-        def make_control(pages, subjects, head='a'*40, subject='subj-1'):
-            return types.SimpleNamespace(
-                head=head,
-                subject=subject,
-                subject_at=lambda commit, allow_absent=False: subjects.get(commit),
-                api=types.SimpleNamespace(iter_pages=lambda _: pages),
-            )
-
-        base = {'ref': 'refs/heads/main', 'activity_type': 'push', 'after': 'a'*40,
-                'before': 'b'*40, 'timestamp': '2026-01-02T00:00:00Z'}
-        # Root push ("0" * 40) terminates without looking up the zero SHA.
-        root_record = {**base, 'before': '0'*40}
-        self.assertEqual(
-            dt.datetime(2026, 1, 2, tzinfo=dt.timezone.utc),
-            P.changed_push(make_control([[root_record]], {'a'*40: 'subj-1'})),
-        )
-        # HISTORY_UNAVAILABLE (exit 1) rejection branches.
-        bad_cases = (
-            ('empty-activity', [], {'a'*40: 'subj-1'}, 'subj-1'),
-            ('non-dict-record', [['not-a-dict']], {'a'*40: 'subj-1'}, 'subj-1'),
-            ('wrong-ref', [[{**base, 'ref': 'refs/heads/other'}]], {'a'*40: 'subj-1'}, 'subj-1'),
-            ('invalid-activity-type', [[{**base, 'activity_type': 'tag'}]], {'a'*40: 'subj-1'}, 'subj-1'),
-            ('unordered-timestamps', [[
-                {**base, 'timestamp': '2026-01-01T00:00:00Z'},
-                {**base, 'after': 'b'*40, 'before': 'c'*40, 'timestamp': '2026-01-02T00:00:00Z'},
-            ]], {'a'*40: 'subj-1', 'b'*40: 'subj-1'}, 'subj-1'),
-            ('future-timestamp', [[{**base, 'timestamp': '2999-01-01T00:00:00Z'}]], {'a'*40: 'subj-1'}, 'subj-1'),
-            ('malformed-after-sha', [[{**base, 'after': 'not-a-sha'}]], {'a'*40: 'subj-1'}, 'subj-1'),
-            ('malformed-before-sha', [[{**base, 'before': 'short'}]], {'a'*40: 'subj-1'}, 'subj-1'),
-            ('discontinuous-after', [[{**base, 'after': 'c'*40}]], {'a'*40: 'subj-1', 'c'*40: 'subj-1'}, 'subj-1'),
-            ('cyclic-history', [[
-                {**base, 'after': 'a'*40, 'before': 'b'*40, 'timestamp': '2026-01-03T00:00:00Z'},
-                {**base, 'after': 'b'*40, 'before': 'a'*40, 'timestamp': '2026-01-02T00:00:00Z'},
-                {**base, 'after': 'a'*40, 'before': 'c'*40, 'timestamp': '2026-01-01T00:00:00Z'},
-            ]], {'a'*40: 'subj-1', 'b'*40: 'subj-1'}, 'subj-1'),
-            ('subject-discontinuity', [[base]], {'a'*40: 'subj-other', 'b'*40: 'subj-0'}, 'subj-1'),
-            ('none-head-subject', [[base]], {'a'*40: None, 'b'*40: None}, None),
-        )
-        for label, pages, subjects, subject in bad_cases:
-            with self.subTest(case=label), self.assertRaises(P.Refusal) as caught:
-                P.changed_push(make_control(pages, subjects, subject=subject))
-            self.assertEqual('HISTORY_UNAVAILABLE', caught.exception.code)
-            self.assertEqual(1, caught.exception.exit_code)
-        # Missing/malformed record_changed_push head subject refuses with HISTORY_UNAVAILABLE (exit 1).
-        document = chain()
-        control, _ = self.authenticated_control(document)
-        control.api.file = lambda commit, path, allow_absent=False: None
-        with self.assertRaises(P.Refusal) as caught:
-            P.record_changed_push(control, document['records'][0])
-        self.assertEqual('HISTORY_UNAVAILABLE', caught.exception.code)
-        self.assertEqual(1, caught.exception.exit_code)
-        # Malformed/missing API timestamps raise API_INVALID (exit 1) in changed_push and authenticate_records.
-        for bad_ts in (None, '', '2026-13-99T00:00:00Z', 'not-a-timestamp'):
-            with self.subTest(changed_push_ts=bad_ts), self.assertRaises(P.Refusal) as caught:
-                P.changed_push(make_control([[{**base, 'timestamp': bad_ts}]], {'a'*40: 'subj-1'}))
-            self.assertEqual('API_INVALID', caught.exception.code)
-            self.assertEqual(1, caught.exception.exit_code)
-            document = chain()
-            control, comments = self.authenticated_control(document)
-            comments['/issues/comments/1000']['created_at'] = comments['/issues/comments/1000']['updated_at'] = bad_ts
-            with self.subTest(comment_ts=bad_ts), self.assertRaises(P.Refusal) as caught:
-                P.authenticate_records(control, document['records'])
-            self.assertEqual('API_INVALID', caught.exception.code)
-            self.assertEqual(1, caught.exception.exit_code)
-
-    def test_subject_digest_and_lifecycle_subject_at_are_order_independent_for_multiple_files(self):
-        first = ('z/file.txt', H('z'))
-        second = ('a/file.txt', H('a'))
-        expected = P.digest("".join(sorted((f"{H('z')}  z/file.txt\n", f"{H('a')}  a/file.txt\n"))).encode('utf-8'))
-        self.assertEqual(expected, P.subject_digest([first, second]))
-        self.assertEqual(expected, P.subject_digest([second, first]))
-        document = chain()
-        document['records'] = document['records'][:1]
-        blobs = {P.RECORDS: P.canonical(document), 'a/extra.txt': b'alpha', 'z/extra.txt': b'zeta'}
-        def make_control(order):
-            return types.SimpleNamespace(
-                request={'subjects': [{'path': path} for path in order]},
-                api=types.SimpleNamespace(file=lambda commit, path, allow_absent=False: blobs.get(path)),
-            )
-        digest_az = P.lifecycle_subject_at(make_control(['a/extra.txt', P.RECORDS, 'z/extra.txt']), 'a'*40)
-        digest_za = P.lifecycle_subject_at(make_control(['z/extra.txt', 'a/extra.txt', P.RECORDS]), 'a'*40)
-        self.assertEqual(digest_az, digest_za)
-        blobs['a/extra.txt'] = b'alpha-changed'
-        self.assertNotEqual(digest_az, P.lifecycle_subject_at(make_control(['a/extra.txt', P.RECORDS, 'z/extra.txt']), 'a'*40))
-
 
 if __name__=='__main__': unittest.main()

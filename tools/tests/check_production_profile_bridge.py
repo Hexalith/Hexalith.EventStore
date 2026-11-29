@@ -306,13 +306,13 @@ def check_authenticated_capability_handoff(root, data):
         def file(commit, path):
             assert commit == head and path in contents
             return contents[path]
-        control = types.SimpleNamespace(root=root, head=head, binding={'inputs': bindings}, seal=None,
+        control = types.SimpleNamespace(root=root, head=head, binding={'inputs': bindings},
             request={'transition': 'release-available', 'subject_mode': 'files', 'subjects': bindings},
             current_head=current_head, local=lambda path: P.B.read(root, path, P.MAX_PROFILE),
             api=types.SimpleNamespace(file=file))
         real_profile_check = P.profile_check
         def evaluate(profile_check):
-            with mock.patch.object(P, 'authenticate_records') as external_authentication, \
+            with mock.patch.object(P, 'verify_pr_approvals') as external_authentication, \
                  mock.patch.object(P, 'profile_check', wraps=profile_check) as fixed, \
                  mock.patch.object(P.B, 'execute', wraps=P.B.execute) as genuine:
                 try:
@@ -325,7 +325,6 @@ def check_authenticated_capability_handoff(root, data):
                 proofs = fixed.call_args.kwargs['proofs']
                 assert len(proofs) == 1 and P.B.proved(proofs[0], captured=genuine.call_args.args[0])
                 assert proofs[0].proof.stages == ('sdk','preprocess','evaluate','restore','plan','build','run')
-                assert control.seal is None
         evaluate(real_profile_check)
         namespace = {}
         source = inspect.getsource(real_profile_check)
@@ -341,7 +340,7 @@ def check_authenticated_capability_handoff(root, data):
     finally:
         if original is None: records_path.unlink(missing_ok=True)
         else: records_path.write_bytes(original)
-    print('genuine-synthetic-authenticated-capability-handoff-and-missing-handoff-mutant-no-seal: PASS', flush=True)
+    print('genuine-synthetic-authenticated-capability-handoff-and-missing-handoff-mutant: PASS', flush=True)
 
 
 def check_stopped_compiler_controls(root, data, scratch):

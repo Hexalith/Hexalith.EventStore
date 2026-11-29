@@ -3307,7 +3307,7 @@ So that no evidence result is ever relabelled as release or promotion authority.
 
 **Architecture constraints:** AD-26 (`[ADOPTED]` 2026-11-29) and AD-11.
 
-**Dependencies:** Adopted AD-26 production target (`2026-11-29`); Story 5.7 for the production component contents; Story 3.15 (`done` for FR36-C2); standard GitHub PR + required green CI + maintainer approval under AD-11/AD-12 (custom Story 9.2 seal machinery retired `2026-11-29`). **Issue-step prerequisites** (`sprint-change-proposal-2026-10-07-architecture-routing.md`): the build step does not wait for them, but no `release-available` or `production-promoted` record is issued until each is met. They are Story 3.21 (DAPR runtime pin and Kafka qualification); Story 4.16 (Path C1 PostgreSQL trigger + `StateRevision` + DB role isolation); Story 7.22 (restore posture including scheduler state); Story 5.13 (activated route and idempotency catalog digests); and `ReleaseEvidenceCodec`, which the Hexalith.Builds owner delivers in the SHA-pinned shared Builds publisher/validator and EventStore consumes at a pinned gitlink.
+**Dependencies:** Adopted AD-26 production target (`2026-11-29`); Story 5.7 for the production component contents; Story 3.15 (`done` for FR36-C2); a GitHub PR with required green CI checks on the exact commit SHA and explicit maintainer approval and merge under AD-11/AD-12. **Issue-step prerequisites** (`sprint-change-proposal-2026-10-07-architecture-routing.md`): the build step does not wait for them, but no `release-available` or `production-promoted` record is issued until each is met. They are Story 3.21 (DAPR runtime pin and Kafka qualification); Story 4.16 (Path C1 PostgreSQL trigger + `StateRevision` + DB role isolation); Story 7.22 (restore posture including scheduler state); Story 5.13 (activated route and idempotency catalog digests); and `ReleaseEvidenceCodec`, which the Hexalith.Builds owner delivers in the SHA-pinned shared Builds publisher/validator and EventStore consumes at a pinned gitlink.
 
 **Acceptance Criteria:**
 
@@ -3327,18 +3327,18 @@ So that no evidence result is ever relabelled as release or promotion authority.
 **And** EventStore never re-implements the codec.
 
 **Given** the build steps are complete
-**When** registered authenticated issuers issue records for their exact immutable subjects
+**When** maintainers authorize records for their exact immutable subjects via merged GitHub PRs with required green CI checks and explicit maintainer approval
 **Then** EventStore's evidence-validated and release-available records bind its exact qualified server/package subject, while a Platform-composed `platform/eventstore` image starts a new Platform subject at `built` and its Platform-issued release-available/production-promoted records bind the eligible server/package, extension, catalog, runtime, resolved profile and rendered-deployment digests
-**And** Story 3.15 and all existing records remain on their original subject; no container receipt or unrelated package authority transfers to a composed subject. Composed-host availability requires owner approval of the subject/issuer split and extension API, registered issuer roles and the existing Assurance Control. Story completion and every issue-step prerequisite remain gated; otherwise the validator reports truthful FAIL.
+**And** Story 3.15 and all existing records remain on their original subject; no container receipt or unrelated package authority transfers to a composed subject. Composed-host availability requires explicit maintainer PR approval of the subject and issuer split and of the extension API, with required green CI and independent peer review once there are two or more human maintainers. Story completion, AD-26 adoption and every issue-step prerequisite remain mandatory. The validator reports truthful FAIL when a prerequisite is missing.
 
 **Given** the agreed EventStore/Platform template and per-release binding contract
 **When** Platform generates a complete value-free resolved profile candidate
-**Then** the deployment owner publishes accepted canonical bytes at EventStore's sole `deploy/dapr/production-profile.yaml` slot, Story 3.19 validates the exact bytes, and Platform release/deployment records bind that same digest
+**Then** the deployment owner publishes accepted canonical bytes through PR and release review at EventStore's sole `deploy/dapr/production-profile.yaml` slot, Story 3.19 validates the exact bytes, and Platform release/deployment records bind that same digest
 **And** templates, partial bindings, development manifests and second profile files cannot substitute for the full actual app/component/physical target/runtime/issuer/catalog/restore/envelope inventory.
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md` as the FR36-C3 owner required by OR29. Issue-step prerequisites named 2026-10-07 by `sprint-change-proposal-2026-10-07-architecture-routing.md`.
 
-**Current reconciliation (2026-11-29):** In-progress. AD-26's architectural target (self-managed Kubernetes, per-app `state.postgresql` v1, Kafka, OpenBao, provider-neutral OIDC, `oq8-postgresql-v1`) is `[ADOPTED]` (`architecture.md`, `status: final`) and custom Story 9.2 seal machinery is retired (`sprint-change-proposal-2026-11-29.md`). Before `deploy/dapr/production-profile.yaml` can validate and issue promotion authority, Story 3.19 must reconcile `tools/publication_authority.py` (dropping retired `owner-role-registry.json` / 24h-window checks) and `ProductionProfileValidator` (admitting Kafka TLS endpoint schemes, rejecting deferred `pubsub.rabbitmq`/`pubsub.redis`, and generalizing Keycloak-specific realm digest fields to provider-neutral OIDC), and bind Platform's resolved inventory alongside passing 3.21/4.16/5.7/7.6/7.22 evidence.
+**Current reconciliation (2026-11-29):** In progress. The publication-authority v2 evaluator checks the `[ADOPTED]` AD-26 status and verifies exact PR and CI evidence for each predecessor in authenticated evaluation. Promotion still requires genuine Contracts bridge build-input proof, workload issuer approval under AD-36, the pinned Builds `ReleaseEvidenceCodec` and all technical prerequisites. Story 3.19 must still align `ProductionProfileValidator` with Kafka TLS endpoint schemes, deferred `pubsub.rabbitmq` and `pubsub.redis` rejection, and provider-neutral OIDC fields, then bind Platform's resolved inventory and passing 3.21/4.16/5.7/7.6/7.22 evidence.
 
 ### Story 3.20: Consumer-Removal Authority Manifest And Validator
 
@@ -3357,7 +3357,7 @@ So that no consumer removes local projection or query infrastructure without val
 **Given** the machine-readable consumer-removal manifest generated for the bound source and removal subjects in CI
 **When** CI runs `python3 tools/validate-consumer-removal-authority.py <manifest>` and Story 3.20 records the exact command, source and subject identities, manifest digest, pass/fail counts, result and CI run link in its Verification section
 **Then** the manifest enumerates every root-declared or Phase-4-referenced consumer, whether or not removal is proposed
-**And** each entry binds repository and commit, the canonical production-profile digest, mode matrix, removal-subject digest, role-registry identity, consumer-owner receipt, decision, issuance, validity, and invalidation.
+**And** each entry binds repository and commit, the canonical production-profile digest, mode matrix, removal-subject digest, PR and CI approval evidence, consumer-owner receipt, decision, issuance, validity, and invalidation.
 
 **Given** a new consumer or removal proposal
 **When** code changes are proposed
@@ -3372,7 +3372,7 @@ So that no consumer removes local projection or query infrastructure without val
 **Given** Parties, which has an applicable removal proposal
 **When** the manifest is first validated
 **Then** Parties fails until its consumer owner issues a valid `consumer-removal-authorized` receipt
-**And** no consumer removes local infrastructure without one; the validator otherwise reports a truthful FAIL under the Epic 9 truthful-FAIL CI rule.
+**And** a consumer may remove local infrastructure only with a valid receipt. The validator otherwise reports truthful FAIL in CI.
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md` as the FR36-C4 and FR36-C5 owner required by OR24.
 
@@ -3380,13 +3380,13 @@ So that no consumer removes local projection or query infrastructure without val
 
 As a deployment owner,
 I want qualified durable-broker and Dapr runtime inputs that the shared Platform host rehearses on self-hosted Kubernetes,
-So that the AD-26 owner decision and canonical production profile bind exactly what was proven.
+So that the canonical production profile binds the exact qualified inputs under adopted AD-26.
 
 **Requirements coverage:** Supporting FR32, FR34, NFR6, and NFR17. No primary FR or NFR claim. Owns the durable-broker and DAPR-runtime-pin inputs that AD-26 requires before any `production-promoted` record.
 
-**Architecture constraints:** AD-26 (production proof mechanics; the target stays `[ASSUMPTION]`), AD-5 (append/conflict-protection re-proof on a runtime minor-version change), AD-8, AD-9, AD-12, AD-24, AD-31 and AD-34.
+**Architecture constraints:** AD-26 (adopted production target and separate promotion qualification), AD-5 (append/conflict-protection re-proof on a runtime minor-version change), AD-8, AD-9, AD-12, AD-24, AD-31 and AD-34.
 
-**Dependencies and ownership:** Story 3.17 accepts inventory rows; gate-closing implementation requires the G-PUBLICATION-AUTH owner’s approval for the current subject recorded in the owning spec under AD-12. EventStore owns backend-neutral Dapr requirements, reusable contract tests, application assertions and evaluation of Platform qualification results; Platform owns concrete infrastructure composition and lifecycle, provider/component configuration and execution of local/CI qualification, disposable self-hosted Kubernetes rehearsal through its existing Story 4.17/shared-runtime work, and the later exact deployment/restore bundle. Builds owns CLI/runtime/control-plane catalog, embedded tool and runner alignment. EventStore's own AppHost/fixture proves repository behavior only; Platform tests consume its runner-owned descriptor. Only authenticated Architecture and Platform deployment AD-26 records explicitly select an eligible broker/runtime. Sealed `.github/workflows/integration.yml` and `.github/workflows/ci.yml` pins change only through a planned Story 4.15 reseal; otherwise use the new non-promoting qualification workflow.
+**Dependencies and ownership:** Story 3.17 accepts inventory rows. Gate-closing implementation requires a GitHub PR with required green CI on the exact commit SHA and explicit maintainer approval and merge under AD-11/AD-12. EventStore owns backend-neutral Dapr requirements, reusable contract tests, application assertions and evaluation of Platform qualification results; Platform owns concrete infrastructure composition and lifecycle, provider/component configuration and execution of local/CI qualification, disposable self-hosted Kubernetes rehearsal through its existing Story 4.17/shared-runtime work, and the later exact deployment/restore bundle. Builds owns CLI/runtime/control-plane catalog, embedded tool and runner alignment. EventStore's own AppHost/fixture proves repository behavior only; Platform tests consume its runner-owned descriptor. The adopted AD-26 decision selects Kafka as the production target. The PR and release review must bind the exact qualified broker and runtime with passing qualification CI and explicit maintainer approval before promotion. Sealed `.github/workflows/integration.yml` and `.github/workflows/ci.yml` pins change only through a planned Story 4.15 reseal; otherwise use the new non-promoting qualification workflow.
 
 **Acceptance Criteria:**
 
@@ -3411,16 +3411,16 @@ So that the AD-26 owner decision and canonical production profile bind exactly w
 **And** no capture-test pass, historical pass or `--allow-failures` result selects a broker or completes the parent story.
 
 **Given** Platform's actual shared composition and the same qualified immutable candidate inputs
-**When** Platform's owned disposable Kubernetes rehearsal executes
+**When** Platform Story 4.17 executes its owned staging and disposable Kubernetes rehearsal
 **Then** it binds server/node identity, rendered manifests/chart, admission/injection, mTLS/trust domains, DNS, native TLS/OpenBao grants and generations, exact topics/DLQ, storage restart, scheduler/placement and isolated restore, with applicable delivery/security/fault vectors and all target deviations retained
 **And** local Docker/SQLite results and Platform startup alone never establish target-path or production proof.
 
-**Given** valid owner AD-26 records explicitly naming a qualified runtime and broker
-**When** accepted selected-component and runtime/profile-input handoff receipts are retained
+**Given** adopted AD-26, a passing qualification CI result for all 12 Kafka vectors on the exact Dapr 1.19.2 candidate, the Story 4.16 capability proof and a passing Platform Story 4.17 rehearsal
+**When** the PR and release review records explicit maintainer approval and retains the selected-component and exact runtime/profile-input handoff receipts
 **Then** Story 5.7 receives the selected component for production parity and Story 3.19 receives the exact runtime/profile inputs
 **And** later runtime minor changes require broker requalification and Story 4.16 append/conflict-protection re-proof.
 
-**Given** any missing qualification, rehearsal, ratification or accepted input binding
+**Given** any missing AD-26 adoption, qualification, rehearsal, PR approval or accepted input binding
 **When** completion/eligibility is evaluated
 **Then** Story 3.21 remains in progress and production eligibility is truthful FAIL
 **And** completion never waits for already-issued Story 3.19 records, which consume these upstream inputs; their issuance and all production actions retain their separate gates.
