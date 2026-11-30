@@ -11,18 +11,16 @@ internal sealed partial class ProcessRecoveryDiagnostics : IDisposable
     internal const string MeterName = "Hexalith.EventStore.DomainService.Processes";
 
     private readonly ILogger<ProcessRecoveryDiagnostics> _logger;
-    private readonly Counter<long> _passes;
-    private readonly Counter<long> _failures;
+    private readonly Counter<long>? _passes;
+    private readonly Counter<long>? _failures;
 
     /// <summary>Creates process recovery instruments for one host.</summary>
     internal ProcessRecoveryDiagnostics(ILogger<ProcessRecoveryDiagnostics> logger)
     {
         _logger = logger;
         Meter = new Meter(MeterName);
-        _passes = Meter.CreateCounter<long>("eventstore.process.reconciliation.passes",
-            description: "Hosted process reconciliation passes by outcome.");
-        _failures = Meter.CreateCounter<long>("eventstore.process.recovery.failures",
-            description: "Process recovery failures by stage and kind.");
+        _passes = TryCreateCounter("eventstore.process.reconciliation.passes", "Hosted process reconciliation passes by outcome.");
+        _failures = TryCreateCounter("eventstore.process.recovery.failures", "Process recovery failures by stage and kind.");
     }
 
     /// <summary>Gets the meter for the host's checkpointed process runtime.</summary>
@@ -40,7 +38,7 @@ internal sealed partial class ProcessRecoveryDiagnostics : IDisposable
         };
         try
         {
-            _passes.Add(1, new KeyValuePair<string, object?>("process.outcome", outcome));
+            _passes?.Add(1, new KeyValuePair<string, object?>("process.outcome", outcome));
         }
         catch (Exception)
         {
@@ -60,7 +58,7 @@ internal sealed partial class ProcessRecoveryDiagnostics : IDisposable
 
         try
         {
-            _failures.Add(1,
+            _failures?.Add(1,
                 new KeyValuePair<string, object?>("process.stage", stage),
                 new KeyValuePair<string, object?>("process.failure.kind", kind));
         }
@@ -80,7 +78,30 @@ internal sealed partial class ProcessRecoveryDiagnostics : IDisposable
     }
 
     /// <inheritdoc/>
-    public void Dispose() => Meter.Dispose();
+    public void Dispose()
+    {
+        try
+        {
+            Meter.Dispose();
+        }
+        catch (Exception)
+        {
+            // A listener can throw while an instrument is being unpublished.
+        }
+    }
+
+    private Counter<long>? TryCreateCounter(string name, string description)
+    {
+        try
+        {
+            return Meter.CreateCounter<long>(name, description: description);
+        }
+        catch (Exception)
+        {
+            // Keep the host and the remaining diagnostics available when a listener rejects publication.
+            return null;
+        }
+    }
 
     [LoggerMessage(EventId = 200500, Level = LogLevel.Warning,
         Message = "Process recovery failed at {Stage} with {FailureKind}.")]

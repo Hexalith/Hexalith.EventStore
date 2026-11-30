@@ -21,6 +21,55 @@ namespace Hexalith.EventStore.DomainService.Tests.Processes;
 /// <summary>Exercises the hosted recovery diagnostics and their data boundary.</summary>
 public sealed class ProcessRecoveryDiagnosticsTests
 {
+    /// <summary>A listener fault cannot stop diagnostics construction, warning logs, or disposal.</summary>
+    [Fact]
+    public void InstrumentPublicationAndCompletionFaultsLeaveOtherDiagnosticsAvailable()
+    {
+        var logger = new ReminderDiagnosticLogger<ProcessRecoveryDiagnostics>();
+        int creationThread = -1;
+        Meter? targetMeter = null;
+        int publicationFaults = 0;
+        int completionFaults = 0;
+        long measurements = 0;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, active) =>
+        {
+            if (Environment.CurrentManagedThreadId != creationThread || instrument.Meter.Name != ProcessRecoveryDiagnostics.MeterName)
+                return;
+            targetMeter ??= instrument.Meter;
+            if (!ReferenceEquals(instrument.Meter, targetMeter))
+                return;
+            if (instrument.Name == "eventstore.process.reconciliation.passes")
+            {
+                publicationFaults++;
+                throw new InvalidOperationException("Synthetic instrument publication fault.");
+            }
+            active.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => measurements += value);
+        listener.MeasurementsCompleted = (instrument, _) =>
+        {
+            if (ReferenceEquals(instrument.Meter, targetMeter) && completionFaults == 0)
+            {
+                completionFaults++;
+                throw new InvalidOperationException("Synthetic instrument completion fault.");
+            }
+        };
+        listener.Start();
+        creationThread = Environment.CurrentManagedThreadId;
+
+        using (var diagnostics = new ProcessRecoveryDiagnostics(logger))
+        {
+            diagnostics.RecordPass(new ProcessReconciliationPass(0, true, 0));
+            diagnostics.RecordFailure("hosted-pass", new TimeoutException());
+        }
+
+        publicationFaults.ShouldBe(1);
+        completionFaults.ShouldBe(1);
+        measurements.ShouldBe(1);
+        logger.Entries.ShouldHaveSingleItem().Fields["FailureKind"].ShouldBe("deadline");
+    }
+
     /// <summary>A failed pass logs fixed fields, emits metrics, and yields to a successful persisted sweep.</summary>
     [Fact]
     public async Task HostedPassFaultEmitsBoundedDiagnosticsAndContinuesRecovery()
