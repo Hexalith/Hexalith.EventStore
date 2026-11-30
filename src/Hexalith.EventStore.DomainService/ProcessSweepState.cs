@@ -110,11 +110,13 @@ public sealed record ProcessSweepState(
                 || pair.Value.AppliedGeneration < 0 || pair.Value.AppliedGeneration > Generation
                 || pair.Value.Applied && pair.Value.AppliedGeneration < pair.Value.PreparedGeneration
                 || pair.Value.Applied != (pair.Value.AppliedGeneration > 0)
+                || pair.Value.MutationCycle < 0 || pair.Value.MutationCycle > Cycle
+                || pair.Value.MutationCycle != 0 && (pair.Value.Applied || pair.Value.ClaimToken is not null)
                 || (pair.Value.ClaimToken is null) != (pair.Value.ClaimUntil is null)
                 || pair.Value.Applied && pair.Value.ClaimToken is not null)
             || PendingObservations.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null
                 || pair.Value.Source is null || pair.Key != ProcessStateKeys.SourceId(pair.Value.Source)
-                || pair.Value.Cycle != Cycle)
+                || pair.Value.Cycle != Cycle || pair.Value.ObservedTransitionToken is { Length: 0 })
             || PendingPublications.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null
                 || pair.Key != ProcessStateKeys.SourceId(pair.Value))
             || PendingTransitions.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null
@@ -146,4 +148,13 @@ public sealed record ProcessSweepState(
 
     /// <summary>Returns the complete serialized control-record size, including all pending maps.</summary>
     public int SerializedSize() => JsonSerializer.SerializeToUtf8Bytes(this).Length;
+
+    /// <summary>Records one unresolved observation within the bounded reason categories.</summary>
+    internal ProcessSweepState AddReason(string reason)
+    {
+        var reasons = new Dictionary<string, int>(Reasons, StringComparer.Ordinal);
+        if (!reasons.ContainsKey(reason) && reasons.Count >= 15) reason = "other";
+        reasons[reason] = reasons.GetValueOrDefault(reason) + 1;
+        return this with { Unresolved = checked(Unresolved + 1), Reasons = reasons };
+    }
 }

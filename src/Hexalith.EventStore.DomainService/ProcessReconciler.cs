@@ -129,18 +129,17 @@ public sealed class ProcessReconciler(
 
             if (state.SerializedSize() >= ProcessSweepState.MaxSerializedBytes - 8192
                 && !state.Reasons.ContainsKey("sweep-record-budget"))
-                state = await _sweeps.UpdateOwnedAsync(state, current => AddReason(current, "sweep-record-budget"), cancellationToken).ConfigureAwait(false);
+                state = await _sweeps.UpdateOwnedAsync(state, current => current.AddReason("sweep-record-budget"), cancellationToken).ConfigureAwait(false);
 
             if (state.CatalogComplete && state.CandidatesComplete && state.CapacityExceeded
                 && !state.Reasons.ContainsKey("capacity-exceeded"))
             {
-                state = await _sweeps.UpdateOwnedAsync(state, current => AddReason(current, "capacity-exceeded"), cancellationToken).ConfigureAwait(false);
+                state = await _sweeps.UpdateOwnedAsync(state, current => current.AddReason("capacity-exceeded"), cancellationToken).ConfigureAwait(false);
             }
 
-            if (state.CatalogComplete && state.CandidatesComplete && state.Pending.Count == 0
-                && state.PendingObservations.Count == 0 && state.PendingPublications.Count == 0 && state.PendingTransitions.Count == 0)
+            if (CanComplete(state))
             {
-                state = await _sweeps.UpdateOwnedAsync(state, current => current with
+                state = await _sweeps.UpdateOwnedAsync(state, current => CanComplete(current) ? current with
                 {
                     Complete = true,
                     LastCompleteAt = _time.GetUtcNow(),
@@ -153,7 +152,7 @@ public sealed class ProcessReconciler(
                     ExpectedCandidatePage = false,
                     TenantProbeMisses = 0,
                     CandidateProbeMisses = 0,
-                }, cancellationToken).ConfigureAwait(false);
+                } : current, cancellationToken).ConfigureAwait(false);
             }
 
             return new ProcessReconciliationPass(examined, state.Complete, state.Unresolved);
@@ -170,6 +169,10 @@ public sealed class ProcessReconciler(
             }
         }
     }
+
+    private static bool CanComplete(ProcessSweepState state) => state.CatalogComplete && state.CandidatesComplete
+        && state.Pending.Count == 0 && state.PendingObservations.Count == 0
+        && state.PendingPublications.Count == 0 && state.PendingTransitions.Count == 0;
 
     private async Task<(ProcessSweepState State, bool Observed, ProcessSourcePage? Page, int Offset, bool Refused)> ScanCatalogAsync(
         ProcessSweepState state, IProcessSourceCatalog catalog, CheckpointedProcessRunner runner,
@@ -285,7 +288,7 @@ public sealed class ProcessReconciler(
             try
             {
                 state = await _sweeps.UpdateOwnedAsync(state, current =>
-                    (current.ScanReadAdmissionRecorded ? current : AddReason(current, "read-worker-exhausted"))
+                    (current.ScanReadAdmissionRecorded ? current : current.AddReason("read-worker-exhausted"))
                         with { NextCatalog = true, ScanReadAdmissionRecorded = true }, cancellationToken).ConfigureAwait(false);
             }
             catch (ProcessReadAdmissionException)
@@ -610,13 +613,16 @@ public sealed class ProcessReconciler(
             string reason = result.Status == ProcessSourceStatus.Incomplete && observation.Status == ProcessSourceStatus.Active
                 ? result.ReasonCode ?? "source-incomplete"
                 : observation.ReasonCode is { Length: > 0 } value && value.Length <= 64 ? value : observation.Status.ToString();
-            ProcessSweepState counted = countUnresolved ? AddReason(current, reason) : current;
+            ProcessSweepState counted = countUnresolved ? current.AddReason(reason) : current;
             return counted with
             {
                 PendingObservations = new Dictionary<string, ProcessPendingObservation>(current.PendingObservations, StringComparer.Ordinal)
                 {
                     [key] = new ProcessPendingObservation(source, current.Cycle,
-                        unresolved || alreadyUnresolvedThisCycle || pending?.Unresolved == true),
+                        unresolved || alreadyUnresolvedThisCycle || pending?.Unresolved == true)
+                    {
+                        ObservedTransitionToken = observation.LastTransitionToken,
+                    },
                 },
             };
         }, cancellationToken).ConfigureAwait(false);
@@ -632,9 +638,11 @@ public sealed class ProcessReconciler(
             state = await FinishObservationAsync(state, pending, cancellationToken).ConfigureAwait(false);
             return await RememberScanAdmissionAsync(state, recordScanAdmission, cancellationToken).ConfigureAwait(false);
         }
+        string? observedTransitionToken = null;
         try
         {
             ProcessSourceState observed = await WithDeadline(ct => _checkpoints.GetAsync(source, ct), cancellationToken).ConfigureAwait(false);
+            observedTransitionToken = observed.LastTransitionToken;
             if (observed.ObservedCycle == state.Cycle && observed.ObservedUnresolved)
             {
                 state = await _sweeps.CoverAsync(state, source, cancellationToken).ConfigureAwait(false);
@@ -651,12 +659,15 @@ public sealed class ProcessReconciler(
             if (current.PendingObservations.ContainsKey(key)) return WithScanAdmission(current, recordScanAdmission);
             if (current.PendingObservations.Count >= 4096)
                 throw new InvalidOperationException("Process pending-observation budget exhausted.");
-            ProcessSweepState counted = AddReason(current, reason);
+            ProcessSweepState counted = current.AddReason(reason);
             return WithScanAdmission(counted with
             {
                 PendingObservations = new Dictionary<string, ProcessPendingObservation>(current.PendingObservations, StringComparer.Ordinal)
                 {
-                    [key] = new ProcessPendingObservation(source, current.Cycle, true),
+                    [key] = new ProcessPendingObservation(source, current.Cycle, true)
+                    {
+                        ObservedTransitionToken = observedTransitionToken,
+                    },
                 },
             }, recordScanAdmission);
         }, cancellationToken).ConfigureAwait(false);
@@ -721,9 +732,8 @@ public sealed class ProcessReconciler(
     {
         try
         {
-            ProcessSourceState observed = await WithDeadline(ct => _checkpoints.GetAsync(pending.Source, ct), cancellationToken).ConfigureAwait(false);
             _ = await WithDeadline(ct => _checkpoints.MarkObservedAsync(pending.Source, pending.Cycle, pending.Unresolved, ct), cancellationToken).ConfigureAwait(false);
-            return await _sweeps.FinishObservationAsync(state, pending.Source, observed.LastTransitionToken, cancellationToken).ConfigureAwait(false);
+            return await _sweeps.FinishObservationAsync(state, pending, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsRecoverable(exception, cancellationToken))
         {
@@ -733,20 +743,13 @@ public sealed class ProcessReconciler(
     }
 
     private Task<ProcessSweepState> RecordScanFailureAsync(ProcessSweepState state, string reason, Func<ProcessSweepState, ProcessSweepState> move, CancellationToken cancellationToken)
-        => _sweeps.UpdateOwnedAsync(state, current => move(AddReason(current, reason)), cancellationToken);
-
-    private static ProcessSweepState AddReason(ProcessSweepState current, string reason)
-    {
-        var reasons = new Dictionary<string, int>(current.Reasons, StringComparer.Ordinal);
-        if (!reasons.ContainsKey(reason) && reasons.Count >= 15) reason = "other";
-        reasons[reason] = reasons.GetValueOrDefault(reason) + 1;
-        return current with { Unresolved = checked(current.Unresolved + 1), Reasons = reasons };
-    }
+        => _sweeps.UpdateOwnedAsync(state, current => move(current.AddReason(reason)), cancellationToken);
 
     private async Task<bool> RecoverOneDispositionAsync(CancellationToken cancellationToken)
     {
         ProcessSweepState current = await WithDeadline(ct => _sweeps.GetAsync(ct), cancellationToken).ConfigureAwait(false);
-        string[] keys = [.. current.Pending.Where(static pair => !pair.Value.Applied).Select(static pair => pair.Key).OrderBy(static key => key, StringComparer.Ordinal)];
+        string[] keys = [.. current.Pending.Where(static pair => !pair.Value.Applied && pair.Value.MutationCycle == 0)
+            .Select(static pair => pair.Key).OrderBy(static key => key, StringComparer.Ordinal)];
         if (keys.Length == 0) return false;
         string key = keys.FirstOrDefault(candidate => string.CompareOrdinal(candidate, current.DispositionRepairAfterKey) > 0) ?? keys[0];
         ProcessPendingDisposition pending = current.Pending[key];

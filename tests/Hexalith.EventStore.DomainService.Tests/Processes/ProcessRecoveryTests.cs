@@ -92,6 +92,123 @@ public sealed class ProcessRecoveryTests
         owned.PendingTransitions.ShouldBeEmpty();
     }
 
+    /// <summary>Source changes and audited dispositions let an in-flight hosted catalog pass finish its work.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConcurrentCoverageChangesPreserveTheRunningSweep(bool applyDisposition)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { SourcesPerPass = 1, OperationTimeout = TimeSpan.FromSeconds(10) };
+        ProcessSource previouslyObserved = new("tenant-a", "sample", "a");
+        ProcessSource later = new("tenant-a", "sample", "b");
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<ProcessSourcePage> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IProcessSourceCatalog catalog = Catalog([previouslyObserved, later]);
+        catalog.ListAsync(previouslyObserved.CatalogKey, Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            entered.TrySetResult();
+            return release.Task;
+        });
+        (ProcessCheckpointStore checkpoints, ProcessSweepStore sweeps, ProcessReconciler reconciler) = Runtime(store, options, catalog);
+        await checkpoints.EnsureCandidateAsync(previouslyObserved);
+        ProcessSweepState seeded = (await sweeps.AcquireAsync()).ShouldNotBeNull();
+        seeded = await sweeps.UpdateOwnedAsync(seeded, current => current with { CatalogAfterKey = previouslyObserved.CatalogKey });
+        _ = await checkpoints.MarkObservedAsync(previouslyObserved, seeded.Cycle, unresolved: false);
+        await sweeps.ReleaseAsync(seeded);
+
+        using (reconciler)
+        {
+            Task<ProcessReconciliationPass> pass = reconciler.RunPassAsync();
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                ProcessSweepState running = await sweeps.GetAsync();
+                if (applyDisposition)
+                {
+                    ClaimsPrincipal principal = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "operator")], "synthetic"));
+                    IProcessDispositionAuthorizer authorizer = Substitute.For<IProcessDispositionAuthorizer>();
+                    authorizer.AuthorizeAsync(principal, previouslyObserved, Arg.Any<CancellationToken>()).Returns(true);
+                    IProcessDispositionAuditSink audit = Substitute.For<IProcessDispositionAuditSink>();
+                    ProcessDispositionService disposition = new(authorizer, audit, checkpoints, sweeps);
+                    (await disposition.RevalidateAsync(principal, previouslyObserved, "retry")).ShouldBeTrue();
+                    ProcessPendingDisposition pending = (await sweeps.GetAsync()).Pending.Values.Single();
+                    pending.Applied.ShouldBeFalse();
+                    pending.MutationCycle.ShouldBe(running.Cycle);
+                    (await checkpoints.GetAsync(previouslyObserved)).LastDispositionGeneration.ShouldBe(pending.PreparedGeneration);
+                }
+                else
+                {
+                    IEventStoreGatewayClient gateway = Substitute.For<IEventStoreGatewayClient>();
+                    gateway.ReadWorkloadStreamAsync(Arg.Any<StreamReadRequest>(), Arg.Any<CancellationToken>())
+                        .Returns(Task.FromException<StreamReadPage>(new HttpRequestException("Synthetic outage.")));
+                    CheckpointedProcessRunner runner = new(gateway, Substitute.For<IProcessTranslator>(),
+                        Substitute.For<IProcessDelegationProvider>(), Substitute.For<ITrustedEffectSubmitter>(), checkpoints, Options.Create(options));
+                    (await runner.RunAsync(previouslyObserved)).Status.ShouldBe(ProcessSourceStatus.Retrying);
+                    (await sweeps.GetAsync()).PendingTransitions.Values.Single().Source.ShouldBe(previouslyObserved);
+                }
+
+                ProcessSweepState after = await sweeps.GetAsync();
+                after.Cycle.ShouldBe(running.Cycle);
+                after.Owner.ShouldBe(running.Owner);
+                after.Fence.ShouldBe(running.Fence);
+                after.CatalogAfterKey.ShouldBe(running.CatalogAfterKey);
+                after.Complete.ShouldBeFalse();
+            }
+            finally
+            {
+                release.TrySetResult(new ProcessSourcePage([later], null));
+                _ = await pass;
+            }
+
+            (await checkpoints.GetAsync(later)).Checkpoint.ShouldBe(1);
+            (await sweeps.GetAsync()).Cycle.ShouldBe(seeded.Cycle);
+            if (applyDisposition)
+                (await sweeps.GetAsync()).Pending.Values.Single().MutationCycle.ShouldBe(seeded.Cycle);
+            for (int attempt = 0; attempt < 25 && !(await sweeps.GetAsync()).Complete; attempt++)
+                _ = await reconciler.RunPassAsync();
+        }
+
+        ProcessSweepState completed = await sweeps.GetAsync();
+        completed.Complete.ShouldBeTrue();
+        completed.Pending.ShouldBeEmpty();
+        completed.PendingTransitions.ShouldBeEmpty();
+        if (applyDisposition) completed.Cycle.ShouldBeGreaterThan(seeded.Cycle);
+    }
+
+    /// <summary>A persisted older observation cannot acknowledge a source change made before marker recovery.</summary>
+    [Fact]
+    public async Task RecoveredObservationDoesNotAcknowledgeALaterTransition()
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { SourcesPerPass = 1 };
+        ProcessSource source = new("tenant-a", "sample", "source");
+        FaultOnObservationStore faulting = new(store, source, 1);
+        (ProcessCheckpointStore checkpoints, ProcessSweepStore sweeps, ProcessReconciler first) = Runtime(faulting, options, Catalog([source]));
+        using (first) _ = await first.RunPassAsync();
+        (await sweeps.GetAsync()).PendingObservations.Values.Single().Source.ShouldBe(source);
+        ProcessSourceState owned = (await checkpoints.AcquireAsync(source)).ShouldNotBeNull();
+        owned = await checkpoints.UpdateOwnedAsync(owned, current => current with { Status = ProcessSourceStatus.Incomplete });
+        await checkpoints.ReleaseAsync(owned);
+
+        ProcessSweepState scanning = (await sweeps.AcquireAsync()).ShouldNotBeNull();
+        scanning = await sweeps.UpdateOwnedAsync(scanning, current => current with
+        {
+            CatalogComplete = true, CatalogAfterKey = null, CandidatesComplete = true,
+            TenantPage = 0, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
+        });
+        await sweeps.ReleaseAsync(scanning);
+        (_, _, ProcessReconciler restarted) = Runtime(store, new EventStoreProcessOptions { SourcesPerPass = 2 }, Catalog([source]));
+        using (restarted) (await restarted.RunPassAsync()).CycleComplete.ShouldBeFalse();
+
+        ProcessSweepState recovered = await sweeps.GetAsync();
+        recovered.PendingObservations.ShouldBeEmpty();
+        recovered.PendingTransitions.Values.Single().Token.ShouldBe(owned.LastTransitionToken);
+        recovered.Reasons["source-changed"].ShouldBe(1);
+        (await checkpoints.GetAsync(source)).Status.ShouldBe(ProcessSourceStatus.Incomplete);
+        (await checkpoints.GetAsync(source)).ObservedUnresolved.ShouldBeTrue();
+    }
+
     /// <summary>A one-source pass requests one catalog entry, even with a larger configured page.</summary>
     [Fact]
     public async Task OneSourcePassChargesEveryCatalogRequest()
@@ -960,6 +1077,9 @@ public sealed class ProcessRecoveryTests
             pending.ClaimUntil.ShouldBeNull();
             await checkpoints.ReleaseAsync(owner);
             _ = await reconciler.RunPassAsync();
+            (await checkpoints.GetAsync(source)).LastDispositionGeneration.ShouldBe(generation);
+            for (int pass = 0; pass < 10 && (await sweeps.GetAsync()).Pending.Count != 0; pass++)
+                _ = await reconciler.RunPassAsync();
         }
         (await checkpoints.GetAsync(source)).LastDispositionGeneration.ShouldBe(generation);
         (await sweeps.GetAsync()).Pending.ShouldNotContainKey(ProcessStateKeys.SourceId(source));
@@ -987,7 +1107,7 @@ public sealed class ProcessRecoveryTests
         (await checkpoints.RevalidateAsync(claim)).ShouldBeTrue();
         (await sweeps.MarkDispositionAppliedAsync(claim)).ShouldBeTrue();
         long appliedGeneration = (await sweeps.GetAsync()).Generation;
-        (await sweeps.GetAsync()).Pending.Values.Single().Applied.ShouldBeTrue();
+        (await sweeps.GetAsync()).Pending.Values.Single().MutationCycle.ShouldBeGreaterThan(0);
 
         ClaimsPrincipal principal = new(new ClaimsIdentity([new Claim("tenant", source.Tenant)], "synthetic"));
         IProcessDispositionAuthorizer authorizer = Substitute.For<IProcessDispositionAuthorizer>();
@@ -999,8 +1119,9 @@ public sealed class ProcessRecoveryTests
         ProcessSweepState repeated = await sweeps.GetAsync();
         repeated.Generation.ShouldBeGreaterThan(appliedGeneration);
         repeated.Complete.ShouldBeFalse();
-        repeated.Pending.Values.Single().Applied.ShouldBeTrue();
-        repeated.Pending.Values.Single().AppliedGeneration.ShouldBe(repeated.Generation);
+        repeated.Pending.Values.Single().Applied.ShouldBeFalse();
+        repeated.Pending.Values.Single().MutationCycle.ShouldBe(repeated.Cycle);
+        (await checkpoints.GetAsync(source)).LastDispositionGeneration.ShouldBe(repeated.Pending.Values.Single().PreparedGeneration);
         (await new ProcessReadinessHealthCheck(sweeps, Options.Create(options), TimeProvider.System)
             .CheckHealthAsync(new HealthCheckContext())).Status.ShouldBe(HealthStatus.Degraded);
         await audit.Received(1).RecordAsync(principal, source, "retry-again", Arg.Any<CancellationToken>());

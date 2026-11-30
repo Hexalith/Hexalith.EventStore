@@ -120,7 +120,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
                 return null;
             bool rescanPending = current.CatalogComplete && current.CandidatesComplete
                 && current.PendingObservations.Count == 0
-                && (current.PendingTransitions.Count != 0 || current.Pending.Values.Any(static pending => pending.Applied));
+                && (current.PendingTransitions.Count != 0 || current.Pending.Values.Any(static pending => pending.Applied || pending.MutationCycle > 0));
             ProcessSweepState next = current.Complete || current.Cycle == 0 || rescanPending
                 ? ResetCycle(current, now)
                 : current;
@@ -158,7 +158,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
                 throw new InvalidOperationException("Process pending publication budget exhausted.");
 
             bool inOwnedPass = sweepOwner is not null && current.Owner == sweepOwner.Owner
-                && current.Fence == sweepOwner.Fence && current.Generation == sweepOwner.Generation
+                && current.Fence == sweepOwner.Fence && current.Cycle == sweepOwner.Cycle
                 && current.LeaseUntil > _time.GetUtcNow() && !current.Complete;
             ProcessSweepState next = inOwnedPass ? current : ResetCycle(current, _time.GetUtcNow());
             next = next with
@@ -249,8 +249,26 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
             if (!current.PendingTransitions.ContainsKey(key) && current.PendingTransitions.Count >= 1024)
                 throw new InvalidOperationException("Process transition handoff budget exhausted.");
             bool inOwnedPass = sweepOwner is not null && current.Owner == sweepOwner.Owner && current.Fence == sweepOwner.Fence
-                && current.Generation == sweepOwner.Generation && current.LeaseUntil > _time.GetUtcNow() && !current.Complete;
-            ProcessSweepState next = inOwnedPass ? current : ResetCycle(current, _time.GetUtcNow());
+                && current.Cycle == sweepOwner.Cycle && current.LeaseUntil > _time.GetUtcNow() && !current.Complete;
+            ProcessSweepState next = current;
+            if (current.Complete || current.Cycle == 0)
+                next = ResetCycle(current, _time.GetUtcNow());
+            else if (!inOwnedPass)
+            {
+                // Legacy sweep owners fence on Generation. If they later recover a
+                // counted marker, its old healthy evidence must remain invalidated.
+                next = current with { Generation = checked(current.Generation + 1) };
+                if (current.PendingObservations.TryGetValue(key, out ProcessPendingObservation? observation) && !observation.Unresolved)
+                {
+                    next = next.AddReason("source-changed") with
+                    {
+                        PendingObservations = new Dictionary<string, ProcessPendingObservation>(current.PendingObservations, StringComparer.Ordinal)
+                        {
+                            [key] = observation with { Unresolved = true },
+                        },
+                    };
+                }
+            }
             var transition = new ProcessPendingTransition(source, next.Generation, Guid.NewGuid().ToString("N"));
             next = next with
             {
@@ -265,7 +283,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
         throw new InvalidOperationException("Process coverage invalidation CAS exhausted.");
     }
 
-    /// <summary>Updates a pass only while its ownership and disposition generation remain current.</summary>
+    /// <summary>Updates a pass only while its ownership and coverage cycle remain current.</summary>
     public async Task<ProcessSweepState> UpdateOwnedAsync(ProcessSweepState owned, Func<ProcessSweepState, ProcessSweepState> update, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(owned);
@@ -275,8 +293,8 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
             ReadModelEntry<ProcessSweepState> entry = await ReadAsync(cancellationToken).ConfigureAwait(false);
             ProcessSweepState current = entry.Value ?? throw new InvalidOperationException("Owned process sweep disappeared.");
             current.Validate(_time);
-            if (current.Owner != owned.Owner || current.Fence != owned.Fence || current.Generation != owned.Generation || current.LeaseUntil <= _time.GetUtcNow())
-                throw new InvalidOperationException("Process sweep ownership or generation was lost.");
+            if (current.Owner != owned.Owner || current.Fence != owned.Fence || current.Cycle != owned.Cycle || current.LeaseUntil <= _time.GetUtcNow())
+                throw new InvalidOperationException("Process sweep ownership or cycle was lost.");
             ProcessSweepState next = update(current) with { LeaseUntil = _time.GetUtcNow() + _options.LeaseDuration };
             next.Validate(_time);
             if (await SaveAsync(next, entry.ETag, cancellationToken).ConfigureAwait(false)) return next;
@@ -301,7 +319,9 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
                 if (pending.Source != source) throw new InvalidOperationException("Process pending identity conflict.");
             }
             else if (current.Pending.Count >= 1024) throw new InvalidOperationException("Process pending disposition budget exhausted.");
-            ProcessSweepState next = ResetCycle(current, _time.GetUtcNow());
+            ProcessSweepState next = current.Complete || current.Cycle == 0
+                ? ResetCycle(current, _time.GetUtcNow())
+                : current with { Generation = checked(current.Generation + 1) };
             next = next with
             {
                 Pending = new Dictionary<string, ProcessPendingDisposition>(current.Pending, StringComparer.Ordinal)
@@ -326,7 +346,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
             ProcessSweepState current = entry.Value ?? Initial();
             current.Validate(_time);
             if (!current.Pending.TryGetValue(key, out ProcessPendingDisposition? pending)
-                || pending.Source != source || pending.PreparedGeneration != preparedGeneration || pending.Applied)
+                || pending.Source != source || pending.PreparedGeneration != preparedGeneration || pending.Applied || pending.MutationCycle > 0)
                 return null;
             if (pending.ClaimToken is not null && pending.ClaimUntil > _time.GetUtcNow()) return null;
             ProcessPendingDisposition claimed = pending with
@@ -385,7 +405,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
         throw new InvalidOperationException("Process disposition claim release CAS exhausted.");
     }
 
-    /// <summary>Marks source mutation complete and resets coverage so its later observation is mandatory.</summary>
+    /// <summary>Marks source mutation complete and requires coverage in a later cycle.</summary>
     public async Task<bool> MarkDispositionAppliedAsync(ProcessPendingDisposition claim, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(claim);
@@ -398,15 +418,17 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
             current.Validate(_time);
             if (!current.Pending.TryGetValue(key, out ProcessPendingDisposition? pending) || pending.Source != source)
                 throw new InvalidOperationException("Prepared process disposition disappeared.");
-            if (pending.PreparedGeneration != claim.PreparedGeneration || pending.ClaimToken != claim.ClaimToken
+            if (pending.PreparedGeneration != claim.PreparedGeneration || pending.ClaimToken is null || pending.ClaimToken != claim.ClaimToken
                 || pending.ClaimUntil <= _time.GetUtcNow()) return false;
-            if (pending.Applied) return true;
-            ProcessSweepState next = ResetCycle(current, _time.GetUtcNow());
-            next = next with
+            long generation = checked(current.Generation + 1);
+            ProcessSweepState next = current with
             {
+                Generation = generation,
                 Pending = new Dictionary<string, ProcessPendingDisposition>(current.Pending, StringComparer.Ordinal)
                 {
-                    [key] = pending with { Applied = true, AppliedGeneration = next.Generation, ClaimToken = null, ClaimUntil = null },
+                    // An older reader sees an unapplied intent and safely repeats the
+                    // idempotent source mutation before restarting its coverage.
+                    [key] = pending with { MutationCycle = current.Cycle, ClaimToken = null, ClaimUntil = null },
                 },
             };
             if (await SaveAsync(next, entry.ETag, cancellationToken).ConfigureAwait(false)) return true;
@@ -415,7 +437,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
         throw new InvalidOperationException("Process disposition application CAS exhausted.");
     }
 
-    /// <summary>Clears pending disposition only after its source was scanned in the applied generation.</summary>
+    /// <summary>Clears pending disposition only after its source was scanned in a fresh coverage cycle.</summary>
     public Task<ProcessSweepState> CoverAsync(ProcessSweepState owned, ProcessSource source, CancellationToken cancellationToken = default)
         => UpdateOwnedAsync(owned, current =>
         {
@@ -429,11 +451,20 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
 
     /// <summary>Clears a counted observation and pending disposition only after its source marker is durable.</summary>
     public Task<ProcessSweepState> FinishObservationAsync(ProcessSweepState owned, ProcessSource source, string? observedTransitionToken, CancellationToken cancellationToken = default)
+        => FinishObservationAsync(owned, source, observedTransitionToken, null, cancellationToken);
+
+    /// <summary>Retains a counted observation when its unresolved marker changed during the source write.</summary>
+    internal Task<ProcessSweepState> FinishObservationAsync(ProcessSweepState owned, ProcessPendingObservation observation, CancellationToken cancellationToken)
+        => FinishObservationAsync(owned, observation.Source, observation.ObservedTransitionToken, observation.Unresolved, cancellationToken);
+
+    private Task<ProcessSweepState> FinishObservationAsync(ProcessSweepState owned, ProcessSource source, string? observedTransitionToken,
+        bool? observedUnresolved, CancellationToken cancellationToken)
         => UpdateOwnedAsync(owned, current =>
         {
             string key = ProcessStateKeys.SourceId(source);
-            if (!current.PendingObservations.ContainsKey(key))
+            if (!current.PendingObservations.TryGetValue(key, out ProcessPendingObservation? pendingObservation))
                 throw new InvalidOperationException("No counted process observation is pending.");
+            if (observedUnresolved is bool unresolved && unresolved != pendingObservation.Unresolved) return current;
             var observations = new Dictionary<string, ProcessPendingObservation>(current.PendingObservations, StringComparer.Ordinal);
             _ = observations.Remove(key);
             IReadOnlyDictionary<string, ProcessPendingDisposition> pending = current.Pending;
@@ -495,26 +526,39 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
     private static ProcessSweepState Initial() => new(1, 0, 0, false, null, null, null, false, 0, 0, 0, 0, false, true,
         0, new Dictionary<string, int>(StringComparer.Ordinal), new Dictionary<string, ProcessPendingDisposition>(StringComparer.Ordinal), null, null, 0);
 
-    private static ProcessSweepState ResetCycle(ProcessSweepState current, DateTimeOffset now) => current with
+    private static ProcessSweepState ResetCycle(ProcessSweepState current, DateTimeOffset now)
     {
-        Cycle = checked(current.Cycle + 1),
-        Generation = checked(current.Generation + 1),
-        Complete = false,
-        CycleStartedAt = now,
-        CatalogAfterKey = null,
-        CatalogComplete = false,
-        TenantPage = 0,
-        TenantOffset = 0,
-        CandidatePage = 0,
-        CandidateOffset = 0,
-        ExpectedTenantPage = false,
-        ExpectedCandidatePage = false,
-        TenantProbeMisses = 0,
-        CandidateProbeMisses = 0,
-        CandidatesComplete = false,
-        Unresolved = 0,
-        ScanReadAdmissionRecorded = false,
-        Reasons = new Dictionary<string, int>(StringComparer.Ordinal),
-        PendingObservations = new Dictionary<string, ProcessPendingObservation>(StringComparer.Ordinal),
-    };
+        long generation = checked(current.Generation + 1);
+        IReadOnlyDictionary<string, ProcessPendingDisposition> pending = current.Pending;
+        if (pending.Values.Any(static disposition => disposition.MutationCycle > 0))
+        {
+            pending = pending.ToDictionary(static pair => pair.Key, pair => pair.Value.MutationCycle > 0
+                ? pair.Value with { Applied = true, AppliedGeneration = generation, MutationCycle = 0 }
+                : pair.Value, StringComparer.Ordinal);
+        }
+
+        return current with
+        {
+            Cycle = checked(current.Cycle + 1),
+            Generation = generation,
+            Complete = false,
+            CycleStartedAt = now,
+            CatalogAfterKey = null,
+            CatalogComplete = false,
+            TenantPage = 0,
+            TenantOffset = 0,
+            CandidatePage = 0,
+            CandidateOffset = 0,
+            ExpectedTenantPage = false,
+            ExpectedCandidatePage = false,
+            TenantProbeMisses = 0,
+            CandidateProbeMisses = 0,
+            CandidatesComplete = false,
+            Unresolved = 0,
+            ScanReadAdmissionRecorded = false,
+            Reasons = new Dictionary<string, int>(StringComparer.Ordinal),
+            Pending = pending,
+            PendingObservations = new Dictionary<string, ProcessPendingObservation>(StringComparer.Ordinal),
+        };
+    }
 }
