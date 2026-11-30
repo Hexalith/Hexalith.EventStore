@@ -97,6 +97,7 @@ public sealed record ProcessSweepState(
         if (Version != 1 || Cycle < 0 || Generation < Cycle || Fence < 0 || Unresolved < 0 || RetainedCandidates < 0
             || TenantPage is < 0 or >= 100_000 || TenantOffset < 0 || CandidatePage is < 0 or >= 100_000 || CandidateOffset < 0
             || TenantProbeMisses is < 0 or > 1_000_000 || CandidateProbeMisses is < 0 or > 1_000_000
+            || CatalogAfterKey is not null && !IsCanonicalCatalogKey(CatalogAfterKey)
             || Reasons is null || Pending is null || PendingObservations is null || PendingPublications is null || PendingTransitions is null
             || PublicationCandidateRepairPages is null || PublicationTenantRepairPages is null
             || PublicationCandidateUnknownPages is null || PublicationTenantUnknownPages is null
@@ -143,6 +144,22 @@ public sealed record ProcessSweepState(
             || SerializedSize() > MaxSerializedBytes)
         {
             throw new InvalidOperationException("Process sweep state is invalid.");
+        }
+    }
+
+    private static bool IsCanonicalCatalogKey(string cursor)
+    {
+        string[] components = cursor.Split('\0', 4);
+        if (components.Length != 3) return false;
+
+        try
+        {
+            new ProcessSource(components[0], components[1], components[2]).Validate();
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
         }
     }
 
