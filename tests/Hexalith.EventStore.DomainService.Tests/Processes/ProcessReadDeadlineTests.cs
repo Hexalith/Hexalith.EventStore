@@ -67,6 +67,130 @@ public sealed class ProcessReadDeadlineTests
     private static void CreateUnobservedControl()
         => _ = Task.FromException<int>(new InvalidOperationException("synthetic-unobserved-control"));
 
+    /// <summary>Caller abandonment stays bounded and retains convergence admission through slow provider callbacks.</summary>
+    /// <param name="cancelByCaller">Whether the caller cancels before the operation deadline.</param>
+    /// <param name="providerCompletesFirst">Whether the provider finishes before its callback leaves.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AbandonedWorkerRetainsAdmissionUntilProviderCancellationFinishes(
+        bool cancelByCaller,
+        bool providerCompletesFirst)
+    {
+        TimeSpan safetyBound = TimeSpan.FromSeconds(5);
+        TimeSpan heldBudget = TimeSpan.FromSeconds(30);
+        object scope = new();
+        const string actor = "blocked-callback";
+        using var caller = new CancellationTokenSource();
+        using var releaseCallback = new ManualResetEventSlim();
+        // Finishing this task can run the worker's completion inline on the signaling thread.
+        TaskCompletionSource<int> provider = new();
+        TaskCompletionSource<int> held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource operationStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource callbackExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int> abandoned = ProcessReadDeadline.RunConvergenceAsync(scope, actor, token =>
+        {
+            token.Register(() =>
+            {
+                callbackStarted.SetResult();
+                releaseCallback.Wait();
+                callbackExited.SetResult();
+                if (cancelByCaller && !providerCompletesFirst)
+                {
+                    throw new InvalidOperationException("synthetic-process-cancellation-callback-fault");
+                }
+            });
+            operationStarted.SetResult();
+            return provider.Task;
+        }, cancelByCaller ? heldBudget : TimeSpan.FromSeconds(1), caller.Token);
+        Task<int>[] peers = Enumerable.Range(0, 7)
+            .Select(index => ProcessReadDeadline.RunConvergenceAsync(scope, $"peer-{index}",
+                _ => held.Task, heldBudget, CancellationToken.None))
+            .ToArray();
+        Task? callerCancellation = null;
+
+        try
+        {
+            await operationStarted.Task.WaitAsync(safetyBound);
+            if (cancelByCaller)
+            {
+                callerCancellation = Task.Run(() => caller.Cancel());
+            }
+
+            await callbackStarted.Task.WaitAsync(safetyBound);
+            if (callerCancellation is not null)
+            {
+                await callerCancellation.WaitAsync(safetyBound);
+                (await Should.ThrowAsync<OperationCanceledException>(() => abandoned.WaitAsync(safetyBound)))
+                    .CancellationToken.ShouldBe(caller.Token);
+            }
+            else
+            {
+                (await Task.WhenAny(abandoned, Task.Delay(safetyBound))).ShouldBeSameAs(abandoned);
+                await Should.ThrowAsync<TimeoutException>(() => abandoned);
+            }
+
+            if (providerCompletesFirst)
+            {
+                provider.SetResult(1);
+            }
+            else
+            {
+                releaseCallback.Set();
+                await callbackExited.Task.WaitAsync(safetyBound);
+            }
+
+            await Should.ThrowAsync<ProcessReadAdmissionException>(() => TryConvergeAsync("overflow"));
+            held.SetResult(1);
+            await Task.WhenAll(peers).WaitAsync(safetyBound);
+            await Should.ThrowAsync<ProcessReadAdmissionException>(() => TryConvergeAsync(actor));
+        }
+        finally
+        {
+            releaseCallback.Set();
+            provider.TrySetResult(1);
+            held.TrySetResult(1);
+            if (callerCancellation is not null)
+            {
+                await callerCancellation.WaitAsync(safetyBound);
+            }
+
+            await Task.WhenAll(peers).WaitAsync(safetyBound);
+            try
+            {
+                _ = await abandoned.WaitAsync(safetyBound);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (TimeoutException)
+            {
+            }
+
+            await callbackExited.Task.WaitAsync(safetyBound);
+        }
+
+        using var recoveryDeadline = new CancellationTokenSource(safetyBound);
+        while (true)
+        {
+            try
+            {
+                (await TryConvergeAsync(actor)).ShouldBe(1);
+                break;
+            }
+            catch (ProcessReadAdmissionException)
+            {
+                await Task.Delay(10, recoveryDeadline.Token);
+            }
+        }
+
+        Task<int> TryConvergeAsync(string target)
+            => ProcessReadDeadline.RunConvergenceAsync(scope, target, _ => Task.FromResult(1), safetyBound, CancellationToken.None);
+    }
+
     /// <summary>Timed-out uncooperative workers exhaust a finite pool without blocking later callers in its queue.</summary>
     [Fact]
     public async Task ExhaustedWorkersRejectPromptlyAndRecoverAfterRelease()

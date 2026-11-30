@@ -38,44 +38,49 @@ internal static class ProcessReadDeadline
             completed?.Invoke();
             throw;
         }
-        var work = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        work.CancelAfter(timeout);
-        Task<T> task = Task.Run(async () =>
-        {
-            try
-            {
-                return await operation(work.Token).ConfigureAwait(false);
-            }
-            finally
-            {
-                slots.Release();
-                completed?.Invoke();
-                work.Dispose();
-            }
-        }, CancellationToken.None);
+        // Provider callbacks must not run inline with the caller's cancellation.
+        var work = new CancellationTokenSource();
+        CancellationToken providerToken = work.Token;
+        Task<T> task = Task.Run(() => operation(providerToken), providerToken);
+        Task? providerCancellation = null;
         try
         {
             return await task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch when (!task.IsCompleted)
         {
-            // A worker can fault after its caller's deadline. Observe that fault
-            // without releasing its slot before the adapter actually finishes.
-            _ = task.ContinueWith(static completed => _ = completed.Exception,
-                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-            if (!task.IsCompleted)
-            {
-                try
-                {
-                    work.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                    // The worker finished and disposed its cancellation source concurrently.
-                }
-            }
+            providerCancellation = work.CancelAsync();
             throw;
+        }
+        finally
+        {
+            if (providerCancellation is null)
+            {
+                // The provider may have faulted as the caller stopped waiting.
+                _ = task.Exception;
+                ReleaseWorker();
+            }
+            else
+            {
+                _ = ReleaseAbandonedWorkerAsync(providerCancellation);
+            }
+        }
+
+        async Task ReleaseAbandonedWorkerAsync(Task cancellation)
+        {
+            // Observe each fault independently, even if the other task never finishes.
+            await Task.WhenAll(ObserveCompletionAsync(task), ObserveCompletionAsync(cancellation)).ConfigureAwait(false);
+            ReleaseWorker();
+        }
+
+        static async Task ObserveCompletionAsync(Task pending)
+            => await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+        void ReleaseWorker()
+        {
+            work.Dispose();
+            slots.Release();
+            completed?.Invoke();
         }
     }
 }
