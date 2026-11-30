@@ -327,13 +327,7 @@ public sealed class ProcessReconciler(
             }
             bool probe = tail is { } lastPage && state.TenantPage < lastPage
                 || state.TenantProbeMisses < LinkedPageFallbackProbes;
-            state = await RecordScanFailureAsync(state, "tenant-page-unreadable", current => current with
-            {
-                TenantPage = probe ? current.TenantPage + 1 : 0, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-                ExpectedTenantPage = probe, ExpectedCandidatePage = false,
-                TenantProbeMisses = probe ? checked(current.TenantProbeMisses + 1) : 0,
-                CandidateProbeMisses = 0, CandidatesComplete = !probe, NextCatalog = true,
-            }, cancellationToken).ConfigureAwait(false);
+            state = await RecordScanFailureAsync(state, "tenant-page-unreadable", current => AdvanceTenantProbe(current, probe), cancellationToken).ConfigureAwait(false);
             return (state, false);
         }
 
@@ -347,14 +341,7 @@ public sealed class ProcessReconciler(
             catch (Exception exception) when (exception is not ProcessReadAdmissionException && IsRecoverable(exception, cancellationToken))
             {
                 bool probe = state.TenantProbeMisses < LinkedPageFallbackProbes;
-                state = await RecordScanFailureAsync(state, "tenant-tail-unreadable", current => current with
-                {
-                    TenantPage = probe ? current.TenantPage + 1 : 0,
-                    TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-                    TenantProbeMisses = probe ? current.TenantProbeMisses + 1 : 0,
-                    CandidateProbeMisses = 0, ExpectedTenantPage = probe, ExpectedCandidatePage = false,
-                    CandidatesComplete = !probe, NextCatalog = true,
-                }, cancellationToken).ConfigureAwait(false);
+                state = await RecordScanFailureAsync(state, "tenant-tail-unreadable", current => AdvanceTenantProbe(current, probe), cancellationToken).ConfigureAwait(false);
                 return (state, false);
             }
             bool missing = state.TenantPage <= tail || state.ExpectedTenantPage
@@ -363,25 +350,11 @@ public sealed class ProcessReconciler(
                 || state.ExpectedTenantPage && state.TenantProbeMisses < LinkedPageFallbackProbes;
             if (missing)
             {
-                state = await RecordScanFailureAsync(state, "tenant-page-missing", current => current with
-                {
-                    TenantPage = later ? current.TenantPage + 1 : 0,
-                    TenantOffset = 0,
-                    CandidatePage = 0, CandidateOffset = 0,
-                    TenantProbeMisses = later ? checked(current.TenantProbeMisses + 1) : 0,
-                    CandidateProbeMisses = 0,
-                    CandidatesComplete = !later, NextCatalog = true,
-                    ExpectedTenantPage = later, ExpectedCandidatePage = false,
-                }, cancellationToken).ConfigureAwait(false);
+                state = await RecordScanFailureAsync(state, "tenant-page-missing", current => AdvanceTenantProbe(current, later), cancellationToken).ConfigureAwait(false);
             }
             else
             {
-                state = await _sweeps.UpdateOwnedAsync(state, current => current with
-                {
-                    CandidatesComplete = true, TenantPage = 0, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-                    ExpectedTenantPage = false, ExpectedCandidatePage = false, TenantProbeMisses = 0, CandidateProbeMisses = 0,
-                    NextCatalog = true,
-                }, cancellationToken).ConfigureAwait(false);
+                state = await _sweeps.UpdateOwnedAsync(state, CompleteCandidateScan, cancellationToken).ConfigureAwait(false);
             }
             return (state, false);
         }
@@ -390,7 +363,7 @@ public sealed class ProcessReconciler(
         {
             state = await RecordScanFailureAsync(state, "tenant-offset-invalid", current => current with
             {
-                TenantOffset = tenants.Entries.Count, CandidatePage = 0, CandidateOffset = 0, NextCatalog = true,
+                TenantOffset = tenants.Entries.Count, CandidatePage = 0, CandidateOffset = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
             }, cancellationToken).ConfigureAwait(false);
             return (state, false);
         }
@@ -410,7 +383,7 @@ public sealed class ProcessReconciler(
                     {
                         TenantPage = current.TenantPage + 1, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
                         ExpectedTenantPage = true, ExpectedCandidatePage = false,
-                        TenantProbeMisses = 0, CandidateProbeMisses = 0, NextCatalog = true,
+                        TenantProbeMisses = 0, CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
                     }, cancellationToken).ConfigureAwait(false);
                     return (state, false);
                 }
@@ -420,16 +393,15 @@ public sealed class ProcessReconciler(
                     {
                         TenantPage = current.TenantPage + 1, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
                         ExpectedTenantPage = true, ExpectedCandidatePage = false, TenantProbeMisses = 0,
-                        CandidateProbeMisses = 0, NextCatalog = true,
+                        CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
                     }, cancellationToken).ConfigureAwait(false);
                     return (state, false);
                 }
             }
             state = await _sweeps.UpdateOwnedAsync(state, current => tenants.NextPage is null
-                ? current with { CandidatesComplete = true, TenantPage = 0, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-                    ExpectedTenantPage = false, ExpectedCandidatePage = false, TenantProbeMisses = 0, CandidateProbeMisses = 0, NextCatalog = true }
+                ? CompleteCandidateScan(current)
                 : current with { TenantPage = tenants.NextPage.Value, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-                    ExpectedTenantPage = true, ExpectedCandidatePage = false, TenantProbeMisses = 0, CandidateProbeMisses = 0, NextCatalog = true }, cancellationToken).ConfigureAwait(false);
+                    ExpectedTenantPage = true, ExpectedCandidatePage = false, TenantProbeMisses = 0, CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true }, cancellationToken).ConfigureAwait(false);
             return (state, false);
         }
 
@@ -453,13 +425,7 @@ public sealed class ProcessReconciler(
             }
             bool probe = tail is { } lastPage && state.CandidatePage < lastPage
                 || state.CandidateProbeMisses < LinkedPageFallbackProbes;
-            state = await RecordScanFailureAsync(state, "candidate-page-unreadable", current => current with
-            {
-                CandidatePage = probe ? current.CandidatePage + 1 : 0, CandidateOffset = 0,
-                TenantOffset = probe ? current.TenantOffset : current.TenantOffset + 1,
-                ExpectedCandidatePage = probe,
-                CandidateProbeMisses = probe ? checked(current.CandidateProbeMisses + 1) : 0, NextCatalog = true,
-            }, cancellationToken).ConfigureAwait(false);
+            state = await RecordScanFailureAsync(state, "candidate-page-unreadable", current => AdvanceCandidateProbe(current, probe), cancellationToken).ConfigureAwait(false);
             return (state, false);
         }
 
@@ -473,13 +439,7 @@ public sealed class ProcessReconciler(
             catch (Exception exception) when (exception is not ProcessReadAdmissionException && IsRecoverable(exception, cancellationToken))
             {
                 bool probe = state.CandidateProbeMisses < LinkedPageFallbackProbes;
-                state = await RecordScanFailureAsync(state, "candidate-tail-unreadable", current => current with
-                {
-                    CandidatePage = probe ? current.CandidatePage + 1 : 0,
-                    CandidateOffset = 0, TenantOffset = probe ? current.TenantOffset : current.TenantOffset + 1,
-                    CandidateProbeMisses = probe ? current.CandidateProbeMisses + 1 : 0,
-                    ExpectedCandidatePage = probe, NextCatalog = true,
-                }, cancellationToken).ConfigureAwait(false);
+                state = await RecordScanFailureAsync(state, "candidate-tail-unreadable", current => AdvanceCandidateProbe(current, probe), cancellationToken).ConfigureAwait(false);
                 return (state, false);
             }
             bool missing = state.CandidatePage <= tail || state.ExpectedCandidatePage || state.CandidatePage == 0;
@@ -487,22 +447,11 @@ public sealed class ProcessReconciler(
                 || state.ExpectedCandidatePage && state.CandidateProbeMisses < LinkedPageFallbackProbes;
             if (missing)
             {
-                state = await RecordScanFailureAsync(state, "candidate-page-missing", current => current with
-                {
-                    CandidatePage = later ? current.CandidatePage + 1 : 0,
-                    CandidateOffset = 0,
-                    TenantOffset = later ? current.TenantOffset : current.TenantOffset + 1,
-                    ExpectedCandidatePage = later,
-                    CandidateProbeMisses = later ? checked(current.CandidateProbeMisses + 1) : 0, NextCatalog = true,
-                }, cancellationToken).ConfigureAwait(false);
+                state = await RecordScanFailureAsync(state, "candidate-page-missing", current => AdvanceCandidateProbe(current, later), cancellationToken).ConfigureAwait(false);
             }
             else
             {
-                state = await _sweeps.UpdateOwnedAsync(state, current => current with
-                {
-                    TenantOffset = current.TenantOffset + 1, CandidatePage = 0, CandidateOffset = 0,
-                    ExpectedCandidatePage = false, CandidateProbeMisses = 0, NextCatalog = true,
-                }, cancellationToken).ConfigureAwait(false);
+                state = await _sweeps.UpdateOwnedAsync(state, static current => AdvanceCandidateProbe(current, probe: false), cancellationToken).ConfigureAwait(false);
             }
             return (state, false);
         }
@@ -527,26 +476,19 @@ public sealed class ProcessReconciler(
                 }
                 catch (Exception exception) when (exception is not ProcessReadAdmissionException && IsRecoverable(exception, cancellationToken))
                 {
-                    state = await RecordScanFailureAsync(state, "candidate-tail-unreadable", current => current with
-                    {
-                        CandidatePage = current.CandidatePage + 1, CandidateOffset = 0,
-                        ExpectedCandidatePage = true, CandidateProbeMisses = 0, NextCatalog = true,
-                    }, cancellationToken).ConfigureAwait(false);
+                    state = await RecordScanFailureAsync(state, "candidate-tail-unreadable",
+                        static current => AdvanceCandidateProbe(current, probe: true, followsReadablePage: true), cancellationToken).ConfigureAwait(false);
                     return (state, false);
                 }
                 if (tail > state.CandidatePage)
                 {
-                    state = await RecordScanFailureAsync(state, "candidate-tail-unlinked", current => current with
-                    {
-                        CandidatePage = current.CandidatePage + 1, CandidateOffset = 0,
-                        ExpectedCandidatePage = true, CandidateProbeMisses = 0, NextCatalog = true,
-                    }, cancellationToken).ConfigureAwait(false);
+                    state = await RecordScanFailureAsync(state, "candidate-tail-unlinked",
+                        static current => AdvanceCandidateProbe(current, probe: true, followsReadablePage: true), cancellationToken).ConfigureAwait(false);
                     return (state, false);
                 }
             }
             state = await _sweeps.UpdateOwnedAsync(state, current => candidates.NextPage is null
-                ? current with { TenantOffset = current.TenantOffset + 1, CandidatePage = 0, CandidateOffset = 0,
-                    ExpectedCandidatePage = false, CandidateProbeMisses = 0, NextCatalog = true }
+                ? AdvanceCandidateProbe(current, probe: false)
                 : current with { CandidatePage = candidates.NextPage.Value, CandidateOffset = 0,
                     ExpectedCandidatePage = true, CandidateProbeMisses = 0, NextCatalog = true }, cancellationToken).ConfigureAwait(false);
             return (state, false);
@@ -570,6 +512,72 @@ public sealed class ProcessReconciler(
         }
         state = await _sweeps.UpdateOwnedAsync(state, current => current with { CandidateOffset = current.CandidateOffset + 1, NextCatalog = true }, cancellationToken).ConfigureAwait(false);
         return (state, true);
+    }
+
+    private static ProcessSweepState AdvanceTenantProbe(ProcessSweepState state, bool probe) => probe
+        ? state with
+        {
+            TenantPage = state.TenantPage + 1, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
+            ExpectedTenantPage = true, ExpectedCandidatePage = false,
+            TenantProbeMisses = checked(state.TenantProbeMisses + 1), CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
+        }
+        : CompleteCandidateScan(state);
+
+    private static ProcessSweepState AdvanceCandidateProbe(ProcessSweepState state, bool probe, bool followsReadablePage = false)
+    {
+        // Readable pages restart the missing-page fallback. Sparse readable islands
+        // still consume the tenant's fairness budget if the next link is missing.
+        int misses = followsReadablePage ? 0 : checked(state.CandidateProbeMisses + 1);
+        if (probe && (state.CandidateRecoveryProbes < ProcessSweepState.CandidateRecoveryProbeBudget
+            || state.DeferredCandidateScan is { Replaying: true }))
+        {
+            return state with
+            {
+                CandidatePage = state.CandidatePage + 1, CandidateOffset = 0,
+                ExpectedCandidatePage = true, CandidateProbeMisses = misses,
+                CandidateRecoveryProbes = Math.Min(state.CandidateRecoveryProbes + 1, ProcessSweepState.CandidateRecoveryProbeBudget),
+                NextCatalog = true,
+            };
+        }
+
+        // The first long chain reserves the exact resume point for all skipped work.
+        // Finish scanning later tenants before revisiting this suffix to preserve their progress.
+        ProcessDeferredCandidateScan? deferred = state.DeferredCandidateScan;
+        if (probe && deferred is null)
+        {
+            deferred = new ProcessDeferredCandidateScan(
+                state.TenantPage, state.TenantOffset, state.CandidatePage + 1, state.ExpectedTenantPage,
+                state.TenantProbeMisses, misses, Replaying: false);
+        }
+
+        return state with
+        {
+            TenantOffset = state.TenantOffset + 1, CandidatePage = 0, CandidateOffset = 0,
+            ExpectedCandidatePage = false, CandidateProbeMisses = 0, NextCatalog = true,
+            CandidateRecoveryProbes = 0, DeferredCandidateScan = deferred,
+        };
+    }
+
+    private static ProcessSweepState CompleteCandidateScan(ProcessSweepState state)
+    {
+        if (state.DeferredCandidateScan is { Replaying: false } deferred)
+        {
+            return state with
+            {
+                TenantPage = deferred.TenantPage, TenantOffset = deferred.TenantOffset,
+                CandidatePage = deferred.CandidatePage, CandidateOffset = 0,
+                ExpectedTenantPage = deferred.ExpectedTenantPage, ExpectedCandidatePage = true,
+                TenantProbeMisses = deferred.TenantProbeMisses, CandidateProbeMisses = deferred.CandidateProbeMisses,
+                CandidateRecoveryProbes = 0, NextCatalog = true, DeferredCandidateScan = deferred with { Replaying = true },
+            };
+        }
+
+        return state with
+        {
+            CandidatesComplete = true, TenantPage = 0, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
+            ExpectedTenantPage = false, ExpectedCandidatePage = false, TenantProbeMisses = 0, CandidateProbeMisses = 0,
+            CandidateRecoveryProbes = 0, NextCatalog = true, DeferredCandidateScan = null,
+        };
     }
 
     private async Task<ProcessSweepState> ObserveAsync(ProcessSweepState state, ProcessSource source, CheckpointedProcessRunner runner, CancellationToken cancellationToken)

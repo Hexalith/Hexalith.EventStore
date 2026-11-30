@@ -31,6 +31,9 @@ public sealed record ProcessSweepState(
     /// <summary>Maximum serialized size of one durable sweep control record.</summary>
     public const int MaxSerializedBytes = 256 * 1024;
 
+    /// <summary>Maximum damaged candidate boundaries probed before the tenant yields.</summary>
+    internal const int CandidateRecoveryProbeBudget = 4;
+
     /// <summary>Counted observations awaiting a durable per-source marker.</summary>
     public IReadOnlyDictionary<string, ProcessPendingObservation> PendingObservations { get; init; }
         = new Dictionary<string, ProcessPendingObservation>(StringComparer.Ordinal);
@@ -80,6 +83,17 @@ public sealed record ProcessSweepState(
     /// <summary>Bounded sequential probes after a missing or unreadable candidate page.</summary>
     public int CandidateProbeMisses { get; init; }
 
+    /// <summary>Damaged candidate boundaries probed in this tenant, including those between readable pages.</summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal int CandidateRecoveryProbes { get; init; }
+
+    /// <summary>Bounded recovery cursor while a damaged candidate chain yields to later tenants.</summary>
+    /// <remarks>The existing unresolved count protects readiness when an older reader ignores this field.</remarks>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ProcessDeferredCandidateScan? DeferredCandidateScan { get; init; }
+
     /// <summary>Monotonic number of distinct source identities accepted for durable retention.</summary>
     public long RetainedCandidates { get; init; }
 
@@ -97,6 +111,8 @@ public sealed record ProcessSweepState(
         if (Version != 1 || Cycle < 0 || Generation < Cycle || Fence < 0 || Unresolved < 0 || RetainedCandidates < 0
             || TenantPage is < 0 or >= 100_000 || TenantOffset < 0 || CandidatePage is < 0 or >= 100_000 || CandidateOffset < 0
             || TenantProbeMisses is < 0 or > 1_000_000 || CandidateProbeMisses is < 0 or > 1_000_000
+            || CandidateRecoveryProbes is < 0 or > CandidateRecoveryProbeBudget
+            || CandidateRecoveryProbes > 0 && (Cycle == 0 || CandidatesComplete || Unresolved == 0)
             || CatalogAfterKey is not null && !IsCanonicalCatalogKey(CatalogAfterKey)
             || Reasons is null || Pending is null || PendingObservations is null || PendingPublications is null || PendingTransitions is null
             || PublicationCandidateRepairPages is null || PublicationTenantRepairPages is null
@@ -105,6 +121,11 @@ public sealed record ProcessSweepState(
             || Reasons.Any(static pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value < 0)
             || Reasons.Sum(static pair => (long)pair.Value) != Unresolved
             || ScanReadAdmissionRecorded && (Cycle == 0 || Unresolved == 0)
+            || DeferredCandidateScan is { } deferred && (Cycle == 0 || CandidatesComplete || Unresolved == 0
+                || deferred.TenantPage is < 0 or >= 100_000 || deferred.TenantOffset < 0
+                || deferred.CandidatePage is <= 0 or >= 100_000
+                || deferred.TenantProbeMisses is < 0 or > 1_000_000
+                || deferred.CandidateProbeMisses is < 0 or > 1_000_000)
             || Pending.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null
                 || pair.Value.Source is null || pair.Key != ProcessStateKeys.SourceId(pair.Value.Source)
                 || pair.Value.PreparedGeneration < 1 || pair.Value.PreparedGeneration > Generation
