@@ -71,6 +71,16 @@ public sealed record ProcessSweepState(
     public IReadOnlyDictionary<string, bool> PublicationTenantUnknownPages { get; init; }
         = new Dictionary<string, bool>(StringComparer.Ordinal);
 
+    /// <summary>Coverage bound and continuation for a linked candidate-page recheck.</summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, ProcessPublicationRecheck>? PublicationCandidateRechecks { get; init; }
+
+    /// <summary>Coverage bound and continuation for a linked tenant-page recheck.</summary>
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, ProcessPublicationRecheck>? PublicationTenantRechecks { get; init; }
+
     /// <summary>Whether the next tenant page is required by a persisted link.</summary>
     public bool ExpectedTenantPage { get; init; }
 
@@ -158,6 +168,10 @@ public sealed record ProcessSweepState(
             || PublicationTenantRepairPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || pair.Value is < 0 or >= ProcessStateKeys.IndexPageLimit)
             || PublicationCandidateUnknownPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || !pair.Value)
             || PublicationTenantUnknownPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || !pair.Value)
+            || PublicationCandidateRechecks?.Any(pair => !PublicationCandidateUnknownPages.ContainsKey(pair.Key)
+                || !IsPublicationRecheckValid(pair.Value)) == true
+            || PublicationTenantRechecks?.Any(pair => !PublicationTenantUnknownPages.ContainsKey(pair.Key)
+                || !IsPublicationRecheckValid(pair.Value)) == true
             || Complete && (PendingPublications.Count != 0 || PendingTransitions.Count != 0)
             || Complete && PendingObservations.Count != 0
             || (Owner is null) != (LeaseUntil is null)
@@ -177,6 +191,13 @@ public sealed record ProcessSweepState(
             throw new InvalidOperationException("Process sweep state is invalid.");
         }
     }
+
+    private static bool IsPublicationRecheckValid(ProcessPublicationRecheck? recheck)
+        => recheck is
+        {
+            RequiredPage: >= 0 and < ProcessStateKeys.IndexPageLimit,
+            NextPage: >= 0 and < ProcessStateKeys.IndexPageLimit,
+        };
 
     private static bool IsCanonicalCatalogKey(string cursor)
     {

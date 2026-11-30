@@ -196,10 +196,10 @@ public sealed class ProcessCheckpointStore(
             if (fresh && await HasTenantMarkerAsync(source.Tenant, cancellationToken).ConfigureAwait(false)
                 && await ReadCandidatePageAsync(source.Tenant, 0, cancellationToken).ConfigureAwait(false) is null)
             {
-                await _sweeps.MarkPublicationPageUnknownAsync(source, false, 1, cancellationToken).ConfigureAwait(false);
+                await _sweeps.MarkPublicationPageUnknownAsync(source, false, 1, 0, cancellationToken).ConfigureAwait(false);
                 return false;
             }
-            bool? contained = fresh ? false : await ContainsInPagesAsync(source, cancellationToken).ConfigureAwait(false);
+            bool? contained = fresh ? false : await ContainsInPagesAsync(source, source.Tenant, source, cancellationToken).ConfigureAwait(false);
             if (contained is null) return false;
             if (!contained.Value && !await HasMarkerAsync(source, cancellationToken).ConfigureAwait(false)
                 && !await AppendAsync(source.Tenant, source, source, false, cancellationToken).ConfigureAwait(false))
@@ -217,7 +217,7 @@ public sealed class ProcessCheckpointStore(
         {
             // A crash after the tenant-page write but before its marker needs cross-page deduplication.
             bool mustSearchTenant = !fresh || await _sweeps.HasOtherPendingPublicationForTenantAsync(source, cancellationToken).ConfigureAwait(false);
-            bool? contained = mustSearchTenant ? await ContainsTenantInPagesAsync(source, cancellationToken).ConfigureAwait(false) : false;
+            bool? contained = mustSearchTenant ? await ContainsInPagesAsync(source, null, source.Tenant, cancellationToken).ConfigureAwait(false) : false;
             if (contained is null) return false;
             if (!mustSearchTenant && !contained.Value
                 && await ReadTenantPageAsync(0, cancellationToken).ConfigureAwait(false) is null)
@@ -226,7 +226,7 @@ public sealed class ProcessCheckpointStore(
                 if (await ReadTenantTailAsync(cancellationToken).ConfigureAwait(false) is not null
                     || sweep.RetainedCandidates > sweep.PendingPublications.Count)
                 {
-                    await _sweeps.MarkPublicationPageUnknownAsync(source, true, 1, cancellationToken).ConfigureAwait(false);
+                    await _sweeps.MarkPublicationPageUnknownAsync(source, true, 1, 0, cancellationToken).ConfigureAwait(false);
                     return false;
                 }
             }
@@ -339,89 +339,89 @@ public sealed class ProcessCheckpointStore(
         return true;
     }
 
-    private async Task<bool?> ContainsInPagesAsync(ProcessSource source, CancellationToken cancellationToken)
+    private async Task<bool?> ContainsInPagesAsync<T>(ProcessSource source, string? tenant, T item, CancellationToken cancellationToken)
     {
-        int start = await _sweeps.GetPublicationRepairPageAsync(source, false, cancellationToken).ConfigureAwait(false);
+        ReadModelEntry<ProcessSweepState> entry = await _sweeps.ReadPublicationRepairAsync(cancellationToken).ConfigureAwait(false);
+        if (entry.Value is not { } sweep) return null;
+        bool tenantPage = tenant is null;
+        string sourceId = ProcessStateKeys.SourceId(source);
+        string tailKey = tenant is null ? ProcessStateKeys.TenantsTail : ProcessStateKeys.CandidatesTail(tenant);
+        IReadOnlyDictionary<string, int> repairPages = tenantPage ? sweep.PublicationTenantRepairPages : sweep.PublicationCandidateRepairPages;
+        IReadOnlyDictionary<string, bool> unknownPages = tenantPage ? sweep.PublicationTenantUnknownPages : sweep.PublicationCandidateUnknownPages;
+        IReadOnlyDictionary<string, ProcessPublicationRecheck>? rechecks = tenantPage ? sweep.PublicationTenantRechecks : sweep.PublicationCandidateRechecks;
+        bool unknown = unknownPages.ContainsKey(sourceId);
+        int previousProbe = repairPages.GetValueOrDefault(sourceId);
+        // A legacy or full record can still complete a one-pass proof without
+        // making room for a saved continuation.
+        ProcessPublicationRecheck? recheck = unknown
+            ? rechecks?.GetValueOrDefault(sourceId) ?? new(ProcessPublicationRecheck.LegacyRequiredPage(previousProbe), 0)
+            : null;
+        int start = recheck?.NextPage ?? previousProbe;
+
         for (int page = start, scanned = 0; scanned < 8; page++, scanned++)
         {
-            ProcessIndexPage<ProcessSource>? current = await ReadCandidatePageAsync(source.Tenant, page, cancellationToken).ConfigureAwait(false);
+            ProcessIndexPage<T>? current = await ReadPageAsync<T>(tenant, page, cancellationToken).ConfigureAwait(false);
             if (current is null)
             {
-                if (page == 0)
+                if (!unknown && page == 0 && await ReadTailAsync(tailKey, cancellationToken).ConfigureAwait(false) is null)
                 {
-                    if (await HasTenantMarkerAsync(source.Tenant, cancellationToken).ConfigureAwait(false)
-                        || await ReadCandidateTailAsync(source.Tenant, cancellationToken).ConfigureAwait(false) is not null)
-                    {
-                        await _sweeps.MarkPublicationPageUnknownAsync(source, false, 1, cancellationToken).ConfigureAwait(false);
-                        return null;
-                    }
-                    return false;
+                    bool hadHistory = tenantPage
+                        ? sweep.RetainedCandidates > sweep.PendingPublications.Count
+                        : await HasTenantMarkerAsync(source.Tenant, cancellationToken).ConfigureAwait(false);
+                    if (!hadHistory) return false;
                 }
-                // A linked page may have held other candidates. Its contents cannot be
-                // reconstructed from this one publication intent.
-                await _sweeps.MarkPublicationPageUnknownAsync(source, false, NextProbe(page), cancellationToken).ConfigureAwait(false);
+
+                // One publication intent cannot reconstruct other entries from a missing page.
+                // Abandon any partial recheck rather than trusting detached pages after the gap.
+                await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, NextProbe(page), page, cancellationToken).ConfigureAwait(false);
                 return null;
             }
-            if (current.Entries.Contains(source))
+
+            if (current.Entries.Contains(item))
             {
-                await AdvanceTailAsync(ProcessStateKeys.CandidatesTail(source.Tenant), page, cancellationToken).ConfigureAwait(false);
+                _ = await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
                 return true;
             }
+
             if (current.NextPage is null)
             {
-                await AdvanceTailAsync(ProcessStateKeys.CandidatesTail(source.Tenant), page, cancellationToken).ConfigureAwait(false);
-                return await _sweeps.HasUnknownPublicationPageAsync(source, false, cancellationToken).ConfigureAwait(false) ? null : false;
+                // A durable tail can lag a link whose absence was already recorded.
+                bool truncated = recheck?.RequiredPage > page
+                    || !await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
+                if (recheck is not null)
+                {
+                    bool updated = await _sweeps.TryUpdatePublicationRecheckAsync(entry, source, tenantPage,
+                        truncated ? recheck with { NextPage = 0 } : null,
+                        verifiedTail: truncated ? null : page, cancellationToken).ConfigureAwait(false);
+                    return updated && !truncated ? false : null;
+                }
+
+                if (truncated)
+                {
+                    int missing = NextProbe(page);
+                    await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, missing, missing, cancellationToken).ConfigureAwait(false);
+                    return null;
+                }
+
+                return await _sweeps.HasUnknownPublicationPageAsync(source, tenantPage, cancellationToken).ConfigureAwait(false) ? null : false;
             }
+
             if (scanned == 7)
             {
-                await _sweeps.AdvancePublicationRepairPageAsync(source, false, current.NextPage.Value, cancellationToken).ConfigureAwait(false);
+                if (recheck is not null)
+                {
+                    _ = await _sweeps.TryUpdatePublicationRecheckAsync(entry, source, tenantPage,
+                        recheck with { NextPage = current.NextPage.Value }, verifiedTail: null, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _sweeps.AdvancePublicationRepairPageAsync(source, tenantPage, current.NextPage.Value, cancellationToken).ConfigureAwait(false);
+                }
                 return null;
             }
         }
 
-        throw new InvalidOperationException("Process candidate repair cursor is invalid.");
-    }
-
-    private async Task<bool?> ContainsTenantInPagesAsync(ProcessSource source, CancellationToken cancellationToken)
-    {
-        int start = await _sweeps.GetPublicationRepairPageAsync(source, true, cancellationToken).ConfigureAwait(false);
-        for (int page = start, scanned = 0; scanned < 8; page++, scanned++)
-        {
-            ProcessIndexPage<string>? current = await ReadTenantPageAsync(page, cancellationToken).ConfigureAwait(false);
-            if (current is null)
-            {
-                if (page == 0)
-                {
-                    ProcessSweepState sweep = await _sweeps.GetAsync(cancellationToken).ConfigureAwait(false);
-                    if (await ReadTenantTailAsync(cancellationToken).ConfigureAwait(false) is not null
-                        || sweep.RetainedCandidates > sweep.PendingPublications.Count)
-                    {
-                        await _sweeps.MarkPublicationPageUnknownAsync(source, true, 1, cancellationToken).ConfigureAwait(false);
-                        return null;
-                    }
-                    return false;
-                }
-                await _sweeps.MarkPublicationPageUnknownAsync(source, true, NextProbe(page), cancellationToken).ConfigureAwait(false);
-                return null;
-            }
-            if (current.Entries.Contains(source.Tenant, StringComparer.Ordinal))
-            {
-                await AdvanceTailAsync(ProcessStateKeys.TenantsTail, page, cancellationToken).ConfigureAwait(false);
-                return true;
-            }
-            if (current.NextPage is null)
-            {
-                await AdvanceTailAsync(ProcessStateKeys.TenantsTail, page, cancellationToken).ConfigureAwait(false);
-                return await _sweeps.HasUnknownPublicationPageAsync(source, true, cancellationToken).ConfigureAwait(false) ? null : false;
-            }
-            if (scanned == 7)
-            {
-                await _sweeps.AdvancePublicationRepairPageAsync(source, true, current.NextPage.Value, cancellationToken).ConfigureAwait(false);
-                return null;
-            }
-        }
-
-        throw new InvalidOperationException("Process tenant repair cursor is invalid.");
+        throw new InvalidOperationException("Process publication repair cursor is invalid.");
     }
 
     private static int NextProbe(int page) => Math.Min(page + 1, ProcessStateKeys.IndexPageLimit - 1);
@@ -453,21 +453,21 @@ public sealed class ProcessCheckpointStore(
                 {
                     if (followedLink)
                     {
-                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, NextProbe(page), cancellationToken).ConfigureAwait(false);
+                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, NextProbe(page), page, cancellationToken).ConfigureAwait(false);
                         return false;
                     }
                     if (page != 0 && firstPage == page)
                     {
                         // The tail or repair cursor names a page that is not there. Keep the
                         // hole unresolved and resume at the next page instead of inventing it.
-                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, NextProbe(page), cancellationToken).ConfigureAwait(false);
+                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, NextProbe(page), page, cancellationToken).ConfigureAwait(false);
                         return false;
                     }
                     _ = await TrySaveAsync(_options.StateStoreName, key, new ProcessIndexPage<T>(1, page, [item], null), string.Empty, cancellationToken).ConfigureAwait(false);
                     ProcessIndexPage<T>? written = await ReadPageAsync<T>(tenant, page, cancellationToken).ConfigureAwait(false);
                     if (written?.Entries.Contains(item) == true)
                     {
-                        await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
+                        _ = await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
                         return true;
                     }
                     break;
@@ -476,7 +476,7 @@ public sealed class ProcessCheckpointStore(
                 ValidatePage(current, page, tenant);
                 if (current.Entries.Contains(item))
                 {
-                    await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
+                    _ = await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
                     return true;
                 }
                 if (current.NextPage is { } nextPage)
@@ -491,7 +491,7 @@ public sealed class ProcessCheckpointStore(
                     ProcessIndexPage<T> expanded = current with { Entries = [.. current.Entries, item] };
                     if (await TrySaveAsync(_options.StateStoreName, key, expanded, entry.ETag ?? string.Empty, cancellationToken).ConfigureAwait(false))
                     {
-                        await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
+                        _ = await AdvanceTailAsync(tailKey, page, cancellationToken).ConfigureAwait(false);
                         return true;
                     }
                     break;
@@ -523,7 +523,8 @@ public sealed class ProcessCheckpointStore(
         throw new InvalidOperationException("Process candidate publication CAS exhausted.");
     }
 
-    private async Task AdvanceTailAsync(string key, int page, CancellationToken cancellationToken)
+    // True when the observed page reaches the current durable tail.
+    private async Task<bool> AdvanceTailAsync(string key, int page, CancellationToken cancellationToken)
     {
         for (int attempt = 0; attempt < _options.WriteAttempts; attempt++)
         {
@@ -531,10 +532,10 @@ public sealed class ProcessCheckpointStore(
             if (entry.Value is { } current)
             {
                 if (current.Version != 1 || current.Page is < 0 or >= ProcessStateKeys.IndexPageLimit) throw new InvalidOperationException("Process discovery tail hint is invalid.");
-                if (current.Page >= page) return;
+                if (current.Page >= page) return current.Page == page;
             }
 
-            if (await TrySaveAsync(_options.StateStoreName, key, new ProcessIndexTail(1, page), entry.ETag ?? string.Empty, cancellationToken).ConfigureAwait(false)) return;
+            if (await TrySaveAsync(_options.StateStoreName, key, new ProcessIndexTail(1, page), entry.ETag ?? string.Empty, cancellationToken).ConfigureAwait(false)) return true;
         }
 
         throw new InvalidOperationException("Process discovery tail update CAS exhausted.");

@@ -22,6 +22,14 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
         return state;
     }
 
+    /// <summary>Reads the repair continuation and its CAS identity before examining index pages.</summary>
+    internal async Task<ReadModelEntry<ProcessSweepState>> ReadPublicationRepairAsync(CancellationToken cancellationToken)
+    {
+        ReadModelEntry<ProcessSweepState> entry = await ReadAsync(cancellationToken).ConfigureAwait(false);
+        entry.Value?.Validate(_time);
+        return entry;
+    }
+
     /// <summary>Whether another unfinished publication may already have linked this tenant.</summary>
     public async Task<bool> HasOtherPendingPublicationForTenantAsync(ProcessSource source, CancellationToken cancellationToken = default)
     {
@@ -65,7 +73,12 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
     }
 
     /// <summary>Retains evidence that a linked page cannot be reconstructed from one source identity.</summary>
-    public async Task MarkPublicationPageUnknownAsync(ProcessSource source, bool tenantPage, int nextPage, CancellationToken cancellationToken = default)
+    public Task MarkPublicationPageUnknownAsync(ProcessSource source, bool tenantPage, int nextPage, CancellationToken cancellationToken = default)
+        => MarkPublicationPageUnknownAsync(source, tenantPage, nextPage, ProcessPublicationRecheck.LegacyRequiredPage(nextPage), cancellationToken);
+
+    /// <summary>Retains the exact required page separately from the next bounded probe.</summary>
+    internal async Task MarkPublicationPageUnknownAsync(
+        ProcessSource source, bool tenantPage, int nextPage, int requiredPage, CancellationToken cancellationToken)
     {
         if (nextPage is < 1 or >= ProcessStateKeys.IndexPageLimit) throw new ArgumentOutOfRangeException(nameof(nextPage));
         string key = ProcessStateKeys.SourceId(source);
@@ -76,24 +89,58 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
             current.Validate(_time);
             if (!current.PendingPublications.ContainsKey(key)) return;
             IReadOnlyDictionary<string, bool> unknown = tenantPage ? current.PublicationTenantUnknownPages : current.PublicationCandidateUnknownPages;
+            IReadOnlyDictionary<string, int> repairs = tenantPage ? current.PublicationTenantRepairPages : current.PublicationCandidateRepairPages;
+            IReadOnlyDictionary<string, ProcessPublicationRecheck>? rechecks = tenantPage ? current.PublicationTenantRechecks : current.PublicationCandidateRechecks;
+            int previousPage = repairs.GetValueOrDefault(key);
+            int previousRequiredPage = rechecks?.GetValueOrDefault(key)?.RequiredPage
+                ?? (unknown.ContainsKey(key) ? ProcessPublicationRecheck.LegacyRequiredPage(previousPage) : 0);
             var updated = new Dictionary<string, bool>(unknown, StringComparer.Ordinal) { [key] = true };
-            ProcessSweepState next;
-            if (tenantPage)
-            {
-                var pages = new Dictionary<string, int>(current.PublicationTenantRepairPages, StringComparer.Ordinal)
-                { [key] = Math.Max(nextPage, current.PublicationTenantRepairPages.GetValueOrDefault(key)) };
-                next = current with { PublicationTenantUnknownPages = updated, PublicationTenantRepairPages = pages };
-            }
-            else
-            {
-                var pages = new Dictionary<string, int>(current.PublicationCandidateRepairPages, StringComparer.Ordinal)
-                { [key] = Math.Max(nextPage, current.PublicationCandidateRepairPages.GetValueOrDefault(key)) };
-                next = current with { PublicationCandidateUnknownPages = updated, PublicationCandidateRepairPages = pages };
-            }
+            var pages = new Dictionary<string, int>(repairs, StringComparer.Ordinal) { [key] = Math.Max(nextPage, previousPage) };
+            ProcessSweepState next = tenantPage
+                ? current with { PublicationTenantUnknownPages = updated, PublicationTenantRepairPages = pages }
+                : current with { PublicationCandidateUnknownPages = updated, PublicationCandidateRepairPages = pages };
+            ProcessSweepState withRecheck = SetPublicationRecheck(next, key, tenantPage, new(Math.Max(requiredPage, previousRequiredPage), 0));
+            next = withRecheck.SerializedSize() <= ProcessSweepState.MaxSerializedBytes
+                ? withRecheck
+                : SetPublicationRecheck(next, key, tenantPage, null);
             if (await SaveAsync(next, entry.ETag, cancellationToken).ConfigureAwait(false)) return;
         }
 
         throw new InvalidOperationException("Process unknown-page marker CAS exhausted.");
+    }
+
+    /// <summary>Advances or restarts a full publication recheck against the sweep observed before the page reads.</summary>
+    internal async Task<bool> TryUpdatePublicationRecheckAsync(
+        ReadModelEntry<ProcessSweepState> entry,
+        ProcessSource source,
+        bool tenantPage,
+        ProcessPublicationRecheck? recheck,
+        int? verifiedTail,
+        CancellationToken cancellationToken)
+    {
+        if (entry.Value is not { } current) return false;
+        string key = ProcessStateKeys.SourceId(source);
+        IReadOnlyDictionary<string, bool> unknown = tenantPage ? current.PublicationTenantUnknownPages : current.PublicationCandidateUnknownPages;
+        if (!unknown.ContainsKey(key)) return false;
+        ProcessSweepState next = SetPublicationRecheck(current, key, tenantPage, recheck);
+        if (verifiedTail is { } page)
+        {
+            var remaining = new Dictionary<string, bool>(unknown, StringComparer.Ordinal);
+            _ = remaining.Remove(key);
+            if (tenantPage)
+            {
+                var repairs = new Dictionary<string, int>(current.PublicationTenantRepairPages, StringComparer.Ordinal) { [key] = page };
+                next = next with { PublicationTenantUnknownPages = remaining, PublicationTenantRepairPages = repairs };
+            }
+            else
+            {
+                var repairs = new Dictionary<string, int>(current.PublicationCandidateRepairPages, StringComparer.Ordinal) { [key] = page };
+                next = next with { PublicationCandidateUnknownPages = remaining, PublicationCandidateRepairPages = repairs };
+            }
+        }
+
+        return next.SerializedSize() <= ProcessSweepState.MaxSerializedBytes
+            && await SaveAsync(next, entry.ETag, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Whether any earlier linked page in this publication had unknown contents.</summary>
@@ -200,14 +247,17 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
             var tenantUnknown = new Dictionary<string, bool>(current.PublicationTenantUnknownPages, StringComparer.Ordinal);
             _ = candidateUnknown.Remove(key);
             _ = tenantUnknown.Remove(key);
-            if (await SaveAsync(current with
+            ProcessSweepState next = current with
             {
                 PendingPublications = remaining,
                 PublicationCandidateRepairPages = candidatePages,
                 PublicationTenantRepairPages = tenantPages,
                 PublicationCandidateUnknownPages = candidateUnknown,
                 PublicationTenantUnknownPages = tenantUnknown,
-            }, entry.ETag, cancellationToken).ConfigureAwait(false)) return;
+            };
+            next = SetPublicationRecheck(next, key, false, null);
+            next = SetPublicationRecheck(next, key, true, null);
+            if (await SaveAsync(next, entry.ETag, cancellationToken).ConfigureAwait(false)) return;
         }
 
         throw new InvalidOperationException("Process publication completion CAS exhausted.");
@@ -503,6 +553,22 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
 
     private Task<ReadModelEntry<ProcessSweepState>> ReadAsync(CancellationToken cancellationToken)
         => ReadAsync<ProcessSweepState>(_options.StateStoreName, ProcessStateKeys.Sweep, cancellationToken);
+
+    private static ProcessSweepState SetPublicationRecheck(
+        ProcessSweepState state, string key, bool tenantPage, ProcessPublicationRecheck? recheck)
+    {
+        IReadOnlyDictionary<string, ProcessPublicationRecheck>? current = tenantPage ? state.PublicationTenantRechecks : state.PublicationCandidateRechecks;
+        if (recheck is null && current?.ContainsKey(key) != true) return state;
+        var rechecks = current is null
+            ? new Dictionary<string, ProcessPublicationRecheck>(StringComparer.Ordinal)
+            : new Dictionary<string, ProcessPublicationRecheck>(current, StringComparer.Ordinal);
+        if (recheck is not null) rechecks[key] = recheck;
+        else _ = rechecks.Remove(key);
+        IReadOnlyDictionary<string, ProcessPublicationRecheck>? updated = rechecks.Count == 0 ? null : rechecks;
+        return tenantPage
+            ? state with { PublicationTenantRechecks = updated }
+            : state with { PublicationCandidateRechecks = updated };
+    }
 
     private Task<bool> SaveAsync(ProcessSweepState state, string? etag, CancellationToken cancellationToken)
     {
