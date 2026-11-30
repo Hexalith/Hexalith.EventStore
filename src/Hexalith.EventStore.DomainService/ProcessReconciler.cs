@@ -23,8 +23,19 @@ public sealed class ProcessReconciler(
     private readonly ProcessCheckpointStore _checkpoints = checkpoints ?? throw new ArgumentNullException(nameof(checkpoints));
     private readonly EventStoreProcessOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
     private readonly TimeProvider _time = time ?? throw new ArgumentNullException(nameof(time));
+    private readonly ProcessRecoveryDiagnostics? _diagnostics;
     private int _running;
     private string? _localFailureReason;
+
+    /// <summary>Creates the hosted reconciler with recovery diagnostics.</summary>
+    internal ProcessReconciler(
+        IServiceScopeFactory scopes,
+        ProcessSweepStore sweeps,
+        ProcessCheckpointStore checkpoints,
+        IOptions<EventStoreProcessOptions> options,
+        TimeProvider time,
+        ProcessRecoveryDiagnostics diagnostics) : this(scopes, sweeps, checkpoints, options, time)
+        => _diagnostics = diagnostics;
 
     /// <summary>Whether the hosted recovery loop is currently live on this replica.</summary>
     public bool IsRunning => Volatile.Read(ref _running) == 1;
@@ -765,6 +776,7 @@ public sealed class ProcessReconciler(
         catch (Exception exception) when (IsRecoverable(exception, cancellationToken))
         {
             // The sweep already counted this source. Retain the handoff for the next pass.
+            _diagnostics?.RecordFailure("finish-observation", exception);
             return state;
         }
     }
@@ -799,6 +811,7 @@ public sealed class ProcessReconciler(
         catch (Exception exception) when (IsRecoverable(exception, cancellationToken))
         {
             // Prepared evidence stays durable and readiness stays degraded for the next pass.
+            _diagnostics?.RecordFailure("repair-disposition", exception);
         }
         return true;
     }
@@ -818,6 +831,7 @@ public sealed class ProcessReconciler(
         catch (Exception exception) when (IsRecoverable(exception, cancellationToken))
         {
             // The exact source identity stays in the sweep for a later retry.
+            _diagnostics?.RecordFailure("repair-publication", exception);
         }
         return true;
     }
@@ -833,8 +847,9 @@ public sealed class ProcessReconciler(
             {
                 try
                 {
-                    _ = await RunPassAsync(stoppingToken).ConfigureAwait(false);
+                    ProcessReconciliationPass pass = await RunPassAsync(stoppingToken).ConfigureAwait(false);
                     Volatile.Write(ref _localFailureReason, null);
+                    _diagnostics?.RecordPass(pass);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -844,6 +859,8 @@ public sealed class ProcessReconciler(
                 {
                     Volatile.Write(ref _localFailureReason,
                         exception is ProcessReadAdmissionException ? "read-worker-exhausted" : "hosted-pass-failed");
+                    _diagnostics?.RecordFailure("hosted-pass", exception);
+                    _diagnostics?.RecordPass(null);
                 }
 
                 try

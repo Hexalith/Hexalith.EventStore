@@ -4,7 +4,11 @@ using Hexalith.EventStore.Client.Registration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+
+using OpenTelemetry.Metrics;
 
 namespace Hexalith.EventStore.DomainService;
 
@@ -45,7 +49,16 @@ public static class EventStoreProcessServiceCollectionExtensions
         services.TryAddSingleton<ProcessSweepStore>();
         services.TryAddScoped<CheckpointedProcessRunner>();
         services.TryAddScoped<ProcessDispositionService>();
-        services.TryAddSingleton<ProcessReconciler>();
+        services.TryAddSingleton(static provider => new ProcessRecoveryDiagnostics(
+            provider.GetService<ILogger<ProcessRecoveryDiagnostics>>() ?? NullLogger<ProcessRecoveryDiagnostics>.Instance));
+        _ = services.ConfigureOpenTelemetryMeterProvider(static metrics => metrics.AddMeter(ProcessRecoveryDiagnostics.MeterName));
+        services.TryAddSingleton(static provider => new ProcessReconciler(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<ProcessSweepStore>(),
+            provider.GetRequiredService<ProcessCheckpointStore>(),
+            provider.GetRequiredService<IOptions<EventStoreProcessOptions>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<ProcessRecoveryDiagnostics>()));
         _ = services.AddHostedService(static provider => provider.GetRequiredService<ProcessReconciler>());
         _ = services.AddHealthChecks().Add(new HealthCheckRegistration(
             "eventstore-processes-unresolved",
@@ -53,7 +66,8 @@ public static class EventStoreProcessServiceCollectionExtensions
                 provider.GetRequiredService<ProcessSweepStore>(),
                 provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<EventStoreProcessOptions>>(),
                 provider.GetRequiredService<TimeProvider>(),
-                provider.GetRequiredService<ProcessReconciler>()),
+                provider.GetRequiredService<ProcessReconciler>(),
+                provider.GetRequiredService<ProcessRecoveryDiagnostics>()),
             HealthStatus.Degraded,
             ["ready"]));
         return services;

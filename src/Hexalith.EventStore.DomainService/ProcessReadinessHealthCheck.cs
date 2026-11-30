@@ -14,6 +14,16 @@ public sealed class ProcessReadinessHealthCheck(
     private readonly EventStoreProcessOptions _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
     private readonly TimeProvider _time = time ?? throw new ArgumentNullException(nameof(time));
     private readonly ProcessReconciler? _reconciler = reconciler;
+    private readonly ProcessRecoveryDiagnostics? _diagnostics;
+
+    /// <summary>Creates the hosted health check with recovery diagnostics.</summary>
+    internal ProcessReadinessHealthCheck(
+        ProcessSweepStore sweeps,
+        IOptions<EventStoreProcessOptions> options,
+        TimeProvider time,
+        ProcessReconciler reconciler,
+        ProcessRecoveryDiagnostics diagnostics) : this(sweeps, options, time, reconciler)
+        => _diagnostics = diagnostics;
 
     /// <inheritdoc/>
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
@@ -50,6 +60,7 @@ public sealed class ProcessReadinessHealthCheck(
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            _diagnostics?.RecordFailure("read-readiness", exception);
             var reasons = new Dictionary<string, int>(StringComparer.Ordinal);
             _ = AddLocalReasons(reasons, _reconciler?.IsRunning ?? true);
             return HealthCheckResult.Degraded("Process recovery state is unavailable.", data: new Dictionary<string, object>(StringComparer.Ordinal)
