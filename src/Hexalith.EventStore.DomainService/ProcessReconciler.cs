@@ -409,22 +409,14 @@ public sealed class ProcessReconciler(
                 }
                 catch (Exception exception) when (exception is not ProcessReadAdmissionException && IsRecoverable(exception, cancellationToken))
                 {
-                    state = await RecordScanFailureAsync(state, "tenant-tail-unreadable", current => current with
-                    {
-                        TenantPage = current.TenantPage + 1, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-                        ExpectedTenantPage = true, ExpectedCandidatePage = false,
-                        TenantProbeMisses = 0, CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
-                    }, cancellationToken).ConfigureAwait(false);
+                    state = await RecordScanFailureAsync(state, "tenant-tail-unreadable",
+                        static current => AdvanceTenantProbe(current, probe: true, followsReadablePage: true), cancellationToken).ConfigureAwait(false);
                     return (state, false);
                 }
                 if (tail > state.TenantPage)
                 {
-                    state = await RecordScanFailureAsync(state, "tenant-tail-unlinked", current => current with
-                    {
-                        TenantPage = current.TenantPage + 1, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-                        ExpectedTenantPage = true, ExpectedCandidatePage = false, TenantProbeMisses = 0,
-                        CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
-                    }, cancellationToken).ConfigureAwait(false);
+                    state = await RecordScanFailureAsync(state, "tenant-tail-unlinked",
+                        static current => AdvanceTenantProbe(current, probe: true, followsReadablePage: true), cancellationToken).ConfigureAwait(false);
                     return (state, false);
                 }
             }
@@ -544,19 +536,22 @@ public sealed class ProcessReconciler(
         return (state, true);
     }
 
-    private static ProcessSweepState AdvanceTenantProbe(ProcessSweepState state, bool probe) => probe
-        ? state with
-        {
-            TenantPage = state.TenantPage + 1, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
-            ExpectedTenantPage = true, ExpectedCandidatePage = false,
-            TenantProbeMisses = checked(state.TenantProbeMisses + 1), CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
-        }
-        : CompleteCandidateScan(state);
+    private static ProcessSweepState AdvanceTenantProbe(ProcessSweepState state, bool probe, bool followsReadablePage = false)
+        => probe && state.TenantPage + 1 < ProcessStateKeys.IndexPageLimit
+            ? state with
+            {
+                TenantPage = state.TenantPage + 1, TenantOffset = 0, CandidatePage = 0, CandidateOffset = 0,
+                ExpectedTenantPage = true, ExpectedCandidatePage = false,
+                TenantProbeMisses = followsReadablePage ? 0 : checked(state.TenantProbeMisses + 1),
+                CandidateProbeMisses = 0, CandidateRecoveryProbes = 0, NextCatalog = true,
+            }
+            : CompleteCandidateScan(state);
 
     private static ProcessSweepState AdvanceCandidateProbe(ProcessSweepState state, bool probe, bool followsReadablePage = false)
     {
         // Readable pages restart the missing-page fallback. Sparse readable islands
         // still consume the tenant's fairness budget if the next link is missing.
+        probe = probe && state.CandidatePage + 1 < ProcessStateKeys.IndexPageLimit;
         int misses = followsReadablePage ? 0 : checked(state.CandidateProbeMisses + 1);
         if (probe && (state.CandidateRecoveryProbes < ProcessSweepState.CandidateRecoveryProbeBudget
             || state.DeferredCandidateScan is { Replaying: true }))

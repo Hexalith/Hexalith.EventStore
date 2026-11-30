@@ -274,14 +274,14 @@ public sealed class ProcessRecoveryTests
             .CheckHealthAsync(new HealthCheckContext())).Status.ShouldBe(HealthStatus.Degraded);
     }
 
-    /// <summary>Durable sweep cursors cannot approach the much larger index storage ceiling.</summary>
+    /// <summary>Durable sweep cursors cannot exceed the process index page range.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void ExcessivePersistedSweepPageIsRejected(bool tenantPage)
     {
         ProcessSweepState state = new(1, 1, 1, false, DateTimeOffset.UtcNow, null, null, false,
-            tenantPage ? 100_000 : 0, 0, tenantPage ? 0 : 100_000, 0, false, true,
+            tenantPage ? 1_000_000 : 0, 0, tenantPage ? 0 : 1_000_000, 0, false, true,
             0, new Dictionary<string, int>(), new Dictionary<string, ProcessPendingDisposition>(), null, null, 0);
 
         Should.Throw<InvalidOperationException>(() => state.Validate());

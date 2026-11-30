@@ -8,6 +8,9 @@ namespace Hexalith.EventStore.DomainService;
 /// <summary>Canonical, disjoint keys for process control and tenant state.</summary>
 public static class ProcessStateKeys
 {
+    /// <summary>Exclusive page number limit shared by the process indexes and their durable cursors.</summary>
+    internal const int IndexPageLimit = 1_000_000;
+
     /// <summary>Gets the durable recovery sweep key.</summary>
     public static string Sweep => "eventstore:process:v1:control:sweep";
 

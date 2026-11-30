@@ -115,8 +115,10 @@ public sealed record ProcessSweepState(
     public void Validate(TimeProvider? time = null)
     {
         if (Version != 1 || Cycle < 0 || Generation < Cycle || Fence < 0 || Unresolved < 0 || RetainedCandidates < 0
-            || TenantPage is < 0 or >= 100_000 || TenantOffset < 0 || CandidatePage is < 0 or >= 100_000 || CandidateOffset < 0
-            || TenantProbeMisses is < 0 or > 1_000_000 || CandidateProbeMisses is < 0 or > 1_000_000
+            || TenantPage is < 0 or >= ProcessStateKeys.IndexPageLimit || TenantOffset < 0
+            || CandidatePage is < 0 or >= ProcessStateKeys.IndexPageLimit || CandidateOffset < 0
+            || TenantProbeMisses is < 0 or > ProcessStateKeys.IndexPageLimit
+            || CandidateProbeMisses is < 0 or > ProcessStateKeys.IndexPageLimit
             || CandidateRecoveryProbes is < 0 or > CandidateRecoveryProbeBudget
             || CandidateRecoveryProbes > 0 && (Cycle == 0 || CandidatesComplete || Unresolved == 0)
             || CatalogAfterKey is not null && !IsCanonicalCatalogKey(CatalogAfterKey)
@@ -130,10 +132,10 @@ public sealed record ProcessSweepState(
             || Reasons.Sum(static pair => (long)pair.Value) != Unresolved
             || ScanReadAdmissionRecorded && (Cycle == 0 || Unresolved == 0)
             || DeferredCandidateScan is { } deferred && (Cycle == 0 || CandidatesComplete || Unresolved == 0
-                || deferred.TenantPage is < 0 or >= 100_000 || deferred.TenantOffset < 0
-                || deferred.CandidatePage is <= 0 or >= 100_000
-                || deferred.TenantProbeMisses is < 0 or > 1_000_000
-                || deferred.CandidateProbeMisses is < 0 or > 1_000_000)
+                || deferred.TenantPage is < 0 or >= ProcessStateKeys.IndexPageLimit || deferred.TenantOffset < 0
+                || deferred.CandidatePage is <= 0 or >= ProcessStateKeys.IndexPageLimit
+                || deferred.TenantProbeMisses is < 0 or > ProcessStateKeys.IndexPageLimit
+                || deferred.CandidateProbeMisses is < 0 or > ProcessStateKeys.IndexPageLimit)
             || Pending.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null
                 || pair.Value.Source is null || pair.Key != ProcessStateKeys.SourceId(pair.Value.Source)
                 || pair.Value.PreparedGeneration < 1 || pair.Value.PreparedGeneration > Generation
@@ -152,8 +154,8 @@ public sealed record ProcessSweepState(
             || PendingTransitions.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null
                 || pair.Value.Source is null || pair.Key != ProcessStateKeys.SourceId(pair.Value.Source)
                 || pair.Value.Generation < 1 || pair.Value.Generation > Generation || string.IsNullOrWhiteSpace(pair.Value.Token))
-            || PublicationCandidateRepairPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || pair.Value is < 0 or >= 1_000_000)
-            || PublicationTenantRepairPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || pair.Value is < 0 or >= 1_000_000)
+            || PublicationCandidateRepairPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || pair.Value is < 0 or >= ProcessStateKeys.IndexPageLimit)
+            || PublicationTenantRepairPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || pair.Value is < 0 or >= ProcessStateKeys.IndexPageLimit)
             || PublicationCandidateUnknownPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || !pair.Value)
             || PublicationTenantUnknownPages.Any(pair => !PendingPublications.ContainsKey(pair.Key) || !pair.Value)
             || Complete && (PendingPublications.Count != 0 || PendingTransitions.Count != 0)

@@ -43,7 +43,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
     public async Task AdvancePublicationRepairPageAsync(ProcessSource source, bool tenantPage, int nextPage, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (nextPage is < 1 or >= 1_000_000) throw new ArgumentOutOfRangeException(nameof(nextPage));
+        if (nextPage is < 1 or >= ProcessStateKeys.IndexPageLimit) throw new ArgumentOutOfRangeException(nameof(nextPage));
         string key = ProcessStateKeys.SourceId(source);
         for (int attempt = 0; attempt < _options.WriteAttempts; attempt++)
         {
@@ -67,7 +67,7 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
     /// <summary>Retains evidence that a linked page cannot be reconstructed from one source identity.</summary>
     public async Task MarkPublicationPageUnknownAsync(ProcessSource source, bool tenantPage, int nextPage, CancellationToken cancellationToken = default)
     {
-        if (nextPage is < 1 or >= 1_000_000) throw new ArgumentOutOfRangeException(nameof(nextPage));
+        if (nextPage is < 1 or >= ProcessStateKeys.IndexPageLimit) throw new ArgumentOutOfRangeException(nameof(nextPage));
         string key = ProcessStateKeys.SourceId(source);
         for (int attempt = 0; attempt < _options.WriteAttempts; attempt++)
         {

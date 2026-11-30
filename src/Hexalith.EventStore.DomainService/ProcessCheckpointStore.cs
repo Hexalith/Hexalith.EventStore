@@ -325,7 +325,7 @@ public sealed class ProcessCheckpointStore(
     {
         ProcessIndexTail? tail = (await ReadAsync<ProcessIndexTail>(_options.StateStoreName, key, cancellationToken).ConfigureAwait(false)).Value;
         if (tail is null) return null;
-        if (tail.Version != 1 || tail.Page is < 0 or >= 1_000_000)
+        if (tail.Version != 1 || tail.Page is < 0 or >= ProcessStateKeys.IndexPageLimit)
             throw new InvalidOperationException("Process discovery tail hint is invalid.");
         return tail.Page;
     }
@@ -359,7 +359,7 @@ public sealed class ProcessCheckpointStore(
                 }
                 // A linked page may have held other candidates. Its contents cannot be
                 // reconstructed from this one publication intent.
-                await _sweeps.MarkPublicationPageUnknownAsync(source, false, page + 1, cancellationToken).ConfigureAwait(false);
+                await _sweeps.MarkPublicationPageUnknownAsync(source, false, NextProbe(page), cancellationToken).ConfigureAwait(false);
                 return null;
             }
             if (current.Entries.Contains(source))
@@ -401,7 +401,7 @@ public sealed class ProcessCheckpointStore(
                     }
                     return false;
                 }
-                await _sweeps.MarkPublicationPageUnknownAsync(source, true, page + 1, cancellationToken).ConfigureAwait(false);
+                await _sweeps.MarkPublicationPageUnknownAsync(source, true, NextProbe(page), cancellationToken).ConfigureAwait(false);
                 return null;
             }
             if (current.Entries.Contains(source.Tenant, StringComparer.Ordinal))
@@ -424,19 +424,21 @@ public sealed class ProcessCheckpointStore(
         throw new InvalidOperationException("Process tenant repair cursor is invalid.");
     }
 
+    private static int NextProbe(int page) => Math.Min(page + 1, ProcessStateKeys.IndexPageLimit - 1);
+
     private async Task<bool> AppendAsync<T>(string? tenant, T item, ProcessSource source, bool tenantPage, CancellationToken cancellationToken)
     {
         string tailKey = tenant is null ? ProcessStateKeys.TenantsTail : ProcessStateKeys.CandidatesTail(tenant);
         ReadModelEntry<ProcessIndexTail> tailEntry = await ReadAsync<ProcessIndexTail>(_options.StateStoreName, tailKey, cancellationToken).ConfigureAwait(false);
         int repairPage = await _sweeps.GetPublicationRepairPageAsync(source, tenantPage, cancellationToken).ConfigureAwait(false);
         int firstPage = Math.Max(tailEntry.Value?.Page ?? 0, repairPage);
-        if (tailEntry.Value is { } tail && (tail.Version != 1 || tail.Page is < 0 or >= 1_000_000))
+        if (tailEntry.Value is { } tail && (tail.Version != 1 || tail.Page is < 0 or >= ProcessStateKeys.IndexPageLimit))
             throw new InvalidOperationException("Process discovery tail hint is invalid.");
         int visited = 0;
         for (int restart = 0; restart < _options.WriteAttempts; restart++)
         {
             bool followedLink = false;
-            for (int page = firstPage; page < 1_000_000; page++)
+            for (int page = firstPage; page < ProcessStateKeys.IndexPageLimit; page++)
             {
                 if (visited++ >= 8)
                 {
@@ -451,14 +453,14 @@ public sealed class ProcessCheckpointStore(
                 {
                     if (followedLink)
                     {
-                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, page + 1, cancellationToken).ConfigureAwait(false);
+                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, NextProbe(page), cancellationToken).ConfigureAwait(false);
                         return false;
                     }
                     if (page != 0 && firstPage == page)
                     {
                         // The tail or repair cursor names a page that is not there. Keep the
                         // hole unresolved and resume at the next page instead of inventing it.
-                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, page + 1, cancellationToken).ConfigureAwait(false);
+                        await _sweeps.MarkPublicationPageUnknownAsync(source, tenantPage, NextProbe(page), cancellationToken).ConfigureAwait(false);
                         return false;
                     }
                     _ = await TrySaveAsync(_options.StateStoreName, key, new ProcessIndexPage<T>(1, page, [item], null), string.Empty, cancellationToken).ConfigureAwait(false);
@@ -495,7 +497,8 @@ public sealed class ProcessCheckpointStore(
                     break;
                 }
 
-                int following = checked(page + 1);
+                int following = page + 1;
+                if (following >= ProcessStateKeys.IndexPageLimit) return false;
                 string followingKey = PageKey(tenant, following);
                 ProcessIndexPage<T>? existing = (await ReadAsync<ProcessIndexPage<T>>(_options.StateStoreName, followingKey, cancellationToken).ConfigureAwait(false)).Value;
                 if (existing is null)
@@ -527,7 +530,7 @@ public sealed class ProcessCheckpointStore(
             ReadModelEntry<ProcessIndexTail> entry = await ReadAsync<ProcessIndexTail>(_options.StateStoreName, key, cancellationToken).ConfigureAwait(false);
             if (entry.Value is { } current)
             {
-                if (current.Version != 1 || current.Page is < 0 or >= 1_000_000) throw new InvalidOperationException("Process discovery tail hint is invalid.");
+                if (current.Version != 1 || current.Page is < 0 or >= ProcessStateKeys.IndexPageLimit) throw new InvalidOperationException("Process discovery tail hint is invalid.");
                 if (current.Page >= page) return;
             }
 
@@ -539,7 +542,7 @@ public sealed class ProcessCheckpointStore(
 
     private async Task<ProcessIndexPage<T>?> ReadPageAsync<T>(string? tenant, int page, CancellationToken cancellationToken)
     {
-        if (page < 0 || page >= 1_000_000) throw new ArgumentOutOfRangeException(nameof(page));
+        if (page < 0 || page >= ProcessStateKeys.IndexPageLimit) throw new ArgumentOutOfRangeException(nameof(page));
         ProcessIndexPage<T>? value = (await ReadAsync<ProcessIndexPage<T>>(_options.StateStoreName, PageKey(tenant, page), cancellationToken).ConfigureAwait(false)).Value;
         if (value is not null) ValidatePage(value, page, tenant);
         return value;
@@ -548,7 +551,7 @@ public sealed class ProcessCheckpointStore(
     private static void ValidatePage<T>(ProcessIndexPage<T> page, int expected, string? tenant)
     {
         if (page.Version != 1 || page.Page != expected || page.Entries is null || page.Entries.Count is < 1 or > 256
-            || page.NextPage is { } next && next != expected + 1
+            || page.NextPage is { } next && (next != expected + 1 || next >= ProcessStateKeys.IndexPageLimit)
             || page.Entries.Any(static item => item is null)
             || page.Entries.Distinct().Count() != page.Entries.Count
             || tenant is null && page.Entries.OfType<string>().Any(static value => !IsCanonicalTenant(value))
