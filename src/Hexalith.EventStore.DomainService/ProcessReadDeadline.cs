@@ -1,37 +1,46 @@
+using System.Diagnostics;
+
 namespace Hexalith.EventStore.DomainService;
 
 /// <summary>Bounds workers used to isolate synchronous blocking in read-only adapters.</summary>
 internal static class ProcessReadDeadline
 {
-    private static readonly SemaphoreSlim AdapterSlots = new(16, 16);
-    private static readonly SemaphoreSlim ControlSlots = new(8, 8);
-    private static readonly SemaphoreSlim ConvergenceSlots = new(8, 8);
+    private static readonly ProcessReadWorkerPool AdapterWorkers = new(16);
+    private static readonly ProcessReadWorkerPool ControlWorkers = new(8);
+    private static readonly ProcessReadWorkerPool ConvergenceWorkers = new(8, allowWaiting: false);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(object Scope, string ActorId), byte> Converging = new();
 
     internal static async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, TimeSpan timeout, CancellationToken cancellationToken)
-        => await RunAsync(AdapterSlots, operation, timeout, cancellationToken).ConfigureAwait(false);
+        => await RunAsync(AdapterWorkers, operation, timeout, cancellationToken).ConfigureAwait(false);
 
     /// <summary>Isolates control-state reads from exhausted domain-adapter workers.</summary>
     internal static async Task<T> RunControlAsync<T>(Func<CancellationToken, Task<T>> operation, TimeSpan timeout, CancellationToken cancellationToken)
-        => await RunAsync(ControlSlots, operation, timeout, cancellationToken).ConfigureAwait(false);
+        => await RunAsync(ControlWorkers, operation, timeout, cancellationToken).ConfigureAwait(false);
 
     /// <summary>Bounds actor convergence separately so abandoned turns cannot exhaust control-state service.</summary>
     internal static async Task<T> RunConvergenceAsync<T>(object scope, string actorId, Func<CancellationToken, Task<T>> operation, TimeSpan timeout, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Converging.TryAdd((scope, actorId), 0)) throw new ProcessReadAdmissionException();
-        return await RunAsync(ConvergenceSlots, operation, timeout, cancellationToken,
+        return await RunAsync(ConvergenceWorkers, operation, timeout, cancellationToken,
             () => Converging.TryRemove((scope, actorId), out _)).ConfigureAwait(false);
     }
 
-    private static async Task<T> RunAsync<T>(SemaphoreSlim slots, Func<CancellationToken, Task<T>> operation, TimeSpan timeout,
+    private static async Task<T> RunAsync<T>(ProcessReadWorkerPool workers, Func<CancellationToken, Task<T>> operation, TimeSpan timeout,
         CancellationToken cancellationToken, Action? completed = null)
     {
+        long started = Stopwatch.GetTimestamp();
+        TimeSpan remaining;
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!await slots.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+            await workers.AcquireAsync(timeout - Stopwatch.GetElapsedTime(started), cancellationToken).ConfigureAwait(false);
+            remaining = timeout - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero || cancellationToken.IsCancellationRequested)
+            {
+                workers.Release(abandoned: false);
+                cancellationToken.ThrowIfCancellationRequested();
                 throw new ProcessReadAdmissionException();
+            }
         }
         catch
         {
@@ -45,10 +54,13 @@ internal static class ProcessReadDeadline
         Task? providerCancellation = null;
         try
         {
-            return await task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            // Charge admission and scheduling to the same bound as the provider read.
+            remaining = timeout - Stopwatch.GetElapsedTime(started);
+            return await task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
         }
         catch when (!task.IsCompleted)
         {
+            workers.Abandon();
             providerCancellation = work.CancelAsync();
             throw;
         }
@@ -58,7 +70,7 @@ internal static class ProcessReadDeadline
             {
                 // The provider may have faulted as the caller stopped waiting.
                 _ = task.Exception;
-                ReleaseWorker();
+                ReleaseWorker(abandoned: false);
             }
             else
             {
@@ -70,16 +82,16 @@ internal static class ProcessReadDeadline
         {
             // Observe each fault independently, even if the other task never finishes.
             await Task.WhenAll(ObserveCompletionAsync(task), ObserveCompletionAsync(cancellation)).ConfigureAwait(false);
-            ReleaseWorker();
+            ReleaseWorker(abandoned: true);
         }
 
         static async Task ObserveCompletionAsync(Task pending)
             => await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-        void ReleaseWorker()
+        void ReleaseWorker(bool abandoned)
         {
             work.Dispose();
-            slots.Release();
+            workers.Release(abandoned);
             completed?.Invoke();
         }
     }

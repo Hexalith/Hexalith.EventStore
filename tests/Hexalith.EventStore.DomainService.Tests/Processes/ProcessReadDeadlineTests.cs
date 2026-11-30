@@ -21,6 +21,169 @@ namespace Hexalith.EventStore.DomainService.Tests.Processes;
 [Collection("Process read slots")]
 public sealed class ProcessReadDeadlineTests
 {
+    /// <summary>Ordinary concurrency waits for a live worker without adding running workers.</summary>
+    /// <param name="control">Whether to exercise the independently bounded control-state pool.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActiveWorkersAdmitQueuedReadWhenSlotReturns(bool control)
+    {
+        TimeSpan limit = TimeSpan.FromSeconds(5);
+        int workers = control ? 8 : 16;
+        int remainingWorkers = workers;
+        TaskCompletionSource allEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<int>[] releases = Enumerable.Range(0, workers)
+            .Select(_ => new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously))
+            .ToArray();
+        Task<int>[] held = releases.Select(release => ReadAsync(_ =>
+        {
+            if (Interlocked.Decrement(ref remainingWorkers) == 0) allEntered.SetResult();
+            return release.Task;
+        }, CancellationToken.None)).ToArray();
+        TaskCompletionSource queuedEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            await allEntered.Task.WaitAsync(limit);
+            Task<int> queued = ReadAsync(_ =>
+            {
+                queuedEntered.SetResult();
+                return Task.FromResult(2);
+            }, CancellationToken.None);
+            queued.IsCompleted.ShouldBeFalse();
+            queuedEntered.Task.IsCompleted.ShouldBeFalse();
+
+            releases[0].SetResult(1);
+            (await queued.WaitAsync(limit)).ShouldBe(2);
+            queuedEntered.Task.IsCompletedSuccessfully.ShouldBeTrue();
+        }
+        finally
+        {
+            foreach (TaskCompletionSource<int> release in releases) release.TrySetResult(1);
+            await Task.WhenAll(held).WaitAsync(limit);
+        }
+
+        Task<int> ReadAsync(Func<CancellationToken, Task<int>> read, CancellationToken cancellationToken)
+            => control ? ProcessReadDeadline.RunControlAsync(read, limit, cancellationToken)
+                : ProcessReadDeadline.RunAsync(read, limit, cancellationToken);
+    }
+
+    /// <summary>Cancellation and elapsed admission deadlines both free a waiting slot without starting the provider.</summary>
+    /// <param name="cancel">Whether queued callers cancel instead of reaching their admission deadline.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FullWaitQueueRejectsAdditionalReadAndReleasesWaiters(bool cancel)
+    {
+        TimeSpan limit = TimeSpan.FromSeconds(5);
+        TaskCompletionSource<int> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenSource caller = new();
+        int remainingWorkers = 8;
+        TaskCompletionSource allEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int>[] held = Enumerable.Range(0, 8)
+            .Select(_ => ProcessReadDeadline.RunControlAsync(_ =>
+            {
+                if (Interlocked.Decrement(ref remainingWorkers) == 0) allEntered.SetResult();
+                return release.Task;
+            }, limit, CancellationToken.None))
+            .ToArray();
+        int providerRuns = 0;
+        Task<int>[] queued = [];
+
+        try
+        {
+            await allEntered.Task.WaitAsync(limit);
+            TimeSpan admissionLimit = cancel ? limit : TimeSpan.FromSeconds(1);
+            queued = Enumerable.Range(0, 8).Select(_ => QueueAsync(caller.Token, admissionLimit)).ToArray();
+            queued.ShouldAllBe(task => !task.IsCompleted);
+            await Should.ThrowAsync<ProcessReadAdmissionException>(() => QueueAsync(CancellationToken.None, limit));
+
+            if (cancel) await caller.CancelAsync();
+            foreach (Task<int> waiter in queued)
+            {
+                if (cancel)
+                {
+                    (await Should.ThrowAsync<OperationCanceledException>(() => waiter.WaitAsync(limit)))
+                        .CancellationToken.ShouldBe(caller.Token);
+                }
+                else
+                {
+                    await Should.ThrowAsync<ProcessReadAdmissionException>(() => waiter.WaitAsync(limit));
+                }
+            }
+
+            providerRuns.ShouldBe(0);
+            Task<int> newWaiter = QueueAsync(CancellationToken.None, limit);
+            newWaiter.IsCompleted.ShouldBeFalse();
+            release.SetResult(1);
+            (await newWaiter.WaitAsync(limit)).ShouldBe(2);
+            providerRuns.ShouldBe(1);
+        }
+        finally
+        {
+            release.TrySetResult(1);
+            await caller.CancelAsync();
+            await Task.WhenAll(held).WaitAsync(limit);
+            Task waitUntilDrained = Task.WhenAll(queued);
+            await waitUntilDrained.WaitAsync(limit)
+                .ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        Task<int> QueueAsync(CancellationToken cancellationToken, TimeSpan timeout)
+            => ProcessReadDeadline.RunControlAsync(_ =>
+            {
+                Interlocked.Increment(ref providerRuns);
+                return Task.FromResult(2);
+            }, timeout, cancellationToken);
+    }
+
+    /// <summary>Queue time reduces the time left for an admitted provider.</summary>
+    [Fact]
+    public async Task AdmissionAndProviderShareOneDeadline()
+    {
+        TimeSpan limit = TimeSpan.FromSeconds(5);
+        TimeSpan readTimeout = TimeSpan.FromSeconds(2);
+        TaskCompletionSource<int> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<int> queuedRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource queuedEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int remainingWorkers = 8;
+        TaskCompletionSource allEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int>[] held = Enumerable.Range(0, 8)
+            .Select(_ => ProcessReadDeadline.RunControlAsync(_ =>
+            {
+                if (Interlocked.Decrement(ref remainingWorkers) == 0) allEntered.SetResult();
+                return release.Task;
+            }, limit, CancellationToken.None))
+            .ToArray();
+        Task<int>? queued = null;
+
+        try
+        {
+            await allEntered.Task.WaitAsync(limit);
+            queued = ProcessReadDeadline.RunControlAsync(_ =>
+            {
+                queuedEntered.SetResult();
+                return queuedRead.Task;
+            }, readTimeout, CancellationToken.None);
+            await Task.Delay(TimeSpan.FromMilliseconds(1200));
+            release.SetResult(1);
+            await queuedEntered.Task.WaitAsync(limit);
+            (await Task.WhenAny(queued, Task.Delay(TimeSpan.FromMilliseconds(1300)))).ShouldBeSameAs(queued);
+            await Should.ThrowAsync<TimeoutException>(() => queued);
+        }
+        finally
+        {
+            release.TrySetResult(1);
+            queuedRead.TrySetResult(2);
+            await Task.WhenAll(held).WaitAsync(limit);
+            if (queued is Task waitUntilDrained)
+            {
+                await waitUntilDrained.WaitAsync(limit)
+                    .ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+    }
+
     /// <summary>A pure worker fault arriving after timeout is observed without waiting past the deadline.</summary>
     [Fact]
     public async Task LateWorkerFaultIsObservedAfterDeadline()
@@ -201,7 +364,7 @@ public sealed class ProcessReadDeadlineTests
             .ToArray();
         try
         {
-            await Task.Delay(150);
+            await Should.ThrowAsync<TimeoutException>(() => Task.WhenAll(timedOut));
             Stopwatch elapsed = Stopwatch.StartNew();
             await Should.ThrowAsync<ProcessReadAdmissionException>(() =>
                 ProcessReadDeadline.RunAsync(_ => Task.FromResult(1), TimeSpan.FromSeconds(1), CancellationToken.None));
@@ -246,7 +409,7 @@ public sealed class ProcessReadDeadlineTests
             .ToArray();
         try
         {
-            await Task.Delay(150);
+            await Should.ThrowAsync<TimeoutException>(() => Task.WhenAll(blocked));
             await Should.ThrowAsync<ProcessReadAdmissionException>(() =>
                 ProcessReadDeadline.RunAsync(_ => Task.FromResult(1), TimeSpan.FromSeconds(1), CancellationToken.None));
             InMemoryReadModelStore store = new();
@@ -283,7 +446,7 @@ public sealed class ProcessReadDeadlineTests
             .ToArray();
         try
         {
-            await Task.Delay(150);
+            await Should.ThrowAsync<TimeoutException>(() => Task.WhenAll(blocked));
             await Should.ThrowAsync<ProcessReadAdmissionException>(() =>
                 ProcessReadDeadline.RunAsync(_ => Task.FromResult(1), TimeSpan.FromSeconds(1), CancellationToken.None));
             InMemoryReadModelStore store = new();
