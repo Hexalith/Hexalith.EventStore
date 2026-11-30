@@ -18,7 +18,7 @@ public sealed class EventStoreProcessOptions
     /// <summary>Maximum envelopes serviced before yielding to another source.</summary>
     public int MaxEnvelopesPerRun { get; set; } = 8;
 
-    /// <summary>Maximum serialized bytes in one envelope.</summary>
+    /// <summary>Maximum serialized bytes in one envelope, including base64 payload and metadata. Accepts 1 byte to 2 MiB.</summary>
     public int MaxEventBytes { get; set; } = 64 * 1024;
 
     /// <summary>Maximum serialized source bytes in one page.</summary>
@@ -73,7 +73,7 @@ public sealed class EventStoreProcessOptions
         if (string.IsNullOrWhiteSpace(StateStoreName)) errors.Add("StateStoreName is required.");
         if (PageSize is < 1 or > 256) errors.Add("PageSize must be 1..256.");
         if (MaxEnvelopesPerRun is < 1 or > 64) errors.Add("MaxEnvelopesPerRun must be 1..64.");
-        if (MaxEventBytes is < 1 or > 1024 * 1024) errors.Add("MaxEventBytes must be 1..1048576.");
+        if (MaxEventBytes is < 1 or > 2 * 1024 * 1024) errors.Add("MaxEventBytes must be 1..2097152.");
         if (MaxPageBytes is < 1 or > 16 * 1024 * 1024 || MaxPageBytes < MaxEventBytes) errors.Add("MaxPageBytes must fit MaxEventBytes and be at most 16 MiB.");
         if (MaxEffectsPerEnvelope is < 1 or > 256) errors.Add("MaxEffectsPerEnvelope must be 1..256.");
         if (MaxCommandBytesPerEnvelope is < 1 or > 1024 * 1024) errors.Add("MaxCommandBytesPerEnvelope must be 1..1048576.");

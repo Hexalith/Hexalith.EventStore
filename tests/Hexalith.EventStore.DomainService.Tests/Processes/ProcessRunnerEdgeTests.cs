@@ -758,6 +758,41 @@ public sealed class ProcessRunnerEdgeTests
         _ = translator.DidNotReceive().TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>A raw payload at the producer ceiling survives base64 expansion and reaches a durable checkpoint.</summary>
+    [Fact]
+    public async Task MaximumProducerPayloadAdvancesCheckpointWithLargerEnvelopeBudget()
+    {
+        const int producerPayloadLimit = 1024 * 1024;
+        const string emptyEventJson = """{"Value":""}""";
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { Value = new string('x', producerPayloadLimit - emptyEventJson.Length) });
+        payload.Length.ShouldBe(producerPayloadLimit);
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { MaxEventBytes = 2 * 1024 * 1024 };
+        options.Validate().ShouldBeEmpty();
+        StreamReadPage page = OneEventPage();
+        StreamReadEvent envelope = page.Events[0] with { Payload = payload };
+        page = page with { Events = [envelope] };
+        JsonSerializer.SerializeToUtf8Bytes(envelope).Length.ShouldBeGreaterThan(producerPayloadLimit);
+        IProcessTranslator translator = Translator([]);
+
+        ProcessRunResult result = await Runner(store, options, Gateway(page), translator, Delegation(), Submitter()).RunAsync(Source);
+
+        result.Status.ShouldBe(ProcessSourceStatus.Active);
+        _ = translator.Received(1).TranslateAsync(Source, envelope, Arg.Any<CancellationToken>());
+        ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        persisted.Checkpoint.ShouldBe(1);
+        persisted.ReasonCode.ShouldBeNull();
+    }
+
+    /// <summary>Configuration rejects envelope ceilings above the supported memory budget.</summary>
+    [Fact]
+    public void EventByteBudgetRejectsValuesAboveTwoMiB()
+    {
+        EventStoreProcessOptions options = new() { MaxEventBytes = (2 * 1024 * 1024) + 1 };
+
+        options.Validate().ShouldContain(error => error.StartsWith("MaxEventBytes ", StringComparison.Ordinal));
+    }
+
     /// <summary>The target command and delegation causation come from the translated command and source envelope.</summary>
     [Fact]
     public async Task SubmissionUsesTranslatedCommandTypeAndSourceMessageCausation()
