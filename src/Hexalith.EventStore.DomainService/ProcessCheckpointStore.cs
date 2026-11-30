@@ -28,7 +28,11 @@ public sealed class ProcessCheckpointStore(
     }
 
     /// <summary>Acquires exclusive source ownership, or returns null while another live owner holds it.</summary>
-    public async Task<ProcessSourceState?> AcquireAsync(ProcessSource source, CancellationToken cancellationToken = default)
+    public Task<ProcessSourceState?> AcquireAsync(ProcessSource source, CancellationToken cancellationToken = default)
+        => AcquireAsync(source, null, cancellationToken);
+
+    /// <summary>Acquires source ownership and fences a previously prepared handoff before hosted observation.</summary>
+    internal async Task<ProcessSourceState?> AcquireAsync(ProcessSource source, ProcessPendingTransition? priorHandoff, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         source.Validate();
@@ -50,6 +54,18 @@ public sealed class ProcessCheckpointStore(
                 Fence = checked(current.Fence + 1),
                 UpdatedAt = now,
             };
+            if (priorHandoff is not null && priorHandoff.Generation >= current.LastTransitionGeneration
+                && priorHandoff.Token != current.LastTransitionToken)
+            {
+                ProcessSweepState sweep = await _sweeps.GetAsync(cancellationToken).ConfigureAwait(false);
+                if (sweep.PendingTransitions.GetValueOrDefault(ProcessStateKeys.SourceId(source)) == priorHandoff)
+                {
+                    // The successful lease CAS fences every in-flight write from the expired
+                    // owner. Keep its surviving checkpoint and status available for fresh
+                    // observation, plus the exact handoff the sweep still needs to cover.
+                    next = next with { LastTransitionGeneration = priorHandoff.Generation, LastTransitionToken = priorHandoff.Token };
+                }
+            }
             if (await SaveAsync(source, next, entry.ETag, cancellationToken).ConfigureAwait(false))
             {
                 return next;

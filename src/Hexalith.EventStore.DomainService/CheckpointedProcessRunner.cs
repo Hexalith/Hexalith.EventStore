@@ -49,7 +49,10 @@ public sealed class CheckpointedProcessRunner(
             ProcessSourceState pending = await WithDeadline(ct => _checkpoints.GetAsync(source, ct), cancellationToken).ConfigureAwait(false);
             return new ProcessRunResult(pending.Checkpoint, ProcessSourceStatus.Incomplete, 0, "candidate-publication");
         }
-        ProcessSourceState? owned = await WithDeadline(ct => _checkpoints.AcquireAsync(source, ct), cancellationToken).ConfigureAwait(false);
+        ProcessPendingTransition? priorHandoff = sweepOwner is { PendingTransitions.Count: > 0 }
+            ? sweepOwner.PendingTransitions.GetValueOrDefault(ProcessStateKeys.SourceId(source))
+            : null;
+        ProcessSourceState? owned = await WithDeadline(ct => _checkpoints.AcquireAsync(source, priorHandoff, ct), cancellationToken).ConfigureAwait(false);
         if (owned is null)
         {
             // A release can occur between failed acquisition and inspection. No unprocessed source is resolved.
