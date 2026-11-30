@@ -62,8 +62,8 @@ public sealed class EffectivePackageVersionEvaluationTests
     public void ReleaseVersionPropertiesDefaultToTheSharedCatalogVersion()
     {
         string root = FindRepositoryRoot();
-        string expectedVersion = XDocument.Load(ResolveSharedCatalogPath(root))
-            .Descendants("HexalithEventStoreVersion").Single().Value.Trim();
+        string expectedVersion = XDocument.Load(ResolveSharedCatalogPath(root)).Root.ShouldNotBeNull()
+            .Elements("PropertyGroup").Elements("HexalithEventStoreVersion").Single().Value.Trim();
 
         using JsonDocument evaluation = EvaluateMsBuild(
             root,

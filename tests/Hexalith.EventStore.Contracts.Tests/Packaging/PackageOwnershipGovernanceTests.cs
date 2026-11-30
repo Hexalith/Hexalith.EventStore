@@ -107,7 +107,8 @@ public sealed class PackageOwnershipGovernanceTests
             buildsRoot, "Hexalith.Builds", buildsGitlink, "Props/Directory.Packages.props");
         using MemoryStream catalogStream = new(catalog);
         XDocument packageCatalog = XDocument.Load(catalogStream);
-        string packageVersion = packageCatalog.Descendants("HexalithTenantsVersion").Single().Value;
+        string packageVersion = packageCatalog.Root.ShouldNotBeNull()
+            .Elements("PropertyGroup").Elements("HexalithTenantsVersion").Single().Value;
         XElement[] tenantsPackages = packageCatalog.Descendants("PackageVersion")
             .Where(package => GetAttributeValue(package, "Include")?.StartsWith("Hexalith.Tenants.", StringComparison.Ordinal) == true)
             .ToArray();
