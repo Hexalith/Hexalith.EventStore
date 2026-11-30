@@ -3,6 +3,8 @@ using System.Text.Json;
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Testing.Fakes;
 
+using NSubstitute;
+
 using Shouldly;
 
 namespace Hexalith.EventStore.Client.Tests.Projections;
@@ -444,6 +446,56 @@ public sealed class SharedProjectionControlIndexTests
             new SharedProjectionControlIndexState(999, ControlIndexName, "widget", "widget-index", ["tenant-a"],
                 new Dictionary<string, SharedProjectionControlIndexReceipt>()));
         await Should.ThrowAsync<InvalidOperationException>(() => coordinator.GetAvailableControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName));
+    }
+
+    /// <summary>Both readers reject a globally oversized registry before acquiring any tenant tombstone.</summary>
+    /// <param name="exceededLimit">The independent capacity limit exceeded by the persisted fixture.</param>
+    [Theory]
+    [InlineData("tenants")]
+    [InlineData("receipts")]
+    [InlineData("bytes")]
+    [InlineData("escaped-bytes")]
+    public async Task OverCapacityRegistryRefusesBothReadersBeforeTenantAcquisition(string exceededLimit)
+    {
+        string[] tenants = exceededLimit == "tenants"
+            ? [.. Enumerable.Range(0, SharedProjectionControlIndexWriter.MaxTenants + 1).Select(number => $"tenant-{number}")]
+            : [s_scope.TenantId];
+        var receipts = new Dictionary<string, SharedProjectionControlIndexReceipt>(StringComparer.Ordinal);
+        if (exceededLimit == "receipts")
+        {
+            for (int number = 0; number <= SharedProjectionControlIndexWriter.MaxReceipts; number++)
+            {
+                receipts.Add($"scope-{number}", new SharedProjectionControlIndexReceipt(tenants[0], "digest"));
+            }
+        }
+        else if (exceededLimit == "bytes")
+        {
+            receipts.Add("scope", new SharedProjectionControlIndexReceipt(tenants[0],
+                new string('a', SharedProjectionControlIndexWriter.MaxStateBytes)));
+        }
+        else if (exceededLimit == "escaped-bytes")
+        {
+            receipts.Add("scope", new SharedProjectionControlIndexReceipt(tenants[0],
+                new string('\u00e9', SharedProjectionControlIndexWriter.MaxStateBytes / 4)));
+        }
+
+        var persisted = new SharedProjectionControlIndexState(2, ControlIndexName, s_scope.Domain, s_scope.Family, tenants, receipts);
+        (tenants.Length > SharedProjectionControlIndexWriter.MaxTenants).ShouldBe(exceededLimit == "tenants");
+        (receipts.Count > SharedProjectionControlIndexWriter.MaxReceipts).ShouldBe(exceededLimit == "receipts");
+        (JsonSerializer.SerializeToUtf8Bytes(persisted).Length > SharedProjectionControlIndexWriter.MaxStateBytes)
+            .ShouldBe(exceededLimit is "bytes" or "escaped-bytes");
+
+        var store = Substitute.For<IReadModelStore>();
+        store.GetAsync<SharedProjectionControlIndexState>(s_scope.StoreName, SharedProjectionControlIndexWriter.StateKey(ControlIndexName),
+                Arg.Any<CancellationToken>())
+            .Returns(new ReadModelEntry<SharedProjectionControlIndexState>(persisted, "v1"));
+        store.GetAsync<SharedProjectionControlIndexTombstone>(s_scope.StoreName, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new ReadModelEntry<SharedProjectionControlIndexTombstone>(null, null));
+        var coordinator = new SharedProjectionEpochCoordinator(store, new InMemoryReadModelStore());
+
+        await Should.ThrowAsync<InvalidOperationException>(() => coordinator.GetControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName));
+        await Should.ThrowAsync<InvalidOperationException>(() => coordinator.GetAvailableControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName));
+        await store.DidNotReceive().GetAsync<SharedProjectionControlIndexTombstone>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     private static SharedProjectionDelivery Delivery(long position)

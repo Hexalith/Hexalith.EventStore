@@ -96,9 +96,7 @@ internal sealed class SharedProjectionControlIndexWriter
                 scope.Family,
                 tenants,
                 receipts);
-            if (updated.TenantIds.Length > MaxTenants
-                || updated.ScopeReceipts.Count > MaxReceipts
-                || JsonSerializer.SerializeToUtf8Bytes(updated).Length > MaxStateBytes)
+            if (!FitsCapacity(updated))
             {
                 throw new SharedProjectionControlIndexCapacityException(intent.IndexName);
             }
@@ -136,7 +134,7 @@ internal sealed class SharedProjectionControlIndexWriter
             return [];
         }
 
-        ValidateState(entry.Value, indexName);
+        ValidateDiscoveryState(entry.Value, indexName);
         var live = new List<string>(entry.Value.TenantIds.Length);
         foreach (string tenantId in entry.Value.TenantIds)
         {
@@ -159,7 +157,7 @@ internal sealed class SharedProjectionControlIndexWriter
             ct => _store.GetAsync<SharedProjectionControlIndexState>(storeName, indexKey, ct), cancellationToken).ConfigureAwait(false);
         if (entry.Value is null) return new([], false);
         // A malformed global registry is never partial membership.
-        ValidateState(entry.Value, indexName);
+        ValidateDiscoveryState(entry.Value, indexName);
         var live = new List<string>();
         bool incomplete = false;
         foreach (string[] batch in entry.Value.TenantIds.Chunk(16))
@@ -316,6 +314,35 @@ internal sealed class SharedProjectionControlIndexWriter
         {
             throw new ArgumentException("The control-index name exceeds the store component limit.", nameof(indexName));
         }
+    }
+
+    private static bool FitsCapacity(SharedProjectionControlIndexState state)
+    {
+        if (state.TenantIds.Length > MaxTenants || state.ScopeReceipts.Count > MaxReceipts)
+        {
+            return false;
+        }
+
+        // Encoded JSON needs at least one byte per UTF-16 code unit. Bound the input before
+        // the exact byte count so a malformed persisted string cannot drive an unbounded allocation.
+        long textLength = (long)(state.IndexName?.Length ?? 0)
+            + (state.OwnerDomain?.Length ?? 0)
+            + (state.OwnerFamily?.Length ?? 0)
+            + state.TenantIds.Sum(static tenantId => (long)(tenantId?.Length ?? 0))
+            + state.ScopeReceipts.Sum(static item => (long)item.Key.Length
+                + (item.Value?.TenantId?.Length ?? 0)
+                + (item.Value?.Digest?.Length ?? 0));
+        return textLength <= MaxStateBytes && JsonSerializer.SerializeToUtf8Bytes(state).Length <= MaxStateBytes;
+    }
+
+    private static void ValidateDiscoveryState(SharedProjectionControlIndexState state, string indexName)
+    {
+        if (state.TenantIds is not null && state.ScopeReceipts is not null && !FitsCapacity(state))
+        {
+            throw new InvalidOperationException("The control-index state exceeds its capacity limits.");
+        }
+
+        ValidateState(state, indexName);
     }
 
     private static void ValidateState(
