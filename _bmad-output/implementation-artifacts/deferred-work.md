@@ -7022,3 +7022,11 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-phase-4-governance-simplification.md`
   summary: Add a 2026-11-29 supersession note to `_bmad-output/planning-artifacts/implementation-readiness.md` and finalize Story 2.18 (`spec-2-18` + `#410` + `sprint-status.yaml`) once CI replaces failed `b5e4215fc` run `46241850106`.
   evidence: `implementation-readiness.md` still references retired `validate-phase-4-gate-risk-matrix.py` and `validate-phase-4-mvp-coverage.py`; Story 2.18 remains at `review`/`in-review` and `#410` open per Owner Decision Option A because `b5e4215fc` CI run `46241850106` failed on two unrelated `Hexalith.EventStore.Server.Tests` cases (while Integration Tests `46241849736` succeeded).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Retire the remaining Phase 4 dispatch and risk-matrix workflows through Hexalith.CiCd.
+  evidence: The high-risk story workflow imports deleted modules before handling its dispatch request. Other retired workflows still invoke removed validator scripts. The risk-matrix workflow failed on `611c4b68ae05920b34d129f3883ff93eaf2a23a3` in run `46471573311`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Reconcile the CI-fix follow-up spec when Story 2.18 closes.
+  evidence: `spec-fix-main-ci-server-tests-and-close-story-2-18.md` has status `done` with an unchecked remote closure task. The original story now records the successful workflow runs and the outstanding maintainer approval.

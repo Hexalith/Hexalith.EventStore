@@ -840,10 +840,12 @@ public partial class QueriesControllerTests {
     }
 
     [Theory]
-    [InlineData(2)]
-    [InlineData(4096)]
-    public async Task Submit_ProducerBoundValidator_Returns200Then304ThenChanged200(int validatorLength) {
-        string revisionOneTag = "v1".PadRight(validatorLength, 'x');
+    [InlineData("v1", 2)]
+    [InlineData("v1", 4096)]
+    [InlineData("revision!", 9)]
+    public async Task Submit_ProducerBoundValidator_Returns200Then304ThenChanged200(string validatorPrefix, int validatorLength) {
+        ArgumentNullException.ThrowIfNull(validatorPrefix);
+        string revisionOneTag = validatorPrefix.PadRight(validatorLength, 'x');
         const string RevisionTwoTag = "v2";
         var metadata = new QueryResponseMetadata(ETag: revisionOneTag) { Lifecycle = ProjectionLifecycleState.Current };
         SubmitQueryResult revisionOne = CreateProjectionResult(JsonSerializer.SerializeToElement(new { revision = 1 }), metadata: metadata);
