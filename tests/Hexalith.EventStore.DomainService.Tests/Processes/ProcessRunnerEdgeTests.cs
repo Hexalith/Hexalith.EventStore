@@ -87,6 +87,158 @@ public sealed class ProcessRunnerEdgeTests
         persisted.FailureSequence.ShouldBe(1);
     }
 
+    /// <summary>Admission pressure leaves retry evidence and preserves the budget for genuine source failures.</summary>
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    public async Task ReadAdmissionPressureDoesNotParkSource(bool gatewayRefused, int priorAttempts)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { RetryLimit = 2 };
+        ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+
+        if (priorAttempts != 0)
+        {
+            IProcessTranslator unavailable = Substitute.For<IProcessTranslator>();
+            unavailable.TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>())
+                .Returns(_ => ValueTask.FromException<IReadOnlyList<ProcessEffect>>(new TimeoutException("Synthetic translation outage.")));
+            ProcessRunResult failed = await Runner(store, options, Gateway(OneEventPage()), unavailable, Delegation(), Submitter()).RunAsync(Source);
+            failed.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            (await checkpoints.GetAsync(Source)).Attempts.ShouldBe(priorAttempts);
+        }
+
+        IEventStoreGatewayClient gateway = Gateway(OneEventPage());
+        IProcessTranslator translator = Translator([]);
+        if (gatewayRefused)
+        {
+            gateway.ReadWorkloadStreamAsync(Arg.Any<StreamReadRequest>(), Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromException<StreamReadPage>(new ProcessReadAdmissionException()));
+        }
+        else
+        {
+            translator.TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>())
+                .Returns(_ => ValueTask.FromException<IReadOnlyList<ProcessEffect>>(new ProcessReadAdmissionException()));
+        }
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            ProcessRunResult deferred = await Runner(store, options, gateway, translator, Delegation(), Submitter()).RunAsync(Source);
+
+            deferred.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            deferred.ReasonCode.ShouldBe("read-worker-exhausted");
+            ProcessSourceState persisted = await checkpoints.GetAsync(Source);
+            persisted.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            persisted.ReasonCode.ShouldBe("read-worker-exhausted");
+            persisted.Attempts.ShouldBe(priorAttempts);
+            persisted.Checkpoint.ShouldBe(0);
+            persisted.FailureSequence.ShouldBe(!gatewayRefused || priorAttempts != 0 ? 1L : null);
+        }
+
+        ProcessRunResult resumed = await Runner(store, options, Gateway(OneEventPage()), Translator([]), Delegation(), Submitter()).RunAsync(Source);
+
+        resumed.Status.ShouldBe(ProcessSourceStatus.Active);
+        resumed.Checkpoint.ShouldBe(1);
+        ProcessSourceState recovered = await checkpoints.GetAsync(Source);
+        recovered.Checkpoint.ShouldBe(1);
+        recovered.Attempts.ShouldBe(0);
+        recovered.ReasonCode.ShouldBeNull();
+        recovered.FailureSequence.ShouldBeNull();
+    }
+
+    /// <summary>Control-state admission can defer the plan or renewal without charging a retry or changing an effect on replay.</summary>
+    [Theory]
+    [InlineData("plan")]
+    [InlineData("before-submit")]
+    [InlineData("after-submit")]
+    public async Task ControlReadAdmissionPreservesPlanAndEffectIdentity(string stage)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { RetryLimit = 1 };
+        OneShotSourceReadAdmissionStore pressure = new(store, ProcessStateKeys.Source(Source));
+        ProcessCheckpointStore checkpoints = new(pressure, Options.Create(options), TimeProvider.System);
+        IProcessTranslator translator = Substitute.For<IProcessTranslator>();
+        translator.TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (stage == "plan")
+                {
+                    pressure.Arm();
+                }
+
+                return new ValueTask<IReadOnlyList<ProcessEffect>>([Effect([1])]);
+            });
+        IProcessDelegationProvider delegation = Substitute.For<IProcessDelegationProvider>();
+        delegation.CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (stage == "before-submit")
+                {
+                    pressure.Arm();
+                }
+
+                return Task.FromResult(new TrustedEffectContext("synthetic", "process", call.ArgAt<string>(1), "token"));
+            });
+        List<TrustedEffectSubmission> submissions = [];
+        ITrustedEffectSubmitter submitter = Substitute.For<ITrustedEffectSubmitter>();
+        submitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                TrustedEffectSubmission submission = call.Arg<TrustedEffectSubmission>();
+                submissions.Add(submission);
+                if (stage == "after-submit" && submissions.Count == 1)
+                {
+                    pressure.Arm();
+                }
+
+                return Task.FromResult(new TrustedEffectResult(
+                    EffectIdentityCodec.ComputeEffectId(submission.Identity), TrustedEffectDisposition.Success, false, null));
+            });
+        CheckpointedProcessRunner pressured = new(Gateway(OneEventPage()), translator, delegation, submitter, checkpoints, Options.Create(options));
+
+        ProcessRunResult deferred = await pressured.RunAsync(Source);
+
+        pressure.Fired.ShouldBeTrue();
+        deferred.Status.ShouldBe(ProcessSourceStatus.Retrying);
+        ProcessSourceState persisted = await checkpoints.GetAsync(Source);
+        persisted.Checkpoint.ShouldBe(0);
+        persisted.Attempts.ShouldBe(0);
+        persisted.ReasonCode.ShouldBe("read-worker-exhausted");
+        persisted.FailureSequence.ShouldBe(1);
+        if (stage == "plan")
+        {
+            persisted.PendingPlan.ShouldBeNull();
+        }
+        else
+        {
+            persisted.PendingPlan.ShouldNotBeNull().Sequence.ShouldBe(1);
+        }
+        submissions.Count.ShouldBe(stage == "after-submit" ? 1 : 0);
+
+        IProcessTranslator resumedTranslator = Translator([Effect([1])]);
+        ProcessRunResult resumed = await Runner(store, options, Gateway(OneEventPage()), resumedTranslator, Delegation(), submitter).RunAsync(Source);
+
+        resumed.Status.ShouldBe(ProcessSourceStatus.Active);
+        ProcessSourceState recovered = await checkpoints.GetAsync(Source);
+        recovered.Checkpoint.ShouldBe(1);
+        recovered.Attempts.ShouldBe(0);
+        recovered.PendingPlan.ShouldBeNull();
+        submissions.Count.ShouldBe(stage == "after-submit" ? 2 : 1);
+        if (stage != "plan")
+        {
+            _ = resumedTranslator.DidNotReceive().TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>());
+        }
+
+        if (stage == "after-submit")
+        {
+            submissions[0].Identity.ShouldBe(submissions[1].Identity);
+            submissions[0].MessageId.ShouldBe(submissions[1].MessageId);
+            submissions[0].CommandType.ShouldBe(submissions[1].CommandType);
+            submissions[0].CommandPayload.ShouldBe(submissions[1].CommandPayload);
+        }
+    }
+
     /// <summary>Read outages retain a known failed envelope so alternating failures exhaust one retry budget.</summary>
     [Fact]
     public async Task AlternatingReadAndEnvelopeFailuresReachParked()

@@ -85,12 +85,17 @@ public sealed class CheckpointedProcessRunner(
             {
                 page = await WithReadDeadline(ct => _gateway.ReadWorkloadStreamAsync(request, ct), cancellationToken).ConfigureAwait(false);
             }
+            catch (ProcessReadAdmissionException)
+            {
+                owned = await RecordReadPressureAsync(owned, owned.FailureSequence, sweepOwner, cancellationToken).ConfigureAwait(false);
+                return Result(owned, 0);
+            }
             catch (Exception exception) when (IsOperational(exception, cancellationToken))
             {
                 bool corrupt = exception is JsonException || exception is EventStoreGatewayException gatewayException
                     && (gatewayException.ReasonCode is StreamReplayReasonCodes.MissingEvent or StreamReplayReasonCodes.CorruptEvent
                         || gatewayException.Code is StreamReplayReasonCodes.MissingEvent or StreamReplayReasonCodes.CorruptEvent);
-                string reason = corrupt ? "invalid-evidence" : exception is ProcessReadAdmissionException ? "read-worker-exhausted" : "source-read";
+                string reason = corrupt ? "invalid-evidence" : "source-read";
                 owned = await FailAsync(owned, reason, corrupt ? null : owned.FailureSequence, corrupt, sweepOwner, cancellationToken).ConfigureAwait(false);
                 return Result(owned, 0);
             }
@@ -160,7 +165,7 @@ public sealed class CheckpointedProcessRunner(
                 }
                 catch (ProcessReadAdmissionException)
                 {
-                    owned = await FailAsync(owned, "read-worker-exhausted", streamEvent.SequenceNumber, false, sweepOwner, cancellationToken).ConfigureAwait(false);
+                    owned = await RecordReadPressureAsync(owned, streamEvent.SequenceNumber, sweepOwner, cancellationToken).ConfigureAwait(false);
                     return Result(owned, processed);
                 }
                 catch (ProcessEvidenceUnavailableException)
@@ -201,6 +206,11 @@ public sealed class CheckpointedProcessRunner(
                         {
                             PendingPlan = new ProcessEnvelopePlan(streamEvent.SequenceNumber, EvidenceDigest(streamEvent, effects), effects),
                         }, ct, sweepOwner), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (ProcessReadAdmissionException)
+                    {
+                        owned = await RecordReadPressureAsync(owned, streamEvent.SequenceNumber, sweepOwner, cancellationToken).ConfigureAwait(false);
+                        return Result(owned, processed);
                     }
                     catch (Exception exception) when (IsOperational(exception, cancellationToken))
                     {
@@ -254,6 +264,11 @@ public sealed class CheckpointedProcessRunner(
                     catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
                     {
                         owned = await FailAsync(owned, "effect-conflict", streamEvent.SequenceNumber, true, sweepOwner, cancellationToken).ConfigureAwait(false);
+                        return Result(owned, processed);
+                    }
+                    catch (ProcessReadAdmissionException)
+                    {
+                        owned = await RecordReadPressureAsync(owned, streamEvent.SequenceNumber, sweepOwner, cancellationToken).ConfigureAwait(false);
                         return Result(owned, processed);
                     }
                     catch (Exception exception) when (IsOperational(exception, cancellationToken))
@@ -361,6 +376,14 @@ public sealed class CheckpointedProcessRunner(
                 effect.Kind, effect.Ordinal, effect.TargetDomain, effect.TargetAggregate, effect.CommandType, effect.CommandPayload,
             }),
         })));
+
+    private Task<ProcessSourceState> RecordReadPressureAsync(ProcessSourceState owned, long? sequence, ProcessSweepState? sweepOwner, CancellationToken cancellationToken)
+        => WithDeadline(ct => _checkpoints.UpdateOwnedAsync(owned, state => state with
+        {
+            Status = ProcessSourceStatus.Retrying,
+            ReasonCode = "read-worker-exhausted",
+            FailureSequence = sequence,
+        }, ct, sweepOwner), cancellationToken);
 
     private async Task<ProcessSourceState> FailAsync(ProcessSourceState owned, string reason, long? sequence, bool quarantine, ProcessSweepState? sweepOwner, CancellationToken cancellationToken)
         => await WithDeadline(ct => _checkpoints.UpdateOwnedAsync(owned, state => state with
