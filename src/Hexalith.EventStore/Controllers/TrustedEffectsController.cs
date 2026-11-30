@@ -22,7 +22,7 @@ public sealed class TrustedEffectsController(
 {
     /// <summary>Submits or replays a delegated effect without using gateway status authority.</summary>
     [HttpPost]
-    [RequestSizeLimit(1_048_576)]
+    [RequestSizeLimit(TrustedEffectSubmitRequest.MaximumBodyBytes)]
     [ProducesResponseType(typeof(TrustedEffectResult), StatusCodes.Status200OK)]
     public async Task<IActionResult> SubmitAsync(
         [FromBody] TrustedEffectSubmitRequest request,

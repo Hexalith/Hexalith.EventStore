@@ -162,6 +162,15 @@ public sealed class CheckpointedProcessRunner(
                     {
                         effects = await CaptureEnvelopeAsync(source, streamEvent, cancellationToken).ConfigureAwait(false);
                     }
+
+                    if (_submitter is HttpTrustedEffectSubmitter)
+                    {
+                        foreach (ProcessEffect effect in effects)
+                        {
+                            HttpTrustedEffectSubmitter.EnsureMinimumBodyFits(
+                                CreateSubmission(source, streamEvent.SequenceNumber, effect), streamEvent.MessageId);
+                        }
+                    }
                 }
                 catch (ProcessReadAdmissionException)
                 {
@@ -171,6 +180,11 @@ public sealed class CheckpointedProcessRunner(
                 catch (ProcessEvidenceUnavailableException)
                 {
                     owned = await FailAsync(owned, "evidence-unavailable", streamEvent.SequenceNumber, false, sweepOwner, cancellationToken).ConfigureAwait(false);
+                    return Result(owned, processed);
+                }
+                catch (HttpRequestException exception) when (HttpTrustedEffectSubmitter.IsLocalBodySizeRefusal(exception))
+                {
+                    owned = await FailAsync(owned, "effect-request-too-large", streamEvent.SequenceNumber, true, sweepOwner, cancellationToken).ConfigureAwait(false);
                     return Result(owned, processed);
                 }
                 catch (Exception exception) when (exception is TimeoutException || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
@@ -222,10 +236,7 @@ public sealed class CheckpointedProcessRunner(
                 foreach (ProcessEffect effect in effects)
                 {
                     owned = await WithDeadline(ct => _checkpoints.RenewAsync(owned, ct), cancellationToken).ConfigureAwait(false);
-                    EffectIdentity identity = new(source.Tenant, source.Domain, source.Aggregate, streamEvent.SequenceNumber,
-                        effect.Kind, effect.TargetDomain, effect.TargetAggregate, effect.Ordinal);
-                    string messageId = EffectIdentityCodec.ComputeMessageId(identity);
-                    TrustedEffectSubmission submission = new(identity, effect.CommandType, effect.CommandPayload, messageId, messageId);
+                    TrustedEffectSubmission submission = CreateSubmission(source, streamEvent.SequenceNumber, effect);
                     TrustedEffectContext context;
                     try
                     {
@@ -249,7 +260,7 @@ public sealed class CheckpointedProcessRunner(
                         // source again immediately before handing the effect to the target.
                         owned = await WithDeadline(ct => _checkpoints.RenewAsync(owned, ct), cancellationToken).ConfigureAwait(false);
                         TrustedEffectResult? receipt = await WithDeadline(ct => _submitter.SubmitAsync(submission, context, ct), cancellationToken).ConfigureAwait(false);
-                        if (receipt is null || receipt.EffectId != EffectIdentityCodec.ComputeEffectId(identity)
+                        if (receipt is null || receipt.EffectId != EffectIdentityCodec.ComputeEffectId(submission.Identity)
                             || !Enum.IsDefined(receipt.Disposition))
                         {
                             owned = await FailAsync(owned, "invalid-receipt", streamEvent.SequenceNumber, true, sweepOwner, cancellationToken).ConfigureAwait(false);
@@ -264,6 +275,11 @@ public sealed class CheckpointedProcessRunner(
                     catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
                     {
                         owned = await FailAsync(owned, "effect-conflict", streamEvent.SequenceNumber, true, sweepOwner, cancellationToken).ConfigureAwait(false);
+                        return Result(owned, processed);
+                    }
+                    catch (HttpRequestException exception) when (HttpTrustedEffectSubmitter.IsLocalBodySizeRefusal(exception))
+                    {
+                        owned = await FailAsync(owned, "effect-request-too-large", streamEvent.SequenceNumber, true, sweepOwner, cancellationToken).ConfigureAwait(false);
                         return Result(owned, processed);
                     }
                     catch (ProcessReadAdmissionException)
@@ -364,6 +380,14 @@ public sealed class CheckpointedProcessRunner(
         }
 
         return effects;
+    }
+
+    private static TrustedEffectSubmission CreateSubmission(ProcessSource source, long sequence, ProcessEffect effect)
+    {
+        var identity = new EffectIdentity(source.Tenant, source.Domain, source.Aggregate, sequence,
+            effect.Kind, effect.TargetDomain, effect.TargetAggregate, effect.Ordinal);
+        string messageId = EffectIdentityCodec.ComputeMessageId(identity);
+        return new TrustedEffectSubmission(identity, effect.CommandType, effect.CommandPayload, messageId, messageId);
     }
 
     private static string EvidenceDigest(StreamReadEvent envelope, IReadOnlyList<ProcessEffect> effects)

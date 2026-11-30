@@ -9,4 +9,8 @@ public sealed record TrustedEffectSubmitRequest(
     TrustedEffectSubmission Submission,
     string Purpose,
     string CausationId,
-    string DelegationToken);
+    string DelegationToken)
+{
+    /// <summary>Maximum UTF-8 JSON request body, including base64 payload and delegation.</summary>
+    public const int MaximumBodyBytes = 1_048_576;
+}

@@ -1,4 +1,7 @@
+using System.Buffers.Text;
+using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 
 using Hexalith.EventStore.Contracts.Effects;
 
@@ -31,13 +34,43 @@ public sealed class HttpTrustedEffectSubmitter(HttpClient client) : ITrustedEffe
             context.Purpose,
             context.CausationId,
             context.DelegationToken);
-        using HttpResponseMessage response = await client.PostAsJsonAsync(
+        using JsonContent content = JsonContent.Create(request);
+        try
+        {
+            await content.LoadIntoBufferAsync(TrustedEffectSubmitRequest.MaximumBodyBytes, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException exception) when (exception.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded)
+        {
+            throw BodySizeRefusal(exception);
+        }
+
+        using HttpResponseMessage response = await client.PostAsync(
             Route,
-            request,
+            content,
             cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<TrustedEffectResult>(cancellationToken)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException("Trusted effect gateway returned no result.");
     }
+
+    /// <summary>Refuses a submission that cannot fit even with the shortest nonempty delegation fields.</summary>
+    internal static void EnsureMinimumBodyFits(TrustedEffectSubmission submission, string causationId)
+    {
+        var metadata = new TrustedEffectSubmitRequest(submission with { CommandPayload = [] }, "a", causationId, "a");
+        int metadataBytes = JsonSerializer.SerializeToUtf8Bytes(metadata, JsonSerializerOptions.Web).Length;
+        if (Base64.GetMaxEncodedToUtf8Length(submission.CommandPayload.Length) > TrustedEffectSubmitRequest.MaximumBodyBytes - metadataBytes)
+        {
+            throw BodySizeRefusal();
+        }
+    }
+
+    /// <summary>Recognizes a refusal made by this client before invoking the transport.</summary>
+    internal static bool IsLocalBodySizeRefusal(HttpRequestException exception)
+        => exception.HttpRequestError == HttpRequestError.ConfigurationLimitExceeded
+            && exception.StatusCode == HttpStatusCode.RequestEntityTooLarge;
+
+    private static HttpRequestException BodySizeRefusal(HttpRequestException? cause = null)
+        => new(HttpRequestError.ConfigurationLimitExceeded, "Trusted effect request exceeds the gateway body limit.",
+            cause, HttpStatusCode.RequestEntityTooLarge);
 }

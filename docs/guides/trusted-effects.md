@@ -36,6 +36,15 @@ command digest, workload, purpose, and causation, as listed below.
 `EventStore:TrustedEffects:Authority:Rules` is an exact allow-list of workload,
 purpose, target domain, and command type. Empty rules deny all.
 
+The HTTP submitter enforces the gateway's 1 MiB UTF-8 JSON body limit before
+sending. The limit includes the base64 command payload, escaped metadata, and
+delegation credential. Checkpointed processes use separate budgets for copied
+command bytes. With the standard HTTP submitter, an effect that cannot fit
+with even the smallest delegation is refused before a new plan is written.
+A request that exceeds the limit with its actual delegation quarantines the
+source as `effect-request-too-large`. Existing plans stay available for
+audited revalidation, and local size refusals consume no automatic retries.
+
 ### Delegation claim contract
 
 `JwtTrustedEffectDelegationVerifier` enforces this contract. Every binding claim

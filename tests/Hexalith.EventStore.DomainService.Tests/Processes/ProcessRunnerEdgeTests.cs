@@ -11,6 +11,10 @@ using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.Testing.Fakes;
 
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 
@@ -724,6 +728,120 @@ public sealed class ProcessRunnerEdgeTests
         (await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source)).ReasonCode.ShouldBe("invalid-receipt");
     }
 
+    /// <summary>A command that cannot fit with any delegation stops before delegation or transport.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IntrinsicallyOversizedEffectStopsWithoutLosingAStoredPlan(bool hasRetainedPlan)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { MaxCommandBytesPerEnvelope = 1024 * 1024 };
+        ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+        ProcessEffect effect = Effect(new byte[800_000]);
+        IEventStoreGatewayClient gateway = Gateway(OneEventPage());
+        IProcessDelegationProvider delegation = Delegation();
+        ProcessEnvelopePlan? retained = null;
+        if (hasRetainedPlan)
+        {
+            ITrustedEffectSubmitter earlierSubmitter = Substitute.For<ITrustedEffectSubmitter>();
+            earlierSubmitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromException<TrustedEffectResult>(new HttpRequestException("Simulated ambiguous transport loss.")));
+            (await Runner(store, options, gateway, Translator([effect]), Delegation(), earlierSubmitter).RunAsync(Source))
+                .Status.ShouldBe(ProcessSourceStatus.Retrying);
+            retained = (await checkpoints.GetAsync(Source)).PendingPlan.ShouldNotBeNull();
+        }
+
+        await using WebApplication transport = CreateEffectTransport(
+            _ => throw new InvalidOperationException("The oversized request must not reach transport."));
+        await transport.StartAsync(TestContext.Current.CancellationToken);
+        using HttpClient http = transport.GetTestClient();
+        IProcessTranslator translator = Translator([effect]);
+        ProcessRunResult result = await Runner(store, options, gateway, translator, delegation, new HttpTrustedEffectSubmitter(http)).RunAsync(Source);
+
+        result.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        ProcessSourceState saved = await checkpoints.GetAsync(Source);
+        saved.Checkpoint.ShouldBe(0);
+        saved.ReasonCode.ShouldBe("effect-request-too-large");
+        saved.FailureSequence.ShouldBe(1);
+        saved.Attempts.ShouldBe(hasRetainedPlan ? 1 : 0);
+        _ = delegation.DidNotReceive().CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        if (retained is null)
+        {
+            saved.PendingPlan.ShouldBeNull();
+        }
+        else
+        {
+            saved.PendingPlan.ShouldNotBeNull().EvidenceDigest.ShouldBe(retained.EvidenceDigest);
+            saved.PendingPlan.Effects.Single().CommandPayload.ShouldBe(retained.Effects.Single().CommandPayload);
+            _ = translator.DidNotReceive().TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>());
+        }
+    }
+
+    /// <summary>The HTTP client admits exactly 1 MiB of JSON and refuses one additional delegation byte locally.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task TrustedEffectUsesExactRequestBodyLimit(int excessBytes)
+    {
+        const string purpose = "process/λ";
+        const string causationId = "message-1";
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { MaxCommandBytesPerEnvelope = 1024 * 1024 };
+        ProcessEffect effect = Effect(new byte[780_000]) with { CommandType = "Do<\"é>" };
+        var identity = new EffectIdentity(Source.Tenant, Source.Domain, Source.Aggregate, 1, effect.Kind,
+            effect.TargetDomain, effect.TargetAggregate, effect.Ordinal);
+        string messageId = EffectIdentityCodec.ComputeMessageId(identity);
+        var submission = new TrustedEffectSubmission(identity, effect.CommandType, effect.CommandPayload, messageId, messageId);
+        var incompleteRequest = new TrustedEffectSubmitRequest(submission, purpose, causationId, string.Empty);
+        int tokenBytes = TrustedEffectSubmitRequest.MaximumBodyBytes
+            - JsonSerializer.SerializeToUtf8Bytes(incompleteRequest, JsonSerializerOptions.Web).Length;
+        string token = new('a', tokenBytes + excessBytes);
+        IProcessDelegationProvider delegation = Substitute.For<IProcessDelegationProvider>();
+        delegation.CreateAsync(Arg.Any<TrustedEffectSubmission>(), causationId, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new TrustedEffectContext("synthetic", purpose, causationId, token)));
+
+        int requests = 0;
+        await using WebApplication transport = CreateEffectTransport(async context =>
+        {
+            Interlocked.Increment(ref requests);
+            context.Request.Path.Value.ShouldBe("/" + HttpTrustedEffectSubmitter.Route);
+            context.Request.ContentLength.ShouldBe(TrustedEffectSubmitRequest.MaximumBodyBytes);
+            TrustedEffectSubmitRequest received = (await context.Request.ReadFromJsonAsync<TrustedEffectSubmitRequest>()).ShouldNotBeNull();
+            received.Submission.CommandPayload.ShouldBe(effect.CommandPayload);
+            received.Submission.CommandType.ShouldBe(effect.CommandType);
+            received.Purpose.ShouldBe(purpose);
+            received.CausationId.ShouldBe(causationId);
+            received.DelegationToken.ShouldBe(token);
+            await context.Response.WriteAsJsonAsync(new TrustedEffectResult(
+                EffectIdentityCodec.ComputeEffectId(received.Submission.Identity), TrustedEffectDisposition.Success, false, null));
+        });
+        await transport.StartAsync(TestContext.Current.CancellationToken);
+        using HttpClient http = transport.GetTestClient();
+
+        ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator([effect]), delegation,
+            new HttpTrustedEffectSubmitter(http)).RunAsync(Source);
+
+        ProcessSourceState saved = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        saved.Attempts.ShouldBe(0);
+        if (excessBytes == 0)
+        {
+            requests.ShouldBe(1);
+            result.Status.ShouldBe(ProcessSourceStatus.Active);
+            saved.Checkpoint.ShouldBe(1);
+            saved.PendingPlan.ShouldBeNull();
+            saved.ReasonCode.ShouldBeNull();
+        }
+        else
+        {
+            requests.ShouldBe(0);
+            result.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+            saved.Checkpoint.ShouldBe(0);
+            saved.PendingPlan.ShouldNotBeNull().Effects.Single().CommandPayload.ShouldBe(effect.CommandPayload);
+            saved.ReasonCode.ShouldBe("effect-request-too-large");
+            saved.FailureSequence.ShouldBe(1);
+        }
+    }
+
     /// <summary>The command name is part of the translated byte budget.</summary>
     [Fact]
     public async Task OversizedEncodedCommandTypeQuarantinesBeforeSubmission()
@@ -1093,6 +1211,15 @@ public sealed class ProcessRunnerEdgeTests
     }
 
     private static ProcessEffect Effect(byte[] bytes) => new(EffectKindCatalog.Registry, "sample", "target", 0, "Do", bytes);
+
+    private static WebApplication CreateEffectTransport(RequestDelegate handler)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        _ = builder.WebHost.UseTestServer();
+        WebApplication app = builder.Build();
+        app.Run(handler);
+        return app;
+    }
 
     private static async Task<IReadOnlyList<ProcessEffect>> DelayedEmptyAsync(CancellationToken cancellationToken)
     {
