@@ -18,6 +18,7 @@ using MediatR;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using NSubstitute;
@@ -135,8 +136,10 @@ public partial class QueriesControllerTests {
         IRbacValidator? rbacValidator = null,
         Microsoft.Extensions.Configuration.IConfiguration? configuration = null,
         Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority = null,
-        Hexalith.EventStore.Server.Identity.IIdentityGatewayAdmission? identityAdmission = null) {
+        Hexalith.EventStore.Server.Identity.IIdentityGatewayAdmission? identityAdmission = null,
+        ILogger<QueriesController>? logger = null) {
         eTagService ??= Substitute.For<IETagService>();
+        logger ??= NullLogger<QueriesController>.Instance;
         if (tenantValidator is null) {
             tenantValidator = Substitute.For<ITenantValidator>();
             _ = tenantValidator.ValidateAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<string>(), Arg.Any<CancellationToken>(), Arg.Any<string?>())
@@ -149,8 +152,8 @@ public partial class QueriesControllerTests {
                 .Returns(RbacValidationResult.Allowed);
         }
         var controller = catalogAuthority is null
-            ? new QueriesController(mediator, eTagService, tenantValidator, rbacValidator, NullLogger<QueriesController>.Instance, identityAdmission: identityAdmission, configuration: configuration)
-            : new QueriesController(catalogAuthority, mediator, eTagService, tenantValidator, rbacValidator, NullLogger<QueriesController>.Instance, identityAdmission: identityAdmission, configuration: configuration);
+            ? new QueriesController(mediator, eTagService, tenantValidator, rbacValidator, logger, identityAdmission: identityAdmission, configuration: configuration)
+            : new QueriesController(catalogAuthority, mediator, eTagService, tenantValidator, rbacValidator, logger, identityAdmission: identityAdmission, configuration: configuration);
         var httpContext = new DefaultHttpContext {
             User = principal ?? new ClaimsPrincipal(new ClaimsIdentity(
                 [new Claim("sub", "test-user")], "test")),
@@ -1889,5 +1892,51 @@ public partial class QueriesControllerTests {
         actionResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(304);
         _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
+    }
+
+    [Fact]
+    public async Task Submit_InvalidProducerETag_LogsSafeDiagnosticWithoutRawValidator() {
+        const string RawInvalidValidator = "W/\"secret-weak-validator\"";
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: RawInvalidValidator)));
+        var logger = new RecordingQueriesLogger();
+        QueriesController controller = CreateController(mediator, logger: logger);
+
+        IActionResult actionResult = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
+
+        actionResult.ShouldBeOfType<OkObjectResult>();
+        logger.Entries.ShouldContain(entry => entry.EventId.Id == 1065
+            && entry.Message.Contains("InvalidProducerETagOmitted", StringComparison.Ordinal)
+            && !entry.Message.Contains(RawInvalidValidator, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Submit_DeclaresProblemDetailsProducesResponseTypesFor500And501() {
+        int[] declaredStatuses = typeof(QueriesController)
+            .GetMethod(nameof(QueriesController.Submit))!
+            .GetCustomAttributes(typeof(ProducesResponseTypeAttribute), inherit: false)
+            .Cast<ProducesResponseTypeAttribute>()
+            .Select(static attr => attr.StatusCode)
+            .ToArray();
+
+        declaredStatuses.ShouldContain(StatusCodes.Status500InternalServerError);
+        declaredStatuses.ShouldContain(StatusCodes.Status501NotImplemented);
+    }
+
+    private sealed class RecordingQueriesLogger : ILogger<QueriesController> {
+        public List<(EventId EventId, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+            => Entries.Add((eventId, formatter(state, exception)));
     }
 }

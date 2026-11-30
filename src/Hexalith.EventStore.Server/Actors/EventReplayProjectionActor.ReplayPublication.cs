@@ -135,8 +135,10 @@ public partial class EventReplayProjectionActor
             ProjectionRebuildInspection persisted = await InspectProjectionRebuildAsync(new(binding.OperationId)).ConfigureAwait(false);
             if (persisted.Status != ProjectionRebuildInspectionStatus.Promoted
                 || persisted.State is null || !MatchesPublicationState(persisted.State, binding)) throw;
+            InvalidateCache();
             return persisted;
         }
+        InvalidateCache();
         try
         {
             await NotifyProjectionHintsAsync(selected).ConfigureAwait(false);

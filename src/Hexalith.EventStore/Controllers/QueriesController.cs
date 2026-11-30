@@ -217,6 +217,8 @@ public partial class QueriesController : ControllerBase {
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden, "application/problem+json")]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound, "application/problem+json")]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status429TooManyRequests, "application/problem+json")]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError, "application/problem+json")]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented, "application/problem+json")]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable, "application/problem+json")]
     public async Task<IActionResult> Submit(
         [FromBody] SubmitQueryRequest request,
@@ -387,10 +389,15 @@ public partial class QueriesController : ControllerBase {
 
         QueryResponseMetadata producerMetadata = NormalizeProducerMetadata(result.Metadata);
         bool projectionBacked = producerMetadata.Provenance == QueryResponseProvenance.ProjectionBacked;
-        string? producerETag = projectionBacked && !string.IsNullOrWhiteSpace(result.ProjectionType)
-            && IsStrongETagToken(producerMetadata.ETag)
-            ? producerMetadata.ETag
-            : null;
+        string? producerETag = null;
+        if (projectionBacked && !string.IsNullOrWhiteSpace(result.ProjectionType)) {
+            if (IsStrongETagToken(producerMetadata.ETag)) {
+                producerETag = producerMetadata.ETag;
+            }
+            else if (producerMetadata.ETag is not null) {
+                Log.InvalidProducerETagOmitted(logger, correlationId, result.ProjectionType);
+            }
+        }
 
         DateTimeOffset servedAt = DateTimeOffset.UtcNow;
         QueryResponseMetadata metadata = MergeQueryMetadata(
@@ -455,7 +462,7 @@ public partial class QueriesController : ControllerBase {
         }
 
         if (ifNoneMatch.AsSpan().Trim(" \t").SequenceEqual("*".AsSpan())) {
-            Log.ETagPreCheckMiss(logger, correlationId, true, true);
+            Log.WildcardIfNoneMatchSkipped(logger, correlationId);
             return false;
         }
 
@@ -770,8 +777,14 @@ public partial class QueriesController : ControllerBase {
         [LoggerMessage(
             EventId = 1063,
             Level = LogLevel.Debug,
-            Message = "ETag comparison skipped for wildcard validator: CorrelationId={CorrelationId}, HasCurrentETag={HasCurrentETag}, HasIfNoneMatch={HasIfNoneMatch}, Stage=ETagPreCheckMiss")]
-        public static partial void ETagPreCheckMiss(ILogger logger, string correlationId, bool hasCurrentETag, bool hasIfNoneMatch);
+            Message = "Post-routing conditional comparison skipped for wildcard validator: CorrelationId={CorrelationId}, Stage=ConditionalETagWildcardSkipped")]
+        public static partial void WildcardIfNoneMatchSkipped(ILogger logger, string correlationId);
+
+        [LoggerMessage(
+            EventId = 1065,
+            Level = LogLevel.Debug,
+            Message = "Omitted non-strong producer ETag from projection-backed query response: CorrelationId={CorrelationId}, ProjectionType={ProjectionType}, Stage=InvalidProducerETagOmitted")]
+        public static partial void InvalidProducerETagOmitted(ILogger logger, string correlationId, string projectionType);
 
         [LoggerMessage(
             EventId = 1067,

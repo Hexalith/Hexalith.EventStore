@@ -85,6 +85,7 @@ public partial class EventReplayProjectionActor(
         // 1. Persist to DAPR actor state
         await SetPublicationStateAsync(ProjectionStateKey, state, cancellationToken).ConfigureAwait(false);
         await SavePublicationStateAsync(cancellationToken).ConfigureAwait(false);
+        InvalidateCache();
 
         Log.ProjectionStatePersisted(logger, Id.GetId(), state.ProjectionType, state.TenantId);
         cancellationToken.ThrowIfCancellationRequested();
@@ -171,6 +172,7 @@ public partial class EventReplayProjectionActor(
                     SelectedStateFingerprint = Convert.ToHexStringLower(SHA256.HashData(candidate.Value.State.StateBytes)) }).ConfigureAwait(false);
         await RemovePublicationStateAsync(ProjectionRebuildCandidateKey).ConfigureAwait(false);
         await SaveRebuildStateAsync().ConfigureAwait(false);
+        InvalidateCache();
 
         Log.ProjectionStatePersisted(
             logger,
@@ -263,6 +265,7 @@ public partial class EventReplayProjectionActor(
         else await RemovePublicationStateAsync(ProjectionRebuildPromotionReceiptKey).ConfigureAwait(false);
         _ = await TryRemovePublicationStateAsync(ProjectionRebuildCandidateKey).ConfigureAwait(false);
         await SaveRebuildStateAsync().ConfigureAwait(false);
+        InvalidateCache();
         return true;
     }
 
@@ -362,7 +365,7 @@ public partial class EventReplayProjectionActor(
     private static QueryResponseMetadata? GetRepresentationMetadata(ProjectionState state) {
         string projectionType = state.ProjectionType;
         // Use the same routable projection names as the actor cache.
-        if (string.IsNullOrWhiteSpace(projectionType) || projectionType.Length > 100 || projectionType.Contains(':')) {
+        if (!IsValidProjectionType(projectionType)) {
             return null;
         }
 

@@ -199,8 +199,16 @@ public abstract partial class CachingProjectionActor(
     /// <returns>The paging that distinguishes results; the requested paging by default.</returns>
     private protected virtual QueryPagingOptions? GetResultSelectingPaging(QueryPagingOptions? paging) => paging;
 
-    private static bool IsValidProjectionType(string projectionType)
-        => projectionType.Length <= 100 && !projectionType.Contains(':');
+    /// <summary>
+    /// Clears cached query results in this actor instance so subsequent reads re-execute against persisted state.
+    /// </summary>
+    private protected void InvalidateCache() {
+        _payloadCache.Clear();
+        _cachedETag = null;
+    }
+
+    private protected static bool IsValidProjectionType(string? projectionType)
+        => !string.IsNullOrWhiteSpace(projectionType) && projectionType.Length <= 100 && !projectionType.Contains(':');
 
     private static QueryResponseMetadata? NormalizeCachedMetadata(QueryResponseMetadata? metadata)
         => metadata is null

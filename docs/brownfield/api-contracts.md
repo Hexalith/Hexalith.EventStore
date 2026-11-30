@@ -33,7 +33,7 @@
 | `POST` | `/api/v1/queries` | `QueriesController.Submit` | JWT | Executes the query and emits an ETag when a named projection supplies a strong validator for the returned representation. A matching `If-None-Match` can return **304** after authorization and routing. Explicit paging, search, filters, ordering, or freshness inputs skip HTTP validator comparison. |
 | `POST` | `/api/v1/queries/validate` | `QueryValidationController.Validate` | JWT | Preflight query auth → **200** `PreflightValidationResult`. |
 
-**`POST /api/v1/queries` status codes:** 200, 304, 400, 401, 403, 404, 429, 503.
+**`POST /api/v1/queries` status codes:** 200, 304, 400, 401, 403, 404, 429, 500, 501, 503.
 
 ### Streams
 
@@ -47,7 +47,7 @@
 
 | Method | Route | Controller | Auth | Notes |
 |--------|-------|------------|------|-------|
-| `POST` | `/projections/changed` | `ProjectionNotificationController.OnProjectionChanged` | `[AllowAnonymous]` | DAPR pub/sub subscription `*.*.projection-changed`. Regenerates ETag via `IETagActor`, broadcasts to SignalR (fail-open). Non-200 triggers DAPR retry. |
+| `POST` | `/projections/changed` | `ProjectionNotificationController.OnProjectionChanged` | `SidecarChannelPolicy` | DAPR pub/sub subscription `*.*.projection-changed`. Verifies signed publisher provenance, regenerates actor-cache stamp via `IETagActor`, broadcasts to SignalR (fail-open). Non-200 triggers DAPR retry. |
 
 ### Admin endpoints exposed *on the gateway* (service-to-service / global-admin)
 

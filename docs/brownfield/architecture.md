@@ -165,7 +165,7 @@ orchestrator over a checkpointed 5-step pipeline — `PipelineState` persisted f
 1. After events persist, `EventPublisher` fires `IProjectionUpdateOrchestrator.UpdateProjectionAsync` (fire-and-forget).
 2. `EventReplayProjectionActor.UpdateProjectionAsync` persists projection state and calls `IProjectionChangeNotifier`.
 3. `DaprProjectionChangeNotifier` notifies via **PubSub** (`{ProjectionType}-{TenantId}-changed`) or **Direct** (in-process ETag actor invocation), then broadcasts to SignalR via `IProjectionChangedBroadcaster` (fail-open per ADR-18.5a).
-4. The gateway also exposes `POST /projections/changed` (anonymous, DAPR pub/sub subscription `*.*.projection-changed`) which regenerates the actor-cache stamp and broadcasts to the SignalR hub (`ProjectionChangedHub`).
+4. The gateway also exposes `POST /projections/changed` (authenticated via DAPR sidecar channel policy and signed publisher provenance, DAPR pub/sub subscription `*.*.projection-changed`) which regenerates the actor-cache stamp and broadcasts to the SignalR hub (`ProjectionChangedHub`).
 5. Clients use `EventStoreSignalRClient` (`src/Hexalith.EventStore.SignalR`) — auto-reconnect, group rejoin per `{projectionType}:{tenantId}`.
 
 ## 8. Authentication & Authorization
