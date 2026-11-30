@@ -537,13 +537,13 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
                 : pair.Value, StringComparer.Ordinal);
         }
 
-        return current with
+        ProcessSweepState next = current with
         {
             Cycle = checked(current.Cycle + 1),
             Generation = generation,
             Complete = false,
             CycleStartedAt = now,
-            CatalogAfterKey = null,
+            CatalogAfterKey = current.CatalogResumeAfterKey,
             CatalogComplete = false,
             TenantPage = 0,
             TenantOffset = 0,
@@ -562,5 +562,9 @@ public sealed class ProcessSweepStore(IReadModelStore store, IOptions<EventStore
             Pending = pending,
             PendingObservations = new Dictionary<string, ProcessPendingObservation>(StringComparer.Ordinal),
         };
+
+        // A suffix-only catalog scan cannot establish fresh coverage of the
+        // prefix it skipped. The next clean cycle scans the full keyspace.
+        return next.CatalogAfterKey is null ? next : next.AddReason("catalog-prefix-unverified");
     }
 }

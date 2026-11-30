@@ -234,24 +234,36 @@ public sealed class ProcessReconciler(
                 {
                     state = await RecordSourceFailureAsync(state, source, "source-state-unavailable", cancellationToken).ConfigureAwait(false);
                 }
-                state = await _sweeps.UpdateOwnedAsync(state, current => current with
-                {
-                    CatalogAfterKey = offset + 1 == page.Sources.Count ? page.NextKey : source.CatalogKey,
-                    CatalogComplete = offset + 1 == page.Sources.Count && page.NextKey is null,
-                    NextCatalog = false,
-                }, cancellationToken).ConfigureAwait(false);
+                bool pageExhausted = offset + 1 == page.Sources.Count;
+                string? afterKey = pageExhausted ? page.NextKey : source.CatalogKey;
+                state = await _sweeps.UpdateOwnedAsync(state, current =>
+                    AdvanceCatalog(current, afterKey, pageExhausted && page.NextKey is null), cancellationToken).ConfigureAwait(false);
                 offset++;
                 return (state, true, offset == page.Sources.Count ? null : page, offset, false);
             }
 
-            state = await _sweeps.UpdateOwnedAsync(state, current => current with { CatalogComplete = true, NextCatalog = false }, cancellationToken).ConfigureAwait(false);
+            state = await _sweeps.UpdateOwnedAsync(state, static current =>
+                AdvanceCatalog(current, current.CatalogAfterKey, complete: true), cancellationToken).ConfigureAwait(false);
             return (state, false, null, 0, false);
         }
         catch (Exception exception) when (IsRecoverable(exception, cancellationToken))
         {
-            // Keep the catalog cursor for the next cycle, while serving retained candidates now.
-            string reason = exception is ProcessReadAdmissionException ? "read-worker-exhausted" : "catalog-unavailable";
-            state = await RecordScanFailureAsync(state, reason, current => current with { CatalogComplete = true, NextCatalog = false }, cancellationToken).ConfigureAwait(false);
+            // The candidate scan can finish this degraded cycle. Its next cycle
+            // starts fresh while catalog discovery retries the last accepted key.
+            bool admissionRefused = exception is ProcessReadAdmissionException;
+            string reason = admissionRefused ? "read-worker-exhausted" : "catalog-unavailable";
+            state = await _sweeps.UpdateOwnedAsync(state, current =>
+            {
+                ProcessSweepState counted = admissionRefused && current.ScanReadAdmissionRecorded
+                    ? current
+                    : current.AddReason(reason);
+                return WithScanAdmission(counted, admissionRefused) with
+                {
+                    CatalogComplete = true,
+                    CatalogResumeAfterKey = current.CatalogAfterKey,
+                    NextCatalog = false,
+                };
+            }, cancellationToken).ConfigureAwait(false);
             return (state, false, null, 0, false);
         }
     }
@@ -262,15 +274,22 @@ public sealed class ProcessReconciler(
         // The durable intent owns recovery after catalog removal, so this entry may yield
         // to later catalog keys. A failed admission has no intent and must stay at this key.
         bool retained = await _sweeps.HasPendingPublicationAsync(source, cancellationToken).ConfigureAwait(false);
-        state = await _sweeps.UpdateOwnedAsync(state, current => current with
-        {
-            CatalogAfterKey = retained ? source.CatalogKey : current.CatalogAfterKey,
-            CatalogComplete = retained && offset + 1 == page.Sources.Count && page.NextKey is null,
-            NextCatalog = false,
-        }, cancellationToken).ConfigureAwait(false);
+        state = await _sweeps.UpdateOwnedAsync(state, current => AdvanceCatalog(
+            current,
+            retained ? source.CatalogKey : current.CatalogAfterKey,
+            retained && offset + 1 == page.Sources.Count && page.NextKey is null), cancellationToken).ConfigureAwait(false);
         int nextOffset = retained ? offset + 1 : offset;
         return (state, false, retained && nextOffset == page.Sources.Count ? null : page, nextOffset, false);
     }
+
+    private static ProcessSweepState AdvanceCatalog(ProcessSweepState state, string? afterKey, bool complete)
+        => state with
+        {
+            CatalogAfterKey = afterKey,
+            CatalogComplete = complete,
+            CatalogResumeAfterKey = !complete && state.CatalogResumeAfterKey is not null ? afterKey : null,
+            NextCatalog = false,
+        };
 
     private async Task<(ProcessSweepState State, bool Observed, bool Refused)> ScanCandidateAsync(ProcessSweepState state, CheckpointedProcessRunner runner, CancellationToken cancellationToken)
     {

@@ -100,7 +100,13 @@ public sealed record ProcessSweepState(
     /// <summary>Whether retained population exceeds the configured coverage capacity.</summary>
     public bool CapacityExceeded { get; init; }
 
-    /// <summary>Whether this cycle already counted a refused candidate-registry read, even if its reason folded to other.</summary>
+    /// <summary>The last accepted key while resuming a failed catalog scan.</summary>
+    [JsonInclude]
+    [JsonPropertyName("catalogResumeAfterKey")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal string? CatalogResumeAfterKey { get; init; }
+
+    /// <summary>Whether this cycle already counted a refused scan read, even if its reason folded to other.</summary>
     [JsonInclude]
     [JsonPropertyName("scanReadAdmissionRecorded")]
     internal bool ScanReadAdmissionRecorded { get; init; }
@@ -114,6 +120,8 @@ public sealed record ProcessSweepState(
             || CandidateRecoveryProbes is < 0 or > CandidateRecoveryProbeBudget
             || CandidateRecoveryProbes > 0 && (Cycle == 0 || CandidatesComplete || Unresolved == 0)
             || CatalogAfterKey is not null && !IsCanonicalCatalogKey(CatalogAfterKey)
+            || CatalogResumeAfterKey is { } resumeKey && (Unresolved == 0
+                || !IsCanonicalCatalogKey(resumeKey) || !Complete && resumeKey != CatalogAfterKey)
             || Reasons is null || Pending is null || PendingObservations is null || PendingPublications is null || PendingTransitions is null
             || PublicationCandidateRepairPages is null || PublicationTenantRepairPages is null
             || PublicationCandidateUnknownPages is null || PublicationTenantUnknownPages is null
