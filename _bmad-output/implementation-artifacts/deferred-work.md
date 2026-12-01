@@ -7061,3 +7061,10 @@ status: open
   summary: Notify `IProjectionChangeNotifier` in `EventReplayProjectionActor.RollbackProjectionAsync` so `ETagActor` stamps rotate and SignalR subscribers refresh on rollback (medium, pre-existing).
   evidence: `EventReplayProjectionActor.RollbackProjectionAsync` (`src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.cs:230-270`) persists the rollback and invalidates the local actor cache, but unlike `UpdateProjectionAsync`, `PromoteProjectionAsync`, and `PromoteReplayAsync`, never calls `NotifyProjectionHintsAsync` even though `ProjectionType` and `TenantId` are available from `receipt.Value.PreviousState ?? receipt.Value.PromotedState`. Pre-existing outside Story 2.18 scope.
   status: open
+
+## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, second pass)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Notify projection hints on idempotent promotion retries and lost-committed-save recovery in `EventReplayProjectionActor` (medium, pre-existing).
+  evidence: `PromoteReplayAsync` returns from its lost-committed-save `catch` (`src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.ReplayPublication.cs:132-138`) and `PromoteProjectionAsync` returns on an existing matching receipt (`src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.cs:146-150`) without calling `NotifyProjectionHintsAsync`, so the shared actor-cache stamp and SignalR refresh hint can be skipped after a committed promotion. The warm local cache is invalidated centrally in `SavePublicationStateAsync`, and HTTP validators are content-derived. Related to the rollback-notification entry above.
+  status: open
