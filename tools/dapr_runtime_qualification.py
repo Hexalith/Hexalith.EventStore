@@ -12,13 +12,18 @@ CANDIDATE_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.1.json'
 PLATFORM_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.1-platform-config-v1.json'
 PLATFORM_1192_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.2-platform-config-v1.json'
 KAFKA_ONLY_1192_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json'
-PLATFORM_PROFILES = (PLATFORM_PROFILE, PLATFORM_1192_PROFILE, KAFKA_ONLY_1192_PROFILE)
+KAFKA_ONLY_1192_V2_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json'
+KAFKA_ONLY_1192_PROFILES = (KAFKA_ONLY_1192_PROFILE, KAFKA_ONLY_1192_V2_PROFILE)
+PLATFORM_PROFILES = (PLATFORM_PROFILE, PLATFORM_1192_PROFILE, KAFKA_ONLY_1192_PROFILE, KAFKA_ONLY_1192_V2_PROFILE)
 INTAKE_1192 = 'deploy/dapr/qualification/runtime-lock-1.19.2.json'
 CONFIG_1192 = 'deploy/dapr/qualification/platform-candidate-02.json'
 PLATFORM_1192_ID = 'platform-1.19.2-config-v1'
 KAFKA_ONLY_1192_ID = 'kafka-only-1.19.2-v1'
-VERSIONED_1192_IDS = (PLATFORM_1192_ID, KAFKA_ONLY_1192_ID)
+KAFKA_ONLY_1192_V2_ID = 'kafka-only-1.19.2-v2'
+KAFKA_ONLY_1192_IDS = (KAFKA_ONLY_1192_ID, KAFKA_ONLY_1192_V2_ID)
+VERSIONED_1192_IDS = (PLATFORM_1192_ID, KAFKA_ONLY_1192_ID, KAFKA_ONLY_1192_V2_ID)
 CAPTURE_BLOCKED = 'Dapr 1.19.2 capture admission is blocked pending supported remediation, Kafka witnesses, Builds readback and separate execution approval'
+KAFKA_ONLY_1192_V1_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.2-kafka-only-v1-inputs'
 PLATFORM_1192_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.2-platform-config-v1-inputs'
 PLATFORM_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.1-platform-config-v1-inputs'
 CANDIDATE_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.1-original-inputs'
@@ -45,18 +50,22 @@ def profile_path(profile: dict) -> str:
         return PLATFORM_1192_PROFILE
     if profile.get('profileId') == KAFKA_ONLY_1192_ID:
         return KAFKA_ONLY_1192_PROFILE
+    if profile.get('profileId') == KAFKA_ONLY_1192_V2_ID:
+        return KAFKA_ONLY_1192_V2_PROFILE
     if 'profileId' in profile:
         raise ValueError('profileId: unsupported explicit profile')
     return LEGACY_PROFILE if profile['runtime']['version'] == '1.18.7' else CANDIDATE_PROFILE
 
 
 def profile_brokers(profile: dict) -> tuple[str, ...]:
-    if profile.get('profileId') == KAFKA_ONLY_1192_ID:
+    if profile.get('profileId') in KAFKA_ONLY_1192_IDS:
         return ('kafka',)
     return ('rabbitmq', 'kafka')
 
 
 def profile_diagnostic_version(profile: dict) -> int:
+    if profile.get('profileId') == KAFKA_ONLY_1192_V2_ID:
+        return 3
     if profile.get('profileId') == KAFKA_ONLY_1192_ID:
         return 2
     return 1
@@ -98,7 +107,7 @@ def execution_tools(profile: dict) -> dict:
             if name.startswith('tools/') and name.endswith('.py')}
 
 
-def capture_tools(root: Path, selected_profile: str = KAFKA_ONLY_1192_PROFILE) -> dict:
+def capture_tools(root: Path, selected_profile: str = KAFKA_ONLY_1192_V2_PROFILE) -> dict:
     from dapr_broker_qualification import digest, safe_file
     expected = execution_tools(json.loads((root / selected_profile).read_text()))
     if any(digest(safe_file(root, 'tools/' + name)) != value for name, value in expected.items()):
@@ -113,10 +122,11 @@ def source_input(profile: dict, root: Path, name: str, expected: str) -> Path:
     if digest(path) == expected:
         return path
     archives = {
-        LEGACY_PROFILE: (LEGACY_INPUTS, PLATFORM_1192_INPUTS),
-        CANDIDATE_PROFILE: (CANDIDATE_INPUTS, PLATFORM_INPUTS, PLATFORM_1192_INPUTS),
-        PLATFORM_PROFILE: (PLATFORM_INPUTS, PLATFORM_1192_INPUTS),
-        PLATFORM_1192_PROFILE: (PLATFORM_1192_INPUTS,),
+        LEGACY_PROFILE: (LEGACY_INPUTS, PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
+        CANDIDATE_PROFILE: (CANDIDATE_INPUTS, PLATFORM_INPUTS, PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
+        PLATFORM_PROFILE: (PLATFORM_INPUTS, PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
+        PLATFORM_1192_PROFILE: (PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
+        KAFKA_ONLY_1192_PROFILE: (KAFKA_ONLY_1192_V1_INPUTS,),
     }
     if root.resolve() == Path(__file__).resolve().parents[1]:
         for archive in archives.get(profile_path(profile), ()):
@@ -375,7 +385,7 @@ def durable_json(path: Path, value):
 
 def container_options(arguments):
     """Parse the supported Docker create/run grammar before any creation."""
-    values = {'--name', '--cidfile', '--label', '-l', '--publish', '-p', '--env', '-e', '--env-file', '--entrypoint', '--pull', '--network', '--user', '-u', '--workdir', '-w', '--hostname', '-h', '--cap-add', '--cap-drop', '--restart', '--memory', '-m', '--cpus', '--platform', '--health-cmd', '--health-interval', '--health-timeout', '--health-retries', '--stop-timeout', '--volume', '-v', '--mount', '--tmpfs', '--add-host', '--security-opt', '--ulimit', '--log-driver', '--log-opt', '--shm-size'}
+    values = {'--name', '--cidfile', '--label', '-l', '--publish', '-p', '--env', '-e', '--env-file', '--entrypoint', '--pull', '--network', '--network-alias', '--user', '-u', '--workdir', '-w', '--hostname', '-h', '--cap-add', '--cap-drop', '--restart', '--memory', '-m', '--cpus', '--platform', '--health-cmd', '--health-interval', '--health-timeout', '--health-retries', '--stop-timeout', '--volume', '-v', '--mount', '--tmpfs', '--add-host', '--security-opt', '--ulimit', '--log-driver', '--log-opt', '--shm-size'}
     flags = {'-d', '--detach', '--rm', '-i', '--interactive', '-t', '--tty', '--init', '--privileged', '--read-only', '--no-healthcheck', '-it', '-di', '-dit'}
     options = []
     index = 1

@@ -26,6 +26,18 @@ KAFKA_A1_PRESSURE_ERROR = "kafka server: Messages are rejected since there are f
 KAFKA_B1_DENY_AUDIT_PATTERN = re.compile(
     r"(?m)^[^\n]*\]\s+INFO\s+Principal = User:CN=client is Denied Operation = Write [^\n]* on resource = Topic:LITERAL:qualification\.events for request = Produce\b[^\n]*\(kafka\.authorizer\.logger\)"
 )
+KAFKA_B1_V3_DENY_AUDIT_PATTERN = re.compile(
+    r"(?m)^[^\n]*\]\s+INFO\s+Principal = User:CN=client is Denied operation = WRITE [^\n]* on resource = Topic:LITERAL:qualification\.events for request = Produce\b[^\n]*\(kafka\.authorizer\.logger\)"
+)
+
+
+def kafka_b1_deny_audit_pattern(version: int) -> re.Pattern[str]:
+    """Select the exact version-bound Kafka StandardAuthorizerData DENY audit pattern."""
+    if _is_int(version) and version == 2:
+        return KAFKA_B1_DENY_AUDIT_PATTERN
+    if _is_int(version) and version == 3:
+        return KAFKA_B1_V3_DENY_AUDIT_PATTERN
+    raise ValueError(f"unsupported Kafka B1 diagnosticVersion: {version!r}")
 AUTHORIZER_LOG_FILE_CAPTURE_ARGV = [
     "/bin/sh",
     "-c",
@@ -60,9 +72,53 @@ def kafka_min_isr_restored(output: str) -> bool:
             and "DYNAMIC_TOPIC_CONFIG:min.insync.replicas=" not in output)
 
 
+def _kafka_backpressure_partition_state(output: str) -> tuple[set[str], set[str]] | None:
+    """Parse stock kafka-topics.sh --describe output for RF=2 qualification.backpressure partition 0."""
+    if not isinstance(output, str):
+        return None
+    header_lines = re.findall(
+        r"(?m)^\s*Topic:\s+qualification\.backpressure(?=\s|$)[^\n]*(?<=\s)PartitionCount:\s*[0-9]+(?=\s|$)[^\n]*$",
+        output,
+    )
+    if len(header_lines) != 1 or not re.search(
+        r"(?m)^\s*Topic:\s+qualification\.backpressure(?=\s|$)[^\n]*(?<=\s)PartitionCount:\s*1(?=\s|$)[^\n]*(?<=\s)ReplicationFactor:\s*2(?=\s|$)",
+        header_lines[0],
+    ):
+        return None
+    partition_lines = re.findall(
+        r"(?m)^\s*Topic:\s+qualification\.backpressure(?=\s|$)[^\n]*(?<=\s)Partition:\s*[0-9]+(?=\s|$)[^\n]*$",
+        output,
+    )
+    if len(partition_lines) != 1:
+        return None
+    match = re.search(
+        r"(?m)^\s*Topic:\s+qualification\.backpressure(?=\s|$)[^\n]*(?<=\s)Partition:\s*0(?=\s|$)[^\n]*(?<=\s)Leader:\s*1(?=\s|$)[^\n]*(?<=\s)Replicas:\s*([0-9]+(?:,[0-9]+)*)(?=\s|$)[^\n]*(?<=\s)Isr:\s*([0-9]+(?:,[0-9]+)*)(?=\s|$)",
+        partition_lines[0],
+    )
+    if not match:
+        return None
+    replicas = match.group(1).split(",")
+    isr = match.group(2).split(",")
+    if len(replicas) != len(set(replicas)) or len(isr) != len(set(isr)):
+        return None
+    return set(replicas), set(isr)
+
+
+def kafka_isr_degraded(output: str) -> bool:
+    """Require RF=2 qualification.backpressure partition 0 to have shrunk to leader-only ISR={1}."""
+    state = _kafka_backpressure_partition_state(output)
+    return state is not None and state[0] == {"1", "2"} and state[1] == {"1"}
+
+
+def kafka_isr_recovered(output: str) -> bool:
+    """Require RF=2 qualification.backpressure partition 0 to have recovered full ISR={1, 2}."""
+    state = _kafka_backpressure_partition_state(output)
+    return state is not None and state[0] == {"1", "2"} and state[1] == {"1", "2"}
+
+
 def _http_publish_port(command: dict) -> int | None:
-    argv = command.get("argv", [])
-    if len(argv) < 3 or argv[0] != "HTTP":
+    argv = command.get("argv")
+    if not isinstance(argv, list) or len(argv) < 3 or argv[0] != "HTTP":
         return None
     match = PUBLISH_PORT_PATTERN.match(str(argv[2]))
     return int(match.group(1)) if match else None
@@ -125,7 +181,7 @@ def pressure_rejection(broker: str, publication: dict, *, diagnostic_version: in
         return False
     if not isinstance(response, dict) or not isinstance(response.get("details"), list):
         return False
-    if diagnostic_version == 2:
+    if diagnostic_version in (2, 3):
         if broker != "kafka":
             return False
         expected = KAFKA_A1_PRESSURE_ERROR
@@ -179,13 +235,15 @@ def validate_profile(profile: dict, root: Path) -> None:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or tuple(map(int, version.split("."))) < (1, 18, 3):
         raise ValueError("runtime.version: production floor is 1.18.3")
     from dapr_runtime_qualification import (APPROVED, CANDIDATE_IDENTITIES, CONFIG_1192, INTAKE_1192,
-        KAFKA_ONLY_1192_PROFILE, PLATFORM_PROFILE, PLATFORM_1192_PROFILE, profile_brokers, profile_path, source_input)
+        KAFKA_ONLY_1192_PROFILES, PLATFORM_PROFILE, PLATFORM_1192_PROFILE, profile_brokers,
+        profile_diagnostic_version, profile_path, source_input)
     selected = (version, runtime["cliVersion"], runtime["componentsVersion"])
     selected_profile = profile_path(profile)
     versioned_platform = selected_profile == PLATFORM_1192_PROFILE
-    kafka_only = selected_profile == KAFKA_ONLY_1192_PROFILE
+    kafka_only = selected_profile in KAFKA_ONLY_1192_PROFILES
     versioned = versioned_platform or kafka_only
     expected_brokers = profile_brokers(profile)
+    expected_diag_version = profile_diagnostic_version(profile)
     if selected_profile == PLATFORM_PROFILE and selected != ('1.19.1', '1.19.1', '1.19.0'):
         raise ValueError('profileId: platform profile requires its exact immutable runtime tuple')
     if versioned:
@@ -214,7 +272,7 @@ def validate_profile(profile: dict, root: Path) -> None:
                     or profile['inputs'].get(INTAKE_1192) != digest(intake_file)):
                 raise ValueError('runtime: kafka-only profile differs from the approved intake')
             if (profile.get('brokers') != ['kafka']
-                    or profile.get('diagnosticVersion') != 2
+                    or profile.get('diagnosticVersion') != expected_diag_version
                     or 'captureAdmission' in profile
                     or CONFIG_1192 in profile['inputs']
                     or any('rabbitmq' in name for name in profile['inputs'])
@@ -327,7 +385,7 @@ def evaluate(scenario: str, observation: dict) -> bool:
     if scenario in ("tls-negative", "missing-secret"):
         return o["allowedEffects"] == 1 and o["negativeReady"] is False and o["negativeExitedNaturally"] is True and o["negativeExitCode"] not in (None, 0) and o["diagnosticMatched"] is True
     if scenario == "secret-rotation":
-        if _is_int(o.get("diagnosticVersion")) and o["diagnosticVersion"] == 2:
+        if _is_int(o.get("diagnosticVersion")) and o["diagnosticVersion"] in (2, 3):
             iso = o.get("rotationIsolation") if isinstance(o.get("rotationIsolation"), dict) else {}
             return (
                 o.get("oldGenerationDenied") is True
@@ -349,7 +407,7 @@ def evaluate(scenario: str, observation: dict) -> bool:
             )
         return o["oldGenerationDenied"] is True and o["newGenerationEffects"] == 1 and o["controlledRestart"] is True
     if scenario == "cancellation-backpressure":
-        if _is_int(o.get("diagnosticVersion")) and o["diagnosticVersion"] == 2:
+        if _is_int(o.get("diagnosticVersion")) and o["diagnosticVersion"] in (2, 3):
             return (
                 o.get("cancelled") is True
                 and type(o.get("boundedSeconds")) in (int, float)
@@ -375,9 +433,9 @@ def validate_observations(scenario: str, observation: dict, readback: dict, diag
         return
     if "diagnosticVersion" in observation and (not _is_int(observation["diagnosticVersion"]) or observation["diagnosticVersion"] != expected_version):
         raise ValueError(f"{scenario}: diagnosticVersion {observation['diagnosticVersion']!r} differs from profile diagnosticVersion {expected_version}")
-    if expected_version == 2 and scenario in ("secret-rotation", "cancellation-backpressure", "missing-bindings"):
-        if not _is_int(observation.get("diagnosticVersion")) or observation["diagnosticVersion"] != 2:
-            raise ValueError(f"{scenario}: missing versioned broker diagnostics (expected 2)")
+    if expected_version in (2, 3) and scenario in ("secret-rotation", "cancellation-backpressure", "missing-bindings"):
+        if not _is_int(observation.get("diagnosticVersion")) or observation["diagnosticVersion"] != expected_version:
+            raise ValueError(f"{scenario}: missing versioned broker diagnostics (expected {expected_version})")
     index = readback.get("commandReceipt")
     if not isinstance(index, int) or not 0 <= index < len(commands):
         raise ValueError(f"{scenario}: missing readback command binding")
@@ -413,7 +471,12 @@ def validate_observations(scenario: str, observation: dict, readback: dict, diag
     if evaluate(scenario, observation) and diagnostic["exitCode"] != 0:
         raise ValueError(f"{scenario}: passing result lacks successful broker diagnostics")
     def publication(message_id):
-        matches = [row for row in commands if row.get("argv", [""])[0] == "HTTP" and "/publish/" in row["argv"][-1] and row.get("input", {}).get("id") == message_id]
+        matches = [
+            row for row in commands
+            if isinstance(row.get("argv"), list) and row["argv"]
+            and row["argv"][0] == "HTTP" and "/publish/" in str(row["argv"][-1])
+            and isinstance(row.get("input"), dict) and row["input"].get("id") == message_id
+        ]
         if not matches:
             raise ValueError(f"{scenario}: missing publication command binding")
         return matches[-1]
@@ -456,14 +519,15 @@ def validate_observations(scenario: str, observation: dict, readback: dict, diag
     if scenario == "secret-rotation":
         stale_id = observation["staleMessageId"]
         status = publication(stale_id)["httpStatus"]
-        if _is_int(observation.get("diagnosticVersion")) and observation["diagnosticVersion"] == 2:
+        if _is_int(observation.get("diagnosticVersion")) and observation["diagnosticVersion"] in (2, 3):
+            diag_ver = observation["diagnosticVersion"]
             if observation["broker"] != "kafka":
-                raise ValueError("secret-rotation: diagnosticVersion 2 is only admitted for kafka")
+                raise ValueError(f"secret-rotation: diagnosticVersion {diag_ver} is only admitted for kafka")
             pre_id = observation["preRotationMessageId"]
             int_fields = ("preRotationEffects", "preRotationReceiptCount", "staleReceiptCount", "staleEffects",
                           "stalePublishStatus", "preRotationPublishStatus", "newPublishStatus", "newGenerationEffects")
             if any(not _is_int(observation.get(field)) for field in int_fields):
-                raise ValueError("secret-rotation: v2 integer counters must be exact integers")
+                raise ValueError(f"secret-rotation: v{diag_ver} integer counters must be exact integers")
             if (observation.get("preRotationEffects") != sum(row["id"] == pre_id and row["kind"] == "effect" for row in ledger)
                     or observation.get("preRotationReceiptCount") != sum(row["id"] == pre_id and row["kind"] == "receipt" for row in ledger)
                     or observation.get("staleReceiptCount") != sum(row["id"] == stale_id and row["kind"] == "receipt" for row in ledger)
@@ -471,7 +535,7 @@ def validate_observations(scenario: str, observation: dict, readback: dict, diag
                     or observation.get("stalePublishStatus") != status
                     or observation.get("preRotationPublishStatus") != publication(pre_id)["httpStatus"]
                     or observation.get("newPublishStatus") != publication(event_id)["httpStatus"]):
-                raise ValueError("secret-rotation: v2 rotation counters contradict receipts or readback")
+                raise ValueError(f"secret-rotation: v{diag_ver} rotation counters contradict receipts or readback")
         else:
             rejection = attributable_denial(observation["broker"], publication(stale_id)) if observation.get("diagnosticVersion") == 1 else 400 <= status < 599
             denied = rejection and not any(row["id"] == stale_id and row["kind"] == "effect" for row in ledger)
@@ -483,20 +547,21 @@ def validate_observations(scenario: str, observation: dict, readback: dict, diag
             raise ValueError("cancellation-backpressure: status contradicts HTTP receipt")
         loss = sum(row["status"] < 300 and not any(effect["id"] == row["id"] for effect in effects) for row in results)
         cancelled = publication(observation["cancelledMessageId"])["httpStatus"] == 599
-        if _is_int(observation.get("diagnosticVersion")) and observation["diagnosticVersion"] == 2:
+        if _is_int(observation.get("diagnosticVersion")) and observation["diagnosticVersion"] in (2, 3):
+            diag_ver = observation["diagnosticVersion"]
             if observation["broker"] != "kafka":
-                raise ValueError("cancellation-backpressure: diagnosticVersion 2 is only admitted for kafka")
+                raise ValueError(f"cancellation-backpressure: diagnosticVersion {diag_ver} is only admitted for kafka")
             int_fields = ("acknowledgedBeforeCount", "acknowledgedAfterCount", "acknowledgedCount",
                           "acknowledgedLoss", "rejectedPersistedEffects")
             if any(not _is_int(observation.get(field)) for field in int_fields) or any(not _is_int(row.get("status")) for row in results):
-                raise ValueError("cancellation-backpressure: v2 A1 counters must be exact integers")
+                raise ValueError(f"cancellation-backpressure: v{diag_ver} A1 counters must be exact integers")
             pre_rows = observation.get("preFaultResults", [])
             fault_rows = observation.get("faultResults", [])
             post_rows = observation.get("postFaultResults", [])
             non_ack_ids = {row["id"] for row in results if row["status"] >= 300}
             rejected_persisted = sum(item["id"] in non_ack_ids and item["kind"] == "effect" for item in ledger)
             rejected = bool(fault_rows) and all(
-                pressure_rejection("kafka", publication(row["id"]), diagnostic_version=2) for row in fault_rows)
+                pressure_rejection("kafka", publication(row["id"]), diagnostic_version=diag_ver) for row in fault_rows)
             if (observation["acknowledgedLoss"] != loss
                     or observation["cancelled"] != cancelled
                     or observation["negativeConfirmRejected"] != rejected
@@ -504,7 +569,7 @@ def validate_observations(scenario: str, observation: dict, readback: dict, diag
                     or observation.get("acknowledgedAfterCount") != sum(row["status"] == 204 for row in post_rows)
                     or observation.get("acknowledgedCount") != sum(row["status"] < 300 for row in results)
                     or observation.get("rejectedPersistedEffects") != rejected_persisted):
-                raise ValueError("cancellation-backpressure: v2 A1 counters contradict receipts or readback")
+                raise ValueError(f"cancellation-backpressure: v{diag_ver} A1 counters contradict receipts or readback")
         else:
             rejected = any(pressure_rejection(observation["broker"], publication(row["id"])) for row in results) if observation.get("diagnosticVersion") == 1 else any(400 <= row["status"] < 599 for row in results)
             if observation["acknowledgedLoss"] != loss or observation["cancelled"] != cancelled or observation["negativeConfirmRejected"] != rejected:
@@ -548,23 +613,31 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
     if scenario not in ("secret-rotation", "cancellation-backpressure", "missing-bindings"):
         return
     version = observation.get("diagnosticVersion")
-    if not _is_int(version) or version != expected_version or version not in (1, 2):
+    if not _is_int(version) or version != expected_version or version not in (1, 2, 3):
         raise ValueError(f"{scenario}: missing versioned broker diagnostics (expected {expected_version})")
     broker = observation["broker"]
-    if version == 2 and broker != "kafka":
-        raise ValueError(f"{scenario}: diagnosticVersion 2 is only admitted for kafka")
-    target = commands[diagnostic["commandReceipt"]]["argv"][:3]
+    if version in (2, 3) and broker != "kafka":
+        raise ValueError(f"{scenario}: diagnosticVersion {version} is only admitted for kafka")
+    diag_argv = commands[diagnostic["commandReceipt"]].get("argv")
+    target = diag_argv[:3] if isinstance(diag_argv, list) else []
 
     def command(index, *arguments, successful=True):
         if type(index) is not int or not 0 <= index < len(commands):
             raise ValueError(f"{scenario}: missing diagnostic command binding")
         row = commands[index]
-        if row["argv"][:3] != target or target[:2] != ["docker", "exec"] or any(item not in row["argv"][3:] for item in arguments) or (successful and row["exitCode"] != 0):
+        row_argv = row.get("argv")
+        if (not isinstance(row_argv, list) or row_argv[:3] != target or target[:2] != ["docker", "exec"]
+                or any(item not in row_argv[3:] for item in arguments) or (successful and row.get("exitCode") != 0)):
             raise ValueError(f"{scenario}: wrong broker diagnostic command")
         return row
 
     def publish_index(event_id):
-        matches = [index for index, row in enumerate(commands) if row.get("argv", [""])[0] == "HTTP" and "/publish/" in row["argv"][-1] and row.get("input", {}).get("id") == event_id]
+        matches = [
+            index for index, row in enumerate(commands)
+            if isinstance(row.get("argv"), list) and row["argv"]
+            and row["argv"][0] == "HTTP" and "/publish/" in str(row["argv"][-1])
+            and isinstance(row.get("input"), dict) and row["input"].get("id") == event_id
+        ]
         if len(matches) != 1:
             raise ValueError(f"{scenario}: ambiguous diagnostic publication binding")
         return matches[0]
@@ -580,7 +653,7 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
         if not indexes[0] < publish_index(observation["unboundMessageId"]) < indexes[1] or observation["bindingAbsent"] != all(absent):
             raise ValueError("missing-bindings: physical absence contradicts observed inventories")
         return
-    if scenario == "secret-rotation" and version == 2:
+    if scenario == "secret-rotation" and version in (2, 3):
         if len(target) < 3 or target[:2] != ["docker", "exec"]:
             raise ValueError("secret-rotation: invalid broker container target")
         if _has_forbidden_key_name(observation) or PRIVATE_KEY_PATTERN.search(json.dumps(observation)):
@@ -660,7 +733,7 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
         pre_cmd, new_cmd, stale_cmd = commands[pre_idx], commands[new_idx], commands[stale_idx]
         for pub_cmd in (pre_cmd, new_cmd, stale_cmd):
             if not EVENTS_TOPIC_PATTERN.search(str(pub_cmd["argv"][-1])):
-                raise ValueError("secret-rotation: v2 B1-lean publications must target qualification.events")
+                raise ValueError(f"secret-rotation: v{version} B1-lean publications must target qualification.events")
         if (_http_publish_port(pre_cmd) != old_port or _http_publish_port(stale_cmd) != old_port
                 or _http_publish_port(new_cmd) != new_port):
             raise ValueError("secret-rotation: HTTP publish endpoints do not match isolated old/new publisher ports")
@@ -668,8 +741,8 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
         for row in commands:
             if row.get("exitCode") != 0:
                 continue
-            argv = row.get("argv", [])
-            if "--app-id" in argv and "--dapr-http-port" in argv:
+            argv = row.get("argv")
+            if isinstance(argv, list) and "--app-id" in argv and "--dapr-http-port" in argv:
                 app_pos = argv.index("--app-id")
                 port_pos = argv.index("--dapr-http-port")
                 if app_pos + 1 < len(argv) and port_pos + 1 < len(argv) and argv[app_pos + 1] == "qualification-publisher":
@@ -679,7 +752,8 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
             raise ValueError("secret-rotation: isolated publisher ports lack successful qualification-publisher sidecar receipts")
         bao_writes = [
             idx for idx in range(pre_idx + 1, kv_idx)
-            if (len(commands[idx].get("argv", [])) == 3
+            if (isinstance(commands[idx].get("argv"), list)
+                and len(commands[idx]["argv"]) == 3
                 and commands[idx]["argv"][0] == "HTTP"
                 and commands[idx]["argv"][1] in ("POST", "PUT")
                 and str(commands[idx]["argv"][2]).endswith("/v1/secret/data/dapr/qualification-kafka")
@@ -734,10 +808,13 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
         for log_cmd in (before_cmd, after_cmd):
             if log_cmd.get("exitCode") != 0:
                 raise ValueError("secret-rotation: broker authorizer log capture failed")
-            joined = " ".join(str(part) for part in log_cmd.get("argv", []))
-            if any(flag in log_cmd.get("argv", []) for flag in ("--tail", "--since")) or re.search(r"(?:^|\s)(?:--tail(?:=|\s)|--since(?:=|\s)|\btail\s|\bhead\s)", joined):
+            log_argv = log_cmd.get("argv")
+            if not isinstance(log_argv, list):
+                raise ValueError("secret-rotation: broker authorizer log capture command differs from exact untruncated contract")
+            joined = " ".join(str(part) for part in log_argv)
+            if any(flag in log_argv for flag in ("--tail", "--since")) or re.search(r"(?:^|\s)(?:--tail(?:=|\s)|--since(?:=|\s)|\btail\s|\bhead\s)", joined):
                 raise ValueError("secret-rotation: truncated broker authorizer log capture is forbidden")
-            if log_cmd.get("argv") != expected_audit_argv:
+            if log_argv != expected_audit_argv:
                 raise ValueError("secret-rotation: broker authorizer log capture command differs from exact untruncated contract")
         before_output, after_output = before_cmd.get("output"), after_cmd.get("output")
         if not isinstance(before_output, str) or not isinstance(after_output, str):
@@ -755,7 +832,7 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
             raise ValueError("secret-rotation: broker authorizer audit delta path or digest mismatch")
         if directory is not None and safe_file(directory, audit["deltaPath"]).read_bytes() != delta.encode("utf-8"):
             raise ValueError("secret-rotation: retained broker authorizer audit delta contradicts command receipts")
-        matched = bool(KAFKA_B1_DENY_AUDIT_PATTERN.search(delta))
+        matched = bool(kafka_b1_deny_audit_pattern(version).search(delta))
         if observation.get("brokerAuditDenyMatched") is not matched:
             raise ValueError("secret-rotation: StandardAuthorizerData INFO DENY match contradicts audit delta")
         if not (liveness["preRotation"] < pre_idx < kv_idx < new_idx < min(revocations) <= max(revocations)
@@ -770,7 +847,7 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
             and observation.get("staleEffects") == 0
         )
         if observation.get("oldGenerationDenied") is not expected_denied:
-            raise ValueError("secret-rotation: old-generation denial contradicts v2 B1-lean evidence")
+            raise ValueError(f"secret-rotation: old-generation denial contradicts v{version} B1-lean evidence")
         publications = [
             {"id": pre_id, "status": observation["preRotationPublishStatus"]},
             {"id": new_id, "status": observation["newPublishStatus"]},
@@ -799,7 +876,7 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
             raise ValueError("secret-rotation: broker revocation state is unobserved")
         publications = [{"id": observation["messageId"], "status": observation["newPublishStatus"]},
                         {"id": observation["staleMessageId"], "status": observation["stalePublishStatus"]}]
-    elif version == 2:
+    elif version in (2, 3):
         if len(target) < 3 or target[:2] != ["docker", "exec"]:
             raise ValueError("cancellation-backpressure: invalid broker container target")
         pre_rows = observation.get("preFaultResults")
@@ -809,17 +886,17 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
                 or not isinstance(fault_rows, list) or len(fault_rows) != 3
                 or not isinstance(post_rows, list) or len(post_rows) != 2
                 or observation.get("publishResults") != [*pre_rows, *fault_rows, *post_rows]):
-            raise ValueError("cancellation-backpressure: v2 A1 requires 2 pre-fault, 3 fault, and 2 post-fault publishes")
+            raise ValueError(f"cancellation-backpressure: v{version} A1 requires 2 pre-fault, 3 fault, and 2 post-fault publishes")
         all_ids = [row["id"] for row in observation["publishResults"]] + [observation["cancelledMessageId"]]
         if len(set(all_ids)) != len(all_ids):
-            raise ValueError("cancellation-backpressure: duplicate publication IDs in v2 A1 matrix")
+            raise ValueError(f"cancellation-backpressure: duplicate publication IDs in v{version} A1 matrix")
         pre_indexes = [publish_index(row["id"]) for row in pre_rows]
         fault_indexes = [publish_index(row["id"]) for row in fault_rows]
         post_indexes = [publish_index(row["id"]) for row in post_rows]
         cancel_index = publish_index(observation["cancelledMessageId"])
         for idx in (*pre_indexes, *fault_indexes, *post_indexes):
             if not BACKPRESSURE_TOPIC_PATTERN.search(str(commands[idx]["argv"][-1])):
-                raise ValueError("cancellation-backpressure: v2 A1 publication must target qualification.backpressure")
+                raise ValueError(f"cancellation-backpressure: v{version} A1 publication must target qualification.backpressure")
         publications = [*observation["publishResults"], {"id": observation["cancelledMessageId"], "status": commands[cancel_index]["httpStatus"]}]
         cancellation = commands[cancel_index]
         elapsed = cancellation.get("elapsedSeconds")
@@ -828,11 +905,19 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
         if (any(type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 10 for value in (elapsed, bound, wall))
                 or abs(bound - elapsed) > .25 or abs(bound - wall) > .25):
             raise ValueError("cancellation-backpressure: cancellation bound contradicts actual publication execution")
-        rejected = [idx for idx in fault_indexes if pressure_rejection("kafka", commands[idx], diagnostic_version=2)]
+        rejected = [idx for idx in fault_indexes if pressure_rejection("kafka", commands[idx], diagnostic_version=version)]
         if observation.get("rejectedConfirmReceipts") != rejected:
             raise ValueError("cancellation-backpressure: broker rejected-confirm evidence differs")
         fault = observation.get("pressureFaultObservation")
-        required_fault = {"applyReceipt", "describeEffectiveReceipt", "removeReceipt", "describeRestoredReceipt"}
+        if version == 3:
+            required_fault = {
+                "applyReceipt", "describeEffectiveReceipt",
+                "followerStopReceipt", "describeIsrDegradedReceipt",
+                "followerStartReceipt", "removeReceipt",
+                "describeRestoredReceipt", "describeIsrRecoveredReceipt",
+            }
+        else:
+            required_fault = {"applyReceipt", "describeEffectiveReceipt", "removeReceipt", "describeRestoredReceipt"}
         if not isinstance(fault, dict) or set(fault) != required_fault:
             raise ValueError("cancellation-backpressure: missing A1 min.insync.replicas fault receipts")
         apply_idx = fault["applyReceipt"]
@@ -851,6 +936,48 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
                             "--entity-name", "qualification.backpressure", "--all")
         if not kafka_min_isr_restored(desc_rest["output"]):
             raise ValueError("cancellation-backpressure: min.insync.replicas restoration was not verified by --describe")
+        if version == 3:
+            follower_stop_idx = fault["followerStopReceipt"]
+            desc_degraded_idx = fault["describeIsrDegradedReceipt"]
+            follower_start_idx = fault["followerStartReceipt"]
+            desc_recovered_idx = fault["describeIsrRecoveredReceipt"]
+            for idx in (follower_stop_idx, follower_start_idx):
+                if type(idx) is not int or not 0 <= idx < len(commands):
+                    raise ValueError("cancellation-backpressure: missing follower stop/start receipt")
+            stop_cmd = commands[follower_stop_idx]
+            start_cmd = commands[follower_start_idx]
+            stop_argv = stop_cmd.get("argv")
+            start_argv = start_cmd.get("argv")
+            if (not isinstance(stop_argv, list) or len(stop_argv) != 3 or stop_argv[:2] != ["docker", "stop"]
+                    or stop_cmd.get("exitCode") != 0 or not isinstance(stop_argv[2], str) or not SHA.fullmatch(stop_argv[2])):
+                raise ValueError("cancellation-backpressure: invalid follower broker stop receipt")
+            follower_cid = stop_argv[2]
+            if follower_cid == target[2]:
+                raise ValueError("cancellation-backpressure: follower broker stop targeted the primary broker")
+            if directory is not None:
+                try:
+                    kafka_id = json.loads(safe_file(directory, "kafka/image-identity.json").read_text())
+                except json.JSONDecodeError as error:
+                    raise ValueError("cancellation-backpressure: malformed kafka/image-identity.json") from error
+                follower_info = kafka_id.get("follower") if isinstance(kafka_id, dict) else None
+                expected_follower = follower_info.get("containerId") if isinstance(follower_info, dict) else None
+                if expected_follower != follower_cid:
+                    raise ValueError("cancellation-backpressure: follower stop receipt differs from measured follower container")
+            if not isinstance(start_argv, list) or start_argv != ["docker", "start", follower_cid] or start_cmd.get("exitCode") != 0:
+                raise ValueError("cancellation-backpressure: invalid follower broker restart receipt")
+            for idx in range(follower_stop_idx + 1, fault_indexes[2]):
+                row_argv = commands[idx].get("argv")
+                if (isinstance(row_argv, list)
+                        and (row_argv[:2] in (["docker", "start"], ["docker", "restart"])
+                             or row_argv[:3] in (["docker", "container", "start"], ["docker", "container", "restart"]))
+                        and follower_cid in row_argv[2:]):
+                    raise ValueError("cancellation-backpressure: follower broker was restarted before fault-window publishes completed")
+            desc_degraded = command(desc_degraded_idx, "/opt/kafka/bin/kafka-topics.sh", "--describe", "--topic", "qualification.backpressure")
+            if not kafka_isr_degraded(desc_degraded["output"]):
+                raise ValueError("cancellation-backpressure: RF=2 ISR shrink to leader-only was not observed by kafka-topics.sh --describe")
+            desc_recovered = command(desc_recovered_idx, "/opt/kafka/bin/kafka-topics.sh", "--describe", "--topic", "qualification.backpressure")
+            if not kafka_isr_recovered(desc_recovered["output"]):
+                raise ValueError("cancellation-backpressure: RF=2 ISR recovery to {1,2} was not observed by kafka-topics.sh --describe")
         states = observation["brokerStateReceipts"]
         if set(states) != {"before", "afterPublish", "afterReadback"}:
             raise ValueError("cancellation-backpressure: incomplete native offset/commit snapshots")
@@ -889,11 +1016,25 @@ def validate_scenario_diagnostics(scenario: str, observation: dict, readback: di
         ]
         if not pause_idxs or not unpause_idxs:
             raise ValueError("cancellation-backpressure: missing docker pause/unpause receipts bracketing cancelled publish")
-        if not (pre_indexes[0] < pre_indexes[1] < min(states["before"])
+        if version == 3:
+            ordered = (
+                pre_indexes[0] < pre_indexes[1] < min(states["before"])
+                and max(states["before"]) < apply_idx < desc_eff_idx < follower_stop_idx < desc_degraded_idx
+                and desc_degraded_idx < fault_indexes[0] < fault_indexes[1] < fault_indexes[2]
+                and fault_indexes[2] < follower_start_idx < remove_idx < desc_rest_idx < desc_recovered_idx
+                and desc_recovered_idx < post_indexes[0] < post_indexes[1] < min(states["afterPublish"])
+                and max(states["afterPublish"]) < pause_idxs[-1] < cancel_index < unpause_idxs[0] < min(states["afterReadback"])
+                and max(states["afterReadback"]) < readback["commandReceipt"]
+            )
+        else:
+            ordered = (
+                pre_indexes[0] < pre_indexes[1] < min(states["before"])
                 and max(states["before"]) < apply_idx < desc_eff_idx < fault_indexes[0] < fault_indexes[1] < fault_indexes[2]
                 and fault_indexes[2] < remove_idx < desc_rest_idx < post_indexes[0] < post_indexes[1] < min(states["afterPublish"])
                 and max(states["afterPublish"]) < pause_idxs[-1] < cancel_index < unpause_idxs[0] < min(states["afterReadback"])
-                and max(states["afterReadback"]) < readback["commandReceipt"]):
+                and max(states["afterReadback"]) < readback["commandReceipt"]
+            )
+        if not ordered:
             raise ValueError("cancellation-backpressure: A1 command/snapshot ordering invariant violated")
     else:
         publications = [*observation["publishResults"], {"id": observation["cancelledMessageId"], "status": commands[publish_index(observation["cancelledMessageId"])]["httpStatus"]}]
@@ -1100,7 +1241,7 @@ def validate_packet(directory: Path, *, allow_failures: bool = False, require_au
     actual_files = {str(x.relative_to(directory)) for x in directory.rglob("*") if x.is_file() and x != directory / "packet.json"}
     if actual_files != set(artifacts):
         raise ValueError("artifacts: unlisted or missing retained files")
-    from dapr_runtime_qualification import (LEGACY_PROFILE, CANDIDATE_PROFILE, KAFKA_ONLY_1192_PROFILE,
+    from dapr_runtime_qualification import (LEGACY_PROFILE, CANDIDATE_PROFILE, KAFKA_ONLY_1192_PROFILES,
         PLATFORM_PROFILES, PLATFORM_1192_PROFILE, candidate_evidence, capture_tools, control_binary_sha,
         execution_tools, image_reference, load_profile, profile_brokers, profile_diagnostic_version,
         profile_path, source_input)
@@ -1114,9 +1255,9 @@ def validate_packet(directory: Path, *, allow_failures: bool = False, require_au
     candidate = candidate_evidence(profile)
     expected_brokers = profile_brokers(profile)
     expected_diag_version = profile_diagnostic_version(profile)
-    if selected_profile in (PLATFORM_1192_PROFILE, KAFKA_ONLY_1192_PROFILE) and set(packet["brokers"]) != set(expected_brokers):
+    if selected_profile in (PLATFORM_1192_PROFILE, *KAFKA_ONLY_1192_PROFILES) and set(packet["brokers"]) != set(expected_brokers):
         raise ValueError(f"brokers: unexpected or missing broker in the {len(expected_brokers) * len(SCENARIOS)}-vector matrix")
-    if selected_profile == KAFKA_ONLY_1192_PROFILE:
+    if selected_profile in KAFKA_ONLY_1192_PROFILES:
         if any("rabbitmq" in name.lower() for name in artifacts):
             raise ValueError("brokers: kafka-only packet cannot contain rabbitmq artifacts")
         expected_inputs = {"inputs/" + selected_profile, *("inputs/" + name for name in profile["inputs"])}
@@ -1232,6 +1373,10 @@ def validate_packet(directory: Path, *, allow_failures: bool = False, require_au
                 identity = row.get('output', '').strip()
                 if SHA.fullmatch(identity) and 'container:' + identity in after:
                     raise ValueError('cleanup: successfully created owned container remains in final inventory')
+            if row.get('exitCode') == 0 and row['argv'][:3] == ['docker', 'network', 'create']:
+                identity = row.get('output', '').strip()
+                if SHA.fullmatch(identity) and 'network:' + identity in after:
+                    raise ValueError('cleanup: successfully created owned network remains in final inventory')
     for snapshot in (before, after):
         if packet.get("schemaVersion") == 1:
             if snapshot and not any(receipt.get("argv", [])[:2] == ["docker", "inspect"] and receipt.get("output") == json.dumps(snapshot, sort_keys=True) for receipt in commands):
@@ -1262,7 +1407,7 @@ def validate_packet(directory: Path, *, allow_failures: bool = False, require_au
             actual_tools = {name.removeprefix('execution-tools/'): value for name, value in artifacts.items()
                             if name.startswith('execution-tools/')}
             original_tools = execution_tools(trusted_profile)
-            if actual_tools != original_tools and (selected_profile == KAFKA_ONLY_1192_PROFILE
+            if actual_tools != original_tools and (selected_profile in KAFKA_ONLY_1192_PROFILES
                                                    or actual_tools != capture_tools(owning_root)):
                 raise ValueError('execution-tools: capture source binding mismatch with trusted owning checkout')
         custody = identities.get("dockerCustody", {})
@@ -1270,7 +1415,7 @@ def validate_packet(directory: Path, *, allow_failures: bool = False, require_au
             raise ValueError("execution-identities: exclusive daemon custody is absent")
         if cleanup.get("complete") is not True:
             raise ValueError("cleanup: incomplete baseline comparison or owned cleanup")
-        if selected_profile in (PLATFORM_1192_PROFILE, KAFKA_ONLY_1192_PROFILE) and cleanup.get("errors") != []:
+        if selected_profile in (PLATFORM_1192_PROFILE, *KAFKA_ONLY_1192_PROFILES) and cleanup.get("errors") != []:
             raise ValueError("cleanup: complete result requires an empty error inventory")
     if require_authority:
         raise ValueError(

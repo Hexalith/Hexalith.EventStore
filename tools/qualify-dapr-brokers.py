@@ -27,12 +27,13 @@ import urllib.request
 from datetime import datetime, timezone
 
 from dapr_broker_qualification import (AUTHORIZER_LOG_FILE_CAPTURE_ARGV, BROKERS, SCENARIOS, PRESSURE_POLICY,
-    PRESSURE_PATTERN, PRESSURE_DEFINITION, KAFKA_B1_DENY_AUDIT_PATTERN, attributable_denial, pressure_rejection,
-    kafka_group_available, digest, evaluate, missing_binding_absent, rabbitmq_pressure_effective,
-    reconcile_publications, validate_profile, write_json)
+    PRESSURE_PATTERN, PRESSURE_DEFINITION, attributable_denial, pressure_rejection,
+    kafka_b1_deny_audit_pattern, kafka_group_available, kafka_isr_degraded, kafka_isr_recovered, digest, evaluate,
+    missing_binding_absent, rabbitmq_pressure_effective, reconcile_publications, validate_profile, write_json)
 
-from dapr_platform_broker_configuration import (CONFIGURATION_PATH, PROVENANCE_PATH, RENDERED_PATH,
-    load_configuration, provenance, component_source, apply_resiliency, kafka_settings, properties_bytes, sanitize_kafka_properties)
+from dapr_platform_broker_configuration import (CONFIGURATION_PATH, KAFKA_FOLLOWER_STARTUP, KAFKA_STARTUP,
+    PROVENANCE_PATH, RENDERED_PATH, load_configuration, provenance, component_source, apply_resiliency,
+    kafka_cluster_settings, kafka_settings, properties_bytes, sanitize_kafka_properties)
 
 from dapr_runtime_qualification import (CAPTURE_BLOCKED, CONFIG_1192, PLATFORM_PROFILES, CustodyError,
     ExclusiveDocker, candidate_evidence, capture_tools, control_binary_sha, image_reference, load_profile,
@@ -85,7 +86,13 @@ class Run:
         self.output.mkdir(parents=True, exist_ok=False)
         self.receipts = []
         self.containers = []
+        self.networks = []
         self.processes = []
+        self.kafka_network = None
+        self.kafka_network_id = None
+        self.kafka_follower_container = None
+        self.broker2_port = None
+        self.kafka_internal_port = None
         self.run_id = "story-3-21-" + secrets.token_hex(8)
         self.private_parent = Path(tempfile.mkdtemp(prefix="story-3-21-private-"))
         self.private_parent.chmod(0o700)
@@ -304,13 +311,20 @@ class Run:
             self.wait(lambda: self.docker("exec", "--user", "rabbitmq", self.broker_container,
                                         "rabbitmq-diagnostics", "-q", "check_running", check=False)[0] == 0,
                       timeout=90)
+        elif profile_diagnostic_version(self.profile) == 3:
+            def both_brokers_ready():
+                if self.kafka("kafka-topics.sh", "--list", check=False)[0] != 0:
+                    return False
+                code, output = self.kafka("kafka-broker-api-versions.sh", check=False)
+                return code == 0 and "(id: 1 " in output and "(id: 2 " in output
+            self.wait(both_brokers_ready, timeout=90)
         else:
             self.wait(lambda: self.kafka("kafka-topics.sh", "--list", check=False)[0] == 0, timeout=90)
 
-    def refresh_forwarder(self):
-        target = self.private / (self.broker + "-forward-target")
+    def refresh_forwarder(self, suffix=None, container=None, internal_port=None):
+        target = self.private / ((suffix or self.broker) + "-forward-target")
         temporary = target.with_suffix(".new")
-        temporary.write_text(str(self.published_port(self.broker_container, self.broker_internal_port)))
+        temporary.write_text(str(self.published_port(container or self.broker_container, internal_port or self.broker_internal_port)))
         temporary.replace(target)
         return target
 
@@ -324,6 +338,10 @@ class Run:
     def recover(self):
         """Restore owned hosts after a failed vector without hiding its outcome."""
         self.docker("unpause", self.broker_container, check=False)
+        if getattr(self, "kafka_follower_container", None):
+            code, _ = self.docker("start", self.kafka_follower_container, check=False)
+            if code == 0 and getattr(self, "broker2_port", None):
+                self.refresh_forwarder("kafka-2", self.kafka_follower_container, self.broker2_port)
         self.refresh_forwarder()
         self.broker_ready()
         self.stop(self.consumer)
@@ -377,7 +395,8 @@ class Run:
 
     def certificates(self):
         self.command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", self.private / "ca.key", "-out", self.private / "ca.crt", "-days", "2", "-subj", "/CN=story-3-21-disposable-ca", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"])
-        self.private.joinpath("extensions.cnf").write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n")
+        san = "DNS:localhost,DNS:kafka-1,DNS:kafka-2,IP:127.0.0.1" if profile_diagnostic_version(self.profile) == 3 else "DNS:localhost,IP:127.0.0.1"
+        self.private.joinpath("extensions.cnf").write_text(f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectAltName={san}\nextendedKeyUsage=serverAuth,clientAuth\n")
         for name in ("server", "client", "rotated", "admin"):
             self.command(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", self.private / f"{name}.key", "-out", self.private / f"{name}.csr", "-subj", "/CN=" + ("localhost" if name == "server" else name)])
             self.command(["openssl", "x509", "-req", "-in", self.private / f"{name}.csr", "-CA", self.private / "ca.crt", "-CAkey", self.private / "ca.key", "-CAcreateserial", "-out", self.private / f"{name}.crt", "-days", "2", "-extfile", self.private / "extensions.cnf"])
@@ -446,11 +465,56 @@ class Run:
                         json.dumps(PRESSURE_DEFINITION), "--apply-to", "queues")
             self.pressure_policy_receipt = len(self.receipts) - 1
             self.broker_secret = {"connectionString": f"amqps://qualification:{self.password}@127.0.0.1:{self.broker_port}/%2F"}
+        elif profile_diagnostic_version(self.profile) == 3:
+            self.broker_internal_port = self.broker_port
+            used_ports = {self.broker_port}
+            def unique_port():
+                candidate = port()
+                while candidate in used_ports:
+                    candidate = port()
+                used_ports.add(candidate)
+                return candidate
+            self.broker2_port = unique_port()
+            self.kafka_internal_port = unique_port()
+            controller_port = unique_port()
+            self.broker2_dir = self.private / "kafka-2"
+            self.broker2_dir.mkdir()
+            self.broker2_dir.chmod(0o777)
+            self.kafka_network = self.run_id + "-kafka-net"
+            self.networks.append(self.kafka_network)
+            _, net_out = self.docker("network", "create", self.kafka_network)
+            net_id = net_out.strip()
+            if not re.fullmatch(r"[a-f0-9]{64}", net_id):
+                _, inspected = self.docker("network", "inspect", "--format", "{{.Id}}", self.kafka_network)
+                net_id = inspected.strip()
+            if not re.fullmatch(r"[a-f0-9]{64}", net_id):
+                raise RuntimeError("owned Kafka Docker network creation did not return a 64-hex network ID")
+            self.kafka_network_id = net_id
+            self.networks[-1] = self.kafka_network_id
+            self.kafka_cluster_config(controller_port)
+            self.broker_container = self.container(
+                broker, image_reference(self.profile, broker), ["/bin/bash", "-ec", KAFKA_STARTUP],
+                ["--network", self.kafka_network, "--network-alias", "kafka-1",
+                 "-p", f"127.0.0.1::{self.broker_internal_port}",
+                 "-v", f"{self.private}:/work:ro", "-v", f"{self.broker_dir}:/var/lib/kafka/data"],
+            )
+            self.kafka_follower_container = self.container(
+                "kafka-2", image_reference(self.profile, broker), ["/bin/bash", "-ec", KAFKA_FOLLOWER_STARTUP],
+                ["--network", self.kafka_network, "--network-alias", "kafka-2",
+                 "-p", f"127.0.0.1::{self.broker2_port}",
+                 "-v", f"{self.private}:/work:ro", "-v", f"{self.broker2_dir}:/var/lib/kafka/data"],
+            )
+            self.broker_ready()
+            self.kafka_topics()
+            target2 = self.refresh_forwarder("kafka-2", self.kafka_follower_container, self.broker2_port)
+            proxy2 = self.process([sys.executable, self.retained_inputs / "tools/dapr_qualification_tcp_proxy.py",
+                                   "--port", str(self.broker2_port), "--target-file", target2])
+            self.wait(lambda: proxy2.poll() is None and self.tcp_ready(self.broker2_port))
+            self.broker_secret = {"brokers": f"127.0.0.1:{self.broker_port},127.0.0.1:{self.broker2_port}"}
         else:
             self.broker_internal_port = self.broker_port
             self.kafka_config()
-            command = "/opt/kafka/bin/kafka-storage.sh format --ignore-formatted --cluster-id MkU3OEVBNTcwNTJENDM2Qk --config /work/kafka.properties && exec /opt/kafka/bin/kafka-server-start.sh /work/kafka.properties"
-            self.broker_container = self.container(broker, image_reference(self.profile, broker), ["/bin/bash", "-ec", command], ["-p", f"127.0.0.1::{self.broker_internal_port}", "-v", f"{self.private}:/work:ro", "-v", f"{self.broker_dir}:/var/lib/kafka/data"])
+            self.broker_container = self.container(broker, image_reference(self.profile, broker), ["/bin/bash", "-ec", KAFKA_STARTUP], ["-p", f"127.0.0.1::{self.broker_internal_port}", "-v", f"{self.private}:/work:ro", "-v", f"{self.broker_dir}:/var/lib/kafka/data"])
             self.broker_ready()
             self.kafka_topics()
             self.broker_secret = {"brokers": f"127.0.0.1:{self.broker_port}"}
@@ -462,7 +526,17 @@ class Run:
         secret_response = self.bao("secret/data/dapr/qualification-" + broker, {"data": self.broker_secret})
         self.broker_secret_version = (secret_response.get("data") or {}).get("version") if isinstance(secret_response, dict) else None
         self.broker_identity = json.loads(self.docker("inspect", self.broker_container)[1])[0]
-        write_json(self.output / broker / "image-identity.json", {"containerId": self.broker_identity["Id"], "imageId": self.broker_identity["Image"], "requestedImage": self.broker_identity["Config"]["Image"], "kind": "disposable-broker-container"})
+        image_identity = {"containerId": self.broker_identity["Id"], "imageId": self.broker_identity["Image"], "requestedImage": self.broker_identity["Config"]["Image"], "kind": "disposable-broker-container"}
+        if broker == "kafka" and profile_diagnostic_version(self.profile) == 3:
+            follower_identity = json.loads(self.docker("inspect", self.kafka_follower_container)[1])[0]
+            image_identity["follower"] = {
+                "containerId": follower_identity["Id"],
+                "imageId": follower_identity["Image"],
+                "requestedImage": follower_identity["Config"]["Image"],
+                "kind": "disposable-broker-follower-container",
+            }
+            image_identity["network"] = {"name": self.kafka_network, "id": self.kafka_network_id}
+        write_json(self.output / broker / "image-identity.json", image_identity)
 
     @staticmethod
     def tcp_ready(number):
@@ -501,6 +575,42 @@ class Run:
         client = {"security.protocol": "SSL", "ssl.keystore.type": "PEM", "ssl.keystore.key": pem("admin.key"), "ssl.keystore.certificate.chain": pem("admin.crt"), "ssl.truststore.type": "PEM", "ssl.truststore.certificates": pem("ca.crt")}
         (self.private / "admin.properties").write_text("\n".join(f"{k}={v}" for k, v in client.items()) + "\n")
 
+    def kafka_cluster_config(self, controller):
+        def pem(name):
+            return (self.private / name).read_text().replace("\n", "\\n")
+        nodes = (
+            (1, self.broker_port, "kafka.properties", "kafka-1"),
+            (2, self.broker2_port, "kafka-2.properties", "kafka-2"),
+        )
+        for node_id, ext_port, filename, alias in nodes:
+            config = kafka_cluster_settings(
+                node_id, ext_port, self.kafka_internal_port, controller, self.platform_configuration, pem)
+            prop_file = self.private / filename
+            prop_file.write_text("\n".join(f"{k}={v}" for k, v in config.items()) + "\n")
+            raw_bytes = prop_file.read_bytes()
+            sanitized = sanitize_kafka_properties(raw_bytes)
+            raw_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            retained_name = "kafka/effective-inputs/" + filename
+            retained = self.output / retained_name
+            retained.parent.mkdir(parents=True, exist_ok=True)
+            retained.write_bytes(sanitized)
+            hash_receipt = len(self.receipts)
+            self.receipts.append({"argv": ["SHA256", str(prop_file)], "startedUtc": utc(),
+                "endedUtc": utc(), "exitCode": 0, "output": raw_sha256})
+            sanitization_receipt = len(self.receipts)
+            self.receipts.append({"argv": ["SANITIZE", "kafka-properties", str(prop_file)],
+                "startedUtc": utc(), "endedUtc": utc(), "exitCode": 0,
+                "output": json.dumps({"rawSha256": raw_sha256, "sanitizedSha256": digest(retained)}, sort_keys=True)})
+            self.retain_rendered({
+                "kind": "kafka", "nodeId": node_id, "networkName": self.kafka_network, "networkAlias": alias,
+                "hashReceipt": hash_receipt, "sanitizationReceipt": sanitization_receipt,
+                "path": retained_name, "rawPath": str(prop_file), "privateRoot": str(self.private),
+                "brokerPort": ext_port, "internalPort": self.kafka_internal_port, "controllerPort": controller,
+                "rawSha256": raw_sha256, "sha256": digest(retained),
+            })
+        client = {"security.protocol": "SSL", "ssl.keystore.type": "PEM", "ssl.keystore.key": pem("admin.key"), "ssl.keystore.certificate.chain": pem("admin.crt"), "ssl.truststore.type": "PEM", "ssl.truststore.certificates": pem("ca.crt")}
+        (self.private / "admin.properties").write_text("\n".join(f"{k}={v}" for k, v in client.items()) + "\n")
+
     def kafka_topics(self):
         """Create every bound topic and its exact ACLs; the missing-binding topic stays absent.
 
@@ -508,15 +618,21 @@ class Run:
         8 x 12 s) and native offset diagnostics. In candidate-01 attempt 2 a 60 s retention deleted
         both acknowledged records before the consumer restarted, so that topic never expires by time.
         """
+        two_broker = profile_diagnostic_version(self.profile) == 3
         for topic in self.profile["topics"]:
             if topic != "qualification.missing-binding":
                 retention = "retention.ms=-1" if topic == "qualification.backpressure" else "retention.ms=60000"
-                self.kafka("kafka-topics.sh", "--create", "--topic", topic, "--partitions", "1", "--replication-factor", "1", "--config", retention, "--config", "segment.ms=1000")
+                if two_broker:
+                    assignment = "1:2" if topic == "qualification.backpressure" else "1"
+                    self.kafka("kafka-topics.sh", "--create", "--topic", topic, "--replica-assignment", assignment, "--config", retention, "--config", "segment.ms=1000")
+                else:
+                    self.kafka("kafka-topics.sh", "--create", "--topic", topic, "--partitions", "1", "--replication-factor", "1", "--config", retention, "--config", "segment.ms=1000")
                 self.kafka("kafka-acls.sh", "--add", "--allow-principal", "User:CN=client", "--operation", "Read", "--operation", "Write", "--operation", "Describe", "--topic", topic)
         self.kafka("kafka-acls.sh", "--add", "--allow-principal", "User:CN=client", "--operation", "Read", "--group", "qualification-consumer")
 
     def kafka(self, script, *arguments, check=True):
-        return self.docker("exec", self.broker_container, "/opt/kafka/bin/" + script, "--bootstrap-server", f"127.0.0.1:{self.broker_port}", "--command-config", "/work/admin.properties", *arguments, check=check)
+        bootstrap = f"kafka-1:{self.kafka_internal_port}" if profile_diagnostic_version(self.profile) == 3 else f"127.0.0.1:{self.broker_port}"
+        return self.docker("exec", self.broker_container, "/opt/kafka/bin/" + script, "--bootstrap-server", bootstrap, "--command-config", "/work/admin.properties", *arguments, check=check)
 
     def components(self, role, mutation=None):
         path = self.private / (self.broker + "-" + role + "-" + secrets.token_hex(4))
@@ -663,11 +779,11 @@ class Run:
     def reconcile(self, scenario, observation, readback):
         """Use the exact retained readback for all new diagnostic counts and conclusions."""
         version = observation.get("diagnosticVersion")
-        if version not in (1, 2) or scenario not in ("secret-rotation", "cancellation-backpressure"):
+        if version not in (1, 2, 3) or scenario not in ("secret-rotation", "cancellation-backpressure"):
             return
         if scenario == "secret-rotation":
             request = self.receipts[observation["denialObservation"]["publicationReceipt"]]
-            if version == 2:
+            if version in (2, 3):
                 pre_id = observation["preRotationMessageId"]
                 stale_id = observation["staleMessageId"]
                 observation["preRotationEffects"] = sum(row["id"] == pre_id and row["kind"] == "effect" for row in readback["ledger"])
@@ -699,11 +815,11 @@ class Run:
             observation["acknowledgedLoss"] = sum(row["status"] < 300 and not any(
                 item["id"] == row["id"] and item["kind"] == "effect" for item in readback["ledger"]) for row in observation["publishResults"])
             observation["cancelledEffects"] = sum(row["id"] == observation["cancelledMessageId"] and row["kind"] == "effect" for row in readback["ledger"])
-            if version == 2:
+            if version in (2, 3):
                 fault_ids = {item["id"] for item in observation["faultResults"]}
                 rejected = [index for index, row in enumerate(self.receipts)
                             if row.get("input", {}).get("id") in fault_ids
-                            and pressure_rejection(self.broker, row, diagnostic_version=2)]
+                            and pressure_rejection(self.broker, row, diagnostic_version=version)]
                 non_ack_ids = {item["id"] for item in observation["publishResults"] if item["status"] >= 300}
                 observation["acknowledgedBeforeCount"] = sum(row["status"] == 204 for row in observation["preFaultResults"])
                 observation["acknowledgedAfterCount"] = sum(row["status"] == 204 for row in observation["postFaultResults"])
@@ -857,7 +973,7 @@ class Run:
             finally:
                 self.stop(negative)
         if scenario == "secret-rotation":
-            if self.broker == "kafka" and profile_diagnostic_version(self.profile) == 2:
+            if self.broker == "kafka" and profile_diagnostic_version(self.profile) in (2, 3):
                 return self.kafka_secret_rotation_v2()
             # Publish new generation, restart both startup-loaded consumers,
             # then revoke the old broker credential and verify denial separately.
@@ -913,7 +1029,7 @@ class Run:
                     denialObservation={"publicationReceipt": stale_receipt, "revocationReceipts": revocations, "stateReceipt": state_receipt})
             return observation
         if scenario == "cancellation-backpressure":
-            if self.broker == "kafka" and profile_diagnostic_version(self.profile) == 2:
+            if self.broker == "kafka" and profile_diagnostic_version(self.profile) in (2, 3):
                 return self.kafka_pressure_v2()
             self.stop(self.consumer)
             quota_receipt = None
@@ -973,6 +1089,8 @@ class Run:
 
     def kafka_secret_rotation_v2(self):
         """B1-lean: dedicated live old_publisher, < 2.5s pre-rotation control, and untruncated DENY audit."""
+        version = profile_diagnostic_version(self.profile)
+        audit_pattern = kafka_b1_deny_audit_pattern(version)
         self.stop(self.publisher)
         old_publisher, old_endpoint = self.sidecar("qualification-publisher", self.app_port)
         old_port = int(old_endpoint.rsplit(":", 1)[1])
@@ -1030,7 +1148,7 @@ class Run:
                 if not after_audit_text.startswith(before_audit_text):
                     raise RuntimeError("broker authorizer log was truncated or rewritten between pre-stale and post-stale captures")
                 delta_text = after_audit_text[len(before_audit_text):]
-                audit_deny_matched = bool(KAFKA_B1_DENY_AUDIT_PATTERN.search(delta_text))
+                audit_deny_matched = bool(audit_pattern.search(delta_text))
                 if audit_deny_matched or time.monotonic() >= audit_deadline:
                     break
                 time.sleep(0.2)
@@ -1052,7 +1170,7 @@ class Run:
                 and stale_effects == 0
             )
             return {
-                "diagnosticVersion": 2,
+                "diagnosticVersion": version,
                 "messageId": event_id,
                 "preRotationMessageId": pre_id,
                 "preRotationPublishStatus": pre_status,
@@ -1112,20 +1230,70 @@ class Run:
 
     def kafka_pressure_v2(self):
         """A1: dynamic min.insync.replicas=2 quorum rejection, recovery controls, and paused-broker cancel."""
+        version = profile_diagnostic_version(self.profile)
         self.stop(self.consumer)
+        if version == 3:
+            code, output = self.kafka("kafka-topics.sh", "--describe", "--topic", "qualification.backpressure", check=False)
+            if not (code == 0 and kafka_isr_recovered(output)):
+                self.kafka("kafka-leader-election.sh", "--election-type", "PREFERRED",
+                           "--topic", "qualification.backpressure", "--partition", "0", check=False)
+
+                def preferred_leader_ready():
+                    desc_code, desc_out = self.kafka("kafka-topics.sh", "--describe", "--topic", "qualification.backpressure", check=False)
+                    return desc_code == 0 and kafka_isr_recovered(desc_out)
+
+                self.wait(preferred_leader_ready, timeout=30)
         pre_results = [self.publish("backpressure", timeout=12) for _ in range(2)]
         states = {"before": self.pressure_state()}
         self.kafka("kafka-configs.sh", "--alter", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--add-config", "min.insync.replicas=2")
         apply_receipt = len(self.receipts) - 1
+        follower_stop_receipt = None
+        describe_isr_degraded_receipt = None
+        follower_start_receipt = None
+        describe_isr_recovered_receipt = None
+        follower_stopped = False
+        body_succeeded = False
         try:
             self.kafka("kafka-configs.sh", "--describe", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--all")
             describe_effective_receipt = len(self.receipts) - 1
+            if version == 3:
+                follower_stopped = True
+                self.docker("stop", self.kafka_follower_container, timeout=60)
+                follower_stop_receipt = len(self.receipts) - 1
+
+                def isr_shrunk():
+                    code, output = self.kafka("kafka-topics.sh", "--describe", "--topic", "qualification.backpressure", check=False)
+                    if code == 0 and kafka_isr_degraded(output):
+                        return len(self.receipts) - 1
+                    return None
+
+                describe_isr_degraded_receipt = self.wait(isr_shrunk, timeout=30)
             fault_results = [self.publish("backpressure", timeout=12) for _ in range(3)]
+            body_succeeded = True
         finally:
-            self.kafka("kafka-configs.sh", "--alter", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--delete-config", "min.insync.replicas")
-            remove_receipt = len(self.receipts) - 1
-            self.kafka("kafka-configs.sh", "--describe", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--all")
-            describe_restored_receipt = len(self.receipts) - 1
+            try:
+                if version == 3 and follower_stopped:
+                    self.docker("start", self.kafka_follower_container, timeout=60)
+                    follower_start_receipt = len(self.receipts) - 1
+                    if getattr(self, "broker2_port", None):
+                        self.refresh_forwarder("kafka-2", self.kafka_follower_container, self.broker2_port)
+            finally:
+                self.kafka("kafka-configs.sh", "--alter", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--delete-config", "min.insync.replicas")
+                remove_receipt = len(self.receipts) - 1
+                self.kafka("kafka-configs.sh", "--describe", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--all")
+                describe_restored_receipt = len(self.receipts) - 1
+            if version == 3 and follower_stopped:
+                def isr_restored():
+                    code, output = self.kafka("kafka-topics.sh", "--describe", "--topic", "qualification.backpressure", check=False)
+                    if code == 0 and kafka_isr_recovered(output):
+                        return len(self.receipts) - 1
+                    return None
+
+                try:
+                    describe_isr_recovered_receipt = self.wait(isr_restored, timeout=45)
+                except TimeoutError:
+                    if body_succeeded:
+                        raise
         post_results = [self.publish("backpressure", timeout=12) for _ in range(2)]
         results = [*pre_results, *fault_results, *post_results]
         states["afterPublish"] = self.pressure_state()
@@ -1147,8 +1315,21 @@ class Run:
         all_rows = [*pre_rows, *fault_rows, *post_rows]
         loss = sum(row["status"] < 300 and self.count(row["id"]) == 0 for row in all_rows)
         rejected_persisted = sum(row["status"] >= 300 and self.count(row["id"]) > 0 for row in all_rows)
+        fault_observation = {
+            "applyReceipt": apply_receipt,
+            "describeEffectiveReceipt": describe_effective_receipt,
+            "removeReceipt": remove_receipt,
+            "describeRestoredReceipt": describe_restored_receipt,
+        }
+        if version == 3:
+            fault_observation.update({
+                "followerStopReceipt": follower_stop_receipt,
+                "describeIsrDegradedReceipt": describe_isr_degraded_receipt,
+                "followerStartReceipt": follower_start_receipt,
+                "describeIsrRecoveredReceipt": describe_isr_recovered_receipt,
+            })
         return {
-            "diagnosticVersion": 2,
+            "diagnosticVersion": version,
             "cancelled": status == 599,
             "cancelledMessageId": cancelled_id,
             "cancelledEffects": self.count(cancelled_id),
@@ -1163,12 +1344,7 @@ class Run:
             "preFaultResults": pre_rows,
             "faultResults": fault_rows,
             "postFaultResults": post_rows,
-            "pressureFaultObservation": {
-                "applyReceipt": apply_receipt,
-                "describeEffectiveReceipt": describe_effective_receipt,
-                "removeReceipt": remove_receipt,
-                "describeRestoredReceipt": describe_restored_receipt,
-            },
+            "pressureFaultObservation": fault_observation,
             "brokerStateReceipts": states,
             "consumerGroupStates": {
                 phase: kafka_group_available(self.receipts[indexes[2]]) for phase, indexes in states.items()
@@ -1252,7 +1428,7 @@ class Run:
                         owned = json.loads(output)[0]
                         if owned["Id"] != identity or owned["Config"].get("Labels", {}).get("hexalith.qualification") != self.run_id:
                             raise ValueError("refusing cleanup of unowned container ID")
-                        if profile_diagnostic_version(self.profile) == 2:
+                        if profile_diagnostic_version(self.profile) in (2, 3):
                             self.docker("logs", identity, check=False)
                         else:
                             self.docker("logs", "--tail", "150", identity, check=False)
@@ -1264,6 +1440,33 @@ class Run:
                         unresolved.discard(identity)
                 except Exception as error:
                     self.cleanup_errors.append(identity + ": " + str(error))
+                    if isinstance(error, CustodyError):
+                        custody_valid = False
+            for net_id in reversed(getattr(self, "networks", [])):
+                if not net_id:
+                    continue
+                unresolved.add(net_id)
+                if not custody_valid:
+                    continue
+                try:
+                    code, output = self.docker("network", "inspect", net_id, check=False)
+                    if code == 0:
+                        owned = json.loads(output)[0]
+                        if (owned.get("Labels") or {}).get("hexalith.qualification") != self.run_id:
+                            raise ValueError("refusing cleanup of unowned network ID")
+                        actual_net_id = owned["Id"]
+                        self.docker("network", "rm", actual_net_id)
+                        net_check_id = actual_net_id
+                    else:
+                        net_check_id = net_id
+                    if re.fullmatch(r"[a-f0-9]{64}", net_check_id):
+                        code, present = self.docker("network", "ls", "-q", "--no-trunc")
+                    else:
+                        code, present = self.docker("network", "ls", "--format", "{{.Name}}")
+                    if code == 0 and net_check_id not in present.split():
+                        unresolved.discard(net_id)
+                except Exception as error:
+                    self.cleanup_errors.append(net_id + ": " + str(error))
                     if isinstance(error, CustodyError):
                         custody_valid = False
             if custody_valid:
@@ -1279,6 +1482,8 @@ class Run:
                         unresolved.discard(helper)
                     _, output = self.docker("ps", "-aq", "--no-trunc", "--filter", "label=hexalith.qualification=" + self.run_id)
                     unresolved.update(output.split())
+                    _, net_present = self.docker("network", "ls", "-q", "--no-trunc", "--filter", "label=hexalith.qualification=" + self.run_id)
+                    unresolved.update(net_present.split())
                 except Exception as error:
                     self.cleanup_errors.append(str(error))
                     for cidfile in self.containers:

@@ -29,16 +29,20 @@ public class DurableBrokerConfigurationInputTests
         arguments[^1].ShouldBe("platform.json");
     }
 
-    /// <summary>Forwards the separate input with the Kafka-only Phase A profile and kafka-only broker scope.</summary>
-    [Fact]
-    public void KafkaOnlyInvocationForwardsConfigurationAndKafkaOnlyBroker()
+    /// <summary>Forwards the separate input with the Kafka-only Phase A profiles and kafka-only broker scope.</summary>
+    /// <param name="profile">The selected Kafka-only qualification lock.</param>
+    [Theory]
+    [InlineData("runtime-lock-1.19.2-kafka-only-v1.json")]
+    [InlineData("runtime-lock-1.19.2-kafka-only-v2.json")]
+    public void KafkaOnlyInvocationForwardsConfigurationAndKafkaOnlyBroker(string profile)
     {
+        string profilePath = $"deploy/dapr/qualification/{profile}";
         string[] arguments = DurableBrokerQualificationFixture.QualificationArguments(
-            "deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json", "kafka-only.json", "output");
+            profilePath, "kafka-only.json", "output");
         arguments.ShouldBe([
             "tools/qualify-dapr-brokers.py",
             "--profile",
-            "deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json",
+            profilePath,
             "--brokers",
             "kafka",
             "--output",
@@ -57,6 +61,7 @@ public class DurableBrokerConfigurationInputTests
     [InlineData("deploy/dapr/qualification/runtime-lock-1.19.1-platform-config-v1.json", new[] { "rabbitmq", "kafka" })]
     [InlineData("deploy/dapr/qualification/runtime-lock-1.19.2-platform-config-v1.json", new[] { "rabbitmq", "kafka" })]
     [InlineData("deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json", new[] { "kafka" })]
+    [InlineData("deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json", new[] { "kafka" })]
     public void ExpectedBrokersMatchSelectedProfile(string profile, string[] expectedBrokers)
     {
         DurableBrokerQualificationFixture.ExpectedBrokers(profile).ShouldBe(expectedBrokers);
@@ -74,6 +79,8 @@ public class DurableBrokerConfigurationInputTests
     [InlineData("runtime-lock-1.19.2-platform-config-v1.json", null)]
     [InlineData("runtime-lock-1.19.2-kafka-only-v1.json", null)]
     [InlineData("runtime-lock-1.19.2-kafka-only-v1.json", " ")]
+    [InlineData("runtime-lock-1.19.2-kafka-only-v2.json", null)]
+    [InlineData("runtime-lock-1.19.2-kafka-only-v2.json", " ")]
     public void ConfigurationRequiresExplicitPairedProfile(string profile, string? configuration)
     {
         Should.Throw<ArgumentException>(() => DurableBrokerQualificationFixture.QualificationArguments(profile, configuration, "output"));
