@@ -9,6 +9,11 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from .ext_protection_component_build import build_settings
+else:
+    from ext_protection_component_build import build_settings
+
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('ext_protection_p13_source', ROOT / 'tools/ext_protection_1.py')
 v = importlib.util.module_from_spec(SPEC)
@@ -29,10 +34,7 @@ class SourceContainmentEvidenceTests(unittest.TestCase):
         else:
             # Package probes rebuild the frozen source for the current harness runtime;
             # the owning catalog still selects its retained SDK package family.
-            configuration = os.environ.get('EXT_PROTECTION_INTEROP_CONFIGURATION', 'Debug')
-            project_references = os.environ.get('EXT_PROTECTION_INTEROP_PROJECT_REFERENCES', 'true')
-            if configuration not in ('Debug', 'Release') or project_references not in ('true', 'false'):
-                raise ValueError('Invalid offline interop build configuration')
+            configuration, project_references, build_environment = build_settings()
             platform = ROOT / 'references/Hexalith.Platform'
             if not (platform / 'tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj').is_file():
                 platform = ROOT.parent / 'platform'
@@ -40,8 +42,7 @@ class SourceContainmentEvidenceTests(unittest.TestCase):
             argv = ['dotnet', 'build', str(platform / 'tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj'),
                     '-c', configuration, '-p:UseHexalithProjectReferences=' + project_references, '-p:HexalithEventStoreRoot=' + str(ROOT),
                     '-p:OutputPath=' + str(output) + '/', '-p:AppendTargetFrameworkToOutputPath=false', *(['-p:CustomAfterMicrosoftCommonProps=' + str(ROOT / 'tools/tests/ext_protection_component_runtime.props')] if project_references == 'false' else []), '-p:GeneratePackageOnBuild=false', '-p:RunAnalyzers=false', '-m:1', '-nodeReuse:false']
-            source_build_env = {key: value for key, value in os.environ.items() if key != 'CI' or project_references == 'false'}
-            built = subprocess.run(argv, cwd=platform, env=source_build_env, capture_output=True, text=True, timeout=300, check=False)
+            built = subprocess.run(argv, cwd=platform, env=build_environment, capture_output=True, text=True, timeout=300, check=False)
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
             assembly = output / 'Hexalith.Platform.Protection.Tests.dll'
