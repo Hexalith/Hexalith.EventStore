@@ -94,6 +94,12 @@ Enums use native default System.Text.Json numeric values: owner `Status: 3` is `
 
 Offline byte/signature vectors are retained in `tools/tests/fixtures/ext-protection-1/capability-vectors.json`. The separate `test_ext_protection_1_cross_language.py` builds a temporary probe referencing the real EventStore Contracts project and linking the actual Platform byte codec and native `DeletionConsumptionIdentity` source, then verifies canonical/manifest bytes, ES256 signatures in both directions, and actual native Capture acceptance/rejection. Cases include uppercase tenants, 64/65-character tenant and 256/257-character batch limits, Unicode tenant rejection, and 2,048-byte identity limits while retaining Unicode/HTML codec vectors in permitted fields. It prefers the root-declared `references/Hexalith.Platform` source and permits the sibling Platform checkout as a fallback; it never initializes submodules. Local defaults are Debug and `UseHexalithProjectReferences=true`. The existing offline CI lane selects both test modules with `EXT_PROTECTION_INTEROP_CONFIGURATION=Release` and `EXT_PROTECTION_INTEROP_PROJECT_REFERENCES=false`, preserving Release/package dependency references. Its keys exist only in a temporary offline test directory. It invokes no installed role, Live mode, or cohort.
 
+The offline Platform component builds inherit the caller's environment. With
+`CI=true`, they default to Release and package references even when the caller
+omits the interop settings. They reject explicit Debug or source-reference
+settings before invoking MSBuild. Local builds default to Debug and project
+references.
+
 ## Native signing and no-issue originals
 
 P39 (`signing-attempts`) requires at least three consecutive attempts for one immutable logical capability. Every attempt retains issuer, audience, tenant, deletion request, seal, batch kind/ordinal/id, manifest, guard stream and attestation. Only the consecutive signing-attempt ordinal, successor intended guard revision and current healthy key version may change. These arrays are mandatory and bounded by the same 16 MiB observation and thirty-second verification budget:
