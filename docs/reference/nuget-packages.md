@@ -248,6 +248,7 @@ Contracts contains the public generic query boundary:
 - `IProjectionActor` - the implementation-neutral projection query method contract EventStore invokes by method name.
 - `QueryEnvelope` - the actor wire envelope with tenant, domain, aggregate, query type, payload bytes, correlation, user, and optional entity ID.
 - `QueryResult` - the actor response with success flag, UTF-8 JSON payload bytes, error message, and optional projection type metadata.
+- `ProjectionQueryETag` - derives strong, representation-bound self-routing validators for `QueryResponseMetadata.ETag` from a projection type and representation bytes.
 - `ProjectionLifecycleState` and `ProjectionLifecyclePolicy` - the lossless lifecycle contract and default fail-safe consumer policy.
 - `QueryAdapterFailureReason` - coarse adapter-edge categories such as `missing-payload`, `serialization-failure`, and `actor-response-mismatch`.
 
@@ -377,7 +378,7 @@ Pure domain types plus stable public gateway wire contracts. This package contai
 - `Hexalith.EventStore.Contracts.Events` — `EventEnvelope`, `EventMetadata`, `IEventPayload`, `IRejectionEvent`
 - `Hexalith.EventStore.Contracts.Identity` — `AggregateIdentity`, `IdentityParser`
 - `Hexalith.EventStore.Contracts.Problems` — `GatewayProblemDetailsExtensions`
-- `Hexalith.EventStore.Contracts.Queries` — `SubmitQueryRequest`, `SubmitQueryResponse`, `QueryPagingOptions`, `QueryFilter`, `QuerySort`, `QueryFreshnessPolicy`, `QueryResponseMetadata`, `QueryPagingMetadata`, `QueryProblemReasonCodes`, `QueryWarningCodes`, `IQueryContract`, `QueryContractMetadata`, `IProjectionActor`, `QueryEnvelope`, `QueryResult`, `QueryAdapterFailureReason`
+- `Hexalith.EventStore.Contracts.Queries` — `SubmitQueryRequest`, `SubmitQueryResponse`, `QueryPagingOptions`, `QueryFilter`, `QuerySort`, `QueryFreshnessPolicy`, `QueryResponseMetadata`, `QueryPagingMetadata`, `ProjectionQueryETag`, `QueryProblemReasonCodes`, `QueryWarningCodes`, `IQueryContract`, `QueryContractMetadata`, `IProjectionActor`, `QueryEnvelope`, `QueryResult`, `QueryAdapterFailureReason`
 - `Hexalith.EventStore.Contracts.Results` — `DomainResult`, `DomainServiceWireResult`
 
 **External dependencies:**

@@ -7078,3 +7078,10 @@ status: open
   summary: Review the opaque producer validator field in the HTTP 304 debug event (low, pre-existing).
   evidence: `QueriesController` EventId 1062 has logged up to eight characters of an explicit producer tag since the story baseline. A shorter tag fits entirely in the existing field. Review log consumers before changing the event payload.
   status: open
+
+## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, third pass)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Skip caching projection-type-mismatched results under `_discoveredProjectionType`'s cache stamp in `CachingProjectionActor` (medium, pre-existing).
+  evidence: `CachingProjectionActor.QueryAsync` (`src/Hexalith.EventStore.Server/Actors/CachingProjectionActor.cs:109-125`) logs `ProjectionTypeMismatch` when a query returns a valid `ProjectionType` differing from `_discoveredProjectionType`, but falls through and caches the payload, `ProjectionType`, and `Metadata.ETag` under `_discoveredProjectionType`'s cache stamp. Subsequent updates to the mismatched projection will not rotate `_discoveredProjectionType`'s stamp, allowing warm cache hits to serve stale payloads and validators. Pre-existing since before Story 2.18; note that unnamed `ProjectionType: null` caching is intentionally preserved and tested by `QueryAsync_WarmUnnamedResultRemainsUnnamedAfterDiscovery`.
+  status: open

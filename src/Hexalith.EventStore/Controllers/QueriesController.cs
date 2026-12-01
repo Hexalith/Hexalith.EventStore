@@ -24,6 +24,7 @@ using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Hexalith.EventStore.Controllers;
 
@@ -409,16 +410,17 @@ public partial class QueriesController : ControllerBase {
 
         string? projectionVersionHeader = GetLosslessProjectionVersionHeader(metadata.ProjectionVersion);
         string? warningCodes = FormatWarningCodes(metadata.WarningCodes);
-        if (Request.Headers.IfNoneMatch is { Count: > 1 } fieldValues) {
-            // MVC's joined value drops empty fields. Preserve them so the list parser can reject them.
-            ifNoneMatch = string.Join(',', fieldValues.ToArray());
-        }
+        StringValues conditionalHeaders = Request.Headers.IfNoneMatch is { Count: > 0 } headerFields
+            ? headerFields
+            : ifNoneMatch is null
+                ? StringValues.Empty
+                : new StringValues(ifNoneMatch);
 
         bool conditionalMatch = producerETag is not null
             && (string.IsNullOrEmpty(metadata.ProjectionVersion) || projectionVersionHeader is not null)
             && (metadata.WarningCodes is not { Count: > 0 } || warningCodes is not null)
-            && ShouldEvaluateConditionalRequest(request, ifNoneMatch, correlationId)
-            && ETagMatches(ifNoneMatch, producerETag);
+            && TryEvaluateConditionalValidators(request, conditionalHeaders, correlationId, out List<string> conditionalValidators)
+            && conditionalValidators.Any(validator => string.Equals(validator.Trim('"'), producerETag, StringComparison.Ordinal));
 
         Response.Headers[QueryResponseProvenancePolicy.HeaderName] = QueryResponseProvenancePolicy.Format(metadata.Provenance);
         _ = Response.Headers.Remove(ProjectionLifecyclePolicy.HeaderName);
@@ -458,16 +460,28 @@ public partial class QueriesController : ControllerBase {
         return Ok(new SubmitQueryResponse(result.CorrelationId, result.Payload, Metadata: metadata));
     }
 
-    private bool ShouldEvaluateConditionalRequest(
+    private bool TryEvaluateConditionalValidators(
         SubmitQueryRequest request,
-        string? ifNoneMatch,
-        string correlationId) {
-        if (string.IsNullOrWhiteSpace(ifNoneMatch)) {
+        StringValues ifNoneMatchFields,
+        string correlationId,
+        out List<string> validators) {
+        validators = [];
+        if (ifNoneMatchFields.Count == 0) {
             return false;
         }
 
-        if (ifNoneMatch.AsSpan().Trim(" \t").SequenceEqual("*".AsSpan())) {
-            Log.WildcardIfNoneMatchSkipped(logger, correlationId);
+        if (ifNoneMatchFields.Count == 1) {
+            string? singleField = ifNoneMatchFields[0];
+            if (string.IsNullOrWhiteSpace(singleField)) {
+                return false;
+            }
+
+            if (singleField.AsSpan().Trim(" \t").SequenceEqual("*".AsSpan())) {
+                Log.WildcardIfNoneMatchSkipped(logger, correlationId);
+                return false;
+            }
+        }
+        else if (ifNoneMatchFields.All(string.IsNullOrWhiteSpace)) {
             return false;
         }
 
@@ -476,7 +490,11 @@ public partial class QueriesController : ControllerBase {
             return false;
         }
 
-        if (HasMixedProjectionTypes(ifNoneMatch)) {
+        if (!TryGetConditionalValidators(ifNoneMatchFields, out validators)) {
+            return false;
+        }
+
+        if (HasMixedProjectionTypes(validators)) {
             Log.MixedProjectionTypesSkipped(logger, correlationId);
             return false;
         }
@@ -613,13 +631,9 @@ public partial class QueriesController : ControllerBase {
     }
 
     /// <summary>
-    /// Checks whether the If-None-Match header contains self-routing validators for different projection types.
+    /// Checks whether the parsed If-None-Match validators contain self-routing validators for different projection types.
     /// </summary>
-    private static bool HasMixedProjectionTypes(string ifNoneMatch) {
-        if (!TryGetConditionalValidators(ifNoneMatch, out List<string> validators)) {
-            return false;
-        }
-
+    private static bool HasMixedProjectionTypes(List<string> validators) {
         string? firstProjectionType = null;
         foreach (string validator in validators) {
             if (SelfRoutingETag.TryDecode(validator.Trim('"'), out string? projectionType, out _)) {
@@ -643,17 +657,22 @@ public partial class QueriesController : ControllerBase {
     private static bool IsOpaqueETagCharacter(char character)
         => character is '!' or (>= '#' and <= '~');
 
-    private static bool ETagMatches(string? ifNoneMatch, string producerETag) {
-        if (ifNoneMatch is null || !TryGetConditionalValidators(ifNoneMatch, out List<string> validators)) {
-            return false;
+    private static bool TryGetConditionalValidators(StringValues ifNoneMatchFields, out List<string> validators) {
+        validators = [];
+        foreach (string? field in ifNoneMatchFields) {
+            if (string.IsNullOrEmpty(field) || !TryAppendConditionalValidators(field, validators)) {
+                validators = [];
+                return false;
+            }
         }
 
-        return validators.Any(validator => string.Equals(validator.Trim('"'), producerETag, StringComparison.Ordinal));
+        // Validate the entire bounded list across all physical header fields before decoding or matching.
+        return validators.Count > 0 && validators.All(static validator => validator.StartsWith('"')
+            || SelfRoutingETag.TryDecode(validator, out _, out _));
     }
 
-    private static bool TryGetConditionalValidators(string ifNoneMatch, out List<string> validators) {
-        validators = [];
-        ReadOnlySpan<char> header = ifNoneMatch.AsSpan();
+    private static bool TryAppendConditionalValidators(string ifNoneMatchField, List<string> validators) {
+        ReadOnlySpan<char> header = ifNoneMatchField.AsSpan();
         int start = 0;
         bool inQuotes = false;
         for (int i = 0; i <= header.Length; i++) {
@@ -686,9 +705,7 @@ public partial class QueriesController : ControllerBase {
             start = i + 1;
         }
 
-        // Validate the entire bounded list before decoding any projection or matching a candidate.
-        return validators.All(static validator => validator.StartsWith('"')
-            || SelfRoutingETag.TryDecode(validator, out _, out _));
+        return true;
     }
 
     private static string? GetLosslessProjectionVersionHeader(string? version)

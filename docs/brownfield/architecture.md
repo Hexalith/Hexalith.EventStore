@@ -157,7 +157,7 @@ orchestrator over a checkpointed 5-step pipeline — `PipelineState` persisted f
 `POST /api/v1/queries` (`QueriesController`):
 
 - **Gateway conditional response.** After authorization and routing, the gateway compares `If-None-Match` with the strong validator supplied by a named projection for the returned representation. An eligible match returns **304 Not Modified**. Explicit paging, search, filters, ordering, or freshness inputs skip the comparison.
-- **Projection execution.** `EventReplayProjectionActor`, registered as DAPR type `"ProjectionActor"`, returns a self-routing validator from the projection type and a SHA-256 digest of the state bytes it read.
+- **Projection execution.** `EventReplayProjectionActor`, registered as DAPR type `"ProjectionActor"`, returns a self-routing validator from the projection type and a truncated (16-byte) SHA-256 digest of the state bytes it read.
 - **Actor-cache invalidation.** `CachingProjectionActor` uses `IETagService.GetCurrentETagAsync()` to read a separate cache stamp. `ETagActor` holds that stamp per `{ProjectionType}:{TenantId}`, persists it before updating its in-memory cache (FM-1), and degrades gracefully on load failure (FM-2). In addition, `EventReplayProjectionActor` immediately clears its local in-memory cache whenever persisted projection state is updated, promoted, or rolled back so warm actors never serve stale state or validators if notification lags or fails open.
 
 ## 7. Projection & Real-Time Refresh

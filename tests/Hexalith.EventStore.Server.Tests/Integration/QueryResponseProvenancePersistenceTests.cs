@@ -448,18 +448,39 @@ public sealed class QueryResponseProvenancePersistenceTests(
         eTagService.ReceivedCalls().ShouldBeEmpty();
     }
 
-    [Theory]
-    [InlineData("\"other\"", HttpStatusCode.NotModified)]
-    [InlineData("W/\"other\"", HttpStatusCode.OK)]
-    [InlineData("", HttpStatusCode.OK)]
-    public async Task RepeatedIfNoneMatch_RequiresEveryPhysicalFieldToBeValid(string secondField, HttpStatusCode expectedStatus)
+    public static TheoryData<string, string, string, HttpStatusCode> MixedProjectionValidatorFields()
     {
-        const string ProducerETag = "revision-1";
+        byte[] representation = JsonSerializer.SerializeToUtf8Bytes(new { Value = 42 });
+        string counterValidator = ProjectionQueryETag.Create("counter", representation).ShouldNotBeNull();
+        string ordersValidator = ProjectionQueryETag.Create("orders", representation).ShouldNotBeNull();
+
+        return new()
+        {
+            { counterValidator, $"\"{counterValidator}\"", $"\"{ordersValidator}\"", HttpStatusCode.OK },
+        };
+    }
+
+    [Theory]
+    [InlineData("revision-1", "\"revision-1\"", "\"other\"", HttpStatusCode.NotModified)]
+    [InlineData("rev,1", "\"v1\",\"v2\",\"v3\",\"v4\",\"v5\"", "\"v6\",\"v7\",\"v8\",\"v9\",\"rev,1\"", HttpStatusCode.NotModified)]
+    [InlineData("revision-1", "\"revision-1\"", "W/\"other\"", HttpStatusCode.OK)]
+    [InlineData("revision-1", "\"revision-1\"", "", HttpStatusCode.OK)]
+    [InlineData("rev,1", "\"rev", "1\"", HttpStatusCode.OK)]
+    [InlineData("revision-1", "\"revision-1\", \"a", "b\"", HttpStatusCode.OK)]
+    [InlineData("revision-1", "\"revision-1\", \"a", "W/bad\"", HttpStatusCode.OK)]
+    [InlineData("revision-1", "\"revision-1\",\"v2\",\"v3\",\"v4\",\"v5\",\"v6\"", "\"v7\",\"v8\",\"v9\",\"v10\",\"v11\"", HttpStatusCode.OK)]
+    [MemberData(nameof(MixedProjectionValidatorFields))]
+    public async Task RepeatedIfNoneMatch_RequiresEveryPhysicalFieldToBeValid(
+        string producerETag,
+        string firstField,
+        string secondField,
+        HttpStatusCode expectedStatus)
+    {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         IProjectionActorInvoker invoker = Substitute.For<IProjectionActorInvoker>();
         _ = invoker.InvokeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { Value = 42 }), "counter",
-                new QueryResponseMetadata(ETag: ProducerETag)));
+                new QueryResponseMetadata(ETag: producerETag)));
         var router = new QueryRouter(invoker, NullLogger<QueryRouter>.Instance);
         using WebApplicationFactory<EventStoreProgram> configuredFactory = CreateKestrelFactory(router, Substitute.For<IETagService>());
         using HttpClient httpClient = CreateAuthorizedClient(configuredFactory);
@@ -470,7 +491,7 @@ public sealed class QueryResponseProvenancePersistenceTests(
         string headers = "POST /api/v1/queries HTTP/1.1\r\n"
             + $"Host: {address.Authority}\r\n"
             + $"Authorization: {httpClient.DefaultRequestHeaders.Authorization}\r\n"
-            + $"If-None-Match: \"{ProducerETag}\"\r\n"
+            + $"If-None-Match: {firstField}\r\n"
             + $"If-None-Match: {secondField}\r\n"
             + "Content-Type: application/json\r\n"
             + $"Content-Length: {body.Length}\r\n"

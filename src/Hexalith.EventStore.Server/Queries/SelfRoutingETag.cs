@@ -2,6 +2,8 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 
+using Hexalith.EventStore.Contracts.Queries;
+
 namespace Hexalith.EventStore.Server.Queries;
 
 /// <summary>
@@ -85,15 +87,10 @@ internal static class SelfRoutingETag {
     /// <param name="projectionType">The projection type name to validate.</param>
     /// <returns>True when the name contains a non-whitespace character, is at most 100 characters long, and contains no colon.</returns>
     internal static bool IsValidProjectionType([NotNullWhen(true)] string? projectionType)
-        => !string.IsNullOrWhiteSpace(projectionType) && projectionType.Length <= 100 && !projectionType.Contains(':');
+        => ProjectionQueryETag.IsValidProjectionType(projectionType);
 
-    private static string EncodeProjectionType(string projectionType) {
-        byte[] bytes = Encoding.UTF8.GetBytes(projectionType);
-        return Convert.ToBase64String(bytes)
-            .Replace('+', '-')
-            .Replace('/', '_')
-            .TrimEnd('=');
-    }
+    private static string EncodeProjectionType(string projectionType)
+        => ProjectionQueryETag.EncodeProjectionType(projectionType);
 
     private static string DecodeProjectionType(string encoded) {
         string padded = encoded.Replace('-', '+').Replace('_', '/');

@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 namespace Hexalith.EventStore.Server.Actors;
 
 /// <summary>
-/// Abstract base class for projection actors with ETag-based in-memory caching (Gate 2).
+/// Abstract base class for projection actors with ETag-based in-memory caching.
 /// Developers inherit and implement <see cref="ExecuteQueryAsync"/> with actual query logic.
 /// Caching is automatic — no DAPR state store persistence for cache data.
 /// </summary>
