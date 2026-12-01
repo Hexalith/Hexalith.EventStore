@@ -6,7 +6,7 @@ namespace Hexalith.EventStore.Server.Configuration;
 public enum ProjectionChangeTransport
 {
     /// <summary>
-    /// Publish a notification to DAPR pub/sub and let the EventStore subscriber regenerate the ETag.
+    /// Publish a notification to DAPR pub/sub and let the EventStore subscriber rotate the actor-cache stamp.
     /// </summary>
     PubSub,
 

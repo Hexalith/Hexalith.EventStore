@@ -83,6 +83,8 @@ No breaking changes by SemVer contract. Three steps:
 2. Run all test tiers (see [Testing Your Upgrade](#testing-your-upgrade))
 3. Deploy
 
+If you serve queries from a custom projection, also read [Conditional Queries from Custom Projections](#conditional-queries-from-custom-projections). The gateway no longer attaches an ETag that the projection did not supply, so those queries return `200 OK` without HTTP revalidation until the projection sets its own validator.
+
 ### Full Path (Major Upgrades)
 
 Major version bumps may introduce breaking changes in three categories:

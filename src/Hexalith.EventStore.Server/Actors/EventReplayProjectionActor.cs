@@ -88,7 +88,7 @@ public partial class EventReplayProjectionActor(
         Log.ProjectionStatePersisted(logger, Id.GetId(), state.ProjectionType, state.TenantId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 2. Regenerate ETag + broadcast SignalR (fail-open on notifier path)
+        // 2. Rotate the actor-cache stamp + broadcast SignalR (fail-open on notifier path)
         try {
             await NotifyProjectionHintsAsync(state, cancellationToken).ConfigureAwait(false);
         }
