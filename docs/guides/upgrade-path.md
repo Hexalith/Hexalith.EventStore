@@ -123,7 +123,7 @@ If your projection relied on the gateway's post-read ETag lookup, set `QueryResp
 
 The `Hexalith.EventStore.Contracts` package adds `Hexalith.EventStore.Contracts.Queries.ProjectionQueryETag.Create(projectionType, representationBytes)` to derive a strong, unquoted validator from those bytes without requiring a reference to `Hexalith.EventStore.Server`. Assign the returned value to `QueryResponseMetadata.ETag` before returning the result. Built-in replay projections already do this with the persisted state bytes.
 
-The helper returns `null` if the projection name is missing, consists entirely of whitespace, contains a colon, or exceeds 100 UTF-16 code units. For a named projection that falls outside the helper's requirements, you can supply your own strong opaque token bound to the returned representation. A successful read without a valid producer validator returns `200 OK` with its payload and other metadata. See [Conditional Requests with ETag](../reference/query-api.md#conditional-requests-with-etag).
+The helper returns `null` if the projection name is missing, consists entirely of whitespace, contains a colon, or exceeds 100 UTF-16 code units. For a named projection that falls outside the helper's requirements, projection-backed producers that do not inherit from `CachingProjectionActor` can supply their own strong opaque token bound to the returned representation (`CachingProjectionActor` clears out-of-range projection names to `null`, which causes the gateway to omit the ETag). A successful read without a valid producer validator returns `200 OK` with its payload and other metadata. See [Conditional Requests with ETag](../reference/query-api.md#conditional-requests-with-etag).
 
 ## NuGet Package Updates
 

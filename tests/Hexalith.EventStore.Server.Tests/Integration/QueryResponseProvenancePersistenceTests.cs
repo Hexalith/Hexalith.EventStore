@@ -505,25 +505,41 @@ public sealed class QueryResponseProvenancePersistenceTests(
         await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), cancellationToken);
         await stream.WriteAsync(body, cancellationToken);
 
-        using var reader = new StreamReader(stream);
-        string statusLine = (await reader.ReadLineAsync(cancellationToken)).ShouldNotBeNull();
-        statusLine.ShouldStartWith($"HTTP/1.1 {(int)expectedStatus} ");
-        Dictionary<string, string> responseHeaders = new(StringComparer.OrdinalIgnoreCase);
-        while (await reader.ReadLineAsync(cancellationToken) is { Length: > 0 } headerLine)
+        using var rawResponse = new MemoryStream();
+        await stream.CopyToAsync(rawResponse, cancellationToken);
+        byte[] responseBytes = rawResponse.ToArray();
+        int headerEnd = responseBytes.AsSpan().IndexOf("\r\n\r\n"u8);
+        headerEnd.ShouldBeGreaterThan(0);
+
+        string headerSection = Encoding.Latin1.GetString(responseBytes, 0, headerEnd);
+        string[] headerLines = headerSection.Split("\r\n", StringSplitOptions.None);
+        headerLines[0].ShouldStartWith($"HTTP/1.1 {(int)expectedStatus} ");
+        Dictionary<string, List<string>> responseHeaders = new(StringComparer.OrdinalIgnoreCase);
+        for (int i = 1; i < headerLines.Length; i++)
         {
+            string headerLine = headerLines[i];
             int separatorIndex = headerLine.IndexOf(':', StringComparison.Ordinal);
             separatorIndex.ShouldBeGreaterThan(0);
-            responseHeaders[headerLine[..separatorIndex].Trim()] = headerLine[(separatorIndex + 1)..].Trim();
+            string headerName = headerLine[..separatorIndex].Trim();
+            string headerValue = headerLine[(separatorIndex + 1)..].Trim();
+            if (!responseHeaders.TryGetValue(headerName, out List<string>? values))
+            {
+                values = [];
+                responseHeaders[headerName] = values;
+            }
+
+            values.Add(headerValue);
         }
 
-        string rawResponseBody = await reader.ReadToEndAsync(cancellationToken);
-        string responseBody = responseHeaders.TryGetValue("Transfer-Encoding", out string? transferEncoding)
-            && transferEncoding.Contains("chunked", StringComparison.OrdinalIgnoreCase)
-                ? DecodeChunkedBody(rawResponseBody)
-                : rawResponseBody;
+        ReadOnlySpan<byte> rawBodyBytes = responseBytes.AsSpan(headerEnd + 4);
+        byte[] bodyBytes = responseHeaders.TryGetValue("Transfer-Encoding", out List<string>? transferEncodings)
+            && transferEncodings.Any(static value => value.Contains("chunked", StringComparison.OrdinalIgnoreCase))
+                ? DecodeChunkedBody(rawBodyBytes)
+                : rawBodyBytes.ToArray();
+        string responseBody = Encoding.UTF8.GetString(bodyBytes);
 
-        responseHeaders["ETag"].ShouldBe($"\"{producerETag}\"");
-        responseHeaders[QueryResponseProvenancePolicy.HeaderName].ShouldBe("ProjectionBacked");
+        responseHeaders["ETag"].ShouldHaveSingleItem().ShouldBe($"\"{producerETag}\"");
+        responseHeaders[QueryResponseProvenancePolicy.HeaderName].ShouldHaveSingleItem().ShouldBe("ProjectionBacked");
         if (expectedStatus == HttpStatusCode.NotModified)
         {
             responseBody.ShouldBeEmpty();
@@ -542,31 +558,35 @@ public sealed class QueryResponseProvenancePersistenceTests(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>());
     }
 
-    private static string DecodeChunkedBody(string chunkedBody)
+    private static byte[] DecodeChunkedBody(ReadOnlySpan<byte> chunkedBody)
     {
-        var decoded = new StringBuilder();
+        using var decoded = new MemoryStream();
         int index = 0;
+        bool reachedTerminator = false;
         while (index < chunkedBody.Length)
         {
-            int lineEnd = chunkedBody.IndexOf("\r\n", index, StringComparison.Ordinal);
-            if (lineEnd < 0)
-            {
-                break;
-            }
+            int relativeLineEnd = chunkedBody[index..].IndexOf("\r\n"u8);
+            relativeLineEnd.ShouldBeGreaterThan(0);
 
-            string sizeToken = chunkedBody[index..lineEnd].Split(';', 2)[0].Trim();
+            string sizeLine = Encoding.ASCII.GetString(chunkedBody.Slice(index, relativeLineEnd));
+            string sizeToken = sizeLine.Split(';', 2)[0].Trim();
             int chunkLength = int.Parse(sizeToken, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
-            index = lineEnd + 2;
+            chunkLength.ShouldBeGreaterThanOrEqualTo(0);
+            index += relativeLineEnd + 2;
             if (chunkLength == 0)
             {
+                reachedTerminator = true;
                 break;
             }
 
-            decoded.Append(chunkedBody, index, chunkLength);
+            (index + chunkLength + 2).ShouldBeLessThanOrEqualTo(chunkedBody.Length);
+            decoded.Write(chunkedBody.Slice(index, chunkLength));
+            chunkedBody.Slice(index + chunkLength, 2).SequenceEqual("\r\n"u8).ShouldBeTrue();
             index += chunkLength + 2;
         }
 
-        return decoded.ToString();
+        reachedTerminator.ShouldBeTrue();
+        return decoded.ToArray();
     }
 
     private WebApplicationFactory<EventStoreProgram> CreateKestrelFactory(IQueryRouter router, IETagService eTagService) {
