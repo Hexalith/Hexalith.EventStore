@@ -343,7 +343,7 @@ class PlatformPacketTests(unittest.TestCase):
         self.assertEqual("PASS", result["integrity"]); self.assertEqual("PASS", result["technicalQualification"])
         self.assertEqual("FAIL", result["productionEligibility"]); self.assertIsNone(result["selectedBroker"])
         self.assertEqual(24, sum(len(rows) for rows in self.f.packet["brokers"].values()))
-        with self.assertRaisesRegex(ValueError, "authenticated AD-26"): self.verify(require_authority=True)
+        with self.assertRaisesRegex(ValueError, "adopted-AD-26"): self.verify(require_authority=True)
 
     def testMissingOrSubstitutedIndependentConfigurationCannotBeResealed(self):
         with self.assertRaisesRegex(ValueError, "separate original"): validate_packet(self.f.directory)

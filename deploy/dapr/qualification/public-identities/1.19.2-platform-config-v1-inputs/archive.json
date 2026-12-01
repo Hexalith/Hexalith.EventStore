@@ -1,0 +1,6 @@
+{
+  "sourceRevision": "27ff317a2ce80c0c22e6c67d9fea26dff24297ce",
+  "profile": "deploy/dapr/qualification/runtime-lock-1.19.2-platform-config-v1.json",
+  "profileSha256": "e44e0cc3e67ad6a769d64bd19d325728eb8cf2e695d8f8a503111c0c41579d00",
+  "purpose": "Retain the exact historical input bytes displaced by the 1.19.2 Kafka-only Phase A implementation. Historical packets retain their source revision and profile."
+}

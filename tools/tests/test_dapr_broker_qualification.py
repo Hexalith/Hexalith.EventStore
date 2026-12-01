@@ -168,7 +168,7 @@ class BrokerQualificationTests(unittest.TestCase):
     def testMissingOwnerBindingCannotAuthorizeEvenWithSelfDeclaredRecords(self):
         self.packet["authority"] = {"ad26": {"approved": True}, "publicationRecord": {"approved": True}}
         self.seal()
-        with self.assertRaisesRegex(ValueError, "authenticated AD-26"):
+        with self.assertRaisesRegex(ValueError, "adopted-AD-26"):
             validate_packet(self.directory, require_authority=True)
 
     def testBelowFloorRuntimeFailsAfterResealing(self):

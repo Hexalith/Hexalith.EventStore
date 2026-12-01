@@ -15,6 +15,10 @@ public sealed class DurableBrokerQualificationFixture : IAsyncDisposable
     public string EvidenceDirectory { get; } = Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_QUALIFICATION_OUTPUT") ?? Path.Combine(
         Path.GetTempPath(), $"story-3-21-integration-{Guid.NewGuid():N}");
 
+    /// <summary>Gets the explicitly selected or default qualification profile path.</summary>
+    internal string SelectedProfile { get; } = Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_QUALIFICATION_PROFILE")
+        ?? "deploy/dapr/qualification/runtime-lock.json";
+
     /// <summary>Exercises both immutable candidates and all bounded fault scenarios.</summary>
     /// <param name="cancellationToken">Cancels this owned process and its children.</param>
     /// <returns>The independently validated technical qualification result.</returns>
@@ -26,7 +30,7 @@ public sealed class DurableBrokerQualificationFixture : IAsyncDisposable
         }
 
         string root = FindRepositoryRoot();
-        string profile = Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_QUALIFICATION_PROFILE") ?? "deploy/dapr/qualification/runtime-lock.json";
+        string profile = SelectedProfile;
         string? platformConfiguration = Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_PLATFORM_CONFIG");
         int executionCode = await RunAsync(root,
             QualificationArguments(profile, platformConfiguration, EvidenceDirectory),
@@ -54,6 +58,14 @@ public sealed class DurableBrokerQualificationFixture : IAsyncDisposable
         return JsonDocument.Parse(await File.ReadAllTextAsync(packetPath, cancellationToken).ConfigureAwait(false));
     }
 
+    /// <summary>Returns the exact broker keys required by the selected qualification profile.</summary>
+    /// <param name="profile">The explicitly selected immutable qualification lock.</param>
+    /// <returns>The expected broker names in canonical order.</returns>
+    internal static string[] ExpectedBrokers(string profile) =>
+        Path.GetFileName(profile) is "runtime-lock-1.19.2-kafka-only-v1.json"
+            ? ["kafka"]
+            : ["rabbitmq", "kafka"];
+
     /// <summary>Builds the original matrix invocation with an explicitly paired optional Platform input.</summary>
     /// <param name="profile">The explicitly selected immutable qualification lock.</param>
     /// <param name="platformConfiguration">The separate bounded configuration, or null for historical profiles.</param>
@@ -61,14 +73,17 @@ public sealed class DurableBrokerQualificationFixture : IAsyncDisposable
     /// <returns>Arguments passed directly to Python without shell interpretation.</returns>
     internal static string[] QualificationArguments(string profile, string? platformConfiguration, string output)
     {
-        bool platformProfile = Path.GetFileName(profile) is
+        string fileName = Path.GetFileName(profile);
+        bool kafkaOnlyProfile = fileName is "runtime-lock-1.19.2-kafka-only-v1.json";
+        bool platformProfile = kafkaOnlyProfile || fileName is
             "runtime-lock-1.19.1-platform-config-v1.json" or "runtime-lock-1.19.2-platform-config-v1.json";
         if (platformProfile != (platformConfiguration is not null) || platformConfiguration is not null && string.IsNullOrWhiteSpace(platformConfiguration))
         {
             throw new ArgumentException("Platform configuration and an explicit Platform profile are required together.");
         }
 
-        string[] arguments = ["tools/qualify-dapr-brokers.py", "--profile", profile, "--brokers", "rabbitmq,kafka", "--output", output];
+        string brokers = string.Join(',', ExpectedBrokers(profile));
+        string[] arguments = ["tools/qualify-dapr-brokers.py", "--profile", profile, "--brokers", brokers, "--output", output];
         return platformConfiguration is null ? arguments : [.. arguments, "--platform-config", platformConfiguration];
     }
 

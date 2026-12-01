@@ -739,6 +739,19 @@ pwsh -NoLogo -NoProfile -File Tools/write-platform-version-catalog.ps1 \
   -NuspecPath "$nuspec" -Configuration Release -TargetFramework net11.0
 ```
 
+### 1.19.2 Kafka-only Phase A profile and verifier (`diagnosticVersion: 2`, offline)
+
+- Authored capture-enabled `deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json` (`profileId: "kafka-only-1.19.2-v1"`, `brokers: ["kafka"]`, `diagnosticVersion: 2`, 61 locked inputs, SHA-256 `b7d623c28462732159b685663f61c5a815858a41ad0f0201c17be34f15fa7ab0`) binding Dapr `1.19.2` runtime/components, `1.19.1` CLI/SDK, `apache/kafka:4.3.1`, and OpenBao `2.6.2` Linux `amd64` children from `runtime-lock-1.19.2.json`, requiring an unpinned schema-1 Kafka-only `--platform-config` (rejecting `"rabbitmq"` keys) and exact 12 Kafka vectors (`--brokers kafka`).
+- Archived displaced pre-edit `1.19.2-platform-config-v1` inputs under `deploy/dapr/qualification/public-identities/1.19.2-platform-config-v1-inputs/`; all five historical locks, `platform-candidate-02.json`, and existing `public-identities/` archives remain byte-identical.
+- Implemented `diagnosticVersion: 2` Kafka `A1` (`min.insync.replicas=2` / `NOT_ENOUGH_REPLICAS`, `--describe --all`, 2 pre + 2 post `204` controls, 3 fault publishes, monotonic offset progression, paused-broker `599` `<= 10s` with `docker pause`/`unpause` receipts) and `B1-lean` (dedicated live `old_publisher`, `< 2.5s` `204` control, distinct PID/port/cert-SHA256/KV-version with OpenBao write receipt, `User:CN=client DENY` + `User:CN=rotated ALLOW` ACL list, `old_publisher.poll() is None`, untruncated broker authorizer audit delta via exact `/opt/kafka/logs/kafka-authorizer.log*` capture or full `docker logs` without `--tail 150`, anchored stock `StandardAuthorizerData` `INFO` `DENY` match, zero private-key leaks) across producer, verifier, installer, and C# caller/tests, plus reconciled `--require-production-authority` wording to adopted-AD-26 PR/CI/maintainer governance while keeping production eligibility `FAIL`.
+- Offline verification (zero live Docker, Kubernetes, CI, or network calls):
+  - `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p 'test_dapr*qualification.py'` — **174/174 passed** (including **15/15** in `test_dapr_kafka_only_qualification.py` covering offline CLI `--validate-only`, mocked-producer A1/B1-lean/missing-bindings/prepare/start_broker/main, synthetic 12-vector packets for both audit sources, and resealed mutation/downgrade controls).
+  - `test_dapr_broker_execution_profile.py` (6/6), `test_dapr_platform_broker_configuration.py` (32/32), `test_qualify_internal_actor_admission.py` (11/11), and `test_route_catalog_ci_tools.py` (7/7) — all **PASS**.
+  - Installer and producer `--validate-only` on `runtime-lock-1.19.2-kafka-only-v1.json` — exit `0` (`vectors: 12`, `brokers: ["kafka"]`, `diagnosticVersion: 2`, `lockedInputs: 61`).
+  - `dotnet build tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj --configuration Debug --no-restore -m:1` — **0 warnings, 0 errors**; `DurableBrokerConfigurationInputTests` — **17/17 passed**.
+  - `git diff --check` and byte-equality checks on all 5 historical locks, `platform-candidate-02.json`, and all 11 archived `1.19.2-platform-config-v1` inputs — zero drift.
+- Pending before hosted dispatch: confirm offline on the pinned `apache/kafka:4.3.1` container image whether `StandardAuthorizerData` writes to `/opt/kafka/logs/kafka-authorizer.log` or container stdout, and obtain separate explicit single-attempt hosted dispatch approval. Story 3.21 remains `in-progress`, Candidate-02 remains `20/24` technical FAIL, RabbitMQ remains deferred under DW-28, and production eligibility remains `FAIL`.
+
 ### 1.19.2 execution-profile preparation
 
 Run from the exact EventStore source revision in the handoff.
