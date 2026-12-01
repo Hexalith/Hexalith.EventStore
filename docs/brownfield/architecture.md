@@ -11,7 +11,7 @@ orchestrated locally by **.NET Aspire**. Each aggregate instance is a DAPR virtu
 `{TenantId}:{Domain}:{AggregateId}`. Commands flow in through a REST gateway, are routed to the aggregate
 actor, which invokes the domain service (a pure function), persists resulting events with gapless
 sequence numbers, snapshots periodically, and publishes events to pub/sub. Downstream projection actors
-consume events, maintain read models, and trigger ETag invalidation + SignalR notifications for
+consume events, maintain read models, and trigger actor-cache stamp rotation + SignalR notifications for
 real-time read-model refresh.
 
 ## 2. Architectural Patterns
@@ -44,7 +44,7 @@ flowchart TB
     AA -->|Publish CloudEvents| PS{{Pub/Sub}}
     PS -->|Subscribe| PROJ[Projection update orchestrator]
     PROJ --> PA
-    PA -->|ETag regen + notify| API
+    PA -->|Cache-stamp rotation + notify| API
     Admin[Admin.UI / CLI / MCP] -->|REST| AdminSrv[Admin.Server]
     AdminSrv -->|DAPR service invocation + state reads| API
     subgraph DAPR ["DAPR Sidecars"]
