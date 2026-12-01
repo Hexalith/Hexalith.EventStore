@@ -155,6 +155,7 @@ development_status:
   # durable-broker qualification for the AD-26 profile; a Story 3.19 issue-step prerequisite.
   # 2026-11-09: EventStore supplies requirements/assertions; Platform owns concrete profile execution; prior 1.19.1 results remain historical.
   3-21-production-dapr-runtime-pin-and-durable-broker-qualification: in-progress
+  # 2026-12-01: Hosted Attempt 2 (Platform Run 46700491285, f61055a6, EventStore d118c1f8, runtime-lock-1.19.2-kafka-only-v2.json 36c4c5b1, diagnosticVersion: 3) independently verified 12/12 Kafka vectors PASS with complete cleanup and exact local replay parity (integrity/technical/authority 0/0/1). Phase A technical gate satisfied; remains in-progress pending Platform Phase B staging/Kubernetes rehearsal, adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof, Story 7.22 restore posture, and Story 5.7/3.19 handoffs. RabbitMQ stays deferred (DW-28); Candidate-02 remains 20/24 FAIL.
   # 2026-11-26 owner decision: Qualify the next candidate on all 12 Kafka vectors. RabbitMQ is deferred pending separate qualification. Kafka pressure and rotation evidence and exact execution-profile admission are pending.
   # 2026-11-13: Platform candidate-02 run 43386723091 is independently verified 20/24, cleanup credited; four current FAILs and five historical guarantees REJECTED/open. See the parent spec's dated reconciliation: Kafka pressure/rotation and supported RabbitMQ delivery remain dependencies; no successor execution/selection/authority is accepted.
   # requires platform 4.17
