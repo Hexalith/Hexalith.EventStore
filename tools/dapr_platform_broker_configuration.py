@@ -31,8 +31,12 @@ def fail(field, reason):
     raise ValueError("platformConfig." + field + ": " + reason)
 
 
-def parse_configuration(data: bytes) -> dict:
+def parse_configuration(data: bytes, allowed_brokers: tuple[str, ...] | set[str] | None = None) -> dict:
     """Admit only schema 1 JSON with exact integer bounds and safe provenance."""
+    brokers = tuple(BOUNDS) if allowed_brokers is None else tuple(allowed_brokers)
+    if any(broker not in BOUNDS for broker in brokers):
+        fail("brokers", "unsupported broker scope")
+
     def pairs(items):
         result = {}
         for key, value in items:
@@ -47,7 +51,12 @@ def parse_configuration(data: bytes) -> dict:
                             parse_constant=lambda _: fail("document", "non-finite number"))
     except (UnicodeError, json.JSONDecodeError):
         fail("document", "expected UTF-8 JSON")
-    if not isinstance(config, dict) or set(config) - {"schemaVersion", "platformRevision", "platformPath", *BOUNDS}:
+    if not isinstance(config, dict):
+        fail("keys", "unknown field or invalid document type")
+    for broker in BOUNDS:
+        if broker in config and broker not in brokers:
+            fail(broker, "broker is not admitted by this profile")
+    if set(config) - {"schemaVersion", "platformRevision", "platformPath", *brokers}:
         fail("keys", "unknown field or invalid document type")
     if type(config.get("schemaVersion")) is not int or config["schemaVersion"] != 1:
         fail("schemaVersion", "expected integer 1")
@@ -57,7 +66,8 @@ def parse_configuration(data: bytes) -> dict:
     if (not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+[.]json", path)
             or PurePosixPath(path).is_absolute() or any(part in ("", ".", "..") for part in path.split("/"))):
         fail("platformPath", "expected non-escaping relative JSON path")
-    for broker, fields in BOUNDS.items():
+    for broker in brokers:
+        fields = BOUNDS[broker]
         tuning = config.get(broker, {})
         if not isinstance(tuning, dict) or set(tuning) - set(fields):
             fail(broker, "unknown field or invalid object type")
@@ -67,7 +77,8 @@ def parse_configuration(data: bytes) -> dict:
     return config
 
 
-def load_configuration(path: Path, expected_sha256: str | None = None) -> tuple[bytes, dict]:
+def load_configuration(path: Path, expected_sha256: str | None = None,
+                       allowed_brokers: tuple[str, ...] | set[str] | None = None) -> tuple[bytes, dict]:
     """Reject escaping/symlink inputs before creating any output or resources."""
     path = Path(path)
     if (path.suffix != ".json" or ".." in path.parts
@@ -80,19 +91,20 @@ def load_configuration(path: Path, expected_sha256: str | None = None) -> tuple[
         fail("file", "configuration cannot be read")
     if expected_sha256 is not None and hashlib.sha256(data).hexdigest() != expected_sha256:
         fail("configuration", "bytes differ from the versioned profile binding")
-    return data, parse_configuration(data)
+    return data, parse_configuration(data, allowed_brokers=allowed_brokers)
 
 
-def settings(config: dict) -> dict:
+def settings(config: dict, allowed_brokers: tuple[str, ...] | set[str] | None = None) -> dict:
     """Keep historical defaults when an optional tuning field is absent."""
-    return {broker: {**defaults, **config.get(broker, {})} for broker, defaults in DEFAULTS.items()}
+    brokers = tuple(DEFAULTS) if allowed_brokers is None else tuple(allowed_brokers)
+    return {broker: {**DEFAULTS[broker], **config.get(broker, {})} for broker in brokers}
 
 
-def provenance(data: bytes, config: dict) -> dict:
+def provenance(data: bytes, config: dict, allowed_brokers: tuple[str, ...] | set[str] | None = None) -> dict:
     """Bind exact bytes and declared origin without claiming owner authentication."""
     return {"schemaVersion": 1, "sha256": hashlib.sha256(data).hexdigest(),
             "platformRevision": config["platformRevision"], "platformPath": config["platformPath"],
-            "authentication": "unverified-declaration", "settings": settings(config)}
+            "authentication": "unverified-declaration", "settings": settings(config, allowed_brokers=allowed_brokers)}
 
 
 def json_bytes(value):
@@ -101,7 +113,7 @@ def json_bytes(value):
 
 def component_source(source: str, broker: str, config: dict) -> str:
     """Change only the two admitted component metadata values."""
-    tuning = settings(config)[broker]
+    tuning = settings(config, allowed_brokers=(broker,))[broker]
     old, new = (("name: reconnectWaitSeconds, value: \"1\"", 'name: reconnectWaitSeconds, value: "' + str(tuning["reconnectWaitSeconds"]) + '"')
                 if broker == "rabbitmq" else ("name: consumeRetryInterval, value: 1s", "name: consumeRetryInterval, value: " +
                     ("1s" if tuning["consumeRetryIntervalMilliseconds"] == 1000 else str(tuning["consumeRetryIntervalMilliseconds"]) + "ms")))
@@ -112,17 +124,21 @@ def component_source(source: str, broker: str, config: dict) -> str:
 
 def apply_resiliency(resiliency: dict, broker: str, config: dict) -> None:
     """Bound outbound RabbitMQ calls without changing inbound retries or bounds."""
-    milliseconds = settings(config)["rabbitmq"]["outboundTimeoutMilliseconds"]
-    if broker == "rabbitmq" and milliseconds != 3000:
+    if broker != "rabbitmq":
+        return
+    milliseconds = settings(config, allowed_brokers=("rabbitmq",))["rabbitmq"]["outboundTimeoutMilliseconds"]
+    if milliseconds != 3000:
         resiliency["spec"]["policies"]["timeouts"]["platformOutbound"] = str(milliseconds) + "ms"
         resiliency["spec"]["targets"]["components"]["pubsub"]["outbound"]["timeout"] = "platformOutbound"
 
 
-def expected_components(root: Path, config: dict, row: dict) -> dict[str, bytes]:
+def expected_components(root: Path, config: dict, row: dict,
+                        allowed_brokers: tuple[str, ...] | set[str] | None = None) -> dict[str, bytes]:
     """Reconstruct all loaded files from trusted sources and established lab substitutions."""
+    brokers = tuple(BOUNDS) if allowed_brokers is None else tuple(allowed_brokers)
     broker, role, mutation = row["broker"], row["role"], row["mutation"]
     private = Path(row["privateRoot"])
-    if broker not in BOUNDS or role not in ROLES or mutation not in (None, "missing-secret", "tls-negative"):
+    if broker not in brokers or role not in ROLES or mutation not in (None, "missing-secret", "tls-negative"):
         fail("renderedInputs", "unlisted broker, role or mutation")
     if not private.is_absolute() or ".." in private.parts or not re.fullmatch(r"https://127[.]0[.]0[.]1:[0-9]{1,5}", row["baoUrl"]):
         fail("renderedInputs", "invalid lab substitution")
@@ -229,8 +245,11 @@ def validate_configuration_packet(directory: Path, config_path: Path | None, com
                                   executed: set[str] | bool, profile: dict) -> None:
     """Verify separate source bytes, every rendered byte and the actual execution path."""
     from dapr_broker_qualification import digest, safe_file, SHA
-    from dapr_runtime_qualification import CONFIG_1192, image_reference
-    executed_brokers = set(BOUNDS) if executed is True else set() if executed is False else executed
+    from dapr_runtime_qualification import CONFIG_1192, image_reference, profile_brokers
+    allowed_brokers = profile_brokers(profile)
+    executed_brokers = set(allowed_brokers) if executed is True else set() if executed is False else set(executed)
+    if executed_brokers - set(allowed_brokers):
+        fail("execution", "unexpected broker for selected profile")
     if config_path is None:
         fail("file", "independent verification requires the separate original configuration")
     retained_configuration = safe_file(directory, CONFIGURATION_PATH)
@@ -239,10 +258,10 @@ def validate_configuration_packet(directory: Path, config_path: Path | None, com
     packet_identities = {(path.stat().st_dev, path.stat().st_ino) for path in directory.rglob("*") if path.is_file()}
     if supplied.resolve().is_relative_to(directory.resolve()) or supplied_identity in packet_identities:
         fail("file", "independent configuration cannot be a packet file or same-file alias")
-    data, config = load_configuration(supplied, profile["inputs"].get(CONFIG_1192))
+    data, config = load_configuration(supplied, profile["inputs"].get(CONFIG_1192), allowed_brokers=allowed_brokers)
     if retained_configuration.read_bytes() != data:
         fail("configuration", "retained bytes differ from the independent input")
-    if json.loads(safe_file(directory, PROVENANCE_PATH).read_text()) != provenance(data, config):
+    if json.loads(safe_file(directory, PROVENANCE_PATH).read_text()) != provenance(data, config, allowed_brokers=allowed_brokers):
         fail("provenance", "content or declared origin mismatch")
     rows = json.loads(safe_file(directory, RENDERED_PATH).read_text())
     if not isinstance(rows, list):
@@ -263,7 +282,7 @@ def validate_configuration_packet(directory: Path, config_path: Path | None, com
             resource = Path(row["resourcePath"])
             if resource.parent != Path(row["privateRoot"]) or row["path"] != row["broker"] + "/loaded-inputs/" + resource.name:
                 fail("renderedInputs", "component path substitution")
-            expected = expected_components(directory / "inputs", config, row)
+            expected = expected_components(directory / "inputs", config, row, allowed_brokers=allowed_brokers)
             if row["files"] != {name: hashlib.sha256(value).hexdigest() for name, value in expected.items()}:
                 fail("renderedInputs", "requested settings or security invariants differ")
             actual = {str(path.relative_to(directory / row["path"])) for path in (directory / row["path"]).rglob("*") if path.is_file()}

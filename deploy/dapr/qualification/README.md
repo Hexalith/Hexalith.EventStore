@@ -313,3 +313,64 @@ runtime embedding the upstream negative-confirm fix; missing binding separately
 needs upstream `mandatory` and return handling. Neither is solved by these knobs.
 Timeouts and missing bounded effects remain uncertainty/FAIL. Story 3.21 stays
 in progress, selected broker stays null and production eligibility stays FAIL.
+
+## Kafka-only Phase A profile (`runtime-lock-1.19.2-kafka-only-v1.json`)
+
+`runtime-lock-1.19.2-kafka-only-v1.json` (`profileId: "kafka-only-1.19.2-v1"`,
+`brokers: ["kafka"]`, `diagnosticVersion: 2`) is the capture-enabled Phase A
+Kafka-only execution profile binding Dapr `1.19.2` runtime/components, `1.19.1`
+CLI/SDK, `apache/kafka:4.3.1`, and OpenBao `2.6.2` Linux `amd64` children from
+`runtime-lock-1.19.2.json`. All five historical locks, `platform-candidate-02.json`,
+and existing `public-identities/` archives remain byte-identical; displaced
+pre-edit `1.19.2-platform-config-v1` inputs are archived under
+`public-identities/1.19.2-platform-config-v1-inputs/`. RabbitMQ remains deferred
+under DW-28 and requires separate qualification.
+
+This profile requires an unpinned schema-1 Kafka-only `--platform-config` JSON
+(producing a schema-3 packet; any `"rabbitmq"` key is rejected before output
+creation) and enforces the exact 12 Kafka vectors (`--brokers kafka`), rejecting
+missing vectors or extra brokers:
+
+```bash
+profile=deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json
+python3 -B tools/install-dapr-qualification-tools.py --profile "$profile" --validate-only
+python3 -B tools/qualify-dapr-brokers.py --profile "$profile" --brokers kafka --platform-config /path/to/kafka-only-config.json --validate-only
+python3 -B tools/qualify-dapr-brokers.py --profile "$profile" --brokers kafka --platform-config /path/to/kafka-only-config.json --exclusive-worker "$QUALIFICATION_EXCLUSIVE_WORKER" --output /tmp/kafka-phase-a
+python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a --platform-config /path/to/kafka-only-config.json --allow-failures
+python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a --platform-config /path/to/kafka-only-config.json
+python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a --platform-config /path/to/kafka-only-config.json --require-production-authority
+```
+
+`diagnosticVersion: 2` predicates (strictly isolated from historical `diagnosticVersion: 1` locks):
+
+- **Pressure (`A1` — `cancellation-backpressure`):** Applies dynamic topic
+  `min.insync.replicas=2` on `qualification.backpressure` (`acks=-1`), verified
+  via `kafka-configs.sh --describe --all`, around 3 fault publishes with 2
+  pre-fault baseline and 2 post-fault recovery `HTTP 204` controls, followed by
+  config removal, `--describe --all` restoration verification, and the unchanged
+  separate paused-broker `599` cancellation control (`<= 10s`). Requires exact
+  Dapr `ErrorInfo` (`"kafka server: Messages are rejected since there are fewer in-sync replicas than required"`),
+  command ordering, `acknowledgedCount >= 4`, `acknowledgedLoss == 0`, and
+  `rejectedPersistedEffects == 0`.
+- **Rotation (`B1-lean` — `secret-rotation`):** Stops the prior publisher and
+  launches a fresh dedicated live `old_publisher` (gen-1 `User:CN=client`),
+  runs a `< 2.5s` `HTTP 204` pre-rotation control, rotates to gen-2
+  (`User:CN=rotated`, distinct PID, HTTP port, public cert SHA-256, and advancing
+  OpenBao KV v2 version; zero private keys emitted), verifies `User:CN=client DENY`
+  and `User:CN=rotated ALLOW` via `kafka-acls.sh --list`, confirms
+  `old_publisher.poll() is None` before and after the stale publish, and captures
+  the complete untruncated broker authorizer audit delta
+  (`/opt/kafka/logs/kafka-authorizer.log*` or full `docker logs`, never `--tail 150`)
+  matching stock `StandardAuthorizerData` `INFO` `DENY` for `Produce` on
+  `Topic:LITERAL:qualification.events`, with `staleEffects == 0` and
+  `newGenerationEffects == 1`. Does not claim wire CloudEvent-ID correlation or
+  Phase B cold-cert/PKI revocation.
+- **Pending offline image check before hosted dispatch:** Confirm offline on the
+  pinned `apache/kafka:4.3.1` container image whether stock `StandardAuthorizerData`
+  writes to `/opt/kafka/logs/kafka-authorizer.log` or container stdout before
+  proposing separate single-attempt hosted dispatch.
+- **Non-authorizing refusal:** `--require-production-authority` always exits
+  non-zero (`production eligibility FAIL`), citing missing adopted-AD-26
+  PR/CI/maintainer promotion, Story 4.16 append/conflict-protection proof,
+  Story 7.22 restore posture, Platform Phase B staging/Kubernetes rehearsal,
+  and Story 3.19 publication/profile binding.

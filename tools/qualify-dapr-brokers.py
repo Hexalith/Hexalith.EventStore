@@ -26,8 +26,9 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-from dapr_broker_qualification import (BROKERS, SCENARIOS, PRESSURE_POLICY, PRESSURE_PATTERN, PRESSURE_DEFINITION,
-    attributable_denial, pressure_rejection, kafka_group_available, digest, evaluate, missing_binding_absent, rabbitmq_pressure_effective,
+from dapr_broker_qualification import (AUTHORIZER_LOG_FILE_CAPTURE_ARGV, BROKERS, SCENARIOS, PRESSURE_POLICY,
+    PRESSURE_PATTERN, PRESSURE_DEFINITION, KAFKA_B1_DENY_AUDIT_PATTERN, attributable_denial, pressure_rejection,
+    kafka_group_available, digest, evaluate, missing_binding_absent, rabbitmq_pressure_effective,
     reconcile_publications, validate_profile, write_json)
 
 from dapr_platform_broker_configuration import (CONFIGURATION_PATH, PROVENANCE_PATH, RENDERED_PATH,
@@ -35,7 +36,8 @@ from dapr_platform_broker_configuration import (CONFIGURATION_PATH, PROVENANCE_P
 
 from dapr_runtime_qualification import (CAPTURE_BLOCKED, CONFIG_1192, PLATFORM_PROFILES, CustodyError,
     ExclusiveDocker, candidate_evidence, capture_tools, control_binary_sha, image_reference, load_profile,
-    profile_path, source_input, child_docker, cleanup_child_resources, resource_journal, register_private_custody)
+    profile_brokers, profile_diagnostic_version, profile_path, source_input, child_docker, cleanup_child_resources,
+    resource_journal, register_private_custody)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,12 +56,17 @@ class Run:
     @staticmethod
     def input_selection(args):
         profile_bytes, profile = load_profile(args.profile, ROOT)
+        allowed = profile_brokers(profile)
+        brokers_arg = getattr(args, "brokers", None)
+        if brokers_arg is not None and brokers_arg.split(",") != list(allowed):
+            raise ValueError("brokers: selected profile requires exact --brokers " + ",".join(allowed))
         config_path = getattr(args, "platform_config", None)
         if (profile_path(profile) in PLATFORM_PROFILES) != (config_path is not None):
             raise ValueError("platformConfig: configuration and explicit platform profile are required together")
         configuration_bytes, configuration = None, None
         if config_path is not None:
-            configuration_bytes, configuration = load_configuration(config_path, profile["inputs"].get(CONFIG_1192))
+            configuration_bytes, configuration = load_configuration(
+                config_path, profile["inputs"].get(CONFIG_1192), allowed_brokers=allowed)
         return profile_bytes, profile, configuration_bytes, configuration
 
     def __init__(self, args):
@@ -94,7 +101,8 @@ class Run:
             config_destination = self.output / CONFIGURATION_PATH
             config_destination.parent.mkdir(parents=True)
             config_destination.write_bytes(configuration_bytes)
-            write_json(self.output / PROVENANCE_PATH, provenance(configuration_bytes, self.platform_configuration))
+            write_json(self.output / PROVENANCE_PATH, provenance(
+                configuration_bytes, self.platform_configuration, allowed_brokers=profile_brokers(self.profile)))
         self.identities = {"stage": "local-docker-first-stage", "targetProof": False, "preflightPassed": False}
         self.before = {}
         self.context = None
@@ -351,7 +359,7 @@ class Run:
         self.command([str(daprd), "--version"])
         self.command([str(cli), "--version"])
         self.identities.update({"preflightPassed": True, "daprdSha256": digest(daprd), "cliSha256": digest(cli), "dockerEndpoint": owner.endpoint})
-        for name in ["placement", "scheduler", *BROKERS, "openbao"]:
+        for name in ["placement", "scheduler", *profile_brokers(self.profile), "openbao"]:
             self.docker("pull", image_reference(self.profile, name), timeout=180)
         self.certificates()
         self.openbao()
@@ -451,7 +459,8 @@ class Run:
                               "--port", str(self.broker_port), "--target-file", target])
         self.wait(lambda: proxy.poll() is None and self.tcp_ready(self.broker_port))
         self.broker_secret.update({"caCert": (self.private / "ca.crt").read_text(), "clientCert": (self.private / "client.crt").read_text(), "clientKey": (self.private / "client.key").read_text()})
-        self.bao("secret/data/dapr/qualification-" + broker, {"data": self.broker_secret})
+        secret_response = self.bao("secret/data/dapr/qualification-" + broker, {"data": self.broker_secret})
+        self.broker_secret_version = (secret_response.get("data") or {}).get("version") if isinstance(secret_response, dict) else None
         self.broker_identity = json.loads(self.docker("inspect", self.broker_container)[1])[0]
         write_json(self.output / broker / "image-identity.json", {"containerId": self.broker_identity["Id"], "imageId": self.broker_identity["Image"], "requestedImage": self.broker_identity["Config"]["Image"], "kind": "disposable-broker-container"})
 
@@ -627,24 +636,87 @@ class Run:
             indexes.append(len(self.receipts) - 1)
         return indexes
 
+    def record_liveness(self, process, http_port, phase):
+        alive = process.poll() is None
+        self.receipts.append({
+            "argv": ["PROCESS", "liveness", "old-publisher", phase],
+            "startedUtc": utc(),
+            "endedUtc": utc(),
+            "exitCode": 0,
+            "output": json.dumps({"alive": alive, "httpPort": http_port, "pid": process.pid}, sort_keys=True),
+        })
+        return len(self.receipts) - 1, alive
+
+    def capture_kafka_authorizer_log(self, source_hint=None):
+        """Capture the complete broker authorizer audit log without truncation."""
+        if source_hint != "container-stdout":
+            code, output = self.docker("exec", self.broker_container, *AUTHORIZER_LOG_FILE_CAPTURE_ARGV, check=False)
+            if code == 0:
+                return "authorizer-log-file", len(self.receipts) - 1, self.redact(output)
+            if source_hint == "authorizer-log-file" or code != 44:
+                raise RuntimeError("untruncated broker authorizer log file capture failed")
+        code, output = self.docker("logs", self.broker_container, check=False)
+        if code != 0:
+            raise RuntimeError("untruncated broker authorizer log capture failed")
+        return "container-stdout", len(self.receipts) - 1, self.redact(output)
+
     def reconcile(self, scenario, observation, readback):
         """Use the exact retained readback for all new diagnostic counts and conclusions."""
-        if observation.get("diagnosticVersion") != 1 or scenario not in ("secret-rotation", "cancellation-backpressure"):
+        version = observation.get("diagnosticVersion")
+        if version not in (1, 2) or scenario not in ("secret-rotation", "cancellation-backpressure"):
             return
         if scenario == "secret-rotation":
             request = self.receipts[observation["denialObservation"]["publicationReceipt"]]
-            observation["oldGenerationDenied"] = attributable_denial(self.broker, request) and not any(
-                row["id"] == observation["staleMessageId"] and row["kind"] == "effect" for row in readback["ledger"])
-            observation["newGenerationEffects"] = sum(row["id"] == observation["messageId"] and row["kind"] == "effect" for row in readback["ledger"])
-            publications = [{"id": observation["messageId"], "status": observation["newPublishStatus"]},
-                            {"id": observation["staleMessageId"], "status": observation["stalePublishStatus"]}]
+            if version == 2:
+                pre_id = observation["preRotationMessageId"]
+                stale_id = observation["staleMessageId"]
+                observation["preRotationEffects"] = sum(row["id"] == pre_id and row["kind"] == "effect" for row in readback["ledger"])
+                observation["preRotationReceiptCount"] = sum(row["id"] == pre_id and row["kind"] == "receipt" for row in readback["ledger"])
+                observation["newGenerationEffects"] = sum(row["id"] == observation["messageId"] and row["kind"] == "effect" for row in readback["ledger"])
+                observation["staleReceiptCount"] = sum(row["id"] == stale_id and row["kind"] == "receipt" for row in readback["ledger"])
+                observation["staleEffects"] = sum(row["id"] == stale_id and row["kind"] == "effect" for row in readback["ledger"])
+                stale_elapsed = request.get("elapsedSeconds", 999)
+                observation["oldGenerationDenied"] = (
+                    attributable_denial(self.broker, request)
+                    and stale_elapsed <= 5
+                    and observation.get("brokerAuditDenyMatched") is True
+                    and observation["staleReceiptCount"] == 0
+                    and observation["staleEffects"] == 0
+                )
+                publications = [
+                    {"id": pre_id, "status": observation["preRotationPublishStatus"]},
+                    {"id": observation["messageId"], "status": observation["newPublishStatus"]},
+                    {"id": stale_id, "status": observation["stalePublishStatus"]},
+                ]
+            else:
+                observation["oldGenerationDenied"] = attributable_denial(self.broker, request) and not any(
+                    row["id"] == observation["staleMessageId"] and row["kind"] == "effect" for row in readback["ledger"])
+                observation["newGenerationEffects"] = sum(row["id"] == observation["messageId"] and row["kind"] == "effect" for row in readback["ledger"])
+                publications = [{"id": observation["messageId"], "status": observation["newPublishStatus"]},
+                                {"id": observation["staleMessageId"], "status": observation["stalePublishStatus"]}]
         else:
             publications = [*observation["publishResults"], {"id": observation["cancelledMessageId"], "status": 599}]
             observation["acknowledgedLoss"] = sum(row["status"] < 300 and not any(
                 item["id"] == row["id"] and item["kind"] == "effect" for item in readback["ledger"]) for row in observation["publishResults"])
             observation["cancelledEffects"] = sum(row["id"] == observation["cancelledMessageId"] and row["kind"] == "effect" for row in readback["ledger"])
-            rejected = [index for index, row in enumerate(self.receipts) if row.get("input", {}).get("id") in {item["id"] for item in observation["publishResults"]} and pressure_rejection(self.broker, row)]
-            observation.update(negativeConfirmRejected=bool(rejected), rejectedConfirmReceipts=rejected)
+            if version == 2:
+                fault_ids = {item["id"] for item in observation["faultResults"]}
+                rejected = [index for index, row in enumerate(self.receipts)
+                            if row.get("input", {}).get("id") in fault_ids
+                            and pressure_rejection(self.broker, row, diagnostic_version=2)]
+                non_ack_ids = {item["id"] for item in observation["publishResults"] if item["status"] >= 300}
+                observation["acknowledgedBeforeCount"] = sum(row["status"] == 204 for row in observation["preFaultResults"])
+                observation["acknowledgedAfterCount"] = sum(row["status"] == 204 for row in observation["postFaultResults"])
+                observation["acknowledgedCount"] = sum(row["status"] < 300 for row in observation["publishResults"])
+                observation["rejectedPersistedEffects"] = sum(
+                    item["id"] in non_ack_ids and item["kind"] == "effect" for item in readback["ledger"])
+                observation.update(
+                    negativeConfirmRejected=bool(rejected) and len(rejected) == len(observation["faultResults"]),
+                    rejectedConfirmReceipts=rejected,
+                )
+            else:
+                rejected = [index for index, row in enumerate(self.receipts) if row.get("input", {}).get("id") in {item["id"] for item in observation["publishResults"]} and pressure_rejection(self.broker, row)]
+                observation.update(negativeConfirmRejected=bool(rejected), rejectedConfirmReceipts=rejected)
             publications[-1]["status"] = next(row["httpStatus"] for row in reversed(self.receipts) if row.get("input", {}).get("id") == observation["cancelledMessageId"])
         observation["publicationReconciliation"] = reconcile_publications(publications, readback)
         observation["boundedObservationOnly"] = True
@@ -785,6 +857,8 @@ class Run:
             finally:
                 self.stop(negative)
         if scenario == "secret-rotation":
+            if self.broker == "kafka" and profile_diagnostic_version(self.profile) == 2:
+                return self.kafka_secret_rotation_v2()
             # Publish new generation, restart both startup-loaded consumers,
             # then revoke the old broker credential and verify denial separately.
             old_publisher, old_endpoint = self.publisher, self.publisher_url
@@ -839,6 +913,8 @@ class Run:
                     denialObservation={"publicationReceipt": stale_receipt, "revocationReceipts": revocations, "stateReceipt": state_receipt})
             return observation
         if scenario == "cancellation-backpressure":
+            if self.broker == "kafka" and profile_diagnostic_version(self.profile) == 2:
+                return self.kafka_pressure_v2()
             self.stop(self.consumer)
             quota_receipt = None
             policy = None
@@ -890,10 +966,214 @@ class Run:
             observation = {"messageId": event_id, "unboundPublishStatus": status, "allowedEffects": self.count(event_id), "bindingAbsent": True, "unboundMessageId": missing_id}
             if selected:
                 after_receipt, absent_after = self.binding_inventory()
-                observation.update(diagnosticVersion=1, bindingAbsent=absent_before and absent_after,
+                observation.update(diagnosticVersion=profile_diagnostic_version(self.profile), bindingAbsent=absent_before and absent_after,
                     bindingObservation={"beforeReceipt": before_receipt, "afterReceipt": after_receipt})
             return observation
         raise ValueError(scenario)
+
+    def kafka_secret_rotation_v2(self):
+        """B1-lean: dedicated live old_publisher, < 2.5s pre-rotation control, and untruncated DENY audit."""
+        self.stop(self.publisher)
+        old_publisher, old_endpoint = self.sidecar("qualification-publisher", self.app_port)
+        old_port = int(old_endpoint.rsplit(":", 1)[1])
+        old_pid = old_publisher.pid
+        old_cert_sha = hashlib.sha256((self.private / "client.crt").read_bytes()).hexdigest()
+        old_kv_version = getattr(self, "broker_secret_version", None)
+        try:
+            pre_liveness_receipt, alive_pre_rotation = self.record_liveness(old_publisher, old_port, "pre-rotation")
+            pre_id, pre_status = self.publish(endpoint=old_endpoint, timeout=5)
+            pre_receipt = len(self.receipts) - 1
+            pre_elapsed = self.receipts[pre_receipt]["elapsedSeconds"]
+            if pre_status == 204:
+                self.wait(lambda: self.count(pre_id) == 1)
+            for topic in self.profile["topics"]:
+                if topic != "qualification.missing-binding":
+                    self.kafka("kafka-acls.sh", "--add", "--allow-principal", "User:CN=rotated", "--operation", "Read", "--operation", "Write", "--operation", "Describe", "--topic", topic)
+            self.kafka("kafka-acls.sh", "--add", "--allow-principal", "User:CN=rotated", "--operation", "Read", "--group", "qualification-consumer")
+            self.broker_secret.update({"clientCert": (self.private / "rotated.crt").read_text(), "clientKey": (self.private / "rotated.key").read_text()})
+            rotated_response = self.bao("secret/data/dapr/qualification-kafka", {"data": self.broker_secret})
+            new_kv_version = (rotated_response.get("data") or {}).get("version") if isinstance(rotated_response, dict) else None
+            self.receipts.append({
+                "argv": ["OPENBAO", "kv-version", "qualification-kafka", "rotated"],
+                "startedUtc": utc(),
+                "endedUtc": utc(),
+                "exitCode": 0,
+                "output": json.dumps({"newVersion": new_kv_version, "oldVersion": old_kv_version}, sort_keys=True),
+            })
+            kv_version_receipt = len(self.receipts) - 1
+            self.broker_secret_version = new_kv_version
+            new_cert_sha = hashlib.sha256((self.private / "rotated.crt").read_bytes()).hexdigest()
+            self.stop(self.consumer)
+            self.consumer, self.consumer_url = self.sidecar("qualification-consumer", self.app_port)
+            self.publisher, self.publisher_url = self.sidecar("qualification-publisher", self.app_port)
+            new_port = int(self.publisher_url.rsplit(":", 1)[1])
+            new_pid = self.publisher.pid
+            event_id, new_status = self.publish()
+            new_receipt = len(self.receipts) - 1
+            if new_status == 204:
+                self.wait(lambda: self.count(event_id) == 1)
+            revocations = []
+            for topic in self.profile["topics"]:
+                if topic != "qualification.missing-binding":
+                    self.kafka("kafka-acls.sh", "--add", "--deny-principal", "User:CN=client", "--operation", "All", "--topic", topic)
+                    revocations.append(len(self.receipts) - 1)
+            self.kafka("kafka-acls.sh", "--list", "--topic", "qualification.events")
+            state_receipt = len(self.receipts) - 1
+            audit_source, before_audit_receipt, before_audit_text = self.capture_kafka_authorizer_log()
+            pre_stale_liveness_receipt, alive_pre_stale = self.record_liveness(old_publisher, old_port, "pre-stale")
+            stale_id, stale_status = self.publish(endpoint=old_endpoint, timeout=5)
+            stale_receipt = len(self.receipts) - 1
+            post_stale_liveness_receipt, alive_post_stale = self.record_liveness(old_publisher, old_port, "post-stale")
+            audit_deadline = time.monotonic() + 1.0
+            while True:
+                audit_source_after, after_audit_receipt, after_audit_text = self.capture_kafka_authorizer_log(source_hint=audit_source)
+                if not after_audit_text.startswith(before_audit_text):
+                    raise RuntimeError("broker authorizer log was truncated or rewritten between pre-stale and post-stale captures")
+                delta_text = after_audit_text[len(before_audit_text):]
+                audit_deny_matched = bool(KAFKA_B1_DENY_AUDIT_PATTERN.search(delta_text))
+                if audit_deny_matched or time.monotonic() >= audit_deadline:
+                    break
+                time.sleep(0.2)
+            audit_path = "kafka/secret-rotation/authorizer-audit-delta.log"
+            retained_audit = self.output / audit_path
+            retained_audit.parent.mkdir(parents=True, exist_ok=True)
+            retained_audit.write_text(delta_text, encoding="utf-8")
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and self.count(stale_id) == 0:
+                time.sleep(0.2)
+            stale_elapsed = self.receipts[stale_receipt].get("elapsedSeconds", 999)
+            stale_receipts = self.count(stale_id, "receipt")
+            stale_effects = self.count(stale_id)
+            denied = (
+                attributable_denial(self.broker, self.receipts[stale_receipt])
+                and stale_elapsed <= 5
+                and audit_deny_matched
+                and stale_receipts == 0
+                and stale_effects == 0
+            )
+            return {
+                "diagnosticVersion": 2,
+                "messageId": event_id,
+                "preRotationMessageId": pre_id,
+                "preRotationPublishStatus": pre_status,
+                "preRotationElapsedSeconds": pre_elapsed,
+                "preRotationEffects": self.count(pre_id),
+                "preRotationReceiptCount": self.count(pre_id, "receipt"),
+                "newPublishStatus": new_status,
+                "newGenerationEffects": self.count(event_id),
+                "staleMessageId": stale_id,
+                "stalePublishStatus": stale_status,
+                "staleReceiptCount": stale_receipts,
+                "staleEffects": stale_effects,
+                "oldGenerationDenied": denied,
+                "brokerAuditDenyMatched": audit_deny_matched,
+                "controlledRestart": True,
+                "rotationIsolation": {
+                    "oldPublisherPid": old_pid,
+                    "newPublisherPid": new_pid,
+                    "oldPublisherHttpPort": old_port,
+                    "newPublisherHttpPort": new_port,
+                    "oldCertSha256": old_cert_sha,
+                    "newCertSha256": new_cert_sha,
+                    "oldKvVersion": old_kv_version,
+                    "newKvVersion": new_kv_version,
+                    "kvVersionReceipt": kv_version_receipt,
+                    "livenessReceipts": {
+                        "preRotation": pre_liveness_receipt,
+                        "preStale": pre_stale_liveness_receipt,
+                        "postStale": post_stale_liveness_receipt,
+                    },
+                    "oldPublisherAlivePreRotation": alive_pre_rotation,
+                    "oldPublisherAlivePreStale": alive_pre_stale,
+                    "oldPublisherAlivePostStale": alive_post_stale,
+                    "coldCertRevocationClaimed": False,
+                    "wireCloudEventCorrelationClaimed": False,
+                },
+                "denialObservation": {
+                    "preRotationPublicationReceipt": pre_receipt,
+                    "newPublicationReceipt": new_receipt,
+                    "publicationReceipt": stale_receipt,
+                    "revocationReceipts": revocations,
+                    "stateReceipt": state_receipt,
+                    "auditLog": {
+                        "source": audit_source_after,
+                        "beforeReceipt": before_audit_receipt,
+                        "afterReceipt": after_audit_receipt,
+                        "beforeSha256": hashlib.sha256(before_audit_text.encode("utf-8")).hexdigest(),
+                        "afterSha256": hashlib.sha256(after_audit_text.encode("utf-8")).hexdigest(),
+                        "deltaPath": audit_path,
+                        "deltaSha256": digest(retained_audit),
+                        "truncated": False,
+                    },
+                },
+            }
+        finally:
+            self.stop(old_publisher)
+
+    def kafka_pressure_v2(self):
+        """A1: dynamic min.insync.replicas=2 quorum rejection, recovery controls, and paused-broker cancel."""
+        self.stop(self.consumer)
+        pre_results = [self.publish("backpressure", timeout=12) for _ in range(2)]
+        states = {"before": self.pressure_state()}
+        self.kafka("kafka-configs.sh", "--alter", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--add-config", "min.insync.replicas=2")
+        apply_receipt = len(self.receipts) - 1
+        try:
+            self.kafka("kafka-configs.sh", "--describe", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--all")
+            describe_effective_receipt = len(self.receipts) - 1
+            fault_results = [self.publish("backpressure", timeout=12) for _ in range(3)]
+        finally:
+            self.kafka("kafka-configs.sh", "--alter", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--delete-config", "min.insync.replicas")
+            remove_receipt = len(self.receipts) - 1
+            self.kafka("kafka-configs.sh", "--describe", "--entity-type", "topics", "--entity-name", "qualification.backpressure", "--all")
+            describe_restored_receipt = len(self.receipts) - 1
+        post_results = [self.publish("backpressure", timeout=12) for _ in range(2)]
+        results = [*pre_results, *fault_results, *post_results]
+        states["afterPublish"] = self.pressure_state()
+        self.docker("pause", self.broker_container)
+        started = time.monotonic()
+        try:
+            cancelled_id, status = self.publish(timeout=1)
+            bounded = time.monotonic() - started
+        finally:
+            self.docker("unpause", self.broker_container)
+        self.consumer, self.consumer_url = self.sidecar("qualification-consumer", self.app_port)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and any(code < 300 and self.count(event_id) == 0 for event_id, code in results):
+            time.sleep(0.2)
+        states["afterReadback"] = self.pressure_state()
+        pre_rows = [{"id": event_id, "status": code} for event_id, code in pre_results]
+        fault_rows = [{"id": event_id, "status": code} for event_id, code in fault_results]
+        post_rows = [{"id": event_id, "status": code} for event_id, code in post_results]
+        all_rows = [*pre_rows, *fault_rows, *post_rows]
+        loss = sum(row["status"] < 300 and self.count(row["id"]) == 0 for row in all_rows)
+        rejected_persisted = sum(row["status"] >= 300 and self.count(row["id"]) > 0 for row in all_rows)
+        return {
+            "diagnosticVersion": 2,
+            "cancelled": status == 599,
+            "cancelledMessageId": cancelled_id,
+            "cancelledEffects": self.count(cancelled_id),
+            "boundedSeconds": bounded,
+            "negativeConfirmRejected": False,
+            "acknowledgedBeforeCount": sum(row["status"] == 204 for row in pre_rows),
+            "acknowledgedAfterCount": sum(row["status"] == 204 for row in post_rows),
+            "acknowledgedCount": sum(row["status"] < 300 for row in all_rows),
+            "acknowledgedLoss": loss,
+            "rejectedPersistedEffects": rejected_persisted,
+            "publishResults": all_rows,
+            "preFaultResults": pre_rows,
+            "faultResults": fault_rows,
+            "postFaultResults": post_rows,
+            "pressureFaultObservation": {
+                "applyReceipt": apply_receipt,
+                "describeEffectiveReceipt": describe_effective_receipt,
+                "removeReceipt": remove_receipt,
+                "describeRestoredReceipt": describe_restored_receipt,
+            },
+            "brokerStateReceipts": states,
+            "consumerGroupStates": {
+                phase: kafka_group_available(self.receipts[indexes[2]]) for phase, indexes in states.items()
+            },
+        }
 
     def kafka_retention(self):
         """Observe native retained-log expiry and acknowledged replay through Dapr."""
@@ -972,7 +1252,10 @@ class Run:
                         owned = json.loads(output)[0]
                         if owned["Id"] != identity or owned["Config"].get("Labels", {}).get("hexalith.qualification") != self.run_id:
                             raise ValueError("refusing cleanup of unowned container ID")
-                        self.docker("logs", "--tail", "150", identity, check=False)
+                        if profile_diagnostic_version(self.profile) == 2:
+                            self.docker("logs", identity, check=False)
+                        else:
+                            self.docker("logs", "--tail", "150", identity, check=False)
                         self.docker("unpause", identity, check=False)
                         self.docker("rm", "-f", "-v", identity)
                     # A failed inspect is not proof of absence. Inventory independently.
@@ -1045,24 +1328,24 @@ def main():
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--platform-config", type=Path, help="bounded schema-1 Platform JSON paired with an explicit Platform profile")
     parser.add_argument("--exclusive-worker", type=Path, default=os.environ.get("QUALIFICATION_EXCLUSIVE_WORKER"), help="exclusive disposable worker allocation JSON; required before Docker mutation")
-    parser.add_argument("--brokers", default="rabbitmq,kafka")
+    parser.add_argument("--brokers", default=None)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--validate-only", action="store_true", help="check profile and configuration offline without creating a packet")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
-    if args.brokers.split(",") != list(BROKERS):
-        parser.error("both candidates rabbitmq,kafka are required; missing requested scenarios cannot pass")
     if not args.validate_only and args.output is None:
         parser.error("--output is required for capture")
     try:
         if args.validate_only:
             profile_bytes, profile, configuration_bytes, config = Run.input_selection(args)
+            allowed = profile_brokers(profile)
             receipt = {"profile": profile_path(profile), "profileSha256": hashlib.sha256(profile_bytes).hexdigest(),
-                       "lockedInputs": len(profile["inputs"]), "vectors": len(BROKERS) * len(SCENARIOS)}
+                       "brokers": list(allowed), "diagnosticVersion": profile_diagnostic_version(profile),
+                       "lockedInputs": len(profile["inputs"]), "vectors": len(allowed) * len(SCENARIOS)}
             if config is not None:
-                receipt["configuration"] = provenance(configuration_bytes, config)
+                receipt["configuration"] = provenance(configuration_bytes, config, allowed_brokers=allowed)
                 receipt["componentSha256"] = {}
-                for broker in BROKERS:
+                for broker in allowed:
                     path = ROOT / "deploy/dapr/qualification" / (broker + ".yaml")
                     rendered = component_source(path.read_text(), broker, config)
                     receipt["componentSha256"][broker] = hashlib.sha256(rendered.encode()).hexdigest()
@@ -1075,9 +1358,10 @@ def main():
         print(f"FAIL: qualification input rejected: {error}")
         return 1
     blocker = None
+    allowed = profile_brokers(run.profile)
     try:
         run.prepare()
-        for broker in BROKERS:
+        for broker in allowed:
             try:
                 run.run_broker(broker)
             except (RuntimeError, TimeoutError, OSError, ValueError, KeyError) as error:
@@ -1088,7 +1372,7 @@ def main():
     except (RuntimeError, TimeoutError, OSError, ValueError, KeyError, KeyboardInterrupt) as error:
         blocker = str(error)
     finally:
-        for broker in BROKERS:
+        for broker in allowed:
             for scenario in SCENARIOS:
                 if scenario not in run.packet["brokers"].get(broker, {}):
                     run.record(broker, scenario, {"blockedBy": run.redact(blocker or "not executed"), "failureClass": "infrastructure-blocker"})

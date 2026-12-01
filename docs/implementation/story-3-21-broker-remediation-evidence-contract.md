@@ -1,5 +1,21 @@
 # Story 3.21 — offline remediation assessment and proposed evidence contract
 
+**Phase A Kafka-only admission decisions (2026-12-01):** Owner `"apply recommended"` approved
+[sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md](../../_bmad-output/planning-artifacts/sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md)
+(**`A1 + B1-lean + C1 (v6.12.2)`**), superseding the error-89 pressure stop rule and the
+broker-log-HTTP-ID rotation stop rule **only** for the forthcoming versioned `diagnosticVersion: 2`
+Kafka-only 12-vector profile: (`A1`) dynamic topic `min.insync.replicas=2` (`NOT_ENOUGH_REPLICAS`,
+exact Dapr `ErrorInfo`: `"kafka server: Messages are rejected since there are fewer in-sync replicas than required"`)
+with non-vacuous zero acknowledged loss (2 pre-fault + 2 post-fault controls alongside 3 fault-window
+publishes) and unchanged `<= 10s` paused-broker cancellation; (`B1-lean`) dedicated live `old_publisher`
+with `< 2.5s` pre-rotation control, `poll()`/`pid`/cert-SHA256/OpenBao-KV separation, attributable
+Dapr `400–598` denial, complete retained broker `StandardAuthorizerData` `INFO` `DENY` audit witness,
+`0` stale effects over `3s`, and Phase B deferral of cold-cert revocation; and (`C1`) single tagged
+`Hexalith.Builds` `v6.12.2` (`9ebef318`) alignment with durable offline `hexalith-package-publication.v1.json`
+retention. Historical `diagnosticVersion: 1` locks/packets, Nov 9 historical unadjudicability,
+Candidate-02 (`20/24` technical FAIL), RabbitMQ DW-28 deferral, and all hosted/production/AD-26/4.16/G5
+gates remain unchanged.
+
 **Current scope (2026-11-26):** The owner approved a Kafka-only successor with
 all 12 Kafka vectors and their existing predicates. RabbitMQ work is deferred
 until separate qualification. The two-broker planning below records the original

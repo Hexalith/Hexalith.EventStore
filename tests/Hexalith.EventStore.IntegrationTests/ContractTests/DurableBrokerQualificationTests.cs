@@ -23,9 +23,13 @@ public sealed class DurableBrokerQualificationTests
         string[] expected = ["crash-redelivery", "broker-restart", "durable-quarantine", "failed-diversion",
             "retention-expiry", "stable-id-deduplication", "app-topic-scopes", "tls-negative", "missing-secret",
             "secret-rotation", "cancellation-backpressure", "missing-bindings"];
-        foreach (string broker in new[] { "rabbitmq", "kafka" })
+        string[] expectedBrokers = DurableBrokerQualificationFixture.ExpectedBrokers(fixture.SelectedProfile);
+        JsonElement brokersElement = packet.RootElement.GetProperty("brokers");
+        brokersElement.EnumerateObject().Select(entry => entry.Name).Order(StringComparer.Ordinal)
+            .ShouldBe(expectedBrokers.Order(StringComparer.Ordinal));
+        foreach (string broker in expectedBrokers)
         {
-            JsonElement results = packet.RootElement.GetProperty("brokers").GetProperty(broker);
+            JsonElement results = brokersElement.GetProperty(broker);
             results.EnumerateObject().Select(result => result.Name).Order(StringComparer.Ordinal)
                 .ShouldBe(expected.Order(StringComparer.Ordinal));
             foreach (string scenario in expected)

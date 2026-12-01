@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import tarfile
 import urllib.request
-from dapr_runtime_qualification import PLATFORM_1192_ID, load_profile
+from dapr_runtime_qualification import VERSIONED_1192_IDS, load_profile
 
 
 def main():
@@ -34,7 +34,7 @@ def main():
     ]:
         identity = profile['runtime'].get('archives', {}).get(binary)
         url = f'https://github.com/{repository}/releases/download/v{version}/{binary}_linux_amd64.tar.gz'
-        if profile.get('profileId') == PLATFORM_1192_ID:
+        if profile.get('profileId') in VERSIONED_1192_IDS:
             url = identity['url']
         with urllib.request.urlopen(url, timeout=120) as response:
             data = response.read()

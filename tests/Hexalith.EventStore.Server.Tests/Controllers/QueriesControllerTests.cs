@@ -661,11 +661,34 @@ public partial class QueriesControllerTests {
     [InlineData("*")]
     [InlineData("\"\"")]
     [InlineData("\"*\"")]
+    [InlineData("\"v1\u007f\"")]
     [InlineData("W/\"weak\"")]
     [InlineData("")]
     [InlineData("\"other\" trailing")]
     public async Task Submit_MatchingValidatorBeforeMalformedTail_Returns200(string tail) {
         string validator = GenerateTestETag();
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: validator)));
+        QueriesController controller = CreateController(mediator);
+
+        (await controller.Submit(CreateTestRequest(), $"\"{validator}\",{tail}", CancellationToken.None))
+            .ShouldBeOfType<OkObjectResult>();
+    }
+
+    [Theory]
+    [InlineData("oversized")]
+    [InlineData("non-ascii")]
+    [InlineData("ascii-del")]
+    public async Task Submit_MatchingValidatorBeforeInvalidUnquotedSelfRoutingTail_Returns200(string caseName) {
+        string validator = GenerateTestETag("orders");
+        string prefix = SelfRoutingETag.Encode("orders", string.Empty);
+        string tail = caseName switch {
+            "oversized" => SelfRoutingETag.Encode("orders", new string('x', 4097 - prefix.Length)),
+            "non-ascii" => SelfRoutingETag.Encode("orders", "modèle"),
+            "ascii-del" => SelfRoutingETag.Encode("orders", "v1\u007f"),
+            _ => throw new ArgumentOutOfRangeException(nameof(caseName), caseName, null),
+        };
         IMediator mediator = Substitute.For<IMediator>();
         _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: validator)));
@@ -848,6 +871,8 @@ public partial class QueriesControllerTests {
     [InlineData("v1", 2)]
     [InlineData("v1", 4096)]
     [InlineData("revision!", 9)]
+    [InlineData("#rev~1", 6)]
+    [InlineData("v1*2", 4)]
     public async Task Submit_ProducerBoundValidator_Returns200Then304ThenChanged200(string validatorPrefix, int validatorLength) {
         ArgumentNullException.ThrowIfNull(validatorPrefix);
         string revisionOneTag = validatorPrefix.PadRight(validatorLength, 'x');
@@ -948,6 +973,7 @@ public partial class QueriesControllerTests {
     [InlineData(" leading")]
     [InlineData("trailing ")]
     [InlineData("inner space")]
+    [InlineData("v1\u007f")]
     [InlineData("modèle")]
     [InlineData(null)]
     public async Task Submit_InvalidProducerValidator_OmitsValidatorAndPreservesIndependentMetadata(string? invalidETag) {

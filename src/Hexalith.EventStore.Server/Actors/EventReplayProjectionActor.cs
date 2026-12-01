@@ -25,7 +25,7 @@ namespace Hexalith.EventStore.Server.Actors;
 /// </para>
 /// <para>
 /// Caching and HTTP validator interaction:
-/// 1. Persisted-state writes (<see cref="UpdateProjectionAsync(ProjectionState, CancellationToken)"/>, <see cref="PromoteProjectionAsync"/>, <see cref="PromoteReplayAsync"/>, and <see cref="RollbackProjectionAsync"/>) write or remove <see cref="ProjectionState"/> in DAPR actor state, immediately invalidate this warm actor's in-memory cache via <see cref="CachingProjectionActor.InvalidateCache"/>, and (except rollback) trigger <see cref="IProjectionChangeNotifier"/> to rotate the shared actor-cache stamp.
+/// 1. Persisted-state writes (<see cref="UpdateProjectionAsync(ProjectionState, CancellationToken)"/>, <see cref="PromoteProjectionAsync"/>, <see cref="PromoteReplayAsync"/>, and <see cref="RollbackProjectionAsync"/>) write or remove <see cref="ProjectionState"/> in DAPR actor state, immediately invalidate this warm actor's in-memory cache, and (except rollback) trigger <see cref="IProjectionChangeNotifier"/> to rotate the shared actor-cache stamp.
 /// 2. Query arrives → <see cref="CachingProjectionActor.QueryAsync"/> checks its in-memory cache against the actor-cache stamp from <see cref="IETagService"/>.
 /// 3. Cache miss (local cache invalidated or actor-cache stamp changed) → calls <see cref="ExecuteQueryAsync"/> → reads <see cref="ProjectionState"/> from DAPR actor state, derives a deterministic SHA-256 self-routing HTTP validator in <see cref="QueryResponseMetadata.ETag"/> from the returned <see cref="ProjectionState.StateBytes"/>, and caches the result in memory.
 /// 4. Cache hit (same actor-cache stamp and warm local cache) → returns the in-memory cached payload and its bound HTTP validator directly (no DAPR state read).
@@ -88,7 +88,7 @@ public partial class EventReplayProjectionActor(
         Log.ProjectionStatePersisted(logger, Id.GetId(), state.ProjectionType, state.TenantId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 2. Regenerate ETag + broadcast SignalR (fail-open on notifier path)
+        // 2. Rotate the actor-cache stamp + broadcast SignalR (fail-open on notifier path)
         try {
             await NotifyProjectionHintsAsync(state, cancellationToken).ConfigureAwait(false);
         }

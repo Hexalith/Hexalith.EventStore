@@ -12,9 +12,9 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
-    from .ext_protection_component_build import component_build_policy
+    from .ext_protection_component_build import build_settings
 else:
-    from ext_protection_component_build import component_build_policy
+    from ext_protection_component_build import build_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('ext_protection_loop7_installation', ROOT / 'tools/ext_protection_1.py')
@@ -94,7 +94,7 @@ class ShippedRoleClosureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix='protection-shipped-closure-'); cls.addClassCleanup(cls.temporary.cleanup)
-        configuration, project_references = component_build_policy()
+        configuration, project_references, build_environment = build_settings()
         cls.directory = Path(cls.temporary.name); cls.platform = v.qualification_platform_root(ROOT)
         cls.host = Path(shutil.which('dotnet')).resolve(); cls.roles = {}
         cls.template = max((cls.host.parent / 'packs/Microsoft.NETCore.App.Host.linux-x64').glob(f'{v.ROLE_RUNTIME_MAJOR}.0.*/runtimes/linux-x64/native/apphost'), key=lambda path: tuple(map(int, path.parts[-5].split('.'))))
@@ -110,8 +110,7 @@ class ShippedRoleClosureTests(unittest.TestCase):
                        '-p:EnableHotReloadInRuntimeConfigDevFile=false', '-p:HexalithEventStoreRoot=' + str(ROOT)]
             for name in ('HexalithCommonsRoot', 'HexalithTenantsBasePath'):
                 if os.environ.get(name): command.append('-p:' + name + '=' + os.environ[name])
-            build_env = os.environ.copy()
-            built = subprocess.run(command, env=build_env, capture_output=True, text=True, timeout=300)
+            built = subprocess.run(command, env=build_environment, capture_output=True, text=True, timeout=300)
             if built.returncode: raise AssertionError(built.stdout + built.stderr)
             installed = cls.directory / role; shutil.copytree(output, installed)
             key, public = installed / 'private-test.pem', installed / 'public.pem'

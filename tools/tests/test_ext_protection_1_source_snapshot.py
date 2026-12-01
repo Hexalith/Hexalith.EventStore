@@ -10,9 +10,9 @@ import tempfile
 import unittest
 
 if __package__:
-    from .ext_protection_component_build import component_build_policy
+    from .ext_protection_component_build import build_settings
 else:
-    from ext_protection_component_build import component_build_policy
+    from ext_protection_component_build import build_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('ext_protection_snapshot_source', ROOT / 'tools/ext_protection_1.py')
@@ -34,20 +34,19 @@ class SourceSnapshotEmissionTests(unittest.TestCase):
         else:
             # Package probes rebuild the selected source for the current harness runtime;
             # the owning catalog still selects its retained SDK package family.
-            configuration, project_references = component_build_policy()
+            configuration, project_references, build_environment = build_settings()
             platform = ROOT / 'references/Hexalith.Platform'
             if not (platform / 'tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj').is_file():
                 platform = ROOT.parent / 'platform'
             argv = ['dotnet', 'build', str(platform / 'tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj'),
                     '-c', configuration, '-p:UseHexalithProjectReferences=' + project_references, '-p:HexalithEventStoreRoot=' + str(ROOT),
                     *(['-p:CustomAfterMicrosoftCommonProps=' + str(ROOT / 'tools/tests/ext_protection_component_runtime.props')] if project_references == 'false' else []), '-p:GeneratePackageOnBuild=false', '-p:RunAnalyzers=false', '-m:1', '-nodeReuse:false']
-            build_env = os.environ.copy()
-            built = subprocess.run(argv, cwd=platform, env=build_env, capture_output=True, text=True, timeout=300, check=False)
+            built = subprocess.run(argv, cwd=platform, env=build_environment, capture_output=True, text=True, timeout=300, check=False)
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
             evaluated = subprocess.run(
                 ['dotnet', 'msbuild', argv[2], '-p:Configuration=' + configuration, '-getProperty:TargetPath', *argv[5:]],
-                cwd=platform, env=build_env, capture_output=True, text=True, timeout=60, check=False)
+                cwd=platform, env=build_environment, capture_output=True, text=True, timeout=60, check=False)
             assembly = Path(evaluated.stdout.strip())
             if evaluated.returncode or not assembly.is_absolute() or not assembly.is_file():
                 raise AssertionError('Owning component project must report its built TargetPath: '

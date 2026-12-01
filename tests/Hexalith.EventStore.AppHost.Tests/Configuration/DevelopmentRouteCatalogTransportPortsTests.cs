@@ -1,72 +1,120 @@
+using System.Net;
+using System.Net.Sockets;
+
 using Hexalith.EventStore.Aspire;
 
 namespace Hexalith.EventStore.AppHost.Tests.Configuration;
 
-/// <summary>Verifies Development control-plane ports without launching applications or native services.</summary>
+/// <summary>Verifies the transport owns each automatic socket until its native service can bind it.</summary>
 public sealed class DevelopmentRouteCatalogTransportPortsTests
 {
-    /// <summary>Duplicate ephemeral results cannot be shared by the public or auxiliary listeners.</summary>
+    /// <summary>Concurrent topologies reserve different endpoints and release one native service's ports at a time.</summary>
     [Fact]
-    public void RepeatedEphemeralCandidatesAreSkippedAcrossTheWholeStartup()
+    public void AutomaticPortsStayReservedUntilTheirServiceLaunch()
     {
-        Queue<int> candidates = new([41001, 41001, 41002, 41001, 41002, 41003, 41002, 41004, 41003, 41004, 41005]);
-        var ports = new DevelopmentRouteCatalogTransportPorts(null, null, candidates.Dequeue);
+        using var first = new DevelopmentRouteCatalogTransportPorts(null, null);
+        using var second = new DevelopmentRouteCatalogTransportPorts(null, null);
+        int[] firstPorts = AllPorts(first);
+        int[] secondPorts = AllPorts(second);
 
-        ports.PlacementAddress.ShouldBe("127.0.0.1:41001");
-        ports.SchedulerAddress.ShouldBe("127.0.0.1:41002");
-        ports.SentryAddress.ShouldBe("127.0.0.1:41003");
-        ports.Allocate().ShouldBe(41004);
-        ports.Allocate().ShouldBe(41005);
-        candidates.ShouldBeEmpty();
+        firstPorts.Concat(secondPorts).Distinct().Count().ShouldBe(18);
+        AssertReserved(firstPorts);
+        AssertReserved(secondPorts);
+
+        first.ReleaseSentry();
+        using var sentry = Bind(first.Sentry);
+        using var sentryHealth = Bind(first.SentryHealth);
+        AssertReserved(firstPorts.Except([first.Sentry, first.SentryHealth]));
+        AssertReserved(secondPorts);
+
+        first.ReleasePlacement();
+        using var placement = Bind(first.Placement);
+        using var placementHealth = Bind(first.PlacementHealth);
+        using var placementRaft = Bind(first.PlacementRaft);
+        AssertReserved([first.Scheduler, first.SchedulerHealth, first.SchedulerEtcdClient, first.SchedulerEtcdPeer]);
+        AssertReserved(secondPorts);
+
+        first.ReleaseScheduler();
+        using var scheduler = Bind(first.Scheduler);
+        using var schedulerHealth = Bind(first.SchedulerHealth);
+        using var schedulerEtcdClient = Bind(first.SchedulerEtcdClient);
+        using var schedulerEtcdPeer = Bind(first.SchedulerEtcdPeer);
+        AssertReserved(secondPorts);
+
+        // A failed startup disposes every remaining reservation.
+        second.Dispose();
+        foreach (int port in secondPorts)
+        {
+            using var rebound = Bind(port);
+        }
     }
 
-    /// <summary>An explicit scheduler port is reserved before allocating a missing placement port or Sentry.</summary>
+    /// <summary>Explicit addresses are respected even when owned by another process, so native startup can report a bind failure.</summary>
     [Fact]
-    public void ConfiguredSchedulerPortIsReservedBeforeSelectingPlacementOrSentry()
+    public void ExplicitEndpointsAreExcludedFromAutomaticReservations()
     {
-        Queue<int> candidates = new([42001, 42002, 42001, 42003]);
-        var ports = new DevelopmentRouteCatalogTransportPorts(null, "127.0.0.1:42001", candidates.Dequeue);
+        using var caller = new DevelopmentRouteCatalogTransportPorts(null, null);
+        using var transport = new DevelopmentRouteCatalogTransportPorts("127.0.0.1:" + caller.Placement, "127.0.0.1:" + caller.Scheduler);
 
-        ports.PlacementAddress.ShouldBe("127.0.0.1:42002");
-        ports.SchedulerAddress.ShouldBe("127.0.0.1:42001");
-        ports.SentryAddress.ShouldBe("127.0.0.1:42003");
-        candidates.ShouldBeEmpty();
+        transport.Placement.ShouldBe(caller.Placement);
+        transport.Scheduler.ShouldBe(caller.Scheduler);
+        AllPorts(transport).Distinct().Count().ShouldBe(9);
+        AllPorts(transport).Intersect(AllPorts(caller)).ShouldBe([caller.Placement, caller.Scheduler]);
+
+        transport.ReleasePlacement();
+        transport.ReleaseScheduler();
+        AssertReserved(AllPorts(caller));
     }
 
-    /// <summary>Duplicate explicit addresses fail before automatic allocation.</summary>
-    [Fact]
-    public void DuplicateConfiguredEndpointsAreRefusedBeforeAllocation()
-    {
-        Should.Throw<InvalidOperationException>(() => new DevelopmentRouteCatalogTransportPorts(
-            "127.0.0.1:42001", "127.0.0.1:42001", () => throw new NotSupportedException()))
-            .Message.ShouldBe("Owned control-plane endpoints must be distinct.");
-    }
-
-    /// <summary>Noncanonical or reserved explicit addresses fail before automatic allocation.</summary>
+    /// <summary>Rejects malformed, non-loopback, noncanonical and known shared service addresses.</summary>
     [Theory]
+    [InlineData("localhost:51000")]
+    [InlineData("127.0.0.2:51000")]
+    [InlineData("127.0.0.1:051000")]
     [InlineData("127.0.0.1:50005")]
-    [InlineData("127.0.0.1:06060")]
-    [InlineData("127.0.0.2:42001")]
-    [InlineData("localhost:42001")]
-    public void InvalidConfiguredEndpointsAreRefusedBeforeAllocation(string address)
+    public void ExplicitAddressesMustUseCanonicalPrivateLoopback(string address)
     {
-        Should.Throw<InvalidOperationException>(() => new DevelopmentRouteCatalogTransportPorts(
-            address, null, () => throw new NotSupportedException()))
+        Should.Throw<InvalidOperationException>(() => new DevelopmentRouteCatalogTransportPorts(address, null))
             .Message.ShouldBe("Owned control-plane addresses must select distinct unused private loopback ports.");
     }
 
-    /// <summary>An exhausted ephemeral selector fails within the startup's attempt bound.</summary>
+    /// <summary>Refuses two identical caller-selected endpoints before opening sockets.</summary>
     [Fact]
-    public void ExhaustedEphemeralCandidatesFailWithinTheAttemptBound()
+    public void DuplicateExplicitAddressesAreRefused()
     {
-        int calls = 0;
-        Should.Throw<InvalidOperationException>(() => new DevelopmentRouteCatalogTransportPorts(
-            "127.0.0.1:42001", null, () =>
-            {
-                calls++;
-                return 42001;
-            }))
-            .Message.ShouldBe("Could not allocate a distinct owned control-plane port.");
-        calls.ShouldBe(128);
+        Should.Throw<InvalidOperationException>(() => new DevelopmentRouteCatalogTransportPorts("127.0.0.1:51000", "127.0.0.1:51000"))
+            .Message.ShouldBe("Owned control-plane endpoints must be distinct.");
+    }
+
+    private static int[] AllPorts(DevelopmentRouteCatalogTransportPorts ports)
+        => [ports.Sentry, ports.SentryHealth, ports.Placement, ports.PlacementHealth, ports.PlacementRaft,
+            ports.Scheduler, ports.SchedulerHealth, ports.SchedulerEtcdClient, ports.SchedulerEtcdPeer];
+
+    private static void AssertReserved(IEnumerable<int> ports)
+    {
+        foreach (int port in ports)
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            SocketError error = Should.Throw<SocketException>(() => listener.Start()).SocketErrorCode;
+            if (OperatingSystem.IsWindows())
+                error.ShouldBeOneOf(SocketError.AddressAlreadyInUse, SocketError.AccessDenied);
+            else
+                error.ShouldBe(SocketError.AddressAlreadyInUse);
+        }
+    }
+
+    private static TcpListener Bind(int port)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, port);
+        try
+        {
+            listener.Start();
+            return listener;
+        }
+        catch
+        {
+            listener.Dispose();
+            throw;
+        }
     }
 }

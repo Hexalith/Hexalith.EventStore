@@ -1,5 +1,15 @@
 # Story 3.21 — bounded Kafka investigation and observation candidate
 
+> **2026-12-01 Owner Decision Resolution (`A1 + B1-lean + C1`):** The `2026-11-14` bounded source findings
+> below remain accurate historical records for stock Kafka `4.3.1`. By owner approval of
+> [sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md](../../_bmad-output/planning-artifacts/sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md),
+> the error-89 pressure stop rule and the broker-log-HTTP-ID rotation stop rule are superseded **only**
+> for the forthcoming versioned `diagnosticVersion: 2` Kafka-only 12-vector profile:
+> - **Pressure (`A1`):** Dynamic topic `min.insync.replicas=2` (`NOT_ENOUGH_REPLICAS`, exact Sarama/Dapr error `"kafka server: Messages are rejected since there are fewer in-sync replicas than required"`) with command-bound apply/`--describe`/remove/`--describe` receipts, non-vacuous zero acknowledged loss (2 pre-fault + 2 post-fault controls alongside 3 fault-window publishes), zero persisted effects for rejected IDs, and unchanged `<= 10s` paused-broker cancellation.
+> - **Rotation (`B1-lean`):** Dedicated live `old_publisher` (eliminating prior-scenario detached retries by construction via a `< 2.5s` `HTTP 204` pre-rotation control), `poll()`/`pid`/public-cert-SHA256/OpenBao-KV separation, attributable Dapr `400–598` denial (`"kafka server: The client is not authorized to access this topic"`), complete retained broker `StandardAuthorizerData` `INFO` `DENY` audit record (`Principal = User:CN=client is Denied Operation = Write ... Topic:LITERAL:qualification.events ... Produce`), `0` stale effects over `3s`, and Phase B deferral of cold-cert revocation. Historical Nov 9 failure causality stays unadjudicable.
+> - **Builds (`C1`):** Single tagged `Hexalith.Builds` `v6.12.2` (`9ebef318`) alignment with durable offline `hexalith-package-publication.v1.json` retention before authoring the Kafka-only profile.
+> Historical `diagnosticVersion: 1` locks, sealed packets, Candidate-02 (`20/24` FAIL), and all hosted/production/AD-26/4.16/G5 gates remain unchanged.
+
 2026-11-14, Europe/Paris. Applies the owner's **“apply recommended”** direction. This is a
 completed bounded source investigation and a concrete diagnostic candidate, not an implemented
 fault, instrumentation delivery or execution approval. The

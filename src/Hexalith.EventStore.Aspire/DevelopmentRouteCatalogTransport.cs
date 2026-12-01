@@ -25,20 +25,21 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
     private readonly string _custody;
     private readonly string _runtime;
     private readonly DevelopmentRouteCatalogRuntimeProfile _profile;
-    private readonly DevelopmentRouteCatalogTransportPorts _ports;
     private readonly Action<DevelopmentRouteCatalogTransport, string>? _startupCheckpoint;
     private bool _disposed;
     private bool _ready;
 
-    private DevelopmentRouteCatalogTransport(string directory, DevelopmentRouteCatalogTransportOptions options,
-        DevelopmentRouteCatalogTransportPorts ports, Action<DevelopmentRouteCatalogTransport, string>? startupCheckpoint)
+    private DevelopmentRouteCatalogTransport(string directory, DevelopmentRouteCatalogTransportOptions options, DevelopmentRouteCatalogTransportPorts ports,
+        Action<DevelopmentRouteCatalogTransport, string>? startupCheckpoint)
     {
         Directory = directory;
         _custody = Path.GetFullPath(options.CustodyDirectory);
         _runtime = Path.GetFullPath(options.RuntimeExecutable);
         _profile = options.RuntimeProfile;
-        _ports = ports;
         _startupCheckpoint = startupCheckpoint;
+        SentryAddress = "127.0.0.1:" + ports.Sentry;
+        PlacementAddress = "127.0.0.1:" + ports.Placement;
+        SchedulerAddress = "127.0.0.1:" + ports.Scheduler;
     }
 
     /// <summary>The private temporary directory; it is preserved if custody or shutdown cannot be proved.</summary>
@@ -47,11 +48,11 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
     public string RuntimeDirectory => Path.Combine(Directory, "runtime");
     private string RuntimeAdapterPath => Path.Combine(RuntimeDirectory, ".dapr", "bin", "daprd");
     /// <summary>The owned loopback Sentry endpoint.</summary>
-    public string SentryAddress => _ports.SentryAddress;
+    public string SentryAddress { get; private set; } = "";
     /// <summary>The owned authenticated loopback placement endpoint.</summary>
-    public string PlacementAddress => _ports.PlacementAddress;
+    public string PlacementAddress { get; }
     /// <summary>The owned authenticated loopback scheduler endpoint.</summary>
-    public string SchedulerAddress => _ports.SchedulerAddress;
+    public string SchedulerAddress { get; }
     /// <summary>The trust-root fingerprint; this contains no credential bytes.</summary>
     public string TrustAnchorSha256 { get; private set; } = "";
 
@@ -72,7 +73,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
             throw new InvalidOperationException("Development transport requires Linux, Development and the checksum-pinned native runtime.");
         ArgumentNullException.ThrowIfNull(options.RuntimeProfile);
         await ValidatePrerequisitesAsync(options.RuntimeExecutable, "/usr/bin/python3", options.RuntimeProfile, cancellationToken).ConfigureAwait(false);
-        var ports = new DevelopmentRouteCatalogTransportPorts(options.PlacementAddress, options.SchedulerAddress);
+        using var ports = new DevelopmentRouteCatalogTransportPorts(options.PlacementAddress, options.SchedulerAddress);
         string custody = Path.GetFullPath(options.CustodyDirectory);
         if (!Path.IsPathFullyQualified(options.CustodyDirectory) || System.IO.Directory.Exists(custody) || File.Exists(custody))
             throw new InvalidOperationException("Development transport requires new private custody.");
@@ -92,7 +93,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
                 sentryAddress = transport.SentryAddress, placementAddress = transport.PlacementAddress,
                 schedulerAddress = transport.SchedulerAddress, environment = "Development", trustDomain = "public", @namespace = "default",
             }));
-            await transport.StartCoreAsync(cancellationToken).ConfigureAwait(false);
+            await transport.StartCoreAsync(ports, cancellationToken).ConfigureAwait(false);
             return transport;
         }
         catch
@@ -161,7 +162,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         return path;
     }
 
-    private async Task StartCoreAsync(CancellationToken cancellationToken)
+    private async Task StartCoreAsync(DevelopmentRouteCatalogTransportPorts ports, CancellationToken cancellationToken)
     {
         var docker = await DevelopmentRouteCatalogTransportDocker.CaptureAsync(cancellationToken).ConfigureAwait(false);
         foreach (var (name, image) in new[] { ("sentry", _profile.SentryImage), ("placement", _profile.PlacementImage), ("scheduler", _profile.SchedulerImage) })
@@ -171,25 +172,25 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         WritePrivate(configuration, JsonSerializer.SerializeToUtf8Bytes(new { apiVersion = "dapr.io/v1alpha1", kind = "Configuration",
             metadata = new { name = "owned-development-sentry", @namespace = "default" },
             spec = new { mtls = new { enabled = true, workloadCertTTL = "1h", allowedClockSkew = "15s" } } }));
-        int sentryHealth = _ports.Allocate();
         await StartServiceAsync("sentry", ["--config", configuration, "--issuer-credentials", Path.Combine(Directory, "credentials"),
-            "--trust-domain", "public", "--listen-address", "127.0.0.1", "--port", SentryAddress.Split(':')[1]], sentryHealth, false, cancellationToken).ConfigureAwait(false);
+            "--trust-domain", "public", "--listen-address", "127.0.0.1", "--port", ports.Sentry.ToString()],
+            ports.SentryHealth, false, ports.ReleaseSentry, cancellationToken).ConfigureAwait(false);
         foreach (string name in new[] { "ca.crt", "issuer.crt", "issuer.key" })
         {
             File.SetUnixFileMode(Credential(name), UnixFileMode.UserRead | UnixFileMode.UserWrite);
             _credentialHashes[name] = Hash(Credential(name));
         }
         TrustAnchorSha256 = Hash(Credential("ca.crt"));
-        int raft = _ports.Allocate();
         await StartServiceAsync("placement", ["--mode=standalone", "--tls-enabled=true", "--inmem-store-enabled=true",
-            "--id=owned-placement", "--initial-cluster=owned-placement=127.0.0.1:" + raft,
-            "--listen-address=127.0.0.1", "--port=" + PlacementAddress.Split(':')[1]], _ports.Allocate(), true, cancellationToken).ConfigureAwait(false);
-        int etcdClient = _ports.Allocate(), etcdPeer = _ports.Allocate();
-        await StartServiceAsync("scheduler", ["--mode=standalone", "--tls-enabled=true", "--listen-address=127.0.0.1", "--port=" + SchedulerAddress.Split(':')[1],
+            "--id=owned-placement", "--initial-cluster=owned-placement=127.0.0.1:" + ports.PlacementRaft,
+            "--listen-address=127.0.0.1", "--port=" + ports.Placement],
+            ports.PlacementHealth, true, ports.ReleasePlacement, cancellationToken).ConfigureAwait(false);
+        await StartServiceAsync("scheduler", ["--mode=standalone", "--tls-enabled=true", "--listen-address=127.0.0.1", "--port=" + ports.Scheduler,
             "--override-broadcast-host-port=" + SchedulerAddress, "--etcd-data-dir=" + Path.Combine(Directory, "scheduler-data"),
-            "--etcd-client-listen-address=127.0.0.1", "--etcd-client-port=" + etcdClient,
-            "--id=dapr-scheduler-server-0", "--etcd-initial-cluster=dapr-scheduler-server-0=http://127.0.0.1:" + etcdPeer,
-            "--identity-directory-write=" + Path.Combine(Directory, "scheduler-identity")], _ports.Allocate(), true, cancellationToken).ConfigureAwait(false);
+            "--etcd-client-listen-address=127.0.0.1", "--etcd-client-port=" + ports.SchedulerEtcdClient,
+            "--id=dapr-scheduler-server-0", "--etcd-initial-cluster=dapr-scheduler-server-0=http://127.0.0.1:" + ports.SchedulerEtcdPeer,
+            "--identity-directory-write=" + Path.Combine(Directory, "scheduler-identity")],
+            ports.SchedulerHealth, true, ports.ReleaseScheduler, cancellationToken).ConfigureAwait(false);
         ValidateReadyInputs();
         WriteRuntimeAdapter();
         _startupCheckpoint?.Invoke(this, "publish-ready");
@@ -207,7 +208,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         _ready = true;
     }
 
-    private async Task StartServiceAsync(string name, string[] arguments, int healthPort, bool trust, CancellationToken cancellationToken)
+    private async Task StartServiceAsync(string name, string[] arguments, int healthPort, bool trust, Action releasePorts, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo(Path.Combine(Directory, name)) { WorkingDirectory = Directory };
         // These services never inherit a global certificate, token, namespace or scheduler identity path.
@@ -223,6 +224,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
             schemaVersion = 1, directory = Directory, executable = start.FileName,
             executableSha256 = Hash(start.FileName), arguments = start.ArgumentList.ToArray(),
         }));
+        releasePorts();
         var process = new DevelopmentRouteCatalogTransportProcess(start, Path.Combine(Directory, name + ".log"),
             Path.Combine(_custody, name));
         _processes.Add(process);

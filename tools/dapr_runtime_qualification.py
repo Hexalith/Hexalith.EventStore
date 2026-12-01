@@ -11,11 +11,15 @@ LEGACY_PROFILE = 'deploy/dapr/qualification/runtime-lock.json'
 CANDIDATE_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.1.json'
 PLATFORM_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.1-platform-config-v1.json'
 PLATFORM_1192_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.2-platform-config-v1.json'
-PLATFORM_PROFILES = (PLATFORM_PROFILE, PLATFORM_1192_PROFILE)
+KAFKA_ONLY_1192_PROFILE = 'deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json'
+PLATFORM_PROFILES = (PLATFORM_PROFILE, PLATFORM_1192_PROFILE, KAFKA_ONLY_1192_PROFILE)
 INTAKE_1192 = 'deploy/dapr/qualification/runtime-lock-1.19.2.json'
 CONFIG_1192 = 'deploy/dapr/qualification/platform-candidate-02.json'
 PLATFORM_1192_ID = 'platform-1.19.2-config-v1'
+KAFKA_ONLY_1192_ID = 'kafka-only-1.19.2-v1'
+VERSIONED_1192_IDS = (PLATFORM_1192_ID, KAFKA_ONLY_1192_ID)
 CAPTURE_BLOCKED = 'Dapr 1.19.2 capture admission is blocked pending supported remediation, Kafka witnesses, Builds readback and separate execution approval'
+PLATFORM_1192_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.2-platform-config-v1-inputs'
 PLATFORM_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.1-platform-config-v1-inputs'
 CANDIDATE_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.1-original-inputs'
 LEGACY_INPUTS = 'deploy/dapr/qualification/public-identities/1.18.7-original-inputs'
@@ -39,14 +43,28 @@ def profile_path(profile: dict) -> str:
         return PLATFORM_PROFILE
     if profile.get('profileId') == PLATFORM_1192_ID:
         return PLATFORM_1192_PROFILE
+    if profile.get('profileId') == KAFKA_ONLY_1192_ID:
+        return KAFKA_ONLY_1192_PROFILE
     if 'profileId' in profile:
         raise ValueError('profileId: unsupported explicit profile')
     return LEGACY_PROFILE if profile['runtime']['version'] == '1.18.7' else CANDIDATE_PROFILE
 
 
+def profile_brokers(profile: dict) -> tuple[str, ...]:
+    if profile.get('profileId') == KAFKA_ONLY_1192_ID:
+        return ('kafka',)
+    return ('rabbitmq', 'kafka')
+
+
+def profile_diagnostic_version(profile: dict) -> int:
+    if profile.get('profileId') == KAFKA_ONLY_1192_ID:
+        return 2
+    return 1
+
+
 def image_reference(profile: dict, name: str) -> str:
     identity = profile['openbao'] if name == 'openbao' else profile['images'][name]
-    if profile.get('profileId') == PLATFORM_1192_ID:
+    if profile.get('profileId') in VERSIONED_1192_IDS:
         return identity['reference'].split('@', 1)[0] + '@' + identity['children']['amd64']['digest']
     return identity['reference']
 
@@ -56,7 +74,7 @@ def candidate_evidence(profile: dict) -> bool:
 
 
 def control_binary_sha(profile: dict, name: str) -> str | None:
-    if profile.get('profileId') == PLATFORM_1192_ID:
+    if profile.get('profileId') in VERSIONED_1192_IDS:
         return profile['images'][name]['binarySha256']
     if candidate_evidence(profile):
         return CONTROL_BINARIES[name]
@@ -68,8 +86,8 @@ def load_profile(path: Path, root: Path) -> tuple[bytes, dict]:
     data = path.read_bytes()
     profile = json.loads(data)
     validate_profile(profile, root)
-    if profile.get('profileId') == PLATFORM_1192_ID:
-        trusted = Path(__file__).resolve().parents[1] / PLATFORM_1192_PROFILE
+    if profile.get('profileId') in VERSIONED_1192_IDS:
+        trusted = Path(__file__).resolve().parents[1] / profile_path(profile)
         if data != trusted.read_bytes():
             raise ValueError('profile: exact versioned lock bytes differ from the trusted owning checkout')
     return data, profile
@@ -80,9 +98,9 @@ def execution_tools(profile: dict) -> dict:
             if name.startswith('tools/') and name.endswith('.py')}
 
 
-def capture_tools(root: Path) -> dict:
+def capture_tools(root: Path, selected_profile: str = KAFKA_ONLY_1192_PROFILE) -> dict:
     from dapr_broker_qualification import digest, safe_file
-    expected = execution_tools(json.loads((root / PLATFORM_1192_PROFILE).read_text()))
+    expected = execution_tools(json.loads((root / selected_profile).read_text()))
     if any(digest(safe_file(root, 'tools/' + name)) != value for name, value in expected.items()):
         raise ValueError('execution-tools: current source inventory mismatch with trusted owning checkout')
     return expected
@@ -94,8 +112,12 @@ def source_input(profile: dict, root: Path, name: str, expected: str) -> Path:
     path = safe_file(root, name)
     if digest(path) == expected:
         return path
-    archives = {LEGACY_PROFILE: (LEGACY_INPUTS,), CANDIDATE_PROFILE: (CANDIDATE_INPUTS, PLATFORM_INPUTS),
-                PLATFORM_PROFILE: (PLATFORM_INPUTS,)}
+    archives = {
+        LEGACY_PROFILE: (LEGACY_INPUTS, PLATFORM_1192_INPUTS),
+        CANDIDATE_PROFILE: (CANDIDATE_INPUTS, PLATFORM_INPUTS, PLATFORM_1192_INPUTS),
+        PLATFORM_PROFILE: (PLATFORM_INPUTS, PLATFORM_1192_INPUTS),
+        PLATFORM_1192_PROFILE: (PLATFORM_1192_INPUTS,),
+    }
     if root.resolve() == Path(__file__).resolve().parents[1]:
         for archive in archives.get(profile_path(profile), ()):
             retained_name = archive + '/' + name

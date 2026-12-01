@@ -11,9 +11,9 @@ import tempfile
 import unittest
 
 if __package__:
-    from .ext_protection_component_build import component_build_policy
+    from .ext_protection_component_build import build_settings
 else:
-    from ext_protection_component_build import component_build_policy
+    from ext_protection_component_build import build_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('ext_protection_loop3_producer', ROOT / 'tools/ext_protection_1.py')
@@ -35,7 +35,7 @@ class ProducerOriginalTests(unittest.TestCase):
         else:
             # Package probes rebuild the frozen source for the current harness runtime;
             # the owning catalog still selects its retained SDK package family.
-            configuration, project_references = component_build_policy()
+            configuration, project_references, build_environment = build_settings()
             platform = ROOT / 'references/Hexalith.Platform'
             if not (platform / 'tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj').is_file():
                 platform = ROOT.parent / 'platform'
@@ -44,13 +44,12 @@ class ProducerOriginalTests(unittest.TestCase):
             for name in ('HexalithCommonsRoot', 'HexalithTenantsBasePath'):
                 if os.environ.get(name):
                     argv.append('-p:' + name + '=' + os.environ[name])
-            build_env = os.environ.copy()
-            built = subprocess.run(argv, cwd=platform, env=build_env, capture_output=True, text=True, timeout=300, check=False)
+            built = subprocess.run(argv, cwd=platform, env=build_environment, capture_output=True, text=True, timeout=300, check=False)
             if built.returncode:
                 raise AssertionError(built.stdout + built.stderr)
             evaluated = subprocess.run(
                 ['dotnet', 'msbuild', argv[2], '-p:Configuration=' + configuration, '-getProperty:TargetPath', *argv[5:]],
-                cwd=platform, env=build_env, capture_output=True, text=True, timeout=60, check=False)
+                cwd=platform, env=build_environment, capture_output=True, text=True, timeout=60, check=False)
             assembly = Path(evaluated.stdout.strip())
             if evaluated.returncode or not assembly.is_absolute() or not assembly.is_file():
                 raise AssertionError('Owning component project must report its built TargetPath: '

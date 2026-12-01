@@ -7085,3 +7085,33 @@ status: open
   summary: Skip caching projection-type-mismatched results under `_discoveredProjectionType`'s cache stamp in `CachingProjectionActor` (medium, pre-existing).
   evidence: `CachingProjectionActor.QueryAsync` (`src/Hexalith.EventStore.Server/Actors/CachingProjectionActor.cs:109-125`) logs `ProjectionTypeMismatch` when a query returns a valid `ProjectionType` differing from `_discoveredProjectionType`, but falls through and caches the payload, `ProjectionType`, and `Metadata.ETag` under `_discoveredProjectionType`'s cache stamp. Subsequent updates to the mismatched projection will not rotate `_discoveredProjectionType`'s stamp, allowing warm cache hits to serve stale payloads and validators. Pre-existing since before Story 2.18; note that unnamed `ProjectionType: null` caching is intentionally preserved and tested by `QueryAsync_WarmUnnamedResultRemainsUnnamedAfterDiscovery`.
   status: open
+
+## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, fourth pass)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Validate or reject repeated physical `If-None-Match` headers in generated REST API controllers instead of comma-joining via `[FromHeader] string?` (medium, pre-existing).
+  evidence: `RestApiControllerEmitter` (`src/Hexalith.EventStore.RestApi.Generators/RestApiControllerEmitter.cs:330`) emits `[FromHeader(Name = "If-None-Match")] string? ifNoneMatch` on generated query endpoints. When a caller sends split malformed physical headers (`If-None-Match: "rev` and `If-None-Match: 1"`), ASP.NET Core MVC joins them with a comma into `"rev,1"` before forwarding to `EventStoreGatewayClient.SubmitQueryAsync`, where `NormalizeIfNoneMatch` parses `"rev,1"` as a single valid quoted ETag and forwards it to `QueriesController.Submit`. Pre-existing outside Story 2.18 scope (which does not modify `RestApiControllerEmitter`).
+  status: open
+
+- source_spec: none
+  summary: Verify offline on the pinned `apache/kafka:4.3.1` container image whether `StandardAuthorizerData` logs `INFO DENY` to `/opt/kafka/logs/kafka-authorizer.log` or container stdout, and stage/verify official Linux `amd64` Dapr `1.19.2`/`1.19.1` qualification archives.
+  evidence: Split from Story 3.21 multi-goal build (`split goal 1`) so EventStore `Hexalith.Builds` `v6.12.2` pin alignment (`C1`) can be planned, verified, and merged independently of Docker image/archive inspection.
+
+- source_spec: none
+  summary: Align `Hexalith.Platform` and `Hexalith.CiCd` to `Hexalith.Builds` `v6.12.2`, freeze Platform's Kafka-only `--platform-config`, and run the hosted 12-vector Kafka-only Phase A qualification lane after separate single-attempt dispatch approval.
+  evidence: Split from Story 3.21 multi-goal build (`split goal 1`) because cross-repo Platform/CiCd alignment and hosted qualification dispatch live outside EventStore's `C1` pin-alignment slice and require separate approval.
+
+- source_spec: none
+  summary: Complete Platform Story 4.17 Phase B staging/Kubernetes rehearsal, Story 4.16 Path C1 proof, Story 7.22 restore posture, and AD-26 PR/CI/maintainer promotion handoff for Stories 5.7 and 3.19.
+  evidence: Split from Story 3.21 multi-goal build (`split goal 1`) because Phase B rehearsal and AD-26 promotion are downstream gated deliverables separate from EventStore's `C1` `v6.12.2` pin alignment.
+
+## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, sixth pass)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Suppress `ETag` emission and `304 Not Modified` on `Cache-Control: no-store` identity-admitted queries in `QueriesController.Submit` (medium, pre-existing).
+  evidence: `QueriesController.Submit` (`src/Hexalith.EventStore/Controllers/QueriesController.cs:336-353,393-458`) sets `Response.Headers.CacheControl = "no-store"` for identity-admitted queries, yet still emits `Response.Headers.ETag` (and `Metadata.ETag`) and can return `304 Not Modified` on empty or entity-id-only payloads when the routed response is `ProjectionBacked` with a valid strong producer validator. Pre-existing outside Story 2.18 scope (lines 336-353 were untouched by Story 2.18).
+  status: open
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-3-21-builds-v6-12-2-pin-alignment.md`
+  summary: Archive the displaced pre-DW-714 `src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs` under `deploy/dapr/qualification/public-identities/1.19.1-original-inputs/` so the historical `1.19.1` qualification lock test suites pass on `HEAD`.
+  evidence: Pre-existing regression introduced by commit `a613898ec` (`fix(aspire): reserve distinct development transport ports (DW-714)`) before C1 baseline `5fe25baa6`; `src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs` changed from SHA-256 `1c5381b918a83984fe2adfbba6599fa34885e8f09466a69722f18444792f0495` to `e7a8c17f7e57303ae273c82149195db9af8cbbac9a256a6a9aa410e52cc6167e`, causing historical `1.19.1` lock checks in `test_dapr_kafka_only_qualification.py` (2/15), `test_dapr_runtime_qualification.py`, `test_dapr_platform_broker_configuration.py`, and `test_dapr_platform_broker_qualification.py` to fail with `ValueError: inputs.src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs: source/component bytes drifted`. Untouched during C1 because C1 frozen constraints forbid editing existing `public-identities/*` archives.
