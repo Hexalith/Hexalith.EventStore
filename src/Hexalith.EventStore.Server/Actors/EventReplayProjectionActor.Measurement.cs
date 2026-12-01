@@ -94,7 +94,11 @@ public partial class EventReplayProjectionActor
             }
             throw;
         }
-        finally { ResetPublicationMeasurements(); }
+        finally
+        {
+            if (modelChanged) InvalidateCache();
+            ResetPublicationMeasurements();
+        }
     }
 
     private async Task ClearPublicationCacheAsync()

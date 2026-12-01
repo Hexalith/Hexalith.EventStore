@@ -632,6 +632,143 @@ public partial class EventReplayProjectionActorTests {
     }
 
     [Fact]
+    public async Task RollbackProjectionAsync_WithNullPreviousState_InvalidatesWarmActorCacheAndReturnsMissingState() {
+        (EventReplayProjectionActor actor, IActorStateManager stateManager, _, IETagService eTagService) = CreateActor();
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":2}"""u8.ToArray() };
+        var receipt = new ProjectionRebuildPromotionReceipt("op-rollback-null", null, promoted);
+        QueryEnvelope envelope = CreateTestEnvelope();
+        ProjectionState? storedState = promoted;
+        ProjectionRebuildPromotionReceipt? storedReceipt = receipt;
+
+        _ = eTagService.GetCurrentETagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns("unchanged-cache-stamp");
+        _ = stateManager.TryGetStateAsync<ProjectionState>(
+            EventReplayProjectionActor.ProjectionStateKey, Arg.Any<CancellationToken>())
+            .Returns(_ => storedState is null
+                ? new ConditionalValue<ProjectionState>(false, default!)
+                : new ConditionalValue<ProjectionState>(true, storedState));
+        _ = stateManager.TryGetStateAsync<ProjectionRebuildPromotionReceipt>(
+            EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey, Arg.Any<CancellationToken>())
+            .Returns(_ => storedReceipt is null
+                ? new ConditionalValue<ProjectionRebuildPromotionReceipt>(false, default!)
+                : new ConditionalValue<ProjectionRebuildPromotionReceipt>(true, storedReceipt));
+        _ = stateManager.RemoveStateAsync(
+            EventReplayProjectionActor.ProjectionStateKey,
+            Arg.Any<CancellationToken>())
+            .Returns(_ => {
+                storedState = null;
+                return Task.CompletedTask;
+            });
+        _ = stateManager.RemoveStateAsync(
+            EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey,
+            Arg.Any<CancellationToken>())
+            .Returns(_ => {
+                storedReceipt = null;
+                return Task.CompletedTask;
+            });
+
+        QueryResult beforeRollback = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        beforeRollback.Success.ShouldBeTrue();
+        beforeRollback.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+
+        // Second query proves the warm cache is hit before rollback.
+        QueryResult cachedBeforeRollback = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        cachedBeforeRollback.Success.ShouldBeTrue();
+        _ = await stateManager.Received(1).TryGetStateAsync<ProjectionState>(
+            EventReplayProjectionActor.ProjectionStateKey, Arg.Any<CancellationToken>());
+
+        (await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-rollback-null"))).ShouldBeTrue();
+
+        QueryResult afterRollback = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        afterRollback.Success.ShouldBeFalse();
+        afterRollback.ErrorMessage.ShouldBe(QueryAdapterFailureReason.MissingProjectionState);
+        _ = await stateManager.Received(3).TryGetStateAsync<ProjectionState>(
+            EventReplayProjectionActor.ProjectionStateKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task UpdateProjectionAsync_LostCommittedSave_InvalidatesWarmActorCache() {
+        var state = new FaultInjectingActorStateManager();
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns("unchanged-cache-stamp");
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        var actor = new EventReplayProjectionActor(
+            ActorHost.CreateForTest<EventReplayProjectionActor>(new ActorTestOptions { ActorId = new ActorId(ActorIdString) }),
+            eTagService,
+            notifier,
+            Substitute.For<ILogger<EventReplayProjectionActor>>());
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState revisionOne = CreateTestState(projectionType: "counter");
+        ProjectionState revisionTwo = revisionOne with { StateBytes = """{"count":43}"""u8.ToArray() };
+        QueryEnvelope envelope = CreateTestEnvelope();
+
+        await actor.UpdateProjectionAsync(revisionOne, TestContext.Current.CancellationToken);
+        QueryResult before = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        before.Success.ShouldBeTrue();
+        string firstValidator = before.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull();
+
+        int saveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+        state.FaultAfterCall("SaveState", saveCall, new TimeoutException("lost committed response"));
+
+        _ = await Should.ThrowAsync<TimeoutException>(() => actor.UpdateProjectionAsync(revisionTwo, TestContext.Current.CancellationToken));
+
+        QueryResult after = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        after.Success.ShouldBeTrue();
+        after.GetPayload().GetProperty("count").GetInt32().ShouldBe(43);
+        after.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull().ShouldNotBe(firstValidator);
+    }
+
+    [Fact]
+    public async Task PromoteAndRollback_LostCommittedSaveAndIdempotentRetry_InvalidateWarmActorCache() {
+        var state = new FaultInjectingActorStateManager();
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns("unchanged-cache-stamp");
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        var actor = new EventReplayProjectionActor(
+            ActorHost.CreateForTest<EventReplayProjectionActor>(new ActorTestOptions { ActorId = new ActorId(ActorIdString) }),
+            eTagService,
+            notifier,
+            Substitute.For<ILogger<EventReplayProjectionActor>>());
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState revisionOne = CreateTestState(projectionType: "counter");
+        ProjectionState revisionTwo = revisionOne with { StateBytes = """{"count":99}"""u8.ToArray() };
+        QueryEnvelope envelope = CreateTestEnvelope();
+
+        await actor.UpdateProjectionAsync(revisionOne, TestContext.Current.CancellationToken);
+        QueryResult initial = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        initial.GetPayload().GetProperty("count").GetInt32().ShouldBe(42);
+        string initialValidator = initial.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull();
+
+        await actor.StageProjectionAsync(new ProjectionRebuildCandidate("op-lost-save", revisionTwo));
+        int promoteSaveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+        state.FaultAfterCall("SaveState", promoteSaveCall, new TimeoutException("lost promote response"));
+
+        _ = await Should.ThrowAsync<TimeoutException>(() => actor.PromoteProjectionAsync(new ProjectionRebuildCandidateOperation("op-lost-save")));
+        (await actor.PromoteProjectionAsync(new ProjectionRebuildCandidateOperation("op-lost-save"))).ShouldBeTrue();
+
+        QueryResult afterPromote = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        afterPromote.Success.ShouldBeTrue();
+        afterPromote.GetPayload().GetProperty("count").GetInt32().ShouldBe(99);
+        string promotedValidator = afterPromote.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull();
+        promotedValidator.ShouldNotBe(initialValidator);
+
+        int rollbackSaveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+        state.FaultAfterCall("SaveState", rollbackSaveCall, new TimeoutException("lost rollback response"));
+
+        _ = await Should.ThrowAsync<TimeoutException>(() => actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-lost-save")));
+        (await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-lost-save"))).ShouldBeTrue();
+
+        QueryResult afterRollback = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken);
+        afterRollback.Success.ShouldBeTrue();
+        afterRollback.GetPayload().GetProperty("count").GetInt32().ShouldBe(42);
+        afterRollback.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull().ShouldBe(initialValidator);
+    }
+
+    [Fact]
     public async Task QueryAsync_PageSizeVariants_ShareTheUnpagedCacheEntry() {
         (EventReplayProjectionActor actor, IActorStateManager stateManager, _, IETagService eTagService) = CreateActor();
         ProjectionState state = CreateTestState(projectionType: "counter");

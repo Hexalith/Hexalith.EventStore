@@ -782,7 +782,7 @@ public partial class QueriesController : ControllerBase {
 
         [LoggerMessage(
             EventId = 1065,
-            Level = LogLevel.Debug,
+            Level = LogLevel.Warning,
             Message = "Omitted non-strong producer ETag from projection-backed query response: CorrelationId={CorrelationId}, ProjectionType={ProjectionType}, Stage=InvalidProducerETagOmitted")]
         public static partial void InvalidProducerETagOmitted(ILogger logger, string correlationId, string projectionType);
 

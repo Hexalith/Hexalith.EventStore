@@ -26,10 +26,10 @@ namespace Hexalith.EventStore.Server.Actors;
 /// </para>
 /// <para>
 /// Caching and HTTP validator interaction:
-/// 1. Orchestrator calls <see cref="UpdateProjectionAsync"/> → state written to DAPR state → actor-cache invalidation stamp regenerated.
+/// 1. Persisted-state writes (<see cref="UpdateProjectionAsync(ProjectionState, CancellationToken)"/>, <see cref="PromoteProjectionAsync"/>, <see cref="PromoteReplayAsync"/>, and <see cref="RollbackProjectionAsync"/>) write or remove <see cref="ProjectionState"/> in DAPR actor state, immediately invalidate this warm actor's in-memory cache via <see cref="CachingProjectionActor.InvalidateCache"/>, and (except rollback) trigger <see cref="IProjectionChangeNotifier"/> to rotate the shared actor-cache stamp.
 /// 2. Query arrives → <see cref="CachingProjectionActor.QueryAsync"/> checks its in-memory cache against the actor-cache stamp from <see cref="IETagService"/>.
-/// 3. Cache miss (actor-cache stamp changed) → calls <see cref="ExecuteQueryAsync"/> → reads <see cref="ProjectionState"/> from DAPR actor state, derives a deterministic SHA-256 self-routing HTTP validator in <see cref="QueryResponseMetadata.ETag"/> from the returned <see cref="ProjectionState.StateBytes"/>, and caches the result in memory.
-/// 4. Cache hit (same actor-cache stamp) → returns the in-memory cached payload and its bound HTTP validator directly (no DAPR state read).
+/// 3. Cache miss (local cache invalidated or actor-cache stamp changed) → calls <see cref="ExecuteQueryAsync"/> → reads <see cref="ProjectionState"/> from DAPR actor state, derives a deterministic SHA-256 self-routing HTTP validator in <see cref="QueryResponseMetadata.ETag"/> from the returned <see cref="ProjectionState.StateBytes"/>, and caches the result in memory.
+/// 4. Cache hit (same actor-cache stamp and warm local cache) → returns the in-memory cached payload and its bound HTTP validator directly (no DAPR state read).
 /// </para>
 /// </remarks>
 public partial class EventReplayProjectionActor(
@@ -85,7 +85,6 @@ public partial class EventReplayProjectionActor(
         // 1. Persist to DAPR actor state
         await SetPublicationStateAsync(ProjectionStateKey, state, cancellationToken).ConfigureAwait(false);
         await SavePublicationStateAsync(cancellationToken).ConfigureAwait(false);
-        InvalidateCache();
 
         Log.ProjectionStatePersisted(logger, Id.GetId(), state.ProjectionType, state.TenantId);
         cancellationToken.ThrowIfCancellationRequested();
@@ -172,7 +171,6 @@ public partial class EventReplayProjectionActor(
                     SelectedStateFingerprint = Convert.ToHexStringLower(SHA256.HashData(candidate.Value.State.StateBytes)) }).ConfigureAwait(false);
         await RemovePublicationStateAsync(ProjectionRebuildCandidateKey).ConfigureAwait(false);
         await SaveRebuildStateAsync().ConfigureAwait(false);
-        InvalidateCache();
 
         Log.ProjectionStatePersisted(
             logger,
@@ -265,7 +263,6 @@ public partial class EventReplayProjectionActor(
         else await RemovePublicationStateAsync(ProjectionRebuildPromotionReceiptKey).ConfigureAwait(false);
         _ = await TryRemovePublicationStateAsync(ProjectionRebuildCandidateKey).ConfigureAwait(false);
         await SaveRebuildStateAsync().ConfigureAwait(false);
-        InvalidateCache();
         return true;
     }
 

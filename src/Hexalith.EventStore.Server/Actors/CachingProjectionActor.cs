@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
 using Dapr.Actors.Runtime;
@@ -91,8 +92,7 @@ public abstract partial class CachingProjectionActor(
 
         if (result.Success && currentETag is not null) {
             // Runtime projection type discovery (FR63)
-            if (!string.IsNullOrWhiteSpace(result.ProjectionType)
-                && IsValidProjectionType(result.ProjectionType)) {
+            if (IsValidProjectionType(result.ProjectionType)) {
                 if (_discoveredProjectionType is null) {
                     bool projectionTypeDiffersFromDomain =
                         !string.Equals(result.ProjectionType, envelope.Domain, StringComparison.Ordinal);
@@ -127,7 +127,6 @@ public abstract partial class CachingProjectionActor(
         else if (currentETag is null) {
             // Still discover projection type even when ETag is null
             if (result.Success
-                && !string.IsNullOrWhiteSpace(result.ProjectionType)
                 && IsValidProjectionType(result.ProjectionType)
                 && _discoveredProjectionType is null) {
                 _discoveredProjectionType = result.ProjectionType;
@@ -207,7 +206,12 @@ public abstract partial class CachingProjectionActor(
         _cachedETag = null;
     }
 
-    private protected static bool IsValidProjectionType(string? projectionType)
+    /// <summary>
+    /// Validates whether a projection type name is non-empty, within the 100-character limit, and contains no colon separator.
+    /// </summary>
+    /// <param name="projectionType">The projection type name to validate.</param>
+    /// <returns><see langword="true"/> when <paramref name="projectionType"/> is valid for actor caching and self-routing ETags; otherwise <see langword="false"/>.</returns>
+    private protected static bool IsValidProjectionType([NotNullWhen(true)] string? projectionType)
         => !string.IsNullOrWhiteSpace(projectionType) && projectionType.Length <= 100 && !projectionType.Contains(':');
 
     private static QueryResponseMetadata? NormalizeCachedMetadata(QueryResponseMetadata? metadata)

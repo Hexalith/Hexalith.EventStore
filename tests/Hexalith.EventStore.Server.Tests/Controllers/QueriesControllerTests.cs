@@ -1896,7 +1896,8 @@ public partial class QueriesControllerTests {
 
     [Fact]
     public async Task Submit_InvalidProducerETag_LogsSafeDiagnosticWithoutRawValidator() {
-        const string RawInvalidValidator = "W/\"secret-weak-validator\"";
+        const string SecretToken = "secret-weak-validator";
+        const string RawInvalidValidator = $"W/\"{SecretToken}\"";
         IMediator mediator = Substitute.For<IMediator>();
         _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: RawInvalidValidator)));
@@ -1905,27 +1906,68 @@ public partial class QueriesControllerTests {
 
         IActionResult actionResult = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        actionResult.ShouldBeOfType<OkObjectResult>();
-        logger.Entries.ShouldContain(entry => entry.EventId.Id == 1065
-            && entry.Message.Contains("InvalidProducerETagOmitted", StringComparison.Ordinal)
-            && !entry.Message.Contains(RawInvalidValidator, StringComparison.Ordinal));
+        OkObjectResult ok = actionResult.ShouldBeOfType<OkObjectResult>();
+        ok.Value.ShouldBeOfType<SubmitQueryResponse>().Metadata.ShouldNotBeNull().ETag.ShouldBeNull();
+        controller.Response.Headers.ETag.Count.ShouldBe(0);
+        (LogLevel Level, EventId EventId, string Message, IReadOnlyList<KeyValuePair<string, object?>> Properties) entry =
+            logger.Entries.Single(item => item.EventId.Id == 1065);
+        entry.Level.ShouldBe(LogLevel.Warning);
+        entry.Message.ShouldContain("InvalidProducerETagOmitted");
+        entry.Message.ShouldNotContain(SecretToken);
+        entry.Properties.Any(kv => kv.Value?.ToString()?.Contains(SecretToken, StringComparison.Ordinal) == true).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("strong-tag-1")]
+    public async Task Submit_NullOrValidProducerETag_DoesNotLogInvalidProducerETagOmitted(string? producerETag) {
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: producerETag)));
+        var logger = new RecordingQueriesLogger();
+        QueriesController controller = CreateController(mediator, logger: logger);
+
+        IActionResult actionResult = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
+
+        _ = actionResult.ShouldBeOfType<OkObjectResult>();
+        logger.Entries.ShouldNotContain(entry => entry.EventId.Id == 1065);
+    }
+
+    [Fact]
+    public async Task Submit_WildcardIfNoneMatch_LogsConditionalETagWildcardSkipped() {
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: "strong-tag-1")));
+        var logger = new RecordingQueriesLogger();
+        QueriesController controller = CreateController(mediator, logger: logger);
+
+        IActionResult actionResult = await controller.Submit(CreateTestRequest(), "*", CancellationToken.None);
+
+        _ = actionResult.ShouldBeOfType<OkObjectResult>();
+        logger.Entries.ShouldContain(entry => entry.Level == LogLevel.Debug
+            && entry.EventId.Id == 1063
+            && entry.Message.Contains("ConditionalETagWildcardSkipped", StringComparison.Ordinal));
     }
 
     [Fact]
     public void Submit_DeclaresProblemDetailsProducesResponseTypesFor500And501() {
-        int[] declaredStatuses = typeof(QueriesController)
+        ProducesResponseTypeAttribute[] attributes = typeof(QueriesController)
             .GetMethod(nameof(QueriesController.Submit))!
             .GetCustomAttributes(typeof(ProducesResponseTypeAttribute), inherit: false)
             .Cast<ProducesResponseTypeAttribute>()
-            .Select(static attr => attr.StatusCode)
             .ToArray();
 
-        declaredStatuses.ShouldContain(StatusCodes.Status500InternalServerError);
-        declaredStatuses.ShouldContain(StatusCodes.Status501NotImplemented);
+        foreach (int statusCode in new[] { StatusCodes.Status500InternalServerError, StatusCodes.Status501NotImplemented }) {
+            ProducesResponseTypeAttribute attr = attributes.Single(candidate => candidate.StatusCode == statusCode);
+            attr.Type.ShouldBe(typeof(ProblemDetails));
+            var contentTypes = new Microsoft.AspNetCore.Mvc.Formatters.MediaTypeCollection();
+            ((Microsoft.AspNetCore.Mvc.ApiExplorer.IApiResponseMetadataProvider)attr).SetContentTypes(contentTypes);
+            contentTypes.ShouldContain("application/problem+json");
+        }
     }
 
     private sealed class RecordingQueriesLogger : ILogger<QueriesController> {
-        public List<(EventId EventId, string Message)> Entries { get; } = [];
+        public List<(LogLevel Level, EventId EventId, string Message, IReadOnlyList<KeyValuePair<string, object?>> Properties)> Entries { get; } = [];
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
@@ -1936,7 +1978,11 @@ public partial class QueriesControllerTests {
             EventId eventId,
             TState state,
             Exception? exception,
-            Func<TState, Exception?, string> formatter)
-            => Entries.Add((eventId, formatter(state, exception)));
+            Func<TState, Exception?, string> formatter) {
+            IReadOnlyList<KeyValuePair<string, object?>> properties = state is IEnumerable<KeyValuePair<string, object?>> pairs
+                ? pairs.ToArray()
+                : [];
+            Entries.Add((logLevel, eventId, formatter(state, exception), properties));
+        }
     }
 }

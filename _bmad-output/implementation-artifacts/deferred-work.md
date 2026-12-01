@@ -7026,25 +7026,38 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Retire the remaining Phase 4 dispatch and risk-matrix workflows through Hexalith.CiCd.
   evidence: The high-risk story workflow imports deleted modules before handling its dispatch request. Other retired workflows still invoke removed validator scripts. The risk-matrix workflow failed on `611c4b68ae05920b34d129f3883ff93eaf2a23a3` in run `46471573311`.
+  status: open
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Reconcile the CI-fix follow-up spec when Story 2.18 closes.
   evidence: `spec-fix-main-ci-server-tests-and-close-story-2-18.md` has status `done` with an unchecked remote closure task. The original story now records the successful workflow runs and the outstanding maintainer approval.
+  status: open
 
 ## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-11-30)
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Align `SafeDenialQueryRouter` with `QueryAdapterFailureClassifier` for case-insensitive `Forbidden` and colon-suffixed `missing-projection-state` (high, Story 2.19 regression).
   evidence: `QueryAdapterFailureClassifier.GetSentinel` (`src/Hexalith.EventStore.Server/Queries/QueryAdapterFailureClassifier.cs:66-96`) matches `Forbidden` with `StringComparison.OrdinalIgnoreCase` and strips `:detail` suffixes before matching `missing-projection-state`, whereas `SafeDenialQueryRouter.cs:71-73` compares with case-sensitive `StringComparison.Ordinal` and without suffix stripping. On an opted-in safe-denial route, lowercase `"forbidden"` bypasses `SafeDenialQueryRouter` and becomes HTTP `403` instead of `404`, breaking safe-denial indistinguishability. Introduced by Story 2.19 commit `a318c0d8f`.
+  status: open
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Distinguish dotted opaque validators from self-routing validators in `SelfRoutingETag.TryDecode` (medium, pre-existing; expands existing dotted-validator entry).
-  evidence: `SelfRoutingETag.TryDecode` (`src/Hexalith.EventStore.Server/Queries/SelfRoutingETag.cs:45-105`) accepts any base64url-ish prefix + `.` + any non-empty suffix with lenient UTF-8 decoding. Besides false mixed-projection skips on quoted dotted opaque lists (`"ab.1","cd.2"`), this also allows unquoted dotted opaque tokens like `v1.0` to pass `TryGetConditionalValidators` (`QueriesController.cs:678-679`) and return `304`.
+  evidence: `SelfRoutingETag.TryDecode` (`src/Hexalith.EventStore.Server/Queries/SelfRoutingETag.cs:45-105`) accepts any base64url-ish prefix + `.` + any non-empty suffix with lenient UTF-8 decoding. Besides false mixed-projection skips on quoted dotted opaque lists (`"ab.1","cd.2"`), this also allows unquoted dotted opaque tokens like `v1.0` to pass `TryGetConditionalValidators` (`QueriesController.cs:685-686`) and return `304`.
+  status: open
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Preserve safe `ex.GetType().Name` in `QueryRouter.ActorInvocationFailed` logs (medium, Story 2.19).
   evidence: `QueryRouter.cs:269-273,575-589` passes `ProtectedDataDiagnosticRedactor.RedactException(ex, "ActorInvocationFailed")` (which returns the same constant string for all non-protected exceptions), dropping `ex.GetType().Name` and preventing operators from distinguishing timeout, RPC, and invocation exceptions in `500` logs (unlike `EventReplayProjectionActor.cs:105` and `ProjectionNotificationController.cs:120`).
+  status: open
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Tighten `EventStoreGatewayClient.NormalizeIfNoneMatch` for quoted empty/wildcard/oversized tags and non-obs-text Unicode (low, pre-existing).
   evidence: `EventStoreGatewayClient.cs:388,693-728` (untouched by Story 2.18) allows quoted `""`, `"*"`, and >4096-char strings through `EntityTagHeaderValue.TryParse` (server safely returns `200`), and throws `FormatException` in `IfNoneMatch.ParseAdd` on unquoted non-obs-text Unicode such as `☃` instead of degrading to an unconditional request.
+  status: open
+
+## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Notify `IProjectionChangeNotifier` in `EventReplayProjectionActor.RollbackProjectionAsync` so `ETagActor` stamps rotate and SignalR subscribers refresh on rollback (medium, pre-existing).
+  evidence: `EventReplayProjectionActor.RollbackProjectionAsync` (`src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.cs:230-270`) persists the rollback and invalidates the local actor cache, but unlike `UpdateProjectionAsync`, `PromoteProjectionAsync`, and `PromoteReplayAsync`, never calls `NotifyProjectionHintsAsync` even though `ProjectionType` and `TenantId` are available from `receipt.Value.PreviousState ?? receipt.Value.PromotedState`. Pre-existing outside Story 2.18 scope.
+  status: open

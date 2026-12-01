@@ -231,8 +231,80 @@ public partial class EventReplayProjectionActorTests
         (await actor.ReadProjectionStateAsync().ConfigureAwait(true))!.StateBytes.ShouldBe(rebuild ? "{\"count\":100}"u8.ToArray() : old.State!.StateBytes);
     }
 
+    [Theory]
+    [InlineData("normal")]
+    [InlineData("lost-committed-save")]
+    [InlineData("lost-committed-save-readback-fault")]
+    public async Task PromoteReplayAsync_InvalidatesWarmActorCacheWhenCacheStampUnchanged(string mode)
+    {
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns("unchanged-cache-stamp");
+        var (actor, state, lifecycle, notifier, _) = CreatePublicationActor(eTagService);
+        _ = notifier.NotifyProjectionChangedAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("notifier unavailable")));
+
+        await lifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest first = PublicationRequest(await lifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        await actor.StageReplayAsync(first).ConfigureAwait(true);
+        await actor.PromoteReplayAsync(first).ConfigureAwait(true);
+        await actor.FinalizeReplayAsync(first).ConfigureAwait(true);
+        await lifecycle.CompleteDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+
+        var envelope = new Hexalith.EventStore.Contracts.Queries.QueryEnvelope(
+            TestTenantId, TestProjectionType, "counter-1", "GetCounterValue", [1, 2, 3], "corr-1", "user-1", null, false, null);
+        Hexalith.EventStore.Contracts.Queries.QueryResult before = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken).ConfigureAwait(true);
+        before.Success.ShouldBeTrue();
+        before.GetPayload().GetProperty("count").GetInt32().ShouldBe(42);
+        string firstValidator = before.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull();
+
+        string stateReadOp = $"TryGetState:{EventReplayProjectionActor.ProjectionStateKey}";
+        int readsAfterWarm = state.Trace.Count(item => item == stateReadOp);
+        Hexalith.EventStore.Contracts.Queries.QueryResult cached = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken).ConfigureAwait(true);
+        cached.Success.ShouldBeTrue();
+        state.Trace.Count(item => item == stateReadOp).ShouldBe(readsAfterWarm);
+
+        await lifecycle.BeginDeliveryWriteAsync(new("lease-2")).ConfigureAwait(true);
+        ProjectionState updatedState = first.State! with { StateBytes = "{\"count\":77}"u8.ToArray() };
+        ProjectionReplayPublicationRequest second = new(
+            new(TestTenantId, "counter", "counter-1", TestProjectionType, "op-2", 2, "event-2",
+                new string('b', 64), Convert.ToHexStringLower(SHA256.HashData(updatedState.StateBytes))),
+            await lifecycle.ReadSnapshotAsync().ConfigureAwait(true),
+            "lease-2",
+            updatedState);
+        (await actor.StageReplayAsync(second).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Staged);
+
+        if (mode == "normal")
+        {
+            (await actor.PromoteReplayAsync(second).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        }
+        else if (mode == "lost-committed-save")
+        {
+            int saveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+            state.FaultAfterCall("SaveState", saveCall, new TimeoutException("lost committed response"));
+            (await actor.PromoteReplayAsync(second).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        }
+        else
+        {
+            string receiptReadOp = $"TryGetState:{EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey}";
+            int saveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+            // PromoteReplayAsync reads the receipt once before SaveStateAsync (+1), SavePublicationStateAsync's catch
+            // reads it once (+2), and InspectProjectionRebuildAsync reads it on (+3).
+            int inspectReadCall = state.Trace.Count(item => item == receiptReadOp) + 3;
+            state.FaultAfterCall("SaveState", saveCall, new TimeoutException("lost committed response"));
+            state.FaultOnCall(receiptReadOp, inspectReadCall, new TimeoutException("transient readback failure"));
+            _ = await Should.ThrowAsync<TimeoutException>(() => actor.PromoteReplayAsync(second)).ConfigureAwait(true);
+            (await actor.PromoteReplayAsync(second).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        }
+
+        Hexalith.EventStore.Contracts.Queries.QueryResult after = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken).ConfigureAwait(true);
+        after.Success.ShouldBeTrue();
+        after.GetPayload().GetProperty("count").GetInt32().ShouldBe(77);
+        after.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull().ShouldNotBe(firstValidator);
+    }
+
     private static (EventReplayProjectionActor Actor, FaultInjectingActorStateManager State, ProjectionLifecycleActor Lifecycle,
-        IProjectionChangeNotifier Notifier, FakeTimeProvider Clock) CreatePublicationActor()
+        IProjectionChangeNotifier Notifier, FakeTimeProvider Clock) CreatePublicationActor(IETagService? eTagService = null)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var lifecycle = new ProjectionLifecycleActor(ActorHost.CreateForTest<ProjectionLifecycleActor>(
@@ -246,7 +318,7 @@ public partial class EventReplayProjectionActorTests
         IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
         var actor = new EventReplayProjectionActor(ActorHost.CreateForTest<EventReplayProjectionActor>(
             new ActorTestOptions { ActorId = new ActorId("counter-projection:tenant-a:counter-1") }),
-            Substitute.For<IETagService>(), notifier, NullLogger<EventReplayProjectionActor>.Instance);
+            eTagService ?? Substitute.For<IETagService>(), notifier, NullLogger<EventReplayProjectionActor>.Instance);
         var state = new FaultInjectingActorStateManager();
         ActorStateManagerTestHelper.SetStateManager(actor, state);
         actor.SetPublicationLifecycle(gateway);
