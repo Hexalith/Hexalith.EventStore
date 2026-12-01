@@ -413,3 +413,56 @@ python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a-v2 --p
   stock `StandardAuthorizerData.java:261` (`operation = WRITE`, lowercase
   `operation`, uppercase `WRITE`) while preserving `v1`'s `Operation = Write`
   replay semantics under `diagnosticVersion: 2`.
+- **Verified Hosted Attempt 2 result (`12/12 PASS`):** Platform Hosted Attempt 2
+  (`Run 46700491285`, job `142832335572`, tag
+  `qualification/kafka-phase-a/attempt-2-f61055a6`, Platform
+  `f61055a69cdbfa49bd6653d873256c7b22de1bca`, EventStore
+  `d118c1f86b53b1bc723fcecb7107335b993f5951`, profile
+  `runtime-lock-1.19.2-kafka-only-v2.json` SHA-256 `36c4c5b1…`, config
+  `f715a06e…`, artifact `15515797311` ZIP SHA-256 `a493bb4c…`) passed **12/12
+  Kafka vectors** (`failedScenarios: []`) with integrity/technical/authority
+  exits `0/0/1`, credited cleanup, and byte-identical independent local replay.
+  Phase A technical qualification is satisfied; `selectedBroker` remains `null`
+  and `productionEligibility` remains `FAIL`.
+
+## Phase B staging/Kubernetes rehearsal intake (`validate-dapr-phase-b-rehearsal.py`)
+
+EventStore verifies incoming Platform Story 4.17 Phase B staging/Kubernetes
+rehearsal receipts offline using the unlocked stdlib-only verifier
+(`tools/dapr_phase_b_rehearsal.py` and `tools/validate-dapr-phase-b-rehearsal.py`,
+schema `hexalith.eventstore.dapr-phase-b-rehearsal-receipt.v1`, zero runtime
+dependency on `references/` submodules):
+
+```bash
+python3 -B tools/validate-dapr-phase-b-rehearsal.py /path/to/phase-b-receipt.json --allow-failures
+python3 -B tools/validate-dapr-phase-b-rehearsal.py /path/to/phase-b-receipt.json
+python3 -B tools/validate-dapr-phase-b-rehearsal.py /path/to/phase-b-receipt.json --require-production-authority
+```
+
+- **Bindings enforced:** Closed v1 JSON binding Phase A Attempt 2
+  (`Run 46700491285`), dynamically loaded `runtime-lock-1.19.2-kafka-only-v2.json`
+  and Builds `v6.12.2` publication digests (plus Dapr `1.19.2` runtime / `1.19.1`
+  CLI & SDK / Kafka `4.3.1` chart and immutable `@sha256:` image digests),
+  Story 4.5 (`dapr-1.19.2.json` SHA-256 `4d245c22…`, Helm record `a8a65dec…`),
+  Story 4.16 Path C1 (`postgresql-append-write-once-trigger`, `state.postgresql/v1`),
+  `ProductionProfileV2`'s OpenBao floor (`>= 2.7.1`, or `2.6.x >= 2.6.4`),
+  Kafka-only broker, non-SQLite PostgreSQL actor state backend, all 9 Kubernetes
+  checks, and all 7 Phase B vectors (including `cold-cert-revocation` with
+  distinct certificates, `oldCertRejected == true`, and `staleEffects == 0`).
+- **Exit codes & authority boundary:** Exit `0` for valid passing receipts (or
+  integrity-valid receipts with `--allow-failures`), exit `1` for technical
+  failure or `--require-production-authority` (always truthful `FAIL`,
+  `selectedBroker: null`, `productionEligibility: "FAIL"`), and exit `2` for
+  pin, boundary, structural, symlink, or secret-hygiene violations (zero secret
+  echo; never emits `PASS`).
+- **Closed v1 receipt key structure (`hexalith.eventstore.dapr-phase-b-rehearsal-receipt.v1`):**
+  All objects are closed (unknown or duplicate keys exit `2`):
+  - Top-level: `schema`, `schemaVersion` (`1`), `purpose` (`"non-authorizing-phase-b-kubernetes-rehearsal"`), `target` (`"self-hosted-kubernetes"`), `executionStage` (`"phase-b-staging-kubernetes-rehearsal"`), `productionEligible` (`false`), `selectedBroker` (`null`), `broker` (`"kafka"`), `capturedAt` (UTC ISO-8601 `Z`, optional fractional seconds), `rehearsal`, `phaseA`, `runtime`, `builds`, `story45`, `story416`, `kubernetesChecks`, `vectors`.
+  - `rehearsal`: `clusterId`, `namespace` (RFC 1123 DNS label), `platformCommit`, `eventStoreCommit`, `composedWorkloadImage` (`@sha256:`), `actorStateBackend` (`"state.postgresql/v1"`), `openBao` (`version` `>= 2.7.1` or `2.6.x >= 2.6.4`, `image` `@sha256:` distinct from Phase A `2.6.2` / Dapr / Kafka / workload digests).
+  - `phaseA`: `profileId`, `profilePath`, `profileSha256`, `runId` (`46700491285`), `jobId` (`142832335572`), `tag`, `platformCommit`, `eventStoreCommit`, `platformConfigSha256`, `artifactId` (`15515797311`), `artifactName`, `artifactZipSha256`, `technicalStdoutSha256`, `authorityStdoutSha256`, `passedVectors` (`12`), `totalVectors` (`12`).
+  - `runtime`: `version` (`"1.19.2"`), `minimum` (`"1.18.3"`), `componentsVersion` (`"1.19.2"`), `cliVersion` (`"1.19.1"`), `sdkVersion` (`"1.19.1"`), `kafkaVersion` (`"4.3.1"`), `chart` (`version`, `appVersion`, `sha256`), `images` (`daprd`, `operator`, `injector`, `sentry`, `placement`, `scheduler`, `kafka` — exact `@sha256:` refs from `v2` lock).
+  - `builds`: `version` (`"6.12.2"`), `tag` (`"v6.12.2"`), `commit`, `publicationPath`, `publicationSha256`, `artifactDigest`, `cliArchiveSha256`.
+  - `story45`: `helmLockPath`, `helmLockSha256`, `helmQualificationRecordSha256`.
+  - `story416`: `path` (`"path-c1"`), `exceptionId` (`"postgresql-append-write-once-trigger"`), `actorStateType` (`"state.postgresql"`), `actorStateVersion` (`"v1"`), `runtimeVersion`, `sdkVersion`, `appendProtectionStatus` (`"pending-separate-proof"` or `"verified"`), `triggerDigest` (`null` or 64-hex SHA-256).
+  - `kubernetesChecks`: `admissionAndSidecarInjection`, `mtlsAndTrustDomain`, `dnsAndNativeTls`, `openBaoGrantsAndGenerations`, `topicCatalogAndDlq`, `durableStorageRestart`, `schedulerAndPlacement`, `isolatedRestore`, `declarationDerivedSubscriptions` — each `{result: "PASS"|"FAIL", evidenceSha256}`.
+  - `vectors`: `cold-cert-revocation` (`{result, evidenceSha256, oldCertSha256, newCertSha256, oldCertRejected, staleEffects}` with distinct cert digests) plus `at-least-once-delivery`, `message-identity`, `deduplication`, `dead-letter-capture`, `delivery-retention`, `backlog-recovery` (each `{result, evidenceSha256}`).

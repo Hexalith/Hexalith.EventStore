@@ -1,5 +1,21 @@
 # Story 3.21 — bounded Kafka investigation and observation candidate
 
+> **2026-12-01 Post-Attempt-2 Status (`12/12 PASS` on `v2`) & Phase B Cold-Cert Intake:**
+> Platform Hosted Attempt 2 ([Run 46700491285](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46700491285))
+> executed on `runtime-lock-1.19.2-kafka-only-v2.json` (SHA-256 `36c4c5b1…`, `diagnosticVersion: 3`:
+> 2-broker KRaft `RF=2` follower stop / ISR shrink `NOT_ENOUGH_REPLICAS` and exact stock Kafka `4.3.1`
+> `StandardAuthorizerData` `operation = WRITE` audit match) and **passed 12/12 Kafka vectors**
+> (`0/0/1` integrity/technical/authority, byte-identical local replay). Phase B staging/Kubernetes
+> cold-certificate revocation and broker vectors now have an offline EventStore intake gate
+> ([tools/validate-dapr-phase-b-rehearsal.py](../../tools/validate-dapr-phase-b-rehearsal.py),
+> schema `hexalith.eventstore.dapr-phase-b-rehearsal-receipt.v1`) binding Attempt 2, `v2` lock,
+> Builds `v6.12.2`, Story 4.5, Story 4.16 Path C1, OpenBao `>= 2.7.1` (`2.6.x >= 2.6.4`),
+> non-SQLite PostgreSQL actor state, 9 Kubernetes checks, and 7 Phase B vectors including
+> `cold-cert-revocation` (distinct certs, `oldCertRejected == true`, `staleEffects == 0`).
+> Historical Nov 9 unadjudicability, Attempt 1 (`10/12` FAIL on `v1`), Candidate-02 (`20/24` FAIL),
+> RabbitMQ DW-28 deferral, Story 3.21 `in-progress`, `selectedBroker: null`, and
+> `productionEligibility: FAIL` remain unchanged.
+
 > **2026-12-01 Owner Decision Resolution (`A1 + B1-lean + C1`):** The `2026-11-14` bounded source findings
 > below remain accurate historical records for stock Kafka `4.3.1`. By owner approval of
 > [sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md](../../_bmad-output/planning-artifacts/sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md),

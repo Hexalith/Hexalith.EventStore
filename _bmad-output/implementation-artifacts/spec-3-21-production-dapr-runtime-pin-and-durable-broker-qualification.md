@@ -134,6 +134,8 @@ verification sections retain the earlier `6.8.5` restore and SDK hash results.
 
 ## Spec Change Log
 
+- 2026-12-01: Added unlocked stdlib-only Phase B staging/Kubernetes rehearsal receipt verifier (`tools/dapr_phase_b_rehearsal.py`, `tools/validate-dapr-phase-b-rehearsal.py`, schema `hexalith.eventstore.dapr-phase-b-rehearsal-receipt.v1`, zero runtime dependency on `references/`) and CI-enrolled mutation tests (`tools/tests/test_dapr_phase_b_rehearsal.py` in `scripts/ci-product-checks.py`), refreshed post-Attempt-2 handoff docs (`deploy/dapr/qualification/README.md`, `docs/implementation/story-3-21-broker-remediation-evidence-contract.md`, `docs/implementation/story-3-21-kafka-bounded-investigation.md`) and Story 3.17/5.7/5.9/3.19 handoffs below, and marked the superseded Nov 26 sub-spec `spec-3-21-dapr-1-19-2-execution-profile.md` `superseded`. All 7 `runtime-lock*.json` files, `platform-candidate-02.json`, `public-identities/*`, all 61 `v2`-locked files, `tools/publication_authority.py`, `<frozen-after-approval>`, and Story 3.21 `in-progress` status remain unchanged.
+
 - 2026-12-01: Reconciled Platform Hosted Attempt 2 ([Run 46700491285](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46700491285), tag `qualification/kafka-phase-a/attempt-2-f61055a6` at Platform `f61055a6`, EventStore `d118c1f86b53b1bc723fcecb7107335b993f5951`, `runtime-lock-1.19.2-kafka-only-v2.json` SHA-256 `36c4c5b1…`, artifact `15515797311` ZIP SHA-256 `a493bb4c…`): **12/12 Kafka vectors independently verified PASS** (`failedScenarios: []`), integrity/technical/cleanup PASS, authority expected rejection (`0/0/1`), and byte-identical local replay from isolated `git archive`. Phase A technical gate satisfied; Story 3.21 remains `in-progress` pending Platform Phase B staging/Kubernetes rehearsal, adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof, Story 7.22 restore posture, and Story 5.7/3.19 handoffs.
 
 - 2026-12-01: Reconciled Platform Hosted Attempt 1 ([Run 46678385439](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46678385439), Platform `4ae73c1e`, EventStore `d8f53d92d`, `runtime-lock-1.19.2-kafka-only-v1.json` `b7d623c2…`): integrity/cleanup/authority `0/1/1`, technical **FAIL (10/12 PASS, 2/12 FAIL: `kafka/secret-rotation`, `kafka/cancellation-backpressure`)**. Applied owner-approved **Option A** in versioned successor `deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json` (`profileId: "kafka-only-1.19.2-v2"`, `diagnosticVersion: 3`, SHA-256 `36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265`): upgraded Phase A Kafka fixture to a 2-broker KRaft disposable Docker cluster on an owned network (`broker-1` `broker,controller`, `broker-2` `broker`, `--replica-assignment 1:2` on `qualification.backpressure`) with follower stop/ISR shrink (`2 -> 1`) + `min.insync.replicas=2` to reach genuine stock Kafka `4.3.1` `NOT_ENOUGH_REPLICAS` (bypassing Kafka `4.3.1` `Partition.effectiveMinIsr` clamping on `RF=1`), and fixed `diagnosticVersion: 3` `StandardAuthorizerData` audit matching to exact `operation = WRITE` while keeping `v1` (`b7d623c2…`) and all historical locks byte-identical with displaced `v1` inputs archived under `public-identities/1.19.2-kafka-only-v1-inputs/`. Preserves `<frozen-after-approval>`, `## Tasks & Acceptance`, `status: in-progress`, Candidate-02 (`20/24` FAIL), RabbitMQ DW-28 deferral, and all hosted/production/AD-26/4.16/G5 gates.
@@ -870,7 +872,61 @@ SHA-256 `a493bb4c1b1363b4ce6d1ca6fc200552ebb6ace656584db5fc9c822b9e6d29f8`):
   adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof, Story 7.22
   restore posture, and Story 5.7/3.19 handoffs.
 
+## Phase B Rehearsal Intake & Refreshed Handoffs — 2026-12-01
+
+EventStore now supplies an unlocked stdlib-only offline verifier for incoming
+Platform Story 4.17 Phase B staging/Kubernetes rehearsal receipts
+(`hexalith.eventstore.dapr-phase-b-rehearsal-receipt.v1`), keeping all 7 Phase A
+`runtime-lock*.json` files, `platform-candidate-02.json`, `public-identities/*`,
+and all 61 `v2`-locked files byte-identical with zero runtime dependency on
+`references/` submodules:
+
+- **Intake library & CLI:** [tools/dapr_phase_b_rehearsal.py](../../tools/dapr_phase_b_rehearsal.py)
+  and [tools/validate-dapr-phase-b-rehearsal.py](../../tools/validate-dapr-phase-b-rehearsal.py)
+  bind Attempt 2 (`Run 46700491285`, job `142832335572`, Platform
+  `f61055a69cdbfa49bd6653d873256c7b22de1bca`, EventStore
+  `d118c1f86b53b1bc723fcecb7107335b993f5951`, config `f715a06e…`, artifact
+  `15515797311` ZIP SHA-256 `a493bb4c…`, stdout SHA-256s `e618bbfc…` /
+  `a03a64c6…`), Story 4.5 (`eng/helm-qualification/dapr-1.19.2.json` SHA-256
+  `4d245c228e0cab47e5f0df22bd1746daa83a0c8c79dbe802345dc26565981087`, Helm record
+  `a8a65dec91542830255ba2a650716b728e3b797295c1c3cd04b75d236aef8c3a`), Story 4.16
+  Path C1 (`postgresql-append-write-once-trigger`, `state.postgresql/v1`), and
+  Builds `v6.12.2` (`9ebef3185051adc0dc0c0393e9c33998f048d712`), while loading
+  `runtime-lock-1.19.2-kafka-only-v2.json` and Builds `v6.12.2` publication
+  digests plus Dapr `1.19.2` / CLI & SDK `1.19.1` / Kafka `4.3.1` chart and
+  immutable `@sha256:` image digests dynamically from EventStore's tracked files.
+- **Enforcement & authority boundary:** Enforces `ProductionProfileV2`'s OpenBao
+  floor (`>= 2.7.1`, or `2.6.x >= 2.6.4`), rejects SQLite actor readback and
+  non-Kafka brokers, requires all 9 Kubernetes checks and all 7 Phase B vectors
+  (including `cold-cert-revocation` with distinct certificates, `oldCertRejected == true`,
+  and `staleEffects == 0`), rejects duplicate keys, depth `> 32`, symlinks,
+  unknown keys, and private-key/secret leaks with zero secret echo (exit `2`),
+  and keeps `--require-production-authority` truthful `FAIL` (exit `1`,
+  `selectedBroker: null`, `productionEligibility: "FAIL"`).
+- **CI enrollment & sub-spec cleanup:** [tools/tests/test_dapr_phase_b_rehearsal.py](../../tools/tests/test_dapr_phase_b_rehearsal.py)
+  is enrolled in `scripts/ci-product-checks.py` offline discovery. The superseded
+  Nov 26 preparation sub-spec [spec-3-21-dapr-1-19-2-execution-profile.md](spec-3-21-dapr-1-19-2-execution-profile.md)
+  is marked `status: superseded` (`superseded_on: 2026-12-01`) with its
+  `<frozen-after-approval>` block preserved intact.
+
+### Refreshed post-Attempt-2 downstream handoffs
+
+| Downstream story | Refreshed post-Attempt-2 handoff state | Remaining gate before acceptance |
+| --- | --- | --- |
+| **Story 3.17** (Dapr boundary inventory) | `pubsub.kafka/v1` on Dapr `1.19.2` / CLI & SDK `1.19.1` / Kafka `4.3.1` has Phase A **12/12 PASS** via Attempt 2 (`Run 46700491285`, `v2` lock `36c4c5b1…`); Phase B offline intake gate is ready. RabbitMQ remains deferred under DW-28. | Remains **unqualified for production** until Platform Story 4.17 Phase B staging/Kubernetes rehearsal receipt verifies `9/9` K8s checks + `7/7` Phase B vectors (`cold-cert-revocation` included), Story 4.16 Path C1 proof, Story 7.22 restore posture, and adopted AD-26 PR/CI/maintainer merge. |
+| **Story 5.7** (component & DB role isolation) | Phase B intake rejects SQLite actor readback and enforces `state.postgresql/v1`, OpenBao `>= 2.7.1` (`2.6.x >= 2.6.4`), `openBaoGrantsAndGenerations`, `topicCatalogAndDlq`, and `declarationDerivedSubscriptions` on the same Dapr `1.19.2` / Kafka `4.3.1` pins. | Selected-component and DB-role isolation handoff stays pending executed Phase B Kubernetes rehearsal receipt PASS, Story 4.16 Path C1 trigger/role proof, and adopted AD-26 promotion. |
+| **Story 5.9** (qualification reproduction guidance) | Updated [qualification guide](../../deploy/dapr/qualification/README.md#phase-b-stagingkubernetes-rehearsal-intake-validate-dapr-phase-b-rehearsalpy), [evidence contract](../../docs/implementation/story-3-21-broker-remediation-evidence-contract.md), and [Kafka investigation](../../docs/implementation/story-3-21-kafka-bounded-investigation.md) record Attempt 2 `12/12 PASS` on `v2` and document the Phase B intake CLI while preserving historical Candidate-02 (`20/24` FAIL) and Attempt 1 (`10/12` FAIL) records. | Update with executed Phase B rehearsal run ID and receipt digest once Platform 4.17 runs Phase B; never treat local Docker Phase A or unpromoted Phase B receipts as production authority. |
+| **Story 3.19** (publication authority & canonical profile) | Phase B intake verifier is strictly non-authorizing (`--require-production-authority` always exits `1` with `productionEligibility: "FAIL"` and `selectedBroker: null`), and `tools/publication_authority.py` retains `STORY_3_21_QUALIFICATION_VERIFIER_UNAVAILABLE` untouched. | Publication-authority issuance stays blocked until Phase B rehearsal, Story 4.16 Path C1, Story 7.22 restore, adopted AD-26, Builds `ReleaseEvidenceCodec`, and exact-subject PR/CI/maintainer approvals close. |
+
 ## Verification
+
+### Phase B rehearsal intake & post-Attempt-2 handoff (offline) — 2026-12-01
+
+- `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p 'test_dapr_phase_b_rehearsal.py'` — **10/10 PASS** (covering valid receipt default/`--allow-failures`/`--require-production-authority`/`python3 -P` exits `0/0/1/0`, OpenBao floor boundaries `2.6.4`/`2.7.1` + `host:port` registry + fractional-second timestamps + verified Story 4.16, `submodules: false` isolated root & CLI execution without `references/`, all 9 K8s check & 7 Phase B vector failures including `cold-cert-revocation` `staleEffects`/`oldCertRejected` and combined failures, 46 pin/boundary/image-digest-reuse/text/namespace mutations exiting `2` in all modes with zero `PASS`, duplicate keys/depth `> 32`/symlinks/tampered `--profile`/NUL-byte paths/file-type boundaries/unknown keys/missing checks or vectors/NaN, 17 secret/private-key/JWT/token/secret-key-name hygiene cases with zero secret echo, behavioral `scripts/ci-product-checks.py` `offline()` unittest discovery check, and exact SHA-256 immutability of all 7 `runtime-lock*.json` files, `platform-candidate-02.json`, Builds `v6.12.2` publication manifest, all 61 `v2`-locked inputs, and `publication_authority.py`).
+- `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p 'test_dapr*qualification.py'` — **177/177 PASS** unchanged.
+- `python3 -B tools/install-dapr-qualification-tools.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json --validate-only` — exit `0` (`profileSha256: 36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265`).
+- `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p 'test_builds_pin_alignment.py'` — **11/13 PASS, 2 FAIL (pre-existing baseline gitlink drift)**: the 11 disposable-clone tests pass; the 2 real-repo checks fail solely because baseline `HEAD` (`dd44399d8`) pins `references/Hexalith.Builds` at `a22f775d9a96b6cf5e4f065bf8ed24106577ba99` instead of `v6.12.2` (`9ebef3185051adc0dc0c0393e9c33998f048d712`). Neither `references/Hexalith.Builds` nor read-only `test_builds_pin_alignment.py` was modified.
+- `bash scripts/check-committed-files.sh && git diff --check` — exit `0` (`10971` tracked files pass); additionally verified all 4 newly added untracked files sit outside `evidence/` and well below `1,048,576` B (`_bmad-output/implementation-artifacts/spec-3-21-phase-b-rehearsal-intake-and-handoff.md`: `17,587` B, `tools/dapr_phase_b_rehearsal.py`: `47,513` B, `tools/validate-dapr-phase-b-rehearsal.py`: `1,611` B, `tools/tests/test_dapr_phase_b_rehearsal.py`: `44,439` B).
 
 ### Kafka Phase A Hosted Attempt 2 (Run 46700491285, 12/12 PASS) — 2026-12-01
 

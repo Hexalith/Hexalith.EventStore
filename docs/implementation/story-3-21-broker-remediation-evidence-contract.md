@@ -1,5 +1,22 @@
 # Story 3.21 — offline remediation assessment and proposed evidence contract
 
+**Post-Attempt-2 Phase A PASS & Phase B intake (2026-12-01):** Platform Hosted Attempt 2
+([Run 46700491285](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46700491285),
+`runtime-lock-1.19.2-kafka-only-v2.json` SHA-256 `36c4c5b1…`, `diagnosticVersion: 3`,
+2-broker KRaft `RF=2` `NOT_ENOUGH_REPLICAS` + exact stock Kafka `4.3.1`
+`StandardAuthorizerData` `operation = WRITE` audit match) **passed 12/12 Kafka vectors**
+(`failedScenarios: []`, integrity/technical/authority `0/0/1`, byte-identical independent
+local replay). EventStore now provides the offline Phase B rehearsal receipt verifier
+([tools/validate-dapr-phase-b-rehearsal.py](../../tools/validate-dapr-phase-b-rehearsal.py),
+schema `hexalith.eventstore.dapr-phase-b-rehearsal-receipt.v1`) for incoming Platform
+Story 4.17 staging/Kubernetes receipts, enforcing Attempt 2, `v2` lock, Builds `v6.12.2`,
+Story 4.5, Story 4.16 Path C1, OpenBao `>= 2.7.1` (`2.6.x >= 2.6.4`), non-SQLite
+PostgreSQL actor state, 9 Kubernetes checks, and 7 Phase B vectors including
+`cold-cert-revocation` (distinct certs, `oldCertRejected == true`, `staleEffects == 0`).
+Historical `diagnosticVersion: 1` locks, Attempt 1 (`10/12` FAIL on `v1`), Candidate-02
+(`20/24` technical FAIL), RabbitMQ DW-28 deferral, Story 3.21 `in-progress`,
+`selectedBroker: null`, and `productionEligibility: FAIL` remain unchanged.
+
 **Phase A Kafka-only admission decisions (2026-12-01):** Owner `"apply recommended"` approved
 [sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md](../../_bmad-output/planning-artifacts/sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md)
 (**`A1 + B1-lean + C1 (v6.12.2)`**), superseding the error-89 pressure stop rule and the

@@ -70,7 +70,8 @@ def offline(output: Path) -> None:
         environment["RELEASE_API_COMPAT_TOOL_DLL"] = str(tools / ".store/microsoft.dotnet.apicompat.tool/11.0.100/microsoft.dotnet.apicompat.tool/11.0.100/tools/net10.0/any/Microsoft.DotNet.ApiCompat.Tool.dll")
         for pattern in ("test_release_package_contract.py", "test_package_consumer_environment.py",
                         "test_release_api_compatibility.py", "test_ext_protection_1*.py",
-                        "test_dapr*qualification.py", "test_builds_pin_alignment.py",
+                        "test_dapr*qualification.py", "test_dapr_phase_b_rehearsal.py",
+                        "test_builds_pin_alignment.py",
                         "test_route_catalog_ci_tools.py", "test_published_runtime_archives.py",
                         "test_qualify_internal_actor_admission.py", "test_managed_product_fixtures.py"):
             run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/tests", "-p", pattern,

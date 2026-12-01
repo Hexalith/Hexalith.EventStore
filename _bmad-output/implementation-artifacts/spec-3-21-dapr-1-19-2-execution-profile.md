@@ -2,7 +2,9 @@
 title: 'Story 3.21 Dapr 1.19.2 broker execution-profile preparation'
 type: 'feature'
 created: '2026-11-26'
-status: 'in-progress'
+status: 'superseded'
+superseded_by: 'spec-3-21-phase-b-rehearsal-intake-and-handoff.md'
+superseded_on: '2026-12-01'
 route: 'oneshot'
 review_loop_iteration: 0
 context: []
