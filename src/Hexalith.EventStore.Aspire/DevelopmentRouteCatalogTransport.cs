@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -31,7 +29,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
     private bool _disposed;
     private bool _ready;
 
-    private DevelopmentRouteCatalogTransport(string directory, DevelopmentRouteCatalogTransportOptions options,
+    private DevelopmentRouteCatalogTransport(string directory, DevelopmentRouteCatalogTransportOptions options, DevelopmentRouteCatalogTransportPorts ports,
         Action<DevelopmentRouteCatalogTransport, string>? startupCheckpoint)
     {
         Directory = directory;
@@ -39,10 +37,9 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         _runtime = Path.GetFullPath(options.RuntimeExecutable);
         _profile = options.RuntimeProfile;
         _startupCheckpoint = startupCheckpoint;
-        SentryAddress = SelectAddress(null);
-        PlacementAddress = SelectAddress(options.PlacementAddress);
-        SchedulerAddress = SelectAddress(options.SchedulerAddress);
-        if (PlacementAddress == SchedulerAddress) throw new InvalidOperationException("Owned control-plane endpoints must be distinct.");
+        SentryAddress = "127.0.0.1:" + ports.Sentry;
+        PlacementAddress = "127.0.0.1:" + ports.Placement;
+        SchedulerAddress = "127.0.0.1:" + ports.Scheduler;
     }
 
     /// <summary>The private temporary directory; it is preserved if custody or shutdown cannot be proved.</summary>
@@ -76,8 +73,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
             throw new InvalidOperationException("Development transport requires Linux, Development and the checksum-pinned native runtime.");
         ArgumentNullException.ThrowIfNull(options.RuntimeProfile);
         await ValidatePrerequisitesAsync(options.RuntimeExecutable, "/usr/bin/python3", options.RuntimeProfile, cancellationToken).ConfigureAwait(false);
-        options = options with { PlacementAddress = SelectAddress(options.PlacementAddress), SchedulerAddress = SelectAddress(options.SchedulerAddress) };
-        if (options.PlacementAddress == options.SchedulerAddress) throw new InvalidOperationException("Owned control-plane endpoints must be distinct.");
+        using var ports = new DevelopmentRouteCatalogTransportPorts(options.PlacementAddress, options.SchedulerAddress);
         string custody = Path.GetFullPath(options.CustodyDirectory);
         if (!Path.IsPathFullyQualified(options.CustodyDirectory) || System.IO.Directory.Exists(custody) || File.Exists(custody))
             throw new InvalidOperationException("Development transport requires new private custody.");
@@ -90,14 +86,14 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         DevelopmentRouteCatalogTransport? transport = null;
         try
         {
-            transport = new(directory, options, startupCheckpoint);
+            transport = new(directory, options, ports, startupCheckpoint);
             WritePrivate(Path.Combine(custody, "startup.json"), JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schemaVersion = 1, directory, runtimeExecutable = transport._runtime, runtimeSha256 = transport._profile.RuntimeSha256,
                 sentryAddress = transport.SentryAddress, placementAddress = transport.PlacementAddress,
                 schedulerAddress = transport.SchedulerAddress, environment = "Development", trustDomain = "public", @namespace = "default",
             }));
-            await transport.StartCoreAsync(cancellationToken).ConfigureAwait(false);
+            await transport.StartCoreAsync(ports, cancellationToken).ConfigureAwait(false);
             return transport;
         }
         catch
@@ -166,7 +162,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         return path;
     }
 
-    private async Task StartCoreAsync(CancellationToken cancellationToken)
+    private async Task StartCoreAsync(DevelopmentRouteCatalogTransportPorts ports, CancellationToken cancellationToken)
     {
         var docker = await DevelopmentRouteCatalogTransportDocker.CaptureAsync(cancellationToken).ConfigureAwait(false);
         foreach (var (name, image) in new[] { ("sentry", _profile.SentryImage), ("placement", _profile.PlacementImage), ("scheduler", _profile.SchedulerImage) })
@@ -176,25 +172,25 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         WritePrivate(configuration, JsonSerializer.SerializeToUtf8Bytes(new { apiVersion = "dapr.io/v1alpha1", kind = "Configuration",
             metadata = new { name = "owned-development-sentry", @namespace = "default" },
             spec = new { mtls = new { enabled = true, workloadCertTTL = "1h", allowedClockSkew = "15s" } } }));
-        int sentryHealth = Port();
         await StartServiceAsync("sentry", ["--config", configuration, "--issuer-credentials", Path.Combine(Directory, "credentials"),
-            "--trust-domain", "public", "--listen-address", "127.0.0.1", "--port", SentryAddress.Split(':')[1]], sentryHealth, false, cancellationToken).ConfigureAwait(false);
+            "--trust-domain", "public", "--listen-address", "127.0.0.1", "--port", ports.Sentry.ToString()],
+            ports.SentryHealth, false, ports.ReleaseSentry, cancellationToken).ConfigureAwait(false);
         foreach (string name in new[] { "ca.crt", "issuer.crt", "issuer.key" })
         {
             File.SetUnixFileMode(Credential(name), UnixFileMode.UserRead | UnixFileMode.UserWrite);
             _credentialHashes[name] = Hash(Credential(name));
         }
         TrustAnchorSha256 = Hash(Credential("ca.crt"));
-        int raft = Port();
         await StartServiceAsync("placement", ["--mode=standalone", "--tls-enabled=true", "--inmem-store-enabled=true",
-            "--id=owned-placement", "--initial-cluster=owned-placement=127.0.0.1:" + raft,
-            "--listen-address=127.0.0.1", "--port=" + PlacementAddress.Split(':')[1]], Port(), true, cancellationToken).ConfigureAwait(false);
-        int etcdClient = Port(), etcdPeer = Port();
-        await StartServiceAsync("scheduler", ["--mode=standalone", "--tls-enabled=true", "--listen-address=127.0.0.1", "--port=" + SchedulerAddress.Split(':')[1],
+            "--id=owned-placement", "--initial-cluster=owned-placement=127.0.0.1:" + ports.PlacementRaft,
+            "--listen-address=127.0.0.1", "--port=" + ports.Placement],
+            ports.PlacementHealth, true, ports.ReleasePlacement, cancellationToken).ConfigureAwait(false);
+        await StartServiceAsync("scheduler", ["--mode=standalone", "--tls-enabled=true", "--listen-address=127.0.0.1", "--port=" + ports.Scheduler,
             "--override-broadcast-host-port=" + SchedulerAddress, "--etcd-data-dir=" + Path.Combine(Directory, "scheduler-data"),
-            "--etcd-client-listen-address=127.0.0.1", "--etcd-client-port=" + etcdClient,
-            "--id=dapr-scheduler-server-0", "--etcd-initial-cluster=dapr-scheduler-server-0=http://127.0.0.1:" + etcdPeer,
-            "--identity-directory-write=" + Path.Combine(Directory, "scheduler-identity")], Port(), true, cancellationToken).ConfigureAwait(false);
+            "--etcd-client-listen-address=127.0.0.1", "--etcd-client-port=" + ports.SchedulerEtcdClient,
+            "--id=dapr-scheduler-server-0", "--etcd-initial-cluster=dapr-scheduler-server-0=http://127.0.0.1:" + ports.SchedulerEtcdPeer,
+            "--identity-directory-write=" + Path.Combine(Directory, "scheduler-identity")],
+            ports.SchedulerHealth, true, ports.ReleaseScheduler, cancellationToken).ConfigureAwait(false);
         ValidateReadyInputs();
         WriteRuntimeAdapter();
         _startupCheckpoint?.Invoke(this, "publish-ready");
@@ -212,7 +208,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         _ready = true;
     }
 
-    private async Task StartServiceAsync(string name, string[] arguments, int healthPort, bool trust, CancellationToken cancellationToken)
+    private async Task StartServiceAsync(string name, string[] arguments, int healthPort, bool trust, Action releasePorts, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo(Path.Combine(Directory, name)) { WorkingDirectory = Directory };
         // These services never inherit a global certificate, token, namespace or scheduler identity path.
@@ -228,6 +224,7 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
             schemaVersion = 1, directory = Directory, executable = start.FileName,
             executableSha256 = Hash(start.FileName), arguments = start.ArgumentList.ToArray(),
         }));
+        releasePorts();
         var process = new DevelopmentRouteCatalogTransportProcess(start, Path.Combine(Directory, name + ".log"),
             Path.Combine(_custody, name));
         _processes.Add(process);
@@ -369,19 +366,6 @@ public sealed class DevelopmentRouteCatalogTransport : IAsyncDisposable
         catch (DirectoryNotFoundException) { return null; }
     }
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
-    private static int Port()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
-    private static string SelectAddress(string? selected)
-    {
-        if (selected is null) return "127.0.0.1:" + Port();
-        if (!IPEndPoint.TryParse(selected, out var endpoint) || !endpoint.Address.Equals(IPAddress.Loopback)
-            || selected != "127.0.0.1:" + endpoint.Port || endpoint.Port is < 1024 or 50005 or 50006 or 6050 or 6060)
-            throw new InvalidOperationException("Owned control-plane addresses must select distinct unused private loopback ports.");
-        return selected;
-    }
     private static void SetFlag(ProcessStartInfo start, string flag, string? value)
     {
         if (start.ArgumentList.Any(argument => argument.StartsWith(flag + "=", StringComparison.Ordinal))
