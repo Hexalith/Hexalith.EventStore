@@ -7140,3 +7140,19 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md`
   summary: Update `BenchmarkDatasetBuilder` to initialize `AggregateMetadata.StateRevision = 1` instead of `0` when seeding benchmarks against a PostgreSQL store enforcing the Path C1 trigger.
   evidence: Verified in Step 4 review (`BH-14`): pre-existing untouched non-production benchmark harness `src/Hexalith.EventStore.Testing.Integration/Benchmarking/BenchmarkDatasetBuilder.cs` constructs `AggregateMetadata` with default `StateRevision = 0`, which will be rejected (`P0001`) once the Path C1 trigger is enabled on benchmark PostgreSQL stores.
+
+- source_spec: none
+  summary: Deliver Platform's DBA-owned Path C1 PostgreSQL trigger, Stories 5.6/5.7 per-app physical target and DB role isolation (`DBA`/`eventstore`/`eventstore-admin`), and AC8 isolation proof.
+  evidence: Split from Story 4.16 follow-up build on 2026-12-01 because it spans `Hexalith.Platform` and `backlog` prerequisite stories `5.6`/`5.7`.
+
+- source_spec: none
+  summary: Deliver Platform two-host placement failover fault control and execute Story 4.16 AC5 production-path failover-overlap proof across independent EventStore hosts in both commit orders.
+  evidence: Split from Story 4.16 follow-up build on 2026-12-01 because Platform host/placement failover controls are not yet delivered.
+
+- source_spec: none
+  summary: Execute Story 4.16 AC9 production upgrade, migration/rollback, and restore rehearsal consuming Stories 3.18, 5.6, 5.7, and 7.22.
+  evidence: Split from Story 4.16 follow-up build on 2026-12-01 because prerequisite stories `3.18`, `5.6`, `5.7`, and `7.22` remain `backlog`.
+
+- source_spec: none
+  summary: Bind passing Story 4.16 AC1–AC10 evidence, trigger digest, DB roles, and prerequisite evidence (`3.17`/`3.18`/`3.19`/`3.21`/`5.6`/`5.7`/`7.6`/`7.22`) into canonical `deploy/dapr/production-profile.yaml` (AD-26) to close AC11 and `G-APPEND`.
+  evidence: Split from Story 4.16 follow-up build on 2026-12-01 because canonical AD-26 profile binding and prerequisite stories remain incomplete.

@@ -48,7 +48,10 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
 
     private string? _postgresContainerId;
     private string _postgresContainerName = string.Empty;
+    private int _postgresHostPort;
+    private string _postgresPassword = string.Empty;
     private string _postgresConnectionString = string.Empty;
+    private PathC1PostgresqlWireFaultProxy? _wireFaultProxy;
     private int _placementPort;
     private int _schedulerPort;
     private int _appPort;
@@ -74,6 +77,13 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
 
     /// <summary>Gets the Dapr HTTP endpoint for actor proxy and raw Dapr API calls.</summary>
     public string DaprHttpEndpoint => $"http://127.0.0.1:{_daprHttpPort}";
+
+    /// <summary>Gets the Kestrel actor-host HTTP endpoint for actor lifecycle operations.</summary>
+    public string AppHttpEndpoint => $"http://127.0.0.1:{_appPort}";
+
+    /// <summary>Gets the loopback PostgreSQL v3 wire-fault proxy routing <c>daprd</c> to PostgreSQL.</summary>
+    public PathC1PostgresqlWireFaultProxy WireFaultProxy => _wireFaultProxy
+        ?? throw new InvalidOperationException("The Path C1 PostgreSQL wire fault proxy is not running.");
 
     /// <summary>Gets the fake domain service invoker for configuring per-test responses.</summary>
     public FakeDomainServiceInvoker DomainServiceInvoker { get; } = new();
@@ -108,6 +118,10 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
             await VerifyPrerequisitesAsync().ConfigureAwait(false);
             ObservedDaprdVersion = await RunProcessAsync(ResolveDaprdPath(), ["--version"]).ConfigureAwait(false);
             await StartPostgresAsync().ConfigureAwait(false);
+            _wireFaultProxy = new PathC1PostgresqlWireFaultProxy(_postgresHostPort);
+            _wireFaultProxy.Start();
+            _postgresConnectionString =
+                $"host=127.0.0.1 port={_wireFaultProxy.ListenPort} user=postgres password={_postgresPassword} dbname=eventstore sslmode=disable connect_timeout=10";
             _componentsDir = CreateComponentFiles();
             _runtimeConfigurationPath = CreateRuntimeConfigurationFile(_componentsDir);
 
@@ -132,6 +146,20 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
         }
         finally
         {
+            if (_wireFaultProxy is not null)
+            {
+                PathC1PostgresqlWireFaultProxy proxy = _wireFaultProxy;
+                _wireFaultProxy = null;
+                try
+                {
+                    await proxy.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort cleanup of loopback wire fault proxy.
+                }
+            }
+
             await StopPostgresAsync().ConfigureAwait(false);
             if (_componentsDir is not null && Directory.Exists(_componentsDir))
             {
@@ -151,9 +179,10 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
         }
     }
 
-    /// <summary>Resets in-memory test fakes and race controls between tests.</summary>
+    /// <summary>Resets in-memory test fakes, race controls, and wire fault proxy state between tests.</summary>
     public void ResetTestState()
     {
+        _wireFaultProxy?.Reset();
         AppendDurabilityRaceControl.Reset();
         DomainServiceInvoker.ClearAll();
         EventPublisher.Reset();
@@ -758,8 +787,8 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
         int colon = firstLine.LastIndexOf(':');
         int hostPort = int.Parse(firstLine[(colon + 1)..], CultureInfo.InvariantCulture);
 
-        _postgresConnectionString =
-            $"host=127.0.0.1 port={hostPort} user=postgres password={password} dbname=eventstore sslmode=disable connect_timeout=10";
+        _postgresHostPort = hostPort;
+        _postgresPassword = password;
 
         Exception? lastError = null;
         for (int attempt = 0; attempt < 60; attempt++)

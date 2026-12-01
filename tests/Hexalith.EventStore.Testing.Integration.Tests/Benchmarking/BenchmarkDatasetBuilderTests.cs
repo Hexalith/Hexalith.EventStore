@@ -58,6 +58,32 @@ public class BenchmarkDatasetBuilderTests {
         handler.TransactionBytes.All(bytes => bytes <= options.MaxTransactionBytes).ShouldBeTrue();
         handler.ContainsState(identity, identity.MetadataKey).ShouldBeTrue();
         handler.ContainsState(identity, identity.SnapshotKey).ShouldBeTrue();
+        string metadataJson = handler.GetStateJson(identity, identity.MetadataKey).ShouldNotBeNull();
+        metadataJson.ShouldContain("\"stateRevision\":1", Case.Sensitive);
+        metadataJson.ShouldNotContain("\"StateRevision\"", Case.Sensitive);
+        using (JsonDocument metadataDocument = JsonDocument.Parse(metadataJson)) {
+            metadataDocument.RootElement.GetProperty("stateRevision").GetInt64().ShouldBe(1);
+            metadataDocument.RootElement.GetProperty("currentSequence").GetInt64().ShouldBe(3);
+            metadataDocument.RootElement.TryGetProperty("StateRevision", out _).ShouldBeFalse();
+        }
+
+        string eventJson = handler.GetStateJson(identity, $"{identity.EventStreamKeyPrefix}1").ShouldNotBeNull();
+        eventJson.ShouldNotContain("\"SequenceNumber\"", Case.Sensitive);
+        using (JsonDocument eventDocument = JsonDocument.Parse(eventJson)) {
+            eventDocument.RootElement.GetProperty("messageId").GetString().ShouldBe("message-1");
+            eventDocument.RootElement.GetProperty("sequenceNumber").GetInt64().ShouldBe(1);
+            eventDocument.RootElement.TryGetProperty("SequenceNumber", out _).ShouldBeFalse();
+            eventDocument.RootElement.TryGetProperty("MessageId", out _).ShouldBeFalse();
+        }
+
+        string snapshotJson = handler.GetStateJson(identity, identity.SnapshotKey).ShouldNotBeNull();
+        snapshotJson.ShouldNotContain("\"SequenceNumber\"", Case.Sensitive);
+        using (JsonDocument snapshotDocument = JsonDocument.Parse(snapshotJson)) {
+            snapshotDocument.RootElement.GetProperty("sequenceNumber").GetInt64().ShouldBe(1);
+            snapshotDocument.RootElement.GetProperty("createdAt").GetDateTimeOffset().ShouldBe(_timestamp);
+            snapshotDocument.RootElement.TryGetProperty("SequenceNumber", out _).ShouldBeFalse();
+            snapshotDocument.RootElement.TryGetProperty("CreatedAt", out _).ShouldBeFalse();
+        }
 
         await builder.CleanupAsync(receipt, TestContext.Current.CancellationToken).ConfigureAwait(true);
 
@@ -243,8 +269,10 @@ public class BenchmarkDatasetBuilderTests {
                 return json;
             }
 
-            SnapshotRecord snapshot = JsonSerializer.Deserialize<SnapshotRecord>(json)!;
-            return JsonSerializer.Serialize(snapshot with { CreatedAt = snapshot.CreatedAt.AddMinutes(1) });
+            SnapshotRecord snapshot = JsonSerializer.Deserialize<SnapshotRecord>(json, JsonSerializerOptions.Web)!;
+            return JsonSerializer.Serialize(
+                snapshot with { CreatedAt = snapshot.CreatedAt.AddMinutes(1) },
+                JsonSerializerOptions.Web);
         };
         using var builder = new BenchmarkDatasetBuilder(
             httpClient,
@@ -258,6 +286,43 @@ public class BenchmarkDatasetBuilderTests {
             () => builder.SeedAsync(definition, TestContext.Current.CancellationToken)).ConfigureAwait(true);
 
         exception.Message.ShouldContain("snapshot read-back validation failed");
+        lifecycle.ActivationCount.ShouldBe(2);
+        lifecycle.DeactivationCount.ShouldBe(2);
+
+        await builder.CleanupAsync(definition, TestContext.Current.CancellationToken).ConfigureAwait(true);
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(2L)]
+    public async Task SeedAsync_MetadataStateRevisionMismatchFailsReadBackValidation(long corruptedStateRevision) {
+        var handler = new RecordingActorStateHttpMessageHandler();
+        using var httpClient = new HttpClient(handler);
+        var allocator = new RecordingGlobalPositionAllocator(1);
+        var lifecycle = new RecordingBenchmarkActorLifecycle();
+        AggregateIdentity identity = new("tenant-a", "counter", $"metadata-revision-drift-{corruptedStateRevision}");
+        handler.UpsertJsonTransform = (key, json) => {
+            if (!string.Equals(key, identity.MetadataKey, StringComparison.Ordinal)) {
+                return json;
+            }
+
+            AggregateMetadata metadata = JsonSerializer.Deserialize<AggregateMetadata>(json, JsonSerializerOptions.Web)!;
+            return JsonSerializer.Serialize(
+                metadata with { StateRevision = corruptedStateRevision },
+                JsonSerializerOptions.Web);
+        };
+        using var builder = new BenchmarkDatasetBuilder(
+            httpClient,
+            new Uri("http://localhost:3500"),
+            allocator,
+            "AggregateActor",
+            lifecycle);
+        BenchmarkDatasetDefinition definition = CreateDefinition(identity, 2, includeSnapshot: false);
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
+            () => builder.SeedAsync(definition, TestContext.Current.CancellationToken)).ConfigureAwait(true);
+
+        exception.Message.ShouldContain("metadata read-back validation failed");
         lifecycle.ActivationCount.ShouldBe(2);
         lifecycle.DeactivationCount.ShouldBe(2);
 

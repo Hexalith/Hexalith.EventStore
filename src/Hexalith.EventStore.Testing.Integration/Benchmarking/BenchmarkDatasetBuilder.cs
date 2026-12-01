@@ -25,7 +25,7 @@ namespace Hexalith.EventStore.Testing.Integration.Benchmarking;
 /// </remarks>
 public sealed class BenchmarkDatasetBuilder : IDisposable {
     private const int EmptyTransactionBytes = 2;
-    private static readonly JsonSerializerOptions _actorStateJsonOptions = new();
+    private static readonly JsonSerializerOptions _actorStateJsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly string _aggregateActorTypeName;
     private readonly IBenchmarkActorLifecycle _actorLifecycle;
@@ -848,7 +848,8 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
                 $"Benchmark aggregate metadata is missing after write for '{aggregate.Identity.ActorId}'.");
         if (metadata.CurrentSequence != aggregate.Events.Count
             || metadata.LastModified != aggregate.Events[^1].Timestamp
-            || metadata.ETag is not null) {
+            || metadata.ETag is not null
+            || metadata.StateRevision != 1) {
             throw new InvalidOperationException(
                 $"Benchmark aggregate metadata read-back validation failed for '{aggregate.Identity.ActorId}'.");
         }
@@ -971,7 +972,9 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
         var metadata = new AggregateMetadata(
             aggregate.Events.Count,
             lastEvent.Timestamp,
-            ETag: null);
+            ETag: null) {
+            StateRevision = 1,
+        };
         var finalOperations = new List<byte[]>(2);
         if (aggregate.Snapshot is not null) {
             finalOperations.Add(
@@ -1013,7 +1016,9 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
             finalOperations.Add(
                 CreateUpsertOperation(
                     aggregate.Identity.MetadataKey,
-                    new AggregateMetadata(aggregate.Events.Count, lastEvent.Timestamp, null)));
+                    new AggregateMetadata(aggregate.Events.Count, lastEvent.Timestamp, null) {
+                        StateRevision = 1,
+                    }));
             EnsureOperationsFit(
                 finalOperations,
                 _options,

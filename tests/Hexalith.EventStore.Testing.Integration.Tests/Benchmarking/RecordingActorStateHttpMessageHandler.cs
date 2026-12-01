@@ -56,9 +56,15 @@ internal sealed class RecordingActorStateHttpMessageHandler : HttpMessageHandler
         }
     }
 
+    internal string? GetStateJson(AggregateIdentity identity, string key) {
+        lock (_lock) {
+            return _state.TryGetValue(CreateStateKey(identity.ActorId, key), out string? json) ? json : null;
+        }
+    }
+
     internal void SeedState(AggregateIdentity identity, string key, object value) {
         lock (_lock) {
-            _state[CreateStateKey(identity.ActorId, key)] = JsonSerializer.Serialize(value);
+            _state[CreateStateKey(identity.ActorId, key)] = JsonSerializer.Serialize(value, JsonSerializerOptions.Web);
         }
     }
 

@@ -2,17 +2,25 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 
+using Dapr.Actors;
+using Dapr.Actors.Client;
+
 using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.Contracts.Events;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Results;
+using Hexalith.EventStore.Contracts.Security;
 using Hexalith.EventStore.Contracts.Snapshots;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 using Hexalith.EventStore.Testing.Builders;
+using Hexalith.EventStore.Testing.Fakes;
+using Hexalith.EventStore.Testing.Integration.Benchmarking;
+
+using Microsoft.Extensions.DependencyInjection;
 
 using Shouldly;
 
@@ -182,6 +190,7 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         AggregateMetadata metaAfterRestart = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
         metaAfterRestart.CurrentSequence.ShouldBe(4);
         metaAfterRestart.StateRevision.ShouldBe(4);
+        _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
     /// <summary>
@@ -266,6 +275,7 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         EventEnvelope readBack = (await freshReader.GetEventsAsync(0)).ShouldHaveSingleItem();
         readBack.MessageId.ShouldBe(original.MessageId);
         readBack.Payload.ShouldBe(original.Payload);
+        _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
     /// <summary>
@@ -480,6 +490,7 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         EventEnvelope surviving = (await _fixture.CreateAggregateActorProxy(actorWinsIdentity).GetEventsAsync(0)).ShouldHaveSingleItem();
         surviving.MessageId.ShouldBe(actorOriginal.MessageId);
         surviving.Payload.ShouldBe(actorOriginal.Payload);
+        _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
     /// <summary>
@@ -554,13 +565,13 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         AggregateMetadata unchanged = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
         unchanged.CurrentSequence.ShouldBe(2);
         unchanged.StateRevision.ShouldBe(1);
+        _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
     /// <summary>
     /// AC6: Validates post-commit idempotent replay over PostgreSQL — replaying a committed command recovers the exact
     /// single batch with unchanged <see cref="AggregateMetadata.StateRevision"/> and zero duplicate publication.
-    /// Deterministic lost-ack <c>InspectEventBatchSaveFailureAsync</c> reconciliation is verified in
-    /// <c>Hexalith.EventStore.Server.Tests</c> (a wire-level ack-loss proxy is deferred).
+    /// Live wire-level post-commit lost-ack recovery and unavailable-readback fail-closed tests run immediately below.
     /// </summary>
     [Fact]
     public async Task AC6_IdempotentReplayAfterCommit_PreservesSingleEventAndRevisionWithoutDuplicatePublication()
@@ -584,6 +595,263 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         AggregateMetadata meta = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
         meta.CurrentSequence.ShouldBe(1);
         meta.StateRevision.ShouldBe(1);
+        _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
+    }
+
+    /// <summary>
+    /// AC6 (live wire fault, healthy readback): Drops PostgreSQL's <c>CommandComplete "COMMIT"</c> acknowledgement
+    /// via TCP RST after PostgreSQL commits the event batch, proving <c>AggregateActor.InspectEventBatchSaveFailureAsync</c>
+    /// reconciles via fresh <c>daprd</c> readback without re-invoking domain logic or duplicating publication.
+    /// </summary>
+    [Fact]
+    public async Task AC6_WireLostCommitAck_HealthyReadbackRecoversWithoutReinvokingDomainOrDuplicatingPublication()
+    {
+        AggregateIdentity identity = NewCounterIdentity("ac6-wire-lostack");
+        int domainInvocationCount = 0;
+        _fixture.DomainServiceInvoker.SetupAggregateHandler(
+            identity,
+            (_, _) =>
+            {
+                _ = Interlocked.Increment(ref domainInvocationCount);
+                return Task.FromResult(DomainResult.Success(
+                    [new Hexalith.EventStore.Sample.Counter.Events.CounterIncremented()]));
+            });
+
+        _fixture.WireFaultProxy.ArmCommitAckDrop(identity.ActorId, dropSubsequentReadbacks: false);
+        CommandEnvelope command = BuildCommand(identity, "IncrementCounter");
+        CommandProcessingResult result;
+        try
+        {
+            IAggregateActor actor = _fixture.CreateAggregateActorProxy(identity);
+            result = await actor.ProcessCommandAsync(command);
+        }
+        finally
+        {
+            _fixture.WireFaultProxy.Disarm();
+        }
+
+        result.Accepted.ShouldBeTrue();
+        result.EventCount.ShouldBe(1);
+        _fixture.WireFaultProxy.CommitAckDropsInjected.ShouldBe(1);
+        _fixture.WireFaultProxy.ReadbackDropsInjected.ShouldBe(0);
+        domainInvocationCount.ShouldBe(1);
+        FakeEventPublisher.PublishCall publishCall = _fixture.EventPublisher.PublishCalls
+            .Where(call => string.Equals(call.Identity.AggregateId, identity.AggregateId, StringComparison.Ordinal))
+            .ShouldHaveSingleItem();
+        EventEnvelope publishedEvent = publishCall.Events.ShouldHaveSingleItem();
+        publishedEvent.MessageId.ShouldNotBeNullOrWhiteSpace();
+        publishedEvent.CorrelationId.ShouldBe(command.CorrelationId);
+        publishedEvent.CausationId.ShouldBe(command.CausationId);
+        (await _fixture.GetRawActorStateAsync(identity, AggregateActor.EventBatchCommitWitnessKey))
+            .StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        await _fixture.RestartHostAndSidecarAsync();
+        IAggregateActor freshActor = _fixture.CreateAggregateActorProxy(identity);
+        EventEnvelope durableEvent = (await freshActor.GetEventsAsync(0)).ShouldHaveSingleItem();
+        durableEvent.MessageId.ShouldBe(publishedEvent.MessageId);
+        durableEvent.CorrelationId.ShouldBe(command.CorrelationId);
+        durableEvent.CausationId.ShouldBe(command.CausationId);
+        AggregateMetadata meta = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
+        meta.CurrentSequence.ShouldBe(1);
+        meta.StateRevision.ShouldBe(1);
+        (await _fixture.GetRawActorStateAsync(identity, AggregateActor.EventBatchCommitWitnessKey))
+            .StatusCode.ShouldBe(HttpStatusCode.NoContent);
+
+        // Idempotent replay of the recovered command must not re-invoke domain logic or publish again.
+        CommandProcessingResult replay = await freshActor.ProcessCommandAsync(command);
+        replay.Accepted.ShouldBeTrue();
+        domainInvocationCount.ShouldBe(1);
+        _fixture.EventPublisher.PublishCalls
+            .Count(call => string.Equals(call.Identity.AggregateId, identity.AggregateId, StringComparison.Ordinal))
+            .ShouldBe(1);
+
+        // Subsequent append must advance StateRevision cleanly from 1 to 2.
+        CommandProcessingResult followUp = await freshActor.ProcessCommandAsync(BuildCommand(identity, "IncrementCounter"));
+        followUp.Accepted.ShouldBeTrue();
+        domainInvocationCount.ShouldBe(2);
+        AggregateMetadata postFollowUpMeta = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
+        postFollowUpMeta.CurrentSequence.ShouldBe(2);
+        postFollowUpMeta.StateRevision.ShouldBe(2);
+        (await freshActor.GetEventsAsync(0)).Length.ShouldBe(2);
+    }
+
+    /// <summary>
+    /// AC6 (live wire fault, unavailable readback): Drops PostgreSQL's <c>CommandComplete "COMMIT"</c> acknowledgement
+    /// and subsequent readbacks for the target actor, proving <c>AggregateActor.InspectEventBatchSaveFailureAsync</c>
+    /// fails closed without re-invoking domain logic or publishing, while post-disarm fresh readback confirms the single event.
+    /// </summary>
+    [Fact]
+    public async Task AC6_WireLostCommitAck_UnavailableReadbackFailsClosedAndPostDisarmReadbackConfirmsSingleEvent()
+    {
+        AggregateIdentity identity = NewCounterIdentity("ac6-wire-unavail");
+        int domainInvocationCount = 0;
+        _fixture.DomainServiceInvoker.SetupAggregateHandler(
+            identity,
+            (_, _) =>
+            {
+                _ = Interlocked.Increment(ref domainInvocationCount);
+                return Task.FromResult(DomainResult.Success(
+                    [new Hexalith.EventStore.Sample.Counter.Events.CounterIncremented()]));
+            });
+
+        _fixture.WireFaultProxy.ArmCommitAckDrop(identity.ActorId, dropSubsequentReadbacks: true);
+        ActorMethodInvocationException failure;
+        try
+        {
+            IAggregateActor actor = _fixture.CreateAggregateActorProxy(identity);
+            failure = await Should.ThrowAsync<ActorMethodInvocationException>(
+                () => actor.ProcessCommandAsync(BuildCommand(identity, "IncrementCounter")));
+        }
+        finally
+        {
+            _fixture.WireFaultProxy.Disarm();
+        }
+
+        ActorInvokeException remoteFailure = failure.InnerException.ShouldBeOfType<ActorInvokeException>();
+        remoteFailure.ActualExceptionType.ShouldBe(typeof(ActorStateRemediationException).FullName);
+        _output.WriteLine($"AC6 unavailable-readback fail-closed exception ({remoteFailure.ActualExceptionType}): {remoteFailure.Message}");
+        _fixture.WireFaultProxy.CommitAckDropsInjected.ShouldBe(1);
+        _fixture.WireFaultProxy.ReadbackDropsInjected.ShouldBeGreaterThanOrEqualTo(1);
+        domainInvocationCount.ShouldBe(1);
+        _fixture.EventPublisher.PublishCalls
+            .Count(call => string.Equals(call.Identity.AggregateId, identity.AggregateId, StringComparison.Ordinal))
+            .ShouldBe(0);
+        _fixture.DeadLetterPublisher.AssertNoDeadLetters();
+
+        await _fixture.RestartHostAndSidecarAsync();
+        EventEnvelope[] durableEvents = await _fixture.CreateAggregateActorProxy(identity).GetEventsAsync(0);
+        durableEvents.Length.ShouldBe(1);
+        AggregateMetadata meta = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
+        meta.CurrentSequence.ShouldBe(1);
+        meta.StateRevision.ShouldBe(1);
+
+        // Wait for OnActivateAsync's drain recovery reminder to complete for this actor so it publishes once
+        // without re-invoking domain logic, clears the witness, and does not leak a delayed publish into a subsequent test.
+        DateTimeOffset drainDeadline = DateTimeOffset.UtcNow.AddSeconds(15);
+        while ((_fixture.EventPublisher.PublishCalls.Count(call => string.Equals(call.Identity.AggregateId, identity.AggregateId, StringComparison.Ordinal)) < 1
+                || (await _fixture.GetRawActorStateAsync(identity, AggregateActor.EventBatchCommitWitnessKey)).StatusCode != HttpStatusCode.NoContent)
+            && DateTimeOffset.UtcNow < drainDeadline)
+        {
+            await Task.Delay(200, TestContext.Current.CancellationToken);
+        }
+
+        _fixture.EventPublisher.PublishCalls
+            .Count(call => string.Equals(call.Identity.AggregateId, identity.AggregateId, StringComparison.Ordinal))
+            .ShouldBe(1);
+        (await _fixture.GetRawActorStateAsync(identity, AggregateActor.EventBatchCommitWitnessKey))
+            .StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        _fixture.DeadLetterPublisher.AssertNoDeadLetters();
+        domainInvocationCount.ShouldBe(1);
+        AggregateMetadata postDrainMeta = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
+        postDrainMeta.CurrentSequence.ShouldBe(1);
+        postDrainMeta.StateRevision.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Proves <see cref="BenchmarkDatasetBuilder.SeedAsync"/> emits camelCase <see cref="AggregateMetadata"/> with
+    /// <c>stateRevision = 1</c> that passes the live Path C1 PostgreSQL trigger on multi-event + snapshot seeding,
+    /// and that a subsequent <see cref="AggregateActor"/> append advances <c>StateRevision</c> from 1 to 2.
+    /// </summary>
+    [Fact]
+    public async Task BenchmarkDatasetBuilder_LivePathC1SeedWithSnapshot_PassesTriggerAndAdvancesStateRevisionOnNextAppend()
+    {
+        AggregateIdentity identity = NewCounterIdentity("bench-pathc1");
+        DateTimeOffset seedTimestamp = new(2026, 7, 14, 10, 0, 0, TimeSpan.Zero);
+        BenchmarkEventDefinition[] events =
+        [
+            .. Enumerable.Range(1, 3).Select(sequence => new BenchmarkEventDefinition(
+                UniqueIdHelper.GenerateSortableUniqueStringId(),
+                seedTimestamp.AddSeconds(sequence),
+                $"pathc1-bench-corr-{sequence}",
+                $"pathc1-bench-caus-{sequence}",
+                "benchmark-user",
+                "1.0.0",
+                typeof(Hexalith.EventStore.Sample.Counter.Events.CounterIncremented).FullName!,
+                1,
+                "json",
+                JsonSerializer.SerializeToUtf8Bytes(new Hexalith.EventStore.Sample.Counter.Events.CounterIncremented()),
+                EventStorePayloadProtectionMetadata.Unprotected())),
+        ];
+        var snapshot = new BenchmarkSnapshotDefinition(
+            1,
+            JsonSerializer.SerializeToElement(new { Count = 1 }),
+            seedTimestamp,
+            EventStorePayloadProtectionMetadata.Unprotected());
+        var definition = new BenchmarkDatasetDefinition(
+            "pathc1-live-benchmark-proof",
+            [new BenchmarkAggregateDefinition(identity, "Counter", events, snapshot)]);
+        var options = new BenchmarkDatasetBuilderOptions
+        {
+            MaxOperationsPerTransaction = 2,
+            MaxTransactionBytes = 16 * 1024,
+            MaxConcurrentActors = 1,
+        };
+
+        using var actorHostHttpClient = new HttpClient();
+        var actorProxyFactory = new ActorProxyFactory(new ActorProxyOptions
+        {
+            HttpEndpoint = _fixture.DaprHttpEndpoint,
+            RequestTimeout = OperationTimeout,
+        });
+        var actorLifecycle = new DaprBenchmarkActorLifecycle(
+            actorProxyFactory,
+            actorHostHttpClient,
+            new Uri(_fixture.AppHttpEndpoint),
+            _fixture.AggregateActorTypeName);
+        using var builder = new BenchmarkDatasetBuilder(
+            new Uri(_fixture.DaprHttpEndpoint),
+            _fixture.Services.GetRequiredService<IGlobalPositionAllocator>(),
+            _fixture.AggregateActorTypeName,
+            actorLifecycle,
+            options);
+
+        BenchmarkDatasetReceipt receipt = await builder.SeedAsync(
+            definition,
+            TestContext.Current.CancellationToken);
+        receipt.EventCount.ShouldBe(3);
+
+        (HttpStatusCode rawMetaStatus, string rawMetaBody, _) = await _fixture.GetRawActorStateAsync(identity, identity.MetadataKey);
+        rawMetaStatus.ShouldBe(HttpStatusCode.OK);
+        rawMetaBody.ShouldNotContain("\"StateRevision\"", Case.Sensitive);
+        using (JsonDocument metadataDoc = JsonDocument.Parse(rawMetaBody))
+        {
+            metadataDoc.RootElement.GetProperty("stateRevision").GetInt64().ShouldBe(1);
+            metadataDoc.RootElement.GetProperty("currentSequence").GetInt64().ShouldBe(3);
+            metadataDoc.RootElement.TryGetProperty("StateRevision", out _).ShouldBeFalse();
+        }
+
+        IAggregateActor actor = _fixture.CreateAggregateActorProxy(identity);
+        CommandProcessingResult appendResult = await actor.ProcessCommandAsync(BuildCommand(identity, "IncrementCounter"));
+        appendResult.Accepted.ShouldBeTrue();
+        appendResult.EventCount.ShouldBe(1);
+
+        (_, object? capturedState) = _fixture.DomainServiceInvoker.InvocationsWithState
+            .Last(item => string.Equals(item.Command.AggregateId, identity.AggregateId, StringComparison.Ordinal));
+        DomainServiceCurrentState rehydratedState = capturedState.ShouldBeOfType<DomainServiceCurrentState>();
+        rehydratedState.LastSnapshotSequence.ShouldBe(1);
+        rehydratedState.CurrentSequence.ShouldBe(3);
+        rehydratedState.Events.Select(static item => item.Metadata.SequenceNumber).ShouldBe([2L, 3L]);
+        JsonElement snapshotState = rehydratedState.SnapshotState.ShouldBeOfType<JsonElement>();
+        int snapshotCount = snapshotState.GetProperty("Count").GetInt32();
+        snapshotCount.ShouldBe(1);
+        (snapshotCount + rehydratedState.Events.Count).ShouldBe(3);
+
+        await _fixture.RestartHostAndSidecarAsync();
+        IAggregateActor freshActor = _fixture.CreateAggregateActorProxy(identity);
+        EventEnvelope[] durableEvents = await freshActor.GetEventsAsync(0);
+        durableEvents.Length.ShouldBe(4);
+        for (int i = 0; i < events.Length; i++)
+        {
+            durableEvents[i].MessageId.ShouldBe(events[i].MessageId);
+        }
+
+        durableEvents[3].SequenceNumber.ShouldBe(4);
+        durableEvents[3].GlobalPosition.ShouldBe(receipt.LastGlobalPosition + 1);
+
+        AggregateMetadata postAppendMeta = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
+        postAppendMeta.CurrentSequence.ShouldBe(4);
+        postAppendMeta.StateRevision.ShouldBe(2);
+        _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
     /// <summary>
@@ -865,6 +1133,8 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
             postRaceState.Exists.ShouldBeFalse();
             postRaceState.Erased.ShouldBeTrue();
         }
+
+        _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
     /// <summary>
@@ -991,6 +1261,8 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
                 default:
                     throw new ArgumentOutOfRangeException(nameof(disabledBarrier), disabledBarrier, "Unexpected barrier.");
             }
+
+            _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
         }
         finally
         {
