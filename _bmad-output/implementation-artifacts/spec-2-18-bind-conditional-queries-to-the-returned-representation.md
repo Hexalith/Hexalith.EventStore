@@ -2,7 +2,7 @@
 title: 'Story 2.18: Bind Conditional Queries To The Returned Representation'
 type: 'bugfix'
 created: '2026-11-28'
-status: 'in-review'
+status: 'done'
 baseline_commit: '629d3325684d603887dfb2d916909a70b83e765a'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -96,6 +96,7 @@ context:
 - 2026-11-28. Post-provisioning review pass on `f8e9662cb`. Hardened quoted conditional validator validation (`""`/`"*"`), `QueriesController` OWS trimming/logging/remarks, `EventReplayProjectionActor` remarks, Kestrel `W/v1` round-trip tests, `Control.evaluate()`/`consume()` evidence-clearing & tests, `phase_4_story_2_18` fixture Docker/port/cleanup guards, and Draft 2020-12 root `oneOf` schema coverage.
 
 - 2026-12-01. Added the public validator helper and upgrade guidance, assigned EventIds 1077 and 1078, and corrected the conditional query and notification terminology. Review added warm-cache projection-name preservation and coverage for replay staging, conditional authorization, horizontal tabs and repeated HTTP fields.
+- 2026-12-01. Closed through [PR #412](https://github.com/Hexalith/Hexalith.EventStore/pull/412). The [2026-11-29 governance change](../planning-artifacts/sprint-change-proposal-2026-11-29.md) supersedes the frozen completion-tool and issue-seal instructions in this spec: completion uses the pull request, required checks on its exact SHA, and the maintainer's merge.
 
 ## Review Triage Log
 
@@ -230,6 +231,7 @@ context:
 - In a disposable checkout of `611c4b68ae05920b34d129f3883ff93eaf2a23a3`, `dotnet build tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj -c Release -warnaserror -m:4` passed with zero warnings and errors. `dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.Tests.dll -class '*QueriesControllerTests' -class '*EventReplayProjectionActorTests' -class '*QueryResponseProvenancePersistenceTests'` passed 241 tests with zero failures or skips. An initial run with the assembly outside the checkout failed 20 cases because the fixtures resolve the solution and gateway content from the assembly path.
 - After applying the review test patch to the same SHA and then to branch base `bec7277e0e44e061acdbe5c4ede8cec77d666c08`, the same Release build passed with zero warnings and errors on both bases. The same test command passed 242 tests with zero failures or skips on both. `git diff --check` and `bash scripts/check-committed-files.sh` passed in the working tree.
 - The implementation and CI follow-up landed as direct pushes. No associated pull request or maintainer PR approval was found. The spec stays `in-review`, the sprint row stays `review`, and the superseded tracking issue remains open pending closure. [Issue #410](https://github.com/Hexalith/Hexalith.EventStore/issues/410)
+- Completion, 2026-12-01: Story 2.18 closes through [PR #412](https://github.com/Hexalith/Hexalith.EventStore/pull/412). It carries the eighth review pass and this closure. Administrator, as maintainer, approved creating and closing the PR in chat. The squash merge happens only after all seven required checks pass on the PR head SHA. That covers `ci / build-and-test`, `ci / tenants-source-mode`, `live-sidecar`, `advisory`, `codeql / analyze`, `commitlint / commitlint`, and `dependency-review / dependency-review`. After the merge, [issue #410](https://github.com/Hexalith/Hexalith.EventStore/issues/410) is closed as superseded by the 2026-11-29 governance change.
 
 ### Verification history under the former completion process
 
