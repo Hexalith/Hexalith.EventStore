@@ -7092,3 +7092,22 @@ status: open
   summary: Validate or reject repeated physical `If-None-Match` headers in generated REST API controllers instead of comma-joining via `[FromHeader] string?` (medium, pre-existing).
   evidence: `RestApiControllerEmitter` (`src/Hexalith.EventStore.RestApi.Generators/RestApiControllerEmitter.cs:330`) emits `[FromHeader(Name = "If-None-Match")] string? ifNoneMatch` on generated query endpoints. When a caller sends split malformed physical headers (`If-None-Match: "rev` and `If-None-Match: 1"`), ASP.NET Core MVC joins them with a comma into `"rev,1"` before forwarding to `EventStoreGatewayClient.SubmitQueryAsync`, where `NormalizeIfNoneMatch` parses `"rev,1"` as a single valid quoted ETag and forwards it to `QueriesController.Submit`. Pre-existing outside Story 2.18 scope (which does not modify `RestApiControllerEmitter`).
   status: open
+
+- source_spec: none
+  summary: Verify offline on the pinned `apache/kafka:4.3.1` container image whether `StandardAuthorizerData` logs `INFO DENY` to `/opt/kafka/logs/kafka-authorizer.log` or container stdout, and stage/verify official Linux `amd64` Dapr `1.19.2`/`1.19.1` qualification archives.
+  evidence: Split from Story 3.21 multi-goal build (`split goal 1`) so EventStore `Hexalith.Builds` `v6.12.2` pin alignment (`C1`) can be planned, verified, and merged independently of Docker image/archive inspection.
+
+- source_spec: none
+  summary: Align `Hexalith.Platform` and `Hexalith.CiCd` to `Hexalith.Builds` `v6.12.2`, freeze Platform's Kafka-only `--platform-config`, and run the hosted 12-vector Kafka-only Phase A qualification lane after separate single-attempt dispatch approval.
+  evidence: Split from Story 3.21 multi-goal build (`split goal 1`) because cross-repo Platform/CiCd alignment and hosted qualification dispatch live outside EventStore's `C1` pin-alignment slice and require separate approval.
+
+- source_spec: none
+  summary: Complete Platform Story 4.17 Phase B staging/Kubernetes rehearsal, Story 4.16 Path C1 proof, Story 7.22 restore posture, and AD-26 PR/CI/maintainer promotion handoff for Stories 5.7 and 3.19.
+  evidence: Split from Story 3.21 multi-goal build (`split goal 1`) because Phase B rehearsal and AD-26 promotion are downstream gated deliverables separate from EventStore's `C1` `v6.12.2` pin alignment.
+
+## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, sixth pass)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Suppress `ETag` emission and `304 Not Modified` on `Cache-Control: no-store` identity-admitted queries in `QueriesController.Submit` (medium, pre-existing).
+  evidence: `QueriesController.Submit` (`src/Hexalith.EventStore/Controllers/QueriesController.cs:336-353,393-458`) sets `Response.Headers.CacheControl = "no-store"` for identity-admitted queries, yet still emits `Response.Headers.ETag` (and `Metadata.ETag`) and can return `304 Not Modified` on empty or entity-id-only payloads when the routed response is `ProjectionBacked` with a valid strong producer validator. Pre-existing outside Story 2.18 scope (lines 336-353 were untouched by Story 2.18).
+  status: open

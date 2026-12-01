@@ -676,6 +676,28 @@ public partial class QueriesControllerTests {
             .ShouldBeOfType<OkObjectResult>();
     }
 
+    [Theory]
+    [InlineData("oversized")]
+    [InlineData("non-ascii")]
+    [InlineData("ascii-del")]
+    public async Task Submit_MatchingValidatorBeforeInvalidUnquotedSelfRoutingTail_Returns200(string caseName) {
+        string validator = GenerateTestETag("orders");
+        string prefix = SelfRoutingETag.Encode("orders", string.Empty);
+        string tail = caseName switch {
+            "oversized" => SelfRoutingETag.Encode("orders", new string('x', 4097 - prefix.Length)),
+            "non-ascii" => SelfRoutingETag.Encode("orders", "modèle"),
+            "ascii-del" => SelfRoutingETag.Encode("orders", "v1\u007f"),
+            _ => throw new ArgumentOutOfRangeException(nameof(caseName), caseName, null),
+        };
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: validator)));
+        QueriesController controller = CreateController(mediator);
+
+        (await controller.Submit(CreateTestRequest(), $"\"{validator}\",{tail}", CancellationToken.None))
+            .ShouldBeOfType<OkObjectResult>();
+    }
+
     [Fact]
     public async Task Submit_OverLimitMixedListWithMatchingValidator_Returns200() {
         string validator = GenerateTestETag("orders");

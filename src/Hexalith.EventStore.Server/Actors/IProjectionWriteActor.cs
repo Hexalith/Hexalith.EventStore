@@ -10,7 +10,7 @@ namespace Hexalith.EventStore.Server.Actors;
 /// </summary>
 public interface IProjectionWriteActor : IActor {
     /// <summary>
-    /// Persists projection state, regenerates ETag, and broadcasts SignalR notification.
+    /// Persists projection state, rotates the actor-cache stamp, and broadcasts a SignalR notification.
     /// </summary>
     /// <param name="state">The projection state received from the domain service.</param>
     /// <returns>A task representing the asynchronous operation.</returns>
