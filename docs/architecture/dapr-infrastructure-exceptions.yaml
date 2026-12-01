@@ -186,7 +186,11 @@ accepted_exceptions:
       table enforcing BEFORE UPDATE rejection on :events:*, BEFORE INSERT rejection of non-null
       expiredate and post-erasure inserts, BEFORE UPDATE NEW.stateRevision = OLD.stateRevision + 1
       and non-regressing currentSequence on :metadata, and BEFORE DELETE on :events:* allowed
-      only when sourceErasurePending = true.
+      only when sourceErasurePending = true. Retryable write-once and StateRevision CAS conflicts
+      raise ERRCODE = '40001' (serialization_failure); permanent contract violations (TTL/expiredate,
+      post-erasure writes, unauthorized deletes, forged/cleared sourceErasurePending, invalid
+      stateRevision, and regressing currentSequence) raise non-40001 errors (ERRCODE = 'P0001')
+      and fail closed without conflict retry.
     credential_boundary: >-
       Platform provisions separate PostgreSQL roles (Stories 5.6/5.7): the DBA/migration role
       owns the trigger and DDL; the eventstore runtime role holds DML only (cannot alter or drop

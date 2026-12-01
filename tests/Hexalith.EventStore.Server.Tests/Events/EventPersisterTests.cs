@@ -834,4 +834,88 @@ public class EventPersisterTests {
         envelope.Timestamp.ShouldBeGreaterThanOrEqualTo(before);
         envelope.Timestamp.ShouldBeLessThanOrEqualTo(after);
     }
+
+    [Fact]
+    public async Task PersistEventsAsync_AdvancesStateRevisionFromZeroToOneOnEmptyAndLegacyMetadata()
+    {
+        (EventPersister emptyPersister, IActorStateManager emptyState) = CreatePersister();
+        ConfigureNoMetadata(emptyState);
+        AggregateMetadata? stagedEmpty = null;
+        _ = emptyState.SetStateAsync(TestIdentity.MetadataKey, Arg.Do<AggregateMetadata>(m => stagedEmpty = m), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _ = await emptyPersister.PersistEventsAsync(
+            TestIdentity, "counter", CreateTestCommand(), DomainResult.Success([new TestEvent()]), "v1", expectedMetadata: null);
+
+        stagedEmpty.ShouldNotBeNull().StateRevision.ShouldBe(1);
+
+        (EventPersister legacyPersister, IActorStateManager legacyState) = CreatePersister();
+        var legacyMetadata = new AggregateMetadata(5, DateTimeOffset.UnixEpoch, null);
+        _ = legacyState.TryGetStateAsync<AggregateMetadata>(TestIdentity.MetadataKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<AggregateMetadata>(true, legacyMetadata));
+        AggregateMetadata? stagedLegacy = null;
+        _ = legacyState.SetStateAsync(TestIdentity.MetadataKey, Arg.Do<AggregateMetadata>(m => stagedLegacy = m), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _ = await legacyPersister.PersistEventsAsync(
+            TestIdentity, "counter", CreateTestCommand(), DomainResult.Success([new TestEvent()]), "v1", expectedMetadata: legacyMetadata);
+
+        stagedLegacy.ShouldNotBeNull().StateRevision.ShouldBe(1);
+        stagedLegacy.CurrentSequence.ShouldBe(6);
+    }
+
+    [Fact]
+    public async Task PersistEventsAsync_AdvancesExistingStateRevisionMonotonicallyByOne()
+    {
+        (EventPersister persister, IActorStateManager state) = CreatePersister();
+        var loaded = new AggregateMetadata(3, DateTimeOffset.UnixEpoch, null) { StateRevision = 12 };
+        _ = state.TryGetStateAsync<AggregateMetadata>(TestIdentity.MetadataKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<AggregateMetadata>(true, loaded));
+        AggregateMetadata? staged = null;
+        _ = state.SetStateAsync(TestIdentity.MetadataKey, Arg.Do<AggregateMetadata>(m => staged = m), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        _ = await persister.PersistEventsAsync(
+            TestIdentity, "counter", CreateTestCommand(), DomainResult.Success([new TestEvent(), new TestEvent()]), "v1", expectedMetadata: loaded);
+
+        staged.ShouldNotBeNull().StateRevision.ShouldBe(13);
+        staged.CurrentSequence.ShouldBe(5);
+    }
+
+    [Fact]
+    public async Task PersistEventsAsync_RejectsDriftedOrUnexpectedMetadataAgainstExpectedSnapshot()
+    {
+        (EventPersister persister, IActorStateManager state) = CreatePersister();
+        var originallyLoaded = new AggregateMetadata(2, DateTimeOffset.UnixEpoch, null) { StateRevision = 4 };
+        var concurrentlyAdvanced = originallyLoaded with { StateRevision = 5 };
+        _ = state.TryGetStateAsync<AggregateMetadata>(TestIdentity.MetadataKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<AggregateMetadata>(true, concurrentlyAdvanced));
+
+        InvalidOperationException drifted = await Should.ThrowAsync<InvalidOperationException>(
+            () => persister.PersistEventsAsync(
+                TestIdentity, "counter", CreateTestCommand(), DomainResult.Success([new TestEvent()]), "v1", expectedMetadata: originallyLoaded));
+        drifted.Message.ShouldContain("SourceHeadChanged");
+
+        InvalidOperationException appeared = await Should.ThrowAsync<InvalidOperationException>(
+            () => persister.PersistEventsAsync(
+                TestIdentity, "counter", CreateTestCommand(), DomainResult.Success([new TestEvent()]), "v1", expectedMetadata: null));
+        appeared.Message.ShouldContain("SourceHeadChanged");
+    }
+
+    [Fact]
+    public async Task PersistEventsAsync_RejectsNegativeStateRevision()
+    {
+        (EventPersister persister, IActorStateManager state) = CreatePersister();
+        var corrupt = new AggregateMetadata(2, DateTimeOffset.UnixEpoch, null) { StateRevision = -1 };
+        _ = state.TryGetStateAsync<AggregateMetadata>(TestIdentity.MetadataKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<AggregateMetadata>(true, corrupt));
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(
+            () => persister.PersistEventsAsync(
+                TestIdentity, "counter", CreateTestCommand(), DomainResult.Success([new TestEvent()]), "v1"));
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(
+            () => persister.PersistEventsAsync(
+                TestIdentity, "counter", CreateTestCommand(), DomainResult.Success([new TestEvent()]), "v1", expectedMetadata: corrupt));
+    }
 }

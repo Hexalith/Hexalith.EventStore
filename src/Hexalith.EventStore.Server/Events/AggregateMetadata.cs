@@ -19,6 +19,9 @@ public record AggregateMetadata(long CurrentSequence, DateTimeOffset LastModifie
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SourceErasurePending { get; init; }
 
+    /// <summary>Gets the monotonic optimistic-concurrency state revision incremented on every protected save.</summary>
+    public long StateRevision { get; init; }
+
     /// <summary>
     /// Initializes metadata for a legacy untrimmed stream whose retained floor is sequence one.
     /// This preserves the published three-parameter constructor. JSON binds through it; a

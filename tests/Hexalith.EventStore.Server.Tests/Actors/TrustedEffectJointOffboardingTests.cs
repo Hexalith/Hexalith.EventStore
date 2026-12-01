@@ -744,7 +744,7 @@ public sealed class TrustedEffectJointOffboardingTests
         }
         seed[target.MetadataKey] = new AggregateMetadata(70, _now, "preserved-etag") { SourceProof = proof };
         await state.SeedCommittedStateAsync(seed);
-        if (lostBatchSaveResponse) state.FaultAfterCall("SaveState", 2, new IOException("lost erasure batch response"));
+        if (lostBatchSaveResponse) state.FaultAfterCall("SaveState", 3, new IOException("lost erasure batch response"));
         else state.FaultOnCall("TryRemoveState:" + target.EventStreamKeyPrefix + "65", 1, new IOException("interrupted erasure"));
         using StaticIdempotencyDigestKeyProvider keys = CreateKeys();
         ITrustedEffectErasureAuthority authority = new TrustedEffectErasureCapability(keys, new FakeTimeProvider(_now));
@@ -756,10 +756,11 @@ public sealed class TrustedEffectJointOffboardingTests
         AggregateMetadata interrupted = (AggregateMetadata)state.CreateCommittedView()[target.MetadataKey];
         interrupted.SourceErasurePending.ShouldBeTrue();
         interrupted.SourceProof.ShouldBe(proof);
-        state.CommittedSnapshots.First(snapshot => snapshot.ContainsKey(TrustedEffectErasureProgress.StateName))
-            .Keys.ShouldContain(target.EventStreamKeyPrefix + "1");
-        ((AggregateMetadata)state.CommittedSnapshots.First(snapshot => snapshot.ContainsKey(TrustedEffectErasureProgress.StateName))
-            [target.MetadataKey]).SourceErasurePending.ShouldBeTrue();
+        IReadOnlyDictionary<string, object> pendingSnapshot = state.CommittedSnapshots.First(
+            snapshot => snapshot.ContainsKey(target.MetadataKey)
+                && ((AggregateMetadata)snapshot[target.MetadataKey]).SourceErasurePending);
+        pendingSnapshot.Keys.ShouldContain(target.EventStreamKeyPrefix + "1");
+        pendingSnapshot.Keys.ShouldContain(TrustedEffectErasureProgress.StateName);
         state.CreateCommittedView().Keys.ShouldNotContain(target.EventStreamKeyPrefix + "1");
         await state.ClearCacheAsync();
         ActorTestContext restarted = AggregateActorTestHelper.CreateActor(stateManager: state, trustedEffectErasureAuthority: authority);

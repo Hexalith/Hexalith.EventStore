@@ -7116,3 +7116,27 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-3-21-builds-v6-12-2-pin-alignment.md`
   summary: Archive the displaced pre-DW-714 `src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs` under `deploy/dapr/qualification/public-identities/1.19.1-original-inputs/` so the historical `1.19.1` qualification lock test suites pass on `HEAD`.
   evidence: Pre-existing regression introduced by commit `a613898ec` (`fix(aspire): reserve distinct development transport ports (DW-714)`) before C1 baseline `5fe25baa6`; `src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs` changed from SHA-256 `1c5381b918a83984fe2adfbba6599fa34885e8f09466a69722f18444792f0495` to `e7a8c17f7e57303ae273c82149195db9af8cbbac9a256a6a9aa410e52cc6167e`, causing historical `1.19.1` lock checks in `test_dapr_kafka_only_qualification.py` (2/15), `test_dapr_runtime_qualification.py`, `test_dapr_platform_broker_configuration.py`, and `test_dapr_platform_broker_qualification.py` to fail with `ValueError: inputs.src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs: source/component bytes drifted`. Untouched during C1 because C1 frozen constraints forbid editing existing `public-identities/*` archives.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md`
+  summary: Deliver Platform's DBA-owned Path C1 PostgreSQL PL/pgSQL trigger, Stories 5.6/5.7 per-app physical target and DB role isolation (`DBA`/`eventstore`/`eventstore-admin`), and AC8 isolation proof.
+  evidence: Split from Story 4.16 on 2026-12-01 (user approved `Split; 1A, 2B, 3A`) because `Hexalith.Platform` (`594beee5`) has no Path C1 trigger or role isolation yet and prerequisite stories `5.6`/`5.7` are `backlog`; EventStore implements `StateRevision` + conflict/reconciliation + disposable PostgreSQL candidate feasibility first while `G-APPEND` remains `FAIL/BLOCKED`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md`
+  summary: Deliver Platform two-host placement failover fault control and execute Story 4.16 AC5 live failover-overlap proof across independent EventStore hosts in both commit orders.
+  evidence: Split from Story 4.16 on 2026-12-01 (user approved `Split; 1A, 2B, 3A`) because Platform has not yet supplied bounded host/placement failover controls that resume an old suspended writer over a usable persistence path.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md`
+  summary: Execute Story 4.16 AC9 production upgrade, migration/rollback, and restore rehearsal consuming Stories 3.18, 5.6, 5.7, and 7.22.
+  evidence: Split from Story 4.16 on 2026-12-01 (user approved `Split; 1A, 2B, 3A`) because prerequisite stories `3.18`, `5.6`, `5.7`, and `7.22` are `backlog`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md`
+  summary: Bind passing Story 4.16 AC1–AC10 production-path proof, trigger digest, DB roles, and prerequisite evidence (`3.17`/`3.18`/`3.19`/`3.21`/`5.6`/`5.7`/`7.6`/`7.22`) into canonical `deploy/dapr/production-profile.yaml` (AD-26) to close AC11 and `G-APPEND`.
+  evidence: Split from Story 4.16 on 2026-12-01 (user approved `Split; 1A, 2B, 3A`) because canonical AD-26 profile (`3.19`), writer inventory (`3.17`), OpenBao secret custody (`7.6`), and Platform Phase B rehearsal (`3.21`) are not yet delivered; `G-APPEND` stays `FAIL/BLOCKED` until this final gate closes.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md`
+  summary: Add a live `daprd`-to-PostgreSQL wire-level lost-acknowledgement fault-proxy test for Story 4.16 AC6 exercising `InspectEventBatchSaveFailureAsync` over real PostgreSQL + `daprd`.
+  evidence: Verified in Step 4 review (`BH-11`/`EC-14`/`VG-4`): deterministic `Server.Tests` cover `InspectEventBatchSaveFailureAsync` lost-ack/mismatch/unavailable-readback logic and live AC1/AC3 verify real `daprd` JSON round-trip of `AggregateMetadata.StateRevision`, whereas live AC6 currently tests post-commit idempotent replay because injecting a true post-commit lost acknowledgement between `daprd` and PostgreSQL requires a fault proxy (aligned with Platform fault controls).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-4-16-append-write-once-conformance-through-enforced-envelope.md`
+  summary: Update `BenchmarkDatasetBuilder` to initialize `AggregateMetadata.StateRevision = 1` instead of `0` when seeding benchmarks against a PostgreSQL store enforcing the Path C1 trigger.
+  evidence: Verified in Step 4 review (`BH-14`): pre-existing untouched non-production benchmark harness `src/Hexalith.EventStore.Testing.Integration/Benchmarking/BenchmarkDatasetBuilder.cs` constructs `AggregateMetadata` with default `StateRevision = 0`, which will be rejected (`P0001`) once the Path C1 trigger is enabled on benchmark PostgreSQL stores.

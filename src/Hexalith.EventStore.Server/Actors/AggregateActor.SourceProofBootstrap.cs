@@ -26,6 +26,8 @@ public partial class AggregateActor
         await EnsureStateCacheBarrierAsync(correlationId: null, activity: null).ConfigureAwait(false);
         await StateManager.ClearCacheAsync().ConfigureAwait(false);
         ConditionalValue<AggregateMetadata> stored = await ReadBootstrapMetadataAsync(identity).ConfigureAwait(false);
+        if (stored.HasValue && stored.Value.StateRevision < 0)
+            throw new InvalidOperationException("source_conflict");
         if (stored.HasValue && stored.Value.SourceErasurePending)
             return new(SourceProofInspectionStatus.Invalid, true, stored.Value.CurrentSequence, true, null);
         // Bootstrap is an exclusive cold operation and must also fence legacy interrupted
@@ -95,7 +97,11 @@ public partial class AggregateActor
         ConditionalValue<AggregateMetadata> observed = await ReadBootstrapMetadataAsync(identity).ConfigureAwait(false);
         if (observed.HasValue != stored.HasValue || observed.HasValue && observed.Value != metadata)
             throw new InvalidOperationException("head_changed");
-        AggregateMetadata anchored = metadata with { SourceProof = proof };
+        AggregateMetadata anchored = metadata with
+        {
+            SourceProof = proof,
+            StateRevision = checked(metadata.StateRevision + 1),
+        };
         long anchorBytes = SourceActorStateBodySize.Count(anchored, ActorStateJsonSerializerOptions);
         ProjectionDeliveryCostDiagnostics.Record(ProjectionDeliveryCost.MetadataSerializationBytes, anchorBytes);
         if (anchorBytes > 4096) throw new InvalidOperationException("delivery_proof_limit_exceeded");

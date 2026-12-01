@@ -323,7 +323,8 @@ internal sealed class DaprLogicalEventReader
         ConditionalValue<AggregateMetadata> before = await ReadMetadataAsync(identity, cancellationToken).ConfigureAwait(false);
         long head = before.HasValue ? before.Value.CurrentSequence : 0;
         long floor = before.HasValue ? before.Value.RetainedFloor : 1;
-        if (head < 0 || floor < 1 || (head > 0 && floor > head && floor - head > 1)
+        if (head < 0 || (before.HasValue && before.Value.StateRevision < 0)
+            || floor < 1 || (head > 0 && floor > head && floor - head > 1)
             || (head == 0 && floor != 1)
             || (expectedActorHead.HasValue && expectedActorHead.Value != head)
             || (expectedRetainedFloor.HasValue && expectedRetainedFloor.Value != floor))
@@ -428,6 +429,8 @@ internal sealed class DaprLogicalEventReader
         if (after.HasValue != before.HasValue
             || (after.HasValue && (after.Value.CurrentSequence != before.Value.CurrentSequence
                 || after.Value.RetainedFloor != before.Value.RetainedFloor
+                || after.Value.StateRevision != before.Value.StateRevision
+                || after.Value.SourceErasurePending != before.Value.SourceErasurePending
                 || after.Value.LastModified.UtcTicks != before.Value.LastModified.UtcTicks
                 || after.Value.LastModified.Offset != before.Value.LastModified.Offset
                 || !string.Equals(after.Value.ETag, before.Value.ETag, StringComparison.Ordinal))))

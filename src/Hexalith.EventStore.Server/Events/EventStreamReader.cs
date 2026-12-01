@@ -53,6 +53,11 @@ public partial class EventStreamReader(
         }
 
         AggregateMetadata metadata = metadataResult.Value;
+        if (metadata.StateRevision < 0) {
+            throw new InvalidOperationException(
+                $"Invalid aggregate metadata: StateRevision={metadata.StateRevision} for {identity.ActorId}");
+        }
+
         if (SourceProofCodec.IsQualifiedEmpty(metadata, identity))
         {
             if (snapshot is not null || await stateManager.ContainsStateAsync(identity.SnapshotKey, cancellationToken).ConfigureAwait(false))
@@ -221,6 +226,8 @@ public partial class EventStreamReader(
         if (!observed.HasValue || observed.Value.CurrentSequence != expected.CurrentSequence
             || observed.Value.RetainedFloor != expected.RetainedFloor
             || observed.Value.SourceProof != expected.SourceProof
+            || observed.Value.StateRevision != expected.StateRevision
+            || observed.Value.SourceErasurePending != expected.SourceErasurePending
             || !string.Equals(observed.Value.ETag, expected.ETag, StringComparison.Ordinal)) {
             throw new InvalidOperationException("SourceHeadChanged: actor metadata changed during stream rehydration.");
         }

@@ -1317,6 +1317,7 @@ public partial class AggregateActor(
                     serviceProvider?.GetService<Hexalith.EventStore.Server.Streams.ICompleteCommandSourceAuthority>();
                 bool completeSourceRequired = completeSourceAuthority?.Requires(command.AggregateIdentity) == true;
                 CompleteCommandSource? completeSource = null;
+                ConditionalValue<AggregateMetadata> streamHead = default;
 
                 using (Activity? activity = EventStoreActivitySource.Instance.StartActivity(
                     EventStoreActivitySource.StateRehydration,
@@ -1329,7 +1330,7 @@ public partial class AggregateActor(
                             Host.LoggerFactory.CreateLogger<EventStreamReader>());
                         // The addressed stream establishes authority before snapshot inspection can
                         // classify a key as removable corrupt plaintext.
-                        ConditionalValue<AggregateMetadata> streamHead = await eventStreamReader
+                        streamHead = await eventStreamReader
                             .ReadMetadataAsync(command.AggregateIdentity, cancellationToken)
                             .ConfigureAwait(false);
                         if (!streamHead.HasValue)
@@ -1340,13 +1341,15 @@ public partial class AggregateActor(
                                 throw new InvalidOperationException("SnapshotStreamUnavailable");
                             }
                         }
-                        else if (streamHead.Value.CurrentSequence < 0 || streamHead.Value.CurrentSequence == 0
+                        else if (streamHead.Value.CurrentSequence < 0
+                            || streamHead.Value.StateRevision < 0
+                            || streamHead.Value.CurrentSequence == 0
                                 && !SourceProofCodec.IsQualifiedEmpty(streamHead.Value, command.AggregateIdentity)
                             || streamHead.Value.RetainedFloor < 1
                             || (streamHead.Value.RetainedFloor > streamHead.Value.CurrentSequence
                                 && streamHead.Value.RetainedFloor - streamHead.Value.CurrentSequence > 1))
                         {
-                            throw new InvalidOperationException("SourceHeadChanged: actor metadata has an invalid stream head or retained floor.");
+                            throw new InvalidOperationException("SourceHeadChanged: actor metadata has an invalid stream head, revision, or retained floor.");
                         }
 
                         if (completeSourceRequired)
@@ -1407,7 +1410,7 @@ public partial class AggregateActor(
 
                         if (completeSourceRequired)
                         {
-                            completeSource = await CaptureCompleteCommandSourceAsync(command, streamHead,
+                            (completeSource, streamHead) = await CaptureCompleteCommandSourceAsync(command, streamHead,
                                 rehydrationResult?.Events ?? [], readableEvents, completeSourceAuthority!, cancellationToken).ConfigureAwait(false);
                         }
 
@@ -1428,6 +1431,12 @@ public partial class AggregateActor(
                             command.CorrelationId);
 
                         _ = (activity?.SetStatus(ActivityStatusCode.Ok));
+                    }
+                    catch (ConcurrencyConflictException) when (persistenceConflictRetryCount < maxPersistenceConflictRetries) {
+                        persistenceConflictRetryCount++;
+                        await StateManager.ClearCacheAsync(cancellationToken).ConfigureAwait(false);
+                        _stateCacheUnsafe = false;
+                        goto RetryAfterPersistenceConflict;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException) {
                         ProtectedDataDiagnosticRedactor.RecordActivityException(activity, ex, "rehydrate");
@@ -1560,7 +1569,11 @@ public partial class AggregateActor(
                 // Handle no-op path (AC #12): Processing -> Completed directly
                 if (domainResult.IsNoOp) {
                     await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false);
-                    await CompareCompleteCommandSourceAsync(completeSource, completeSourceAuthority, cancellationToken).ConfigureAwait(false);
+                    await CompareCompleteCommandSourceAsync(
+                        completeSource,
+                        completeSourceAuthority,
+                        cancellationToken,
+                        streamHead.HasValue ? streamHead.Value.StateRevision : null).ConfigureAwait(false);
                     return await CompleteTerminalAsync(
                         command, causationId, idempotencyChecker, stateMachine, pipelineKeyPrefix,
                         accepted: true, eventCount: 0, errorMessage: null,
@@ -1618,7 +1631,12 @@ public partial class AggregateActor(
                                 throw;
                             }
                         }
-                        await CompareCompleteCommandSourceAsync(completeSource, completeSourceAuthority, cancellationToken).ConfigureAwait(false);
+                        await CompareCompleteCommandSourceAsync(
+                            completeSource,
+                            completeSourceAuthority,
+                            cancellationToken,
+                            streamHead.HasValue ? streamHead.Value.StateRevision : null).ConfigureAwait(false);
+                        long expectedCommittedStateRevision = checked((streamHead.HasValue ? streamHead.Value.StateRevision : 0) + 1);
                         persistResult = await eventPersister
                             .PersistEventsAsync(
                                 identity: command.AggregateIdentity,
@@ -1626,6 +1644,7 @@ public partial class AggregateActor(
                                 command: command with { CausationId = commandIdentity.CausationId },
                                 domainResult: domainResult,
                                 domainServiceVersion: domainServiceVersion,
+                                expectedMetadata: streamHead.HasValue ? streamHead.Value : null,
                                 cancellationToken: cancellationToken)
                             .ConfigureAwait(false);
                         List<PayloadProtectionCompletionContext> batchProtectionCompletions = [.. persistResult.ProtectionCompletions];
@@ -1791,7 +1810,7 @@ public partial class AggregateActor(
                         }
                         catch (Exception ex) {
                             ConcurrencyConflictException? conflict = eventBatchSaveAttempted
-                                && ex is InvalidOperationException
+                                && IsRetryablePersistenceConflict(ex)
                                 ? new ConcurrencyConflictException(
                                     command.CorrelationId,
                                     command.AggregateId,
@@ -1806,6 +1825,8 @@ public partial class AggregateActor(
                                 pipelineState,
                                 eventsStoredState,
                                 eventBatchAttemptToken,
+                                persistResult.NewSequenceNumber,
+                                expectedCommittedStateRevision,
                                 conflict ?? ex,
                                 conflict is null ? CommandStatus.EventsStored.ToString() : "PersistenceConflict",
                                 cancellationToken).ConfigureAwait(false);
@@ -2164,9 +2185,9 @@ public partial class AggregateActor(
         }
 
         long currentSequence = metadataResult.Value.CurrentSequence;
-        if (currentSequence < 0) {
+        if (currentSequence < 0 || metadataResult.Value.StateRevision < 0) {
             throw new InvalidOperationException(
-                $"Invalid aggregate metadata: CurrentSequence={currentSequence} for {identity.ActorId}");
+                $"Invalid aggregate metadata: CurrentSequence={currentSequence}, StateRevision={metadataResult.Value.StateRevision} for {identity.ActorId}");
         }
 
         if (currentSequence <= fromSequence) {
@@ -2239,9 +2260,9 @@ public partial class AggregateActor(
         }
 
         long currentSequence = metadataResult.Value.CurrentSequence;
-        if (currentSequence < 0) {
+        if (currentSequence < 0 || metadataResult.Value.StateRevision < 0) {
             throw new InvalidOperationException(
-                $"Invalid aggregate metadata: CurrentSequence={currentSequence} for {identity.ActorId}");
+                $"Invalid aggregate metadata: CurrentSequence={currentSequence}, StateRevision={metadataResult.Value.StateRevision} for {identity.ActorId}");
         }
 
         if (currentSequence <= fromSequence) {
@@ -2287,6 +2308,11 @@ public partial class AggregateActor(
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
         ConditionalValue<AggregateMetadata> stored = await StateManager
             .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey).ConfigureAwait(false);
+        if (stored.HasValue && stored.Value.StateRevision < 0)
+        {
+            throw new InvalidOperationException("Aggregate retained source floor is corrupt.");
+        }
+
         if (!stored.HasValue || stored.Value.CurrentSequence < 1)
         {
             return null;
@@ -2380,6 +2406,7 @@ public partial class AggregateActor(
         }
 
         await StateManager.ClearCacheAsync().ConfigureAwait(false);
+        _stateCacheUnsafe = false;
         ConditionalValue<TrustedEffectErasureProgress> savedProgress = await StateManager
             .TryGetStateAsync<TrustedEffectErasureProgress>(TrustedEffectErasureProgress.StateName)
             .ConfigureAwait(false);
@@ -2445,6 +2472,10 @@ public partial class AggregateActor(
         string sourceErasureOperation = SourceErasureOperation(identity);
         ConditionalValue<AggregateMetadata> sourceMetadata = await StateManager
             .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey).ConfigureAwait(false);
+        if (sourceMetadata.HasValue && sourceMetadata.Value.StateRevision < 0)
+        {
+            throw new InvalidOperationException("Aggregate stream metadata is corrupt.");
+        }
 
         TrustedEffectErasureProgress progress;
         if (savedProgress.HasValue)
@@ -2475,23 +2506,29 @@ public partial class AggregateActor(
 
         string[] sourceErasureRoutes = progress.SourceProjectionRoutes ?? SourceErasureRoutes(identity);
         progress = progress with { SourceProjectionRoutes = sourceErasureRoutes };
-        if (sourceErasureRoutes.Length > 0)
+        if (!savedProgress.HasValue || sourceErasureRoutes.Length > 0)
         {
-            // Persist the exact route inventory before the first cross-actor lease. A crash
-            // after acquisition can then resume removed routes without scanning any backend.
-            // Source metadata remains intact until every pending-delivery fence is excluded.
+            // Persist the initial erasure progress and exact route inventory before the first
+            // cross-actor lease or SourceErasurePending update so effect_erasure_progress is
+            // durable before :metadata transitions to SourceErasurePending = true regardless of
+            // ActorStateManager key enumeration order.
             await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress)
                 .ConfigureAwait(false);
-            await StateManager.SaveStateAsync().ConfigureAwait(false);
-            await StateManager.ClearCacheAsync().ConfigureAwait(false);
+            await SaveErasureStateAsync().ConfigureAwait(false);
         }
         await AcquireSourceErasureFencesAsync(identity, sourceErasureOperation, sourceErasureRoutes).ConfigureAwait(false);
-        if (sourceMetadata.HasValue)
-            await StateManager.SetStateAsync(identity.MetadataKey,
-                sourceMetadata.Value with { SourceErasurePending = true }).ConfigureAwait(false);
         await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress).ConfigureAwait(false);
-        await StateManager.SaveStateAsync().ConfigureAwait(false);
-        await StateManager.ClearCacheAsync().ConfigureAwait(false);
+        AggregateMetadata? currentMetadata = sourceMetadata.HasValue ? sourceMetadata.Value : null;
+        if (currentMetadata is not null)
+        {
+            currentMetadata = currentMetadata with
+            {
+                SourceErasurePending = true,
+                StateRevision = checked(currentMetadata.StateRevision + 1),
+            };
+            await StateManager.SetStateAsync(identity.MetadataKey, currentMetadata).ConfigureAwait(false);
+        }
+        await SaveErasureStateAsync().ConfigureAwait(false);
 
         while (progress.NextSequence <= progress.LastSequence)
         {
@@ -2502,11 +2539,19 @@ public partial class AggregateActor(
                     .ConfigureAwait(false);
             }
 
+            if (currentMetadata is not null)
+            {
+                currentMetadata = currentMetadata with
+                {
+                    StateRevision = checked(currentMetadata.StateRevision + 1),
+                };
+                await StateManager.SetStateAsync(identity.MetadataKey, currentMetadata).ConfigureAwait(false);
+            }
+
             progress = progress with { NextSequence = upper + 1 };
             await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress)
                 .ConfigureAwait(false);
-            await StateManager.SaveStateAsync().ConfigureAwait(false);
-            await StateManager.ClearCacheAsync().ConfigureAwait(false);
+            await SaveErasureStateAsync().ConfigureAwait(false);
         }
 
         foreach (string key in index.ReceiptKeys.Concat(index.CollisionKeys))
@@ -2529,8 +2574,7 @@ public partial class AggregateActor(
         _ = await StateManager.TryRemoveStateAsync(EventBatchCommitWitnessKey).ConfigureAwait(false);
         await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName,
             progress with { Completed = true }).ConfigureAwait(false);
-        await StateManager.SaveStateAsync().ConfigureAwait(false);
-        await StateManager.ClearCacheAsync().ConfigureAwait(false);
+        await SaveErasureStateAsync().ConfigureAwait(false);
         if (await StateManager.ContainsStateAsync(identity.MetadataKey).ConfigureAwait(false)
             || await StateManager.ContainsStateAsync(TrustedEffectEvidenceIndex.StateName).ConfigureAwait(false)
             || await StateManager.ContainsStateAsync(TrustedEffectDeletionFence.StateName).ConfigureAwait(false))
@@ -2583,9 +2627,9 @@ public partial class AggregateActor(
         // empty-stream short-circuit returns []). The previous `<= 0` check threw on this state,
         // breaking the controller's StreamMetadataAsync → ReadEventsRangeAsync flow for touched
         // empty streams. Only a negative CurrentSequence remains a corruption indicator.
-        if (currentSequence < 0) {
+        if (currentSequence < 0 || metadataResult.Value.StateRevision < 0) {
             throw new InvalidOperationException(
-                $"Invalid aggregate metadata: CurrentSequence={currentSequence} for {identity.ActorId}");
+                $"Invalid aggregate metadata: CurrentSequence={currentSequence}, StateRevision={metadataResult.Value.StateRevision} for {identity.ActorId}");
         }
 
         return new AggregateStreamMetadata(Exists: true, CurrentSequence: currentSequence);
@@ -2596,6 +2640,7 @@ public partial class AggregateActor(
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
         long currentSequence = 0;
         SnapshotRecord? attemptedSnapshot = null;
+        AggregateMetadata? attemptedMetadata = null;
         FoldedSnapshotCaptureLimits? attemptedLimits = null;
         bool snapshotSaveAttempted = false;
         List<PayloadProtectionCompletionContext> snapshotProtectionCompletions = [];
@@ -2618,11 +2663,21 @@ public partial class AggregateActor(
                     "NotFound",
                     "Aggregate stream was not found.");
             }
-            if (durableMetadata.Value.CurrentSequence <= 0)
+            if (durableMetadata.Value.CurrentSequence <= 0
+                || durableMetadata.Value.StateRevision is < 0 or long.MaxValue)
             {
                 return new ManualSnapshotResult(ManualSnapshotOutcome.InfrastructureFailure,
                     0, identity.SnapshotKey, "SnapshotStreamUnavailable",
                     "Aggregate stream metadata is invalid.");
+            }
+            if (durableMetadata.Value.SourceErasurePending)
+            {
+                return new ManualSnapshotResult(
+                    ManualSnapshotOutcome.InfrastructureFailure,
+                    durableMetadata.Value.CurrentSequence,
+                    identity.SnapshotKey,
+                    "SnapshotStreamUnavailable",
+                    "Aggregate erasure is in progress.");
             }
             currentSequence = durableMetadata.Value.CurrentSequence;
             var metadata = new AggregateStreamMetadata(true, currentSequence);
@@ -2789,12 +2844,25 @@ public partial class AggregateActor(
                 await payloadProtectionService.AcquirePayloadProtectionCompletionLeaseAsync(completion,
                     cancellationToken).ConfigureAwait(false);
             }
+            AggregateMetadata updatedMetadata = durableMetadata.Value with
+            {
+                StateRevision = checked(durableMetadata.Value.StateRevision + 1),
+            };
+            attemptedMetadata = updatedMetadata;
+            await StateManager.SetStateAsync(identity.MetadataKey, updatedMetadata, cancellationToken)
+                .ConfigureAwait(false);
             snapshotSaveAttempted = true;
             await StateManager.SaveStateAsync().ConfigureAwait(false);
             await StateManager.ClearCacheAsync(CancellationToken.None).ConfigureAwait(false);
             ConditionalValue<SnapshotRecord> durableSnapshot = await StateManager
                 .TryGetStateAsync<SnapshotRecord>(identity.SnapshotKey, CancellationToken.None).ConfigureAwait(false);
-            if (!durableSnapshot.HasValue || !SnapshotRecordsMatch(durableSnapshot.Value, attemptedSnapshot, qualification.Limits))
+            ConditionalValue<AggregateMetadata> durableReadbackMetadata = await StateManager
+                .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey, CancellationToken.None).ConfigureAwait(false);
+            if (!durableSnapshot.HasValue
+                || !SnapshotRecordsMatch(durableSnapshot.Value, attemptedSnapshot, qualification.Limits)
+                || !durableReadbackMetadata.HasValue
+                || durableReadbackMetadata.Value.StateRevision != updatedMetadata.StateRevision
+                || durableReadbackMetadata.Value.CurrentSequence != metadata.CurrentSequence)
             {
                 throw new InvalidOperationException("SnapshotReadbackMismatch");
             }
@@ -2822,14 +2890,21 @@ public partial class AggregateActor(
         }
         catch (Exception ex) {
             (bool discarded, _) = await TryDiscardFailedBatchAsync().ConfigureAwait(false);
-            if (discarded && snapshotSaveAttempted && attemptedSnapshot is not null && attemptedLimits is not null)
+            if (discarded && snapshotSaveAttempted && attemptedSnapshot is not null && attemptedMetadata is not null && attemptedLimits is not null)
             {
                 try
                 {
                     ConditionalValue<SnapshotRecord> observed = await StateManager
                         .TryGetStateAsync<SnapshotRecord>(identity.SnapshotKey)
                         .ConfigureAwait(false);
-                    if (observed.HasValue && SnapshotRecordsMatch(observed.Value, attemptedSnapshot, attemptedLimits))
+                    ConditionalValue<AggregateMetadata> observedMetadata = await StateManager
+                        .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey)
+                        .ConfigureAwait(false);
+                    if (observed.HasValue
+                        && SnapshotRecordsMatch(observed.Value, attemptedSnapshot, attemptedLimits)
+                        && observedMetadata.HasValue
+                        && observedMetadata.Value.StateRevision == attemptedMetadata.StateRevision
+                        && observedMetadata.Value.CurrentSequence == currentSequence)
                     {
                         await RecoverPayloadProtectionCompletionsAsync(identity).ConfigureAwait(false);
                         return new ManualSnapshotResult(
@@ -6106,11 +6181,104 @@ public partial class AggregateActor(
         }
     }
 
+    /// <summary>
+    /// Classifies a persistence <see cref="IActorStateManager.SaveStateAsync"/> failure as a retryable
+    /// concurrency conflict only for in-memory fake <see cref="InvalidOperationException"/> failures or
+    /// PostgreSQL <c>SQLSTATE 40001</c> (<c>serialization_failure</c>) anywhere in the exception chain.
+    /// Permanent contract violations and transport/auth errors fail closed without conflict retry.
+    /// </summary>
+    /// <param name="exception">The exception thrown by <see cref="IActorStateManager.SaveStateAsync"/>.</param>
+    /// <returns><see langword="true"/> when the conflict is retryable; otherwise <see langword="false"/>.</returns>
+    internal static bool IsRetryablePersistenceConflict(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        if (exception is ObjectDisposedException)
+        {
+            return false;
+        }
+
+        bool sawNonRetryableSqlState = false;
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<Exception>();
+        pending.Push(exception);
+        while (pending.Count > 0)
+        {
+            Exception current = pending.Pop();
+            if (!visited.Add(current))
+            {
+                continue;
+            }
+
+            if (current is ObjectDisposedException)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(current.Message))
+            {
+                if (current.Message.Contains("SQLSTATE 40001", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                if (current.Message.Contains("SQLSTATE ", StringComparison.OrdinalIgnoreCase))
+                {
+                    sawNonRetryableSqlState = true;
+                }
+            }
+
+            if (current is AggregateException aggregateException)
+            {
+                foreach (Exception inner in aggregateException.InnerExceptions)
+                {
+                    if (inner is not null)
+                    {
+                        pending.Push(inner);
+                    }
+                }
+            }
+
+            if (current.InnerException is not null)
+            {
+                pending.Push(current.InnerException);
+            }
+        }
+
+        return !sawNonRetryableSqlState && exception is InvalidOperationException;
+    }
+
+    private async Task SaveErasureStateAsync()
+    {
+        try
+        {
+            await StateManager.SaveStateAsync().ConfigureAwait(false);
+            await StateManager.ClearCacheAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            _stateCacheUnsafe = true;
+            try
+            {
+                await StateManager.ClearCacheAsync().ConfigureAwait(false);
+                _stateCacheUnsafe = false;
+            }
+            catch
+            {
+                // Preserve the primary failure while keeping _stateCacheUnsafe = true.
+            }
+
+            throw;
+        }
+    }
+
     private async Task<bool> InspectEventBatchSaveFailureAsync(
         CommandEnvelope command,
         PipelineState processingPipeline,
         PipelineState eventsStoredPipeline,
         string expectedAttemptToken,
+        long expectedCommittedSequence,
+        long expectedCommittedStateRevision,
         Exception primaryException,
         string primaryFailureStage,
         CancellationToken cancellationToken)
@@ -6171,8 +6339,9 @@ public partial class AggregateActor(
 
             if (pipeline.HasValue
                 && pipeline.Value == processingPipeline
-                && !attemptToken.HasValue
-                && !index.Contains(command.MessageId))
+                && !index.Contains(command.MessageId)
+                && (!attemptToken.HasValue
+                    || !string.Equals(attemptToken.Value, expectedAttemptToken, StringComparison.Ordinal)))
             {
                 return false;
             }
@@ -6183,7 +6352,15 @@ public partial class AggregateActor(
                 && attemptToken.HasValue
                 && string.Equals(attemptToken.Value, expectedAttemptToken, StringComparison.Ordinal))
             {
-                return true;
+                ConditionalValue<AggregateMetadata> durableMetadata = await StateManager
+                    .TryGetStateAsync<AggregateMetadata>(command.AggregateIdentity.MetadataKey)
+                    .ConfigureAwait(false);
+                if (durableMetadata.HasValue
+                    && durableMetadata.Value.CurrentSequence == expectedCommittedSequence
+                    && durableMetadata.Value.StateRevision == expectedCommittedStateRevision)
+                {
+                    return true;
+                }
             }
 
             _stateCacheUnsafe = true;

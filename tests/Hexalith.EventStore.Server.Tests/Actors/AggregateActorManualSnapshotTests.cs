@@ -907,6 +907,11 @@ public class AggregateActorManualSnapshotTests {
         var snapshots = new SnapshotManager(Options.Create(new SnapshotOptions()), Substitute.For<ILogger<SnapshotManager>>(),
             new NoOpEventPayloadProtectionService());
         SnapshotRecord? snapshot = null;
+        AggregateMetadata currentMetadata = new(3, DateTimeOffset.UnixEpoch, "etag");
+        _ = stateManager.SetStateAsync(identity.MetadataKey, Arg.Any<AggregateMetadata>(), Arg.Any<CancellationToken>())
+            .Returns(call => { currentMetadata = call.ArgAt<AggregateMetadata>(1); return Task.CompletedTask; });
+        _ = stateManager.TryGetStateAsync<AggregateMetadata>(identity.MetadataKey, Arg.Any<CancellationToken>())
+            .Returns(_ => new ConditionalValue<AggregateMetadata>(true, currentMetadata));
         _ = stateManager.SetStateAsync(identity.SnapshotKey, Arg.Any<SnapshotRecord>(), Arg.Any<CancellationToken>())
             .Returns(call => { snapshot = call.ArgAt<SnapshotRecord>(1); return Task.CompletedTask; });
         _ = stateManager.TryGetStateAsync<SnapshotRecord>(identity.SnapshotKey, Arg.Any<CancellationToken>())
@@ -980,8 +985,11 @@ public class AggregateActorManualSnapshotTests {
     }
 
     private static void ConfigureStream(IActorStateManager stateManager, AggregateIdentity identity) {
+        AggregateMetadata currentMetadata = new(2, DateTimeOffset.UtcNow, null);
+        _ = stateManager.SetStateAsync(identity.MetadataKey, Arg.Any<AggregateMetadata>(), Arg.Any<CancellationToken>())
+            .Returns(call => { currentMetadata = call.ArgAt<AggregateMetadata>(1); return Task.CompletedTask; });
         _ = stateManager.TryGetStateAsync<AggregateMetadata>(identity.MetadataKey, Arg.Any<CancellationToken>())
-            .Returns(new ConditionalValue<AggregateMetadata>(true, new AggregateMetadata(2, DateTimeOffset.UtcNow, null)));
+            .Returns(_ => new ConditionalValue<AggregateMetadata>(true, currentMetadata));
 
         _ = stateManager.TryGetStateAsync<EventEnvelope>($"{identity.EventStreamKeyPrefix}1", Arg.Any<CancellationToken>())
             .Returns(new ConditionalValue<EventEnvelope>(true, CreateEvent(identity, 1)));

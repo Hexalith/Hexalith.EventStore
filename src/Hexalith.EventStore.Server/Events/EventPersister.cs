@@ -33,19 +33,61 @@ public partial class EventPersister(
     private readonly IGlobalPositionAllocator _globalPositionAllocator = globalPositionAllocator ?? NoOpGlobalPositionAllocator.Instance;
 
     /// <inheritdoc/>
-    public async Task<EventPersistResult> PersistEventsAsync(
+    public Task<EventPersistResult> PersistEventsAsync(
         AggregateIdentity identity,
         string aggregateType,
         CommandEnvelope command,
         DomainResult domainResult,
         string domainServiceVersion,
-        CancellationToken cancellationToken = default) {
+        CancellationToken cancellationToken = default)
+        => PersistEventsCoreAsync(
+            identity,
+            aggregateType,
+            command,
+            domainResult,
+            domainServiceVersion,
+            validateExpectedMetadata: false,
+            expectedMetadata: null,
+            cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<EventPersistResult> PersistEventsAsync(
+        AggregateIdentity identity,
+        string aggregateType,
+        CommandEnvelope command,
+        DomainResult domainResult,
+        string domainServiceVersion,
+        AggregateMetadata? expectedMetadata,
+        CancellationToken cancellationToken = default)
+        => PersistEventsCoreAsync(
+            identity,
+            aggregateType,
+            command,
+            domainResult,
+            domainServiceVersion,
+            validateExpectedMetadata: true,
+            expectedMetadata: expectedMetadata,
+            cancellationToken);
+
+    private async Task<EventPersistResult> PersistEventsCoreAsync(
+        AggregateIdentity identity,
+        string aggregateType,
+        CommandEnvelope command,
+        DomainResult domainResult,
+        string domainServiceVersion,
+        bool validateExpectedMetadata,
+        AggregateMetadata? expectedMetadata,
+        CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentException.ThrowIfNullOrWhiteSpace(aggregateType);
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(domainResult);
         ArgumentException.ThrowIfNullOrWhiteSpace(domainServiceVersion);
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (validateExpectedMetadata && expectedMetadata is not null && expectedMetadata.StateRevision < 0) {
+            throw new InvalidOperationException("Invalid aggregate metadata: StateRevision must be non-negative.");
+        }
 
         if (domainResult.Events.Count == 0) {
             return new EventPersistResult(0, []);
@@ -110,10 +152,27 @@ public partial class EventPersister(
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (metadataResult.HasValue && metadataResult.Value.StateRevision < 0) {
+            throw new InvalidOperationException("Invalid aggregate metadata: StateRevision must be non-negative.");
+        }
+
+        if (validateExpectedMetadata) {
+            if (expectedMetadata is null) {
+                if (metadataResult.HasValue) {
+                    throw new InvalidOperationException("SourceHeadChanged: actor metadata appeared after stream rehydration.");
+                }
+            }
+            else if (!metadataResult.HasValue || metadataResult.Value != expectedMetadata) {
+                throw new InvalidOperationException("SourceHeadChanged: actor metadata changed before event persistence.");
+            }
+        }
+
         if (metadataResult.HasValue && metadataResult.Value.SourceErasurePending)
             throw new InvalidOperationException("SourceHeadChanged: aggregate erasure is in progress.");
 
         long currentSequence = metadataResult.HasValue ? metadataResult.Value.CurrentSequence : 0;
+        long loadedRevision = metadataResult.HasValue ? metadataResult.Value.StateRevision : 0;
+        long nextStateRevision = checked(loadedRevision + 1);
         if (metadataResult.HasValue && (currentSequence < 0 || currentSequence == 0
             && !SourceProofCodec.IsQualifiedEmpty(metadataResult.Value, identity))) {
             throw new InvalidOperationException("Invalid aggregate metadata: a stored CurrentSequence must be positive.");
@@ -272,11 +331,15 @@ public partial class EventPersister(
                     .ConfigureAwait(false);
             }
 
-            // Update aggregate metadata with new sequence and timestamp
+            // Update aggregate metadata with new sequence, timestamp, and monotonic StateRevision
             cancellationToken.ThrowIfCancellationRequested();
             await stateManager
                 .SetStateAsync(identity.MetadataKey, new AggregateMetadata(
-                    newSequence, timestamp, null, retainedFloor) { SourceProof = sourceProof }, cancellationToken)
+                    newSequence, timestamp, null, retainedFloor)
+                    {
+                        SourceProof = sourceProof,
+                        StateRevision = nextStateRevision,
+                    }, cancellationToken)
                 .ConfigureAwait(false);
 
             Log.EventsPersisted(logger, command.CorrelationId, causationId, identity.TenantId, identity.AggregateId, domainResult.Events.Count, newSequence);

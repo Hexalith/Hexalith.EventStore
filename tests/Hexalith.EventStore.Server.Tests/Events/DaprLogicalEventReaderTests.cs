@@ -790,6 +790,31 @@ public sealed class DaprLogicalEventReaderTests
         _ = stateManager.DidNotReceiveWithAnyArgs().TryGetStateAsync<EventEnvelope>(default!, default);
     }
 
+    /// <summary>Verifies StateRevision and SourceErasurePending drift fail the logical page read closed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReadPageAsync_DetectsStateRevisionAndSourceErasurePendingDrift(bool changeRevision)
+    {
+        using EventDomainRegistry registry = CreateRegistry();
+        IActorStateManager stateManager = Substitute.For<IActorStateManager>();
+        var initial = new AggregateMetadata(1, DateTimeOffset.UnixEpoch, "etag") { StateRevision = 2 };
+        AggregateMetadata drifted = changeRevision
+            ? initial with { StateRevision = 3 }
+            : initial with { SourceErasurePending = true };
+        int reads = 0;
+        _ = stateManager.TryGetStateAsync<AggregateMetadata>(Identity.MetadataKey, Arg.Any<CancellationToken>())
+            .Returns(_ => new ConditionalValue<AggregateMetadata>(true, ++reads == 1 ? initial : drifted));
+        _ = stateManager.TryGetStateAsync<EventEnvelope>($"{Identity.EventStreamKeyPrefix}1", Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<EventEnvelope>(true, CreateEvent()));
+        var reader = CreateReader(registry, stateManager, new NoOpEventPayloadProtectionService());
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(() => reader.ReadPageAsync(
+            Identity, "r", 1, 1, CancellationToken.None));
+
+        error.Message.ShouldContain("SourceHeadChanged");
+    }
+
     private static DaprLogicalEventReader CreateReader(EventDomainRegistry registry,
         IActorStateManager stateManager, IEventPayloadProtectionService protection)
     {

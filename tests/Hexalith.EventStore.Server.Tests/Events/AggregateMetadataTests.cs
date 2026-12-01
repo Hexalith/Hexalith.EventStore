@@ -146,4 +146,27 @@ public sealed class AggregateMetadataTests
         legacy.RetainedFloor.ShouldBe(1);
         legacy.CurrentSequence.ShouldBe(3);
     }
+
+    /// <summary>StateRevision serializes as camelCase stateRevision and defaults to zero for legacy JSON.</summary>
+    [Fact]
+    public void StateRevision_RoundTripsCamelCaseAndDefaultsLegacyToZero()
+    {
+        var metadata = new AggregateMetadata(4, DateTimeOffset.UnixEpoch, "etag-1", 1)
+        {
+            StateRevision = 7,
+        };
+
+        string json = JsonSerializer.Serialize(metadata, JsonSerializerOptions.Web);
+        json.ShouldContain("\"stateRevision\":7");
+
+        AggregateMetadata roundTripped = JsonSerializer.Deserialize<AggregateMetadata>(json, JsonSerializerOptions.Web)!;
+        roundTripped.ShouldBe(metadata);
+        roundTripped.StateRevision.ShouldBe(7);
+
+        AggregateMetadata legacy = JsonSerializer.Deserialize<AggregateMetadata>(
+            "{\"currentSequence\":4,\"lastModified\":\"1970-01-01T00:00:00+00:00\",\"eTag\":\"etag-1\"}",
+            JsonSerializerOptions.Web)!;
+        legacy.StateRevision.ShouldBe(0);
+        legacy.ShouldNotBe(metadata);
+    }
 }

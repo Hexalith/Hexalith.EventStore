@@ -199,7 +199,7 @@ development_status:
   # Final proof waits for qualified capability, 5.6/5.7 isolation/migration and ratified AD-26; lifecycle stays backlog.
   # 2026-11-09 scope/ownership: ../planning-artifacts/sprint-change-proposal-2026-11-09.md
   # 2026-11-29 owner decision (sprint-change-proposal-2026-11-29-readiness-decisions.md): Path C1 selected (PostgreSQL storage trigger + StateRevision + 5.6/5.7 DB role isolation under AD-34 exception), superseding Dapr 1.20 RC wait; routed to bmad-architecture for AD-5/AD-26/AD-34 amendment. G-APPEND remains FAIL/BLOCKED.
-  4-16-append-write-once-conformance-through-enforced-envelope: backlog
+  4-16-append-write-once-conformance-through-enforced-envelope: review
   # 2026-11-10: immutable authority import verified; 111 focused tests + offline check + actionlint pass.
   # 2026-11-29: reconciled review -> done. Committed (b882c1005), hosted oq8-governing-design.yml passed
   # (runs 44775644088, 44726206620, 44780280952), spec-4-17 records status: 'done', and manual Phase 4 seal retired.

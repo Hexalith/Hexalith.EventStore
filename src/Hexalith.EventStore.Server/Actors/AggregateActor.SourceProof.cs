@@ -71,7 +71,7 @@ public partial class AggregateActor
         AggregateMetadata metadata = stored.Value;
         if (metadata.SourceErasurePending)
             return new(SourceProofInspectionStatus.Invalid, true, metadata.CurrentSequence, true, null);
-        if (metadata.CurrentSequence < 0 || metadata.RetainedFloor < 1 || metadata.RetainedFloor - 1 > metadata.CurrentSequence)
+        if (metadata.CurrentSequence < 0 || metadata.StateRevision < 0 || metadata.RetainedFloor < 1 || metadata.RetainedFloor - 1 > metadata.CurrentSequence)
             return new(SourceProofInspectionStatus.Invalid, true, metadata.CurrentSequence, false, null);
         if (metadata.SourceProof is not SourceProof proof || proof.CodecVersion != SourceProofCodec.Version)
         {
@@ -160,6 +160,7 @@ public partial class AggregateActor
         if (requireNativeProof && (metadataBytes > 4096
             || metadata.SourceErasurePending
             || metadata.CurrentSequence < 0
+            || metadata.StateRevision < 0
             || metadata.RetainedFloor < 1
             || metadata.RetainedFloor - 1 > metadata.CurrentSequence
             || metadata.SourceProof is not SourceProof proof
@@ -171,7 +172,7 @@ public partial class AggregateActor
         }
         if (metadata.SourceErasurePending)
             return EmptySourceRange("history_unavailable");
-        if (metadata.CurrentSequence < 0 || metadata.RetainedFloor < 1
+        if (metadata.CurrentSequence < 0 || metadata.StateRevision < 0 || metadata.RetainedFloor < 1
             || metadata.RetainedFloor - 1 > metadata.CurrentSequence)
         {
             return EmptySourceRange("source_conflict");
