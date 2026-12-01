@@ -661,6 +661,7 @@ public partial class QueriesControllerTests {
     [InlineData("*")]
     [InlineData("\"\"")]
     [InlineData("\"*\"")]
+    [InlineData("\"v1\u007f\"")]
     [InlineData("W/\"weak\"")]
     [InlineData("")]
     [InlineData("\"other\" trailing")]
@@ -848,6 +849,8 @@ public partial class QueriesControllerTests {
     [InlineData("v1", 2)]
     [InlineData("v1", 4096)]
     [InlineData("revision!", 9)]
+    [InlineData("#rev~1", 6)]
+    [InlineData("v1*2", 4)]
     public async Task Submit_ProducerBoundValidator_Returns200Then304ThenChanged200(string validatorPrefix, int validatorLength) {
         ArgumentNullException.ThrowIfNull(validatorPrefix);
         string revisionOneTag = validatorPrefix.PadRight(validatorLength, 'x');
@@ -948,6 +951,7 @@ public partial class QueriesControllerTests {
     [InlineData(" leading")]
     [InlineData("trailing ")]
     [InlineData("inner space")]
+    [InlineData("v1\u007f")]
     [InlineData("modèle")]
     [InlineData(null)]
     public async Task Submit_InvalidProducerValidator_OmitsValidatorAndPreservesIndependentMetadata(string? invalidETag) {

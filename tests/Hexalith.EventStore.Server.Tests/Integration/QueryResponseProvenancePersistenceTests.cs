@@ -464,7 +464,10 @@ public sealed class QueryResponseProvenancePersistenceTests(
     [InlineData("revision-1", "\"revision-1\"", "\"other\"", HttpStatusCode.NotModified)]
     [InlineData("rev,1", "\"v1\",\"v2\",\"v3\",\"v4\",\"v5\"", "\"v6\",\"v7\",\"v8\",\"v9\",\"rev,1\"", HttpStatusCode.NotModified)]
     [InlineData("revision-1", "\"revision-1\"", "W/\"other\"", HttpStatusCode.OK)]
+    [InlineData("revision-1", "\"revision-1\"", "*", HttpStatusCode.OK)]
+    [InlineData("revision-1", "\"revision-1\"", "other-opaque", HttpStatusCode.OK)]
     [InlineData("revision-1", "\"revision-1\"", "", HttpStatusCode.OK)]
+    [InlineData("revision-1", "\"revision-1\"", "   ", HttpStatusCode.OK)]
     [InlineData("rev,1", "\"rev", "1\"", HttpStatusCode.OK)]
     [InlineData("revision-1", "\"revision-1\", \"a", "b\"", HttpStatusCode.OK)]
     [InlineData("revision-1", "\"revision-1\", \"a", "W/bad\"", HttpStatusCode.OK)]
@@ -505,8 +508,65 @@ public sealed class QueryResponseProvenancePersistenceTests(
         using var reader = new StreamReader(stream);
         string statusLine = (await reader.ReadLineAsync(cancellationToken)).ShouldNotBeNull();
         statusLine.ShouldStartWith($"HTTP/1.1 {(int)expectedStatus} ");
+        Dictionary<string, string> responseHeaders = new(StringComparer.OrdinalIgnoreCase);
+        while (await reader.ReadLineAsync(cancellationToken) is { Length: > 0 } headerLine)
+        {
+            int separatorIndex = headerLine.IndexOf(':', StringComparison.Ordinal);
+            separatorIndex.ShouldBeGreaterThan(0);
+            responseHeaders[headerLine[..separatorIndex].Trim()] = headerLine[(separatorIndex + 1)..].Trim();
+        }
+
+        string rawResponseBody = await reader.ReadToEndAsync(cancellationToken);
+        string responseBody = responseHeaders.TryGetValue("Transfer-Encoding", out string? transferEncoding)
+            && transferEncoding.Contains("chunked", StringComparison.OrdinalIgnoreCase)
+                ? DecodeChunkedBody(rawResponseBody)
+                : rawResponseBody;
+
+        responseHeaders["ETag"].ShouldBe($"\"{producerETag}\"");
+        responseHeaders[QueryResponseProvenancePolicy.HeaderName].ShouldBe("ProjectionBacked");
+        if (expectedStatus == HttpStatusCode.NotModified)
+        {
+            responseBody.ShouldBeEmpty();
+        }
+        else
+        {
+            SubmitQueryResponse payloadResponse = JsonSerializer.Deserialize<SubmitQueryResponse>(
+                responseBody,
+                JsonSerializerOptions.Web).ShouldNotBeNull();
+            payloadResponse.Payload.GetProperty("Value").GetInt32().ShouldBe(42);
+            payloadResponse.Metadata.ShouldNotBeNull().ETag.ShouldBe(producerETag);
+            payloadResponse.Metadata.IsNotModified.ShouldBe(false);
+        }
+
         _ = await invoker.Received(1).InvokeAsync(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>());
+    }
+
+    private static string DecodeChunkedBody(string chunkedBody)
+    {
+        var decoded = new StringBuilder();
+        int index = 0;
+        while (index < chunkedBody.Length)
+        {
+            int lineEnd = chunkedBody.IndexOf("\r\n", index, StringComparison.Ordinal);
+            if (lineEnd < 0)
+            {
+                break;
+            }
+
+            string sizeToken = chunkedBody[index..lineEnd].Split(';', 2)[0].Trim();
+            int chunkLength = int.Parse(sizeToken, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
+            index = lineEnd + 2;
+            if (chunkLength == 0)
+            {
+                break;
+            }
+
+            decoded.Append(chunkedBody, index, chunkLength);
+            index += chunkLength + 2;
+        }
+
+        return decoded.ToString();
     }
 
     private WebApplicationFactory<EventStoreProgram> CreateKestrelFactory(IQueryRouter router, IETagService eTagService) {

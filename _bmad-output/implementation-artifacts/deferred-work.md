@@ -7085,3 +7085,10 @@ status: open
   summary: Skip caching projection-type-mismatched results under `_discoveredProjectionType`'s cache stamp in `CachingProjectionActor` (medium, pre-existing).
   evidence: `CachingProjectionActor.QueryAsync` (`src/Hexalith.EventStore.Server/Actors/CachingProjectionActor.cs:109-125`) logs `ProjectionTypeMismatch` when a query returns a valid `ProjectionType` differing from `_discoveredProjectionType`, but falls through and caches the payload, `ProjectionType`, and `Metadata.ETag` under `_discoveredProjectionType`'s cache stamp. Subsequent updates to the mismatched projection will not rotate `_discoveredProjectionType`'s stamp, allowing warm cache hits to serve stale payloads and validators. Pre-existing since before Story 2.18; note that unnamed `ProjectionType: null` caching is intentionally preserved and tested by `QueryAsync_WarmUnnamedResultRemainsUnnamedAfterDiscovery`.
   status: open
+
+## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, fourth pass)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Validate or reject repeated physical `If-None-Match` headers in generated REST API controllers instead of comma-joining via `[FromHeader] string?` (medium, pre-existing).
+  evidence: `RestApiControllerEmitter` (`src/Hexalith.EventStore.RestApi.Generators/RestApiControllerEmitter.cs:330`) emits `[FromHeader(Name = "If-None-Match")] string? ifNoneMatch` on generated query endpoints. When a caller sends split malformed physical headers (`If-None-Match: "rev` and `If-None-Match: 1"`), ASP.NET Core MVC joins them with a comma into `"rev,1"` before forwarding to `EventStoreGatewayClient.SubmitQueryAsync`, where `NormalizeIfNoneMatch` parses `"rev,1"` as a single valid quoted ETag and forwards it to `QueriesController.Submit`. Pre-existing outside Story 2.18 scope (which does not modify `RestApiControllerEmitter`).
+  status: open
