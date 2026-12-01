@@ -119,7 +119,7 @@ Twenty-five verifier tests pass. They include contradictory Dapr state readback,
 
 Actual broker failures and preservation blockers are retained rather than repaired by changing the pinned runtime or weakening gates. Production selection, Kubernetes rehearsal, protected prior-release inputs, restore/envelope proof, PR and CI approval evidence and the exact production bundle remain outstanding. Story status stays `in-progress`.
 
-EventStore's local Builds pins are now 6.8.5. The [Platform 4.17 toolchain handoff](#builds-adoption-and-toolchain-readback--2026-11-26) records the matching D5 source catalog, the clean SDK restore and the outstanding released-tool and execution readbacks.
+EventStore's `.config/dotnet-tools.json` remains pinned to Builds `6.8.5`, while the `references/Hexalith.Builds` gitlink has advanced across later commits. The [2026-12-01 offline toolchain verification](#offline-toolchain-verification-and-revision-reconciliation--2026-12-01) reconciles the latest approved Platform 4.17 handoff against EventStore revisions `3575d764`, `b100b81c` and `d5392257`, records the offline `6.8.5` tool restore, embedded catalog, Dapr binary and resolved SDK hash results, and lists the remaining missing artifacts and owners. The earlier [Platform 4.17 toolchain handoff](#builds-adoption-and-toolchain-readback--2026-11-26) is retained as history.
 
 ## Spec Change Log
 
@@ -603,7 +603,95 @@ loaded toolchain readback is an execution guard. Candidate-02 remains
 **technical FAIL with 20/24 vectors passed**. Broker selection, production
 eligibility, target custody and G5 remain pending.
 
+## Offline toolchain verification and revision reconciliation — 2026-12-01
+
+Reconciled Story 3.21 against Platform `e1be7961807b90743f46f5cb88c44540e200e258`
+and its latest approved Story 4.17 handoff:
+[hosted admission recheck](../../references/Hexalith.Platform/docs/implementation/story-4-17-next-candidate-intake.md#1192-hosted-admission-recheck--2026-11-26),
+[Kafka-only successor](../../references/Hexalith.Platform/docs/implementation/story-4-17-next-candidate-intake.md#kafka-only-successor--2026-11-26),
+[AD-26 reconciliation](../../references/Hexalith.Platform/docs/implementation/story-4-17-next-candidate-intake.md#pre-ratification-candidate-inputs-and-ad-26-reconciliation--2026-11-29)
+and [Story 4.5 Dapr 1.19.2 candidate lock](../../references/Hexalith.Platform/eng/helm-qualification/dapr-1.19.2.json).
+This run is strictly offline; no hosted execution, production change, Git mutation,
+dependency refresh or G5 action occurred. Uncommitted Story 2.18 workspace edits
+were preserved untouched.
+
+### Exact revision and Builds reconciliation
+
+| Subject | Revision | `.config/dotnet-tools.json` CLI pin | `references/Hexalith.Builds` gitlink | Alignment |
+| --- | --- | --- | --- | --- |
+| EventStore 2026-11-26 Platform 4.17 recheck | `3575d76428187dd979cfa9d9d1e145c99709c156` | `6.8.5` (`1e1cc3759efa85ca78ed30b2dea2da9def15445c87e5967869ded2a53a7b091b`) | `deccbc3bcf4ed687ecf4d556ebe356fe57148777` (`v6.8.5`) | Aligned |
+| EventStore pinned by Platform `HEAD` (`eng/current-tuple-source.json`) | `b100b81c756c257dd3b58fe21a465890323d1680` | `6.8.5` (`1e1cc3759efa85ca78ed30b2dea2da9def15445c87e5967869ded2a53a7b091b`) | `e66d782a769ac98afca6ee347171de2df1137198` (`v6.11.3`) | Manifest/gitlink mismatch |
+| EventStore `HEAD` (clean commit; dirty tree has Story 2.18) | `d5392257b846d3a8dc34c661552c0d976efa526f` | `6.8.5` (`1e1cc3759efa85ca78ed30b2dea2da9def15445c87e5967869ded2a53a7b091b`) | `6d560cb3726c95ce3d2a574cb2bf692d8dda6223` (`v6.12.2-3-g6d560cb3`) | Manifest/gitlink mismatch; untagged Builds commit |
+| Platform `HEAD` | `e1be7961807b90743f46f5cb88c44540e200e258` | `6.11.2` (`e653b1e9687a7ebd7c0493b933b1dc196b2fa8c71a1560c24c534fd369d90285`) | `f7e99f15ad917e8de527400058f05f4f963ded51` (`v6.11.2`) | Aligned in Platform; differs from EventStore |
+
+All inspected Builds revisions (`v6.8.5`, `v6.11.2`, `v6.11.3`, `v6.12.1`,
+`v6.12.2` and `6d560cb3`) select the exact approved Dapr toolchain tuple:
+runtime `1.19.2`, CLI `1.19.1` and .NET SDK `1.19.1`, with matching Linux `amd64`
+archive digests in `Props/dapr-toolchain-sha256.json`. No immutable Kafka-only
+qualification EventStore revision exists yet.
+
+### Offline verification results
+
+| Check | Exact offline result | Status |
+| --- | --- | --- |
+| Builds `6.8.5` tool restore & embedded catalog | Isolated offline `dotnet tool restore` from local flat feed (`--no-http-cache --disable-parallel`) succeeded. `hexalith-module --version` = `6.8.5+deccbc3bcf4ed687ecf4d556ebe356fe57148777`; `.nuspec` repository `commit=deccbc3bcf4ed687ecf4d556ebe356fe57148777`. Restored `hexalith.builds.module.cli.6.8.5.nupkg` SHA-256 `a1cd19f0e1390011d20712a2731fbd1620db58bf203bf6d978188af2b04f06da` and `Hexalith.Builds.Tooling.dll` SHA-256 `421e3755833f5da5aa9cc2140d976f53f532e12c4b54977b53d57e0f93e01a77` match Platform 4.17's 2026-11-26 release readback. Embedded `platform-version-catalog.json` SHA-256 `14b5c73d1a666966ceb1931255c9b8f5cf6c38995b0a9dee59490c8cb133fb39` matches the source-generated `v6.8.5` catalog and selects runtime `1.19.2`, CLI `1.19.1` and SDK `1.19.1`. Cross-checked cached `6.11.2` (`53921869…` / `4daac74d…`) and `6.11.3` (`113bffe3…` / `313cf651…`) embedded catalogs (`dc7f2b5a06544999306282ffe1d366d87125b726b0415b2740ab45c39cd97ce9`) and `6.12.1` (`ccb45ac1…` / `b688740d…`, catalog `f1a584468fba80b3880277cd5aaeec60389ff989c66caf52ad76b6bb95dec03c`); all match their source-generated catalogs and select Dapr `1.19.2`/`1.19.1`/`1.19.1`. | PASS (package & catalog); offline release publication file missing (below) |
+| Prepared 1.19.2 profile & Platform 4.5 parity | `runtime-lock-1.19.2-platform-config-v1.json` (`e44e0cc3e67ad6a769d64bd19d325728eb8cf2e695d8f8a503111c0c41579d00`) and `platform-candidate-02.json` (`b8601e3a6d4e8460d039573ca2f7e1728e52aa67e61fc0710d74cab5d072580b`, byte-identical to Platform's copy) passed installer and producer `--validate-only` across archived `3575d764`, `b100b81c`, `d5392257` and the working tree (64 locked inputs, 24 vectors, `captureAdmission: blocked`). Live capture exited `1` with `Dapr 1.19.2 capture admission is blocked` and created no packet. Runtime (`1.19.2`, `66efc169…`), `components-contrib` (`1.19.2`, `ab395ab8…`) and all six Dapr image index + Linux `amd64` digests match Platform `eng/helm-qualification/dapr-1.19.2.json`. All four Python qualification suites passed: **165/165**. | PASS (preparation lock; two-broker prepare-only) |
+| Local Linux `amd64` Dapr binaries | `/usr/local/bin/dapr` reports `1.19.1`, SHA-256 `b651f5fcfe0b261ca6b26058dde31927efc8e17b12267d6743bdbeddca09bafd` (**MATCH**). `~/.dapr/bin/daprd` reports `1.19.1`, SHA-256 `b1ece5da76674bf6e15126aeb019fa58e444b5b8edf4d0ac59e32df895ae8fd2` (**MISMATCH** — profile requires `1.19.2`, SHA-256 `96d2a0aeaafc8993ed41151e184e2b1c67dc03fc21c9ba561c92e34cb5696596`). Neither official Linux `amd64` archive (`daprd_linux_amd64.tar.gz` `a5ab822a…`, `dapr_linux_amd64.tar.gz` `6e9a339d…`) is staged locally for offline extraction. | CLI PASS; `daprd` MISMATCH / archive missing |
+| Resolved Dapr SDK package hashes | Clean offline Release `dotnet restore Hexalith.EventStore.slnx` (SDK `11.0.100`, empty `NUGET_PACKAGES`, flat local feed of 2,340 cached canonical `.nupkg`s) produced **72** `project.assets.json` files on both `b100b81c` (+ Builds `v6.11.3`) and `d5392257` (+ Builds `6d560cb3`). All six resolved `Dapr.*` packages (`Dapr.Actors`, `Dapr.Actors.AspNetCore`, `Dapr.AspNetCore`, `Dapr.Client`, transitive `Dapr.Common`, transitive `Dapr.Protos`) resolved at `1.19.1`, and every archive SHA-256 and `project.assets.json` `sha512` (independently verified with `NuGet.Packaging.PackageArchiveReader.GetContentHash`) matched the [retained 1.19.1 SDK inventory](#684-comparison-and-baseline-readback). | PASS (both revisions) |
+
+### Missing inputs and owning teams
+
+| Missing artifact / input | Owning team | Why required |
+| --- | --- | --- |
+| Offline-retained authenticated `hexalith-package-publication.v1.json` for the selected tagged Builds release (`v6.8.5` SHA-256 `58bad306…`, or the reconciled target release) plus aligned `.config/dotnet-tools.json` and `references/Hexalith.Builds` gitlink on one immutable EventStore qualification commit | **Hexalith.Builds** (release tag & publication provenance), **Hexalith.CiCd** (shared Builds pin sync), **EventStore 3.21** & **Platform 4.17** (frozen qualification revision alignment) | Local `/tmp/hexalith-package-publication.v1.json` (`d007b6dd…`) is for `v6.12.2` (`9ebef318…`), whose `.nupkg` is not cached offline; EventStore `b100b81c` mixes `6.8.5`/`v6.11.3`, EventStore `HEAD` mixes `6.8.5`/untagged `6d560cb3`, and Platform pins `v6.11.2`. |
+| Offline-staged official Linux `amd64` Dapr archives (`daprd_linux_amd64.tar.gz` `v1.19.2` `a5ab822a…`, `dapr_linux_amd64.tar.gz` `v1.19.1` `6e9a339d…`) and verified `daprd` `1.19.2` binary (`96d2a0ae…`) | **Platform 4.17 execution owner / Hexalith.Builds** (archive staging & worker measurement) and **EventStore 3.21** (if offline archive-dir support is added to `tools/install-dapr-qualification-tools.py`) | Local `~/.dapr/bin/daprd` is still `1.19.1` (`b1ece5da…`) and the installer currently downloads only over HTTPS. |
+| Supported Kafka Produce error 89 pressure fault, stale-publisher rotation attribution witness, and a versioned Kafka-only 12-vector execution profile (`deploy/dapr/qualification/<kafka-profile>.json`) + independent verifier | **EventStore 3.21** (Kafka pressure/rotation inputs & versioned Kafka-only profile/verifier) with **Platform 4.17** (hash-bound Kafka-only configuration JSON & frozen dispatch) | The current `runtime-lock-1.19.2-platform-config-v1.json` is two-broker prepare-only and refuses live capture; AD-26 Phase A requires an offline-verified 12-vector Kafka-only profile before requesting hosted dispatch approval. |
+
+Hosted execution, Kubernetes/staging rehearsal, production changes, Story 4.16
+capability proof, AD-26 PR/CI/maintainer promotion and Story 8.11 G5 approval
+retain all existing gates. Candidate-02 remains **20/24 PASS, technical FAIL**,
+broker selection `null`, production eligibility `FAIL`, and Story 3.21
+`in-progress`.
+
 ## Verification
+
+### 2026-12-01 offline toolchain verification
+
+- Checked revisions, tool manifests and Builds gitlinks across EventStore
+  `3575d76428187dd979cfa9d9d1e145c99709c156`,
+  `b100b81c756c257dd3b58fe21a465890323d1680`,
+  `d5392257b846d3a8dc34c661552c0d976efa526f` and Platform
+  `e1be7961807b90743f46f5cb88c44540e200e258`.
+- Isolated offline Builds `6.8.5` tool restore and catalog inspection:
+  `DOTNET_CLI_HOME="$TMPDIR/home" NUGET_PACKAGES="$TMPDIR/packages" dotnet tool restore --tool-manifest "$TMPDIR/work/.config/dotnet-tools.json" --configfile "$TMPDIR/NuGet.Config" --no-http-cache --disable-parallel`
+  and `dotnet tool run hexalith-module -- --version` →
+  `6.8.5+deccbc3bcf4ed687ecf4d556ebe356fe57148777`; embedded
+  `Hexalith.Builds.Tooling.Manifest.platform-version-catalog.json` SHA-256
+  `14b5c73d1a666966ceb1931255c9b8f5cf6c38995b0a9dee59490c8cb133fb39` matched
+  `pwsh -NoLogo -NoProfile -File Tools/write-platform-version-catalog.ps1` on
+  Builds `deccbc3b` (and cross-checked `v6.11.2`, `v6.11.3`, `v6.12.1`,
+  `v6.12.2` and `6d560cb3`).
+- Profile validation and capture refusal across archived `3575d764`, `b100b81c`,
+  `d5392257` and the working tree:
+  `python3 -B tools/install-dapr-qualification-tools.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-platform-config-v1.json --validate-only` (exit `0`),
+  `python3 -B tools/qualify-dapr-brokers.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-platform-config-v1.json --platform-config deploy/dapr/qualification/platform-candidate-02.json --validate-only` (exit `0`),
+  live capture refusal check (exit `1`, no packet created), and parity comparison
+  against `references/Hexalith.Platform/eng/helm-qualification/dapr-1.19.2.json`
+  and `references/Hexalith.Builds/Props/dapr-toolchain-sha256.json`.
+- Offline Python test suites (`PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p <suite>`):
+  `test_dapr_broker_execution_profile.py` (6/6),
+  `test_dapr_broker_qualification.py` (25/25),
+  `test_dapr_platform_broker_configuration.py` (32/32),
+  `test_dapr_runtime_qualification.py` (102/102) — **165/165 PASS**.
+- Local binary measurement: `/usr/local/bin/dapr --version` (`1.19.1`, SHA-256
+  `b651f5fc…`, matches lock) and `~/.dapr/bin/daprd --version` (`1.19.1`,
+  SHA-256 `b1ece5da…`, mismatches required `1.19.2` `96d2a0ae…`).
+- Clean offline Release restore on archived `b100b81c` (+ Builds `v6.11.3`) and
+  `d5392257` (+ Builds `6d560cb3`):
+  `NUGET_PACKAGES="$pkgs" dotnet restore Hexalith.EventStore.slnx --configfile "$TMPDIR/NuGet.Config" --no-http-cache -p:Configuration=Release -m:1 -v quiet`
+  → 72 `project.assets.json` files each; all six `Dapr.*` `1.19.1` archive
+  SHA-256 and `NuGet.Packaging.PackageArchiveReader.GetContentHash` SHA-512
+  values matched 100%.
 
 ### Builds catalogs and SDK readback
 
