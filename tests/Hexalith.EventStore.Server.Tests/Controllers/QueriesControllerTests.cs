@@ -1243,6 +1243,7 @@ public partial class QueriesControllerTests {
 
     [Theory]
     [InlineData("paging")]
+    [InlineData("default-paging")]
     [InlineData("search")]
     [InlineData("filters")]
     [InlineData("order-by")]
@@ -1258,6 +1259,7 @@ public partial class QueriesControllerTests {
         SubmitQueryRequest baseRequest = CreateTestRequest();
         SubmitQueryRequest request = policy switch {
             "paging" => baseRequest with { Paging = new QueryPagingOptions(PageSize: 10, Offset: 20) },
+            "default-paging" => baseRequest with { Paging = new QueryPagingOptions(PageSize: QueryPolicyLimits.DefaultPageSize, Offset: 0) },
             "search" => baseRequest with { Search = "active" },
             "filters" => baseRequest with { Filters = [new QueryFilter("status", "eq", JsonSerializer.SerializeToElement("active"))] },
             "order-by" => baseRequest with { OrderBy = [new QuerySort("status")] },

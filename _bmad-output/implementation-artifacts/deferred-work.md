@@ -7031,7 +7031,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Reconcile the CI-fix follow-up spec when Story 2.18 closes.
   evidence: `spec-fix-main-ci-server-tests-and-close-story-2-18.md` has status `done` with an unchecked remote closure task. The original story now records the successful workflow runs and the outstanding maintainer approval.
-  status: open
+  status: done 2026-12-01
+  resolution: Story 2.18 closes through PR #412. The follow-up spec's remote closure task is checked off and points to that PR and the green `21c245379` workflow runs.
 
 ## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-11-30)
 

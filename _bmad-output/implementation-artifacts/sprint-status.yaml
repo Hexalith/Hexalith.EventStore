@@ -109,7 +109,7 @@ development_status:
   # 2026-11-14 code review (owned paths 37f0b65ef..2bd75f6b2): 1 test patch applied (UnconditionalSuppressMessage ban), 201/201;
   # 2 existing deferrals kept, 20 rejected. 2bd75f6b2 is green in CI 43531295585.
   2-17-generated-code-and-generator-build-quality: done
-  2-18-bind-conditional-queries-to-the-returned-representation: review
+  2-18-bind-conditional-queries-to-the-returned-representation: done
   2-19-classify-and-redact-query-adapter-failures: review
   # Added 2026-11-29 (sprint-change-proposal-2026-11-29-readiness-decisions.md): OR21 gateway GET correlation fallback retirement under NFR12.
   2-20-retire-gateway-command-status-correlation-fallback: backlog
