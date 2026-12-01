@@ -62,7 +62,7 @@ public sealed class DurableBrokerQualificationFixture : IAsyncDisposable
     /// <param name="profile">The explicitly selected immutable qualification lock.</param>
     /// <returns>The expected broker names in canonical order.</returns>
     internal static string[] ExpectedBrokers(string profile) =>
-        Path.GetFileName(profile) is "runtime-lock-1.19.2-kafka-only-v1.json"
+        Path.GetFileName(profile) is "runtime-lock-1.19.2-kafka-only-v1.json" or "runtime-lock-1.19.2-kafka-only-v2.json"
             ? ["kafka"]
             : ["rabbitmq", "kafka"];
 
@@ -74,7 +74,7 @@ public sealed class DurableBrokerQualificationFixture : IAsyncDisposable
     internal static string[] QualificationArguments(string profile, string? platformConfiguration, string output)
     {
         string fileName = Path.GetFileName(profile);
-        bool kafkaOnlyProfile = fileName is "runtime-lock-1.19.2-kafka-only-v1.json";
+        bool kafkaOnlyProfile = fileName is "runtime-lock-1.19.2-kafka-only-v1.json" or "runtime-lock-1.19.2-kafka-only-v2.json";
         bool platformProfile = kafkaOnlyProfile || fileName is
             "runtime-lock-1.19.1-platform-config-v1.json" or "runtime-lock-1.19.2-platform-config-v1.json";
         if (platformProfile != (platformConfiguration is not null) || platformConfiguration is not null && string.IsNullOrWhiteSpace(platformConfiguration))

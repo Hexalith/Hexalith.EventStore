@@ -127,9 +127,14 @@ Twenty-five verifier tests pass. They include contradictory Dapr state readback,
 
 Actual broker failures and preservation blockers are retained rather than repaired by changing the pinned runtime or weakening gates. Production selection, Kubernetes rehearsal, protected prior-release inputs, restore/envelope proof, PR and CI approval evidence and the exact production bundle remain outstanding. Story status stays `in-progress`.
 
-EventStore's `.config/dotnet-tools.json` remains pinned to Builds `6.8.5`, while the `references/Hexalith.Builds` gitlink has advanced across later commits. The [2026-12-01 offline toolchain verification](#offline-toolchain-verification-and-revision-reconciliation--2026-12-01) reconciles the latest approved Platform 4.17 handoff against EventStore revisions `3575d764`, `b100b81c` and `d5392257`, records the offline `6.8.5` tool restore, embedded catalog, Dapr binary and resolved SDK hash results, and lists the remaining missing artifacts and owners. The earlier [Platform 4.17 toolchain handoff](#builds-adoption-and-toolchain-readback--2026-11-26) is retained as history.
+EventStore's `.config/dotnet-tools.json` and `references/Hexalith.Builds` gitlink
+are aligned on Builds `v6.12.2`. The [Kafka Phase A handoff](#kafka-phase-a-handoff-to-platform-417--2026-12-01)
+records the current profile and outstanding hosted inputs. The dated toolchain
+verification sections retain the earlier `6.8.5` restore and SDK hash results.
 
 ## Spec Change Log
+
+- 2026-12-01: Reconciled Platform Hosted Attempt 1 ([Run 46678385439](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46678385439), Platform `4ae73c1e`, EventStore `d8f53d92d`, `runtime-lock-1.19.2-kafka-only-v1.json` `b7d623c2…`): integrity/cleanup/authority `0/1/1`, technical **FAIL (10/12 PASS, 2/12 FAIL: `kafka/secret-rotation`, `kafka/cancellation-backpressure`)**. Applied owner-approved **Option A** in versioned successor `deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json` (`profileId: "kafka-only-1.19.2-v2"`, `diagnosticVersion: 3`, SHA-256 `36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265`): upgraded Phase A Kafka fixture to a 2-broker KRaft disposable Docker cluster on an owned network (`broker-1` `broker,controller`, `broker-2` `broker`, `--replica-assignment 1:2` on `qualification.backpressure`) with follower stop/ISR shrink (`2 -> 1`) + `min.insync.replicas=2` to reach genuine stock Kafka `4.3.1` `NOT_ENOUGH_REPLICAS` (bypassing Kafka `4.3.1` `Partition.effectiveMinIsr` clamping on `RF=1`), and fixed `diagnosticVersion: 3` `StandardAuthorizerData` audit matching to exact `operation = WRITE` while keeping `v1` (`b7d623c2…`) and all historical locks byte-identical with displaced `v1` inputs archived under `public-identities/1.19.2-kafka-only-v1-inputs/`. Preserves `<frozen-after-approval>`, `## Tasks & Acceptance`, `status: in-progress`, Candidate-02 (`20/24` FAIL), RabbitMQ DW-28 deferral, and all hosted/production/AD-26/4.16/G5 gates.
 
 - 2026-12-01: Owner approved [sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md](../planning-artifacts/sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md) (`A1 + B1-lean + C1 (v6.12.2)`) for the forthcoming versioned Phase A Kafka-only 12-vector profile (`diagnosticVersion: 2`): `min.insync.replicas=2` (`NOT_ENOUGH_REPLICAS`) pressure rejection with non-vacuous zero acknowledged loss and bounded cancellation/recovery; dedicated live `old_publisher` rotation with pre-rotation `< 2.5s` control, `poll()/pid`/cert/KV separation, attributable Dapr `400–598` denial, stock broker `StandardAuthorizerData` `INFO` `DENY` audit, zero stale effects, and Phase B cold-cert deferral; and single tagged `Hexalith.Builds` `v6.12.2` (`9ebef318`) alignment with durable offline `hexalith-package-publication.v1.json` retention. Preserves `<frozen-after-approval>`, `## Tasks & Acceptance`, all historical locks/packets, Candidate-02 (`20/24` FAIL), RabbitMQ DW-28 deferral, `in-progress` status, and all hosted/production/AD-26/4.16/G5 gates.
 
@@ -155,6 +160,40 @@ EventStore's `.config/dotnet-tools.json` remains pinned to Builds `6.8.5`, while
 - 2026-11-13: Continued offline assessment from published Platform `44756d1db8a38ac305cbb5247ae9cd52985b1d76` and EventStore `5f4db84502c7c54b316dd9429dccd12ae881e759`. Prepared the proposed remediation evidence contract: pressure-fault feasibility plus producer/verifier admission dependency, minimum principal/applied-ACL/publisher/readback join, supported RabbitMQ delivery and packet-custody decision. This accepts no implementation, execution, pins or guarantee closure. The reproducible audit now compares immutable evidence links with the published Git baseline, allowing the current intake to evolve without rewriting the published subject.
 
 ## Review Triage Log
+
+- 2026-12-01 (blind-hunter #1), high, patch: `validate_configuration_packet` (`tools/dapr_platform_broker_configuration.py:512-514`) dropped `part == image` in `two_broker_kafka` mode, letting a rogue Kafka container with a different name/properties file bypass `kafka_launch_v3`.
+- 2026-12-01 (blind-hunter #2), high, patch: `validate_configuration_packet` (`tools/dapr_platform_broker_configuration.py:489-497,537-540,564-565`) fails to bind `kafka/image-identity.json` `network.id` to the `docker network create` receipt, crashes with `TypeError` on null `network.id`, does not check flags on `network create`, and skips network ordering on blocked runs when `net_creates` is empty.
+- 2026-12-01 (blind-hunter #3), high, patch: `start_broker`/`finish()` (`tools/qualify-dapr-brokers.py:484-486,1421-1457`) appends network after create without validating 64-hex ID, checks fallback network name against ID-only `network ls -q --no-trunc`, crashes on `Labels: null`, and omits a label-filtered network sweep before `inventory()`.
+- 2026-12-01 (blind-hunter #4), medium, patch: `kafka_pressure_v2()` (`tools/qualify-dapr-brokers.py:1240-1273`) sets `follower_stopped = True` only after `docker stop` returns and runs `wait(isr_restored)` unconditionally in `finally`, risking skipped restart or masking an earlier exception.
+- 2026-12-01 (blind-hunter #5), high, patch: `kafka_pressure_v2()` (`tools/qualify-dapr-brokers.py:331-336,1224-1252`) does not ensure `qualification.backpressure` has `Leader: 1` and full `Isr: 1,2` (via preferred-leader election if needed) after earlier `restart_broker()` scenarios before starting the fault window.
+- 2026-12-01 (blind-hunter #6), medium, patch: `recover()` (`tools/qualify-dapr-brokers.py:341-345`) calls `refresh_forwarder("kafka-2", ...)` even when `docker start` on the follower returns non-zero.
+- 2026-12-01 (blind-hunter #7), high, patch: `validate_scenario_diagnostics` and `_kafka_backpressure_partition_state` (`tools/dapr_broker_qualification.py:71-98,902-930,969-978`) skip follower binding if `kafka/image-identity.json` is absent, do not reject intervening `docker start <follower_cid>` during the fault window, and do not reject duplicate replica/ISR IDs or multiple partition lines.
+- 2026-12-01 (blind-hunter #8), low, patch: `kafka_administration()` (`tools/dapr_platform_broker_configuration.py:320`) uses `len(argv) > 8` instead of `len(argv) >= 8`, rejecting zero-extra-arg `kafka-broker-api-versions.sh` receipts.
+- 2026-12-01 (blind-hunter #9), medium, patch: `.github/workflows/dapr-broker-qualification.yml:14` still pins `runtime-lock-1.19.2-kafka-only-v1.json` instead of `runtime-lock-1.19.2-kafka-only-v2.json`.
+- 2026-12-01 (blind-hunter #10), medium, patch: `tools/tests/test_dapr_kafka_only_qualification.py` lacks tests for `broker_ready()`, `certificates()`, `recover()`, `kafka_launch_v3()`, `kafka_cluster_settings()`, pre-stop `--describe` failure cleanup, `docker start` failure in `finally`, unowned network cleanup, and `v1` cross-version guards.
+- 2026-12-01 (blind-hunter #11), low, patch: unused `KAFKA_B1_DENY_AUDIT_PATTERN` import in `tools/qualify-dapr-brokers.py:30` and stale `"v2"` wording in `diagnosticVersion: 3` errors in `tools/dapr_broker_qualification.py`; `tools/validate-dapr-broker-qualification.py:12` help text left untouched to avoid needlessly displacing an unmodified locked file.
+- 2026-12-01 (blind-hunter #12), low, patch: `deploy/dapr/qualification/README.md:368-371` still marks the `v1` image check as pending hosted dispatch; spec-edit portion rejected per Step 4 review rules.
+- 2026-12-01 (edge-case-hunter #1), high, patch: verified same root cause as blind-hunter #1 (`part == image` skipped under `two_broker_kafka` in `tools/dapr_platform_broker_configuration.py:512-514`).
+- 2026-12-01 (edge-case-hunter #2), high, patch: verified same root cause as blind-hunter #2 (`network.id` unbound to `docker network create` output in `tools/dapr_platform_broker_configuration.py:537-540`).
+- 2026-12-01 (edge-case-hunter #3), high, patch: verified same root cause as blind-hunter #3 (fallback network name checked against ID-only `network ls -q --no-trunc` in `tools/qualify-dapr-brokers.py:1436-1440`).
+- 2026-12-01 (edge-case-hunter #4), medium, patch: verified same root cause as blind-hunter #3 (`Labels: null` raises `AttributeError` in `tools/qualify-dapr-brokers.py:1431`).
+- 2026-12-01 (edge-case-hunter #5), high, patch: verified same root cause as blind-hunter #3 (`self.networks.append` after `docker network create` in `tools/qualify-dapr-brokers.py:483-486`).
+- 2026-12-01 (edge-case-hunter #6), medium, patch: verified same root cause as blind-hunter #4 (`follower_stopped = True` after `docker stop` in `tools/qualify-dapr-brokers.py:1241-1243`).
+- 2026-12-01 (edge-case-hunter #7), medium, patch: verified same root cause as blind-hunter #4 (`wait(isr_restored)` in `finally` masks `try` exception in `tools/qualify-dapr-brokers.py:1265-1272`).
+- 2026-12-01 (edge-case-hunter #8), medium, patch: verified same root cause as blind-hunter #6 (`recover()` calls `refresh_forwarder` when `docker start` returns non-zero in `tools/qualify-dapr-brokers.py:341-344`).
+- 2026-12-01 (edge-case-hunter #9), medium, patch: `_kafka_backpressure_partition_state` (`tools/dapr_broker_qualification.py:75-80`) uses `\b` after `qualification.backpressure` and `Replicas`, matching prefixed topic names (`qualification.backpressure.x`) or trailing non-digit tokens.
+- 2026-12-01 (edge-case-hunter #10), medium, patch: `kafka_b1_deny_audit_pattern` (`tools/dapr_broker_qualification.py:34-36`) silently falls back to `v2` Title-Case regex on unknown `diagnosticVersion` instead of raising `ValueError`.
+- 2026-12-01 (edge-case-hunter #11), medium, patch: `validate_scenario_diagnostics` (`tools/dapr_broker_qualification.py:912-921`) raises uncaught `AttributeError` on non-dict truthy `follower` in `kafka/image-identity.json` or `TypeError` on `argv: null` in stop receipt.
+- 2026-12-01 (edge-case-hunter #12), medium, patch: `validate_configuration_packet` (`tools/dapr_platform_broker_configuration.py:397-398`) raises raw `TypeError` instead of structured `platformConfig.renderedInputs` `ValueError` on non-string `privateRoot`/`rawSha256`.
+- 2026-12-01 (edge-case-hunter #13), medium, patch: `validate_configuration_packet` (`tools/dapr_platform_broker_configuration.py:542-544`) raises uncaught `AttributeError` on non-dict JSON in `kafka/image-identity.json`.
+- 2026-12-01 (verification-gap #1), high, patch: pre-verified gap — `kafka_administration()` `kafka-1:<internal_port>` branch (`tools/dapr_platform_broker_configuration.py:311-327,458-462`) is untested under `validate_configuration_packet()`.
+- 2026-12-01 (verification-gap #2), medium, patch: pre-verified gap — `--network-alias` admission in `container_options`/`child_docker` (`tools/dapr_runtime_qualification.py:388`) is untested.
+- 2026-12-01 (verification-gap #3), medium, patch: pre-verified gap — `v3` `Run` lifecycle methods (`broker_ready`, `certificates`, `refresh_forwarder`, `recover`) are untested.
+- 2026-12-01 (verification-gap #4), high, patch: pre-verified gap — `kafka_launch_v3` negative receipt checks and independent `kafka_cluster_settings` assertions are untested.
+- 2026-12-01 (verification-gap #5), medium, patch: pre-verified gap — `.github/workflows/dapr-broker-qualification.yml` still targets `v1` instead of `v2` (same root cause as blind-hunter #9).
+- 2026-12-01 (verification-gap #6), high, patch: pre-verified gap — `verify_builds_pin_alignment()` in `tools/tests/test_builds_pin_alignment.py` checks only `v1`, leaving `v2` unverified against `references/Hexalith.Builds`.
+- 2026-12-01 (verification-gap other #1), high, patch: `tools/tests/test_dapr_kafka_only_qualification.py:242` unconditionally reads `references/Hexalith.Builds/Props/dapr-toolchain-sha256.json`, causing `FileNotFoundError` in `.github/workflows/dapr-broker-qualification.yml` where `submodules: false`.
+- 2026-12-01 (verification-gap other #2), high, patch: verified same root cause as blind-hunter #1 (`part == image` skipped under `two_broker_kafka` in `tools/dapr_platform_broker_configuration.py:509-517`).
 
 - 2026-11-26, medium, patched. Put adopted toolchain preflight before the dispatch decision and live readback on the separately allocated worker.
 - 2026-11-26, medium, patched. Made an offline-verified, capture-enabled successor an explicit dispatch prerequisite.
@@ -651,6 +690,9 @@ qualification EventStore revision exists yet.
 
 ### Missing inputs and owning teams
 
+This table records the initial readback. The [Kafka Phase A handoff](#kafka-phase-a-handoff-to-platform-417--2026-12-01)
+records the current inputs and remaining owners.
+
 | Missing artifact / input | Owning team | Why required |
 | --- | --- | --- |
 | Offline-retained authenticated `hexalith-package-publication.v1.json` for the selected tagged Builds release (`v6.8.5` SHA-256 `58bad306…`, or the reconciled target release) plus aligned `.config/dotnet-tools.json` and `references/Hexalith.Builds` gitlink on one immutable EventStore qualification commit | **Hexalith.Builds** (release tag & publication provenance), **Hexalith.CiCd** (shared Builds pin sync), **EventStore 3.21** & **Platform 4.17** (frozen qualification revision alignment) | Local `/tmp/hexalith-package-publication.v1.json` (`d007b6dd…`) is for `v6.12.2` (`9ebef318…`), whose `.nupkg` is not cached offline; EventStore `b100b81c` mixes `6.8.5`/`v6.11.3`, EventStore `HEAD` mixes `6.8.5`/untagged `6d560cb3`, and Platform pins `v6.11.2`. |
@@ -663,7 +705,174 @@ retain all existing gates. Candidate-02 remains **20/24 PASS, technical FAIL**,
 broker selection `null`, production eligibility `FAIL`, and Story 3.21
 `in-progress`.
 
+## Kafka Phase A handoff to Platform 4.17 — 2026-12-01
+
+EventStore's Kafka-only profile and verifier are ready for offline intake. The
+profile was introduced at `bc2028c139bb639c1f79c96de63a55ab961928f7` and is
+present with Builds `v6.12.2` at EventStore revision
+`3002da876a4c57d9f5a81aadf99042a7f5fe9af7`. The lock SHA-256 is
+`b7d623c28462732159b685663f61c5a815858a41ad0f0201c17be34f15fa7ab0`.
+It binds 61 inputs and 12 Kafka vectors with `diagnosticVersion: 2` and
+the approved A1 and B1-lean predicates. Platform's Story 4.5 lock at
+`e1be7961807b90743f46f5cb88c44540e200e258` matches the EventStore lock's Dapr
+runtime source, embedded component revision, Helm chart hash and all six Dapr
+image indexes and Linux `amd64` child digests. [Kafka-only profile](../../deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json) · [Platform Helm lock](../../references/Hexalith.Platform/eng/helm-qualification/dapr-1.19.2.json)
+
+| Owner | Pending input or decision |
+| --- | --- |
+| Platform 4.17 | The Platform working-tree workflow and schema-1 Kafka configuration now target this `diagnosticVersion: 2` profile. The configuration SHA-256 is `f715a06e23a79d43f6819bf65d11a68703a03ea0ca75befcb9b99573d32b7fca`. The guard requires the Platform EventStore gitlink to match the workflow's EventStore `d8f53d92d44596fe1648b54817a291f51ccb5826` pin, where the profile and Builds `v6.12.2` are committed. The Platform baseline still has EventStore `b100b81c756c257dd3b58fe21a465890323d1680` and Builds `f7e99f15ad917e8de527400058f05f4f963ded51`. Platform must align those inputs and freeze the dispatch revision. |
+| Platform 4.17 / Builds | Stage and measure the locked Dapr Linux `amd64` archives and binaries on the allocated worker. Static inspection of the pinned Kafka image identifies `/opt/kafka/logs/kafka-authorizer.log` and its hourly segments as the audit source for the approved launch command. The run must capture the actual denial log from the loaded broker. |
+| Hexalith.CiCd | Align `builds-version` to `v6.12.2`. The inspected revision `1a324ddd652828e6878066e93f8dae174370e51c` still declares `v6.12.1`. |
+| Execution owner | The conversation user approved proceeding with one Kafka-only attempt using Dapr `1.19.2`. The approval awaits binding to Platform's committed dispatch revision with exclusive worker custody. The Phase A packet needs independent verification of all 12 vectors and unrelated-resource preservation. |
+
+EventStore's [manual workflow](../../.github/workflows/dapr-broker-qualification.yml)
+validates the 1.19.2 Phase A profile offline. The Platform manual workflow owns
+the live attempt. The archived prior manual workflow retains the bytes used by
+both historical 1.19.1 locks. The separately governed nightly compatibility
+fixtures retain their documented runtime matrix.
+
+**Proposed Story 3.17 inventory row.** `pubsub.kafka/v1` on the Dapr
+`1.19.2` / Kafka `4.3.1` Phase A candidate requires durable delivery and
+quarantine, isolated topic and secret access, attributable rejection and
+rotation, and persisted exact-ID recovery. The disposition is **unqualified**
+pending independently verified Phase A evidence and Platform rehearsal.
+EventStore 3.21 evaluates application assertions and Platform 4.17 owns
+execution. Re-evaluate the row when the loaded tuple or configuration changes.
+
+**Proposed Story 5.9 documentation update.** Use the [qualification guide](../../deploy/dapr/qualification/README.md#kafka-only-phase-a-profile-runtime-lock-1192-kafka-only-v1json)
+for offline Phase A input validation and the approved pressure and rotation
+predicates. Keep the 24-vector comparison and its 20/24 technical FAIL as
+historical results. Describe the Kafka-only hosted run as pending and defer
+cold-certificate revocation proof to Phase B.
+
+## Kafka Phase A Hosted Attempt 1 Reconciliation & Option A (v2) — 2026-12-01
+
+Platform `4ae73c1e315e958f9e01c393ec947542d668ffb6` executed the single approved
+Hosted Attempt 1 ([Run 46678385439](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46678385439),
+tag `qualification/kafka-phase-a/attempt-1-78dbcb81`, dispatch commit
+`78dbcb81ab2643e3d2a3a7006744029eabcefc8b`, EventStore
+`d8f53d92d44596fe1648b54817a291f51ccb5826`, profile
+`runtime-lock-1.19.2-kafka-only-v1.json` SHA-256 `b7d623c2…`, config
+`story-4-17-kafka-phase-a.json` SHA-256 `f715a06e…`, artifact
+`15504377499` ZIP SHA-256 `957c934e…`). The single approved attempt is consumed:
+
+- **Integrity, cleanup & authority (`0/1/1`):** Integrity **PASS** (exit `0`,
+  independently reproduced locally with identical stdout SHA-256 `d3271ceb…`);
+  cleanup **COMPLETE & CREDITED** (`ownedResourcesRemaining: []`,
+  `privateMaterialRemoved: true`, `unrelatedContainersUnchanged: true`);
+  authority **EXPECTED REJECTION** (exit `1`, `productionEligibility: FAIL`,
+  `selectedBroker: null`).
+- **Technical qualification:** **FAIL — 10/12 PASS, 2/12 FAIL**
+  (`kafka/secret-rotation`, `kafka/cancellation-backpressure`).
+  - **Root cause 1 (`kafka/secret-rotation`):** Live `old_publisher` (PID
+    `24298`, port `50129`) passed pre-rotation (`HTTP 204`, `0.0115s < 2.5s`,
+    `1` effect), new-generation control passed (`HTTP 204`, `1` effect), stale
+    publish returned `HTTP 500` in `0.408s` with exact `google.rpc.ErrorInfo`,
+    `staleEffects: 0`, and `/opt/kafka/logs/kafka-authorizer.log` captured 3
+    complete untruncated `StandardAuthorizerData` `DENY` lines. Primary source
+    `apache/kafka@26b251a451ce941d3d7a55e6487bcb7f16b5ad48`
+    (`StandardAuthorizerData.java:261`) emits lowercase `operation = WRITE`
+    (confirmed verbatim in Attempt 1's log); `v1`'s `KAFKA_B1_DENY_AUDIT_PATTERN`
+    matched Title-Case `Operation = Write`, setting `brokerAuditDenyMatched: false`.
+  - **Root cause 2 (`kafka/cancellation-backpressure`):** `min.insync.replicas=2`
+    was applied and verified active (`DYNAMIC_TOPIC_CONFIG:min.insync.replicas=2`),
+    yet all 3 fault publishes returned `HTTP 204` (`acknowledgedLoss: 0`,
+    paused-broker cancellation passed in `1.00s`). Primary source inspection
+    disproved Platform's `acks=all` hypothesis: Dapr `components-contrib@ab395ab88023febfb824de46d474c6d299e74fb1`
+    (`common/component/kafka/metadata.go:93,275-276,497-499`, `producer.go:64`,
+    `clients.go:65`) already defaults to `sarama.WaitForAll` (`acks=-1`).
+    Instead, Apache Kafka `4.3.1` (`26b251a451ce941d3d7a55e6487bcb7f16b5ad48`,
+    `core/src/main/scala/kafka/cluster/Partition.scala:241-248,1230-1238`)
+    enforces `effectiveMinIsr(leaderLog) = leaderLog.config.minInSyncReplicas.min(remoteReplicasMap.size + 1)`,
+    which clamps `effectiveMinIsr` to `1` on any `replication.factor=1`
+    single-broker topic (`1 < 1` is always `false`), making `NOT_ENOUGH_REPLICAS`
+    mathematically unreachable on single-broker `RF=1`.
+
+**Owner-approved Option A (`runtime-lock-1.19.2-kafka-only-v2.json`, `diagnosticVersion: 3`):**
+The owner approved Option A to preserve the exact `A1` `NOT_ENOUGH_REPLICAS`
+predicate unchanged and fix `operation = WRITE` in a new versioned lock while
+keeping executed `v1` (`b7d623c2…`) and all historical locks byte-identical
+(displaced `v1` inputs archived under
+`deploy/dapr/qualification/public-identities/1.19.2-kafka-only-v1-inputs/`):
+
+- **Profile:** [runtime-lock-1.19.2-kafka-only-v2.json](../../deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json)
+  (`profileId: "kafka-only-1.19.2-v2"`, `brokers: ["kafka"]`, `diagnosticVersion: 3`,
+  61 locked inputs, SHA-256 `36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265`),
+  binding the exact same Dapr `1.19.2` runtime/components, `1.19.1` CLI/SDK,
+  `apache/kafka:4.3.1`, and OpenBao `2.6.2` Linux `amd64` children.
+- **2-broker KRaft fixture (`diagnosticVersion: 3`):** Owned disposable Docker
+  network (`<run_id>-kafka-net`, mTLS SAN `DNS:localhost,DNS:kafka-1,DNS:kafka-2,IP:127.0.0.1`)
+  running `broker-1` (`broker,controller`, `kafka-1`) and `broker-2` (`broker`,
+  `kafka-2`), with `qualification.backpressure` created via `--replica-assignment 1:2`
+  (`RF=2`, preferred leader `1`) and all other bound topics pinned to `--replica-assignment 1`
+  (`RF=1` on `broker-1`), full rendered/sanitized properties for both nodes,
+  dual host TCP forwarders, and verified container + owned network cleanup
+  before `workspace-after.json`.
+- **A1 pressure (`diagnosticVersion: 3`):** Applies `min.insync.replicas=2` +
+  `--describe --all`, stops follower `broker-2` (`docker stop`), waits for
+  `kafka-topics.sh --describe` `ReplicationFactor: 2` / `Replicas: 1,2` /
+  `Isr: 1` (`effectiveMinIsr = min(2, 2) = 2 > 1`), runs 3 fault publishes
+  requiring exact `"kafka server: Messages are rejected since there are fewer in-sync replicas than required"`,
+  restarts follower + removes `min.insync.replicas` + verifies `--describe --all`
+  restored + verifies `Isr: 1,2` recovered in `try/finally`, preserving 2 pre +
+  2 post `204` controls (`acknowledgedLoss == 0`), `rejectedPersistedEffects == 0`,
+  and paused-broker `599` cancellation (`<= 10s`).
+- **B1-lean rotation (`diagnosticVersion: 3`):** Matches exact Apache Kafka
+  `4.3.1` `StandardAuthorizerData` format (`operation = WRITE`) while preserving
+  `v1`'s `diagnosticVersion: 2` (`Operation = Write`) replay semantics untouched.
+- **Remaining external gates:** Commit/handoff of EventStore `v2` revision,
+  Platform workflow update to `runtime-lock-1.19.2-kafka-only-v2.json` and
+  separate owner approval for Hosted Attempt 2, Phase B staging/Kubernetes
+  rehearsal, adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof,
+  Story 7.22 restore posture, and accepted Story 5.7/3.19 handoff bindings.
+  Story 3.21 remains `in-progress`, selected broker `null`, production
+  eligibility `FAIL`, Candidate-02 `20/24` FAIL, and RabbitMQ deferred (DW-28).
+
 ## Verification
+
+### Kafka-only Phase A v2 (Option A, `diagnosticVersion: 3`, offline) — 2026-12-01
+
+- Authored `deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json`
+  (`profileId: "kafka-only-1.19.2-v2"`, `diagnosticVersion: 3`, 61 locked inputs,
+  SHA-256 `36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265`) and
+  archived all 7 displaced `v1` inputs under
+  `deploy/dapr/qualification/public-identities/1.19.2-kafka-only-v1-inputs/` with
+  `archive.json`.
+- Offline verification (zero live Docker, Kubernetes, CI, or Git mutations):
+  - `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p 'test_dapr*qualification.py'` — **177/177 PASS** (including **18/18** in `test_dapr_kafka_only_qualification.py` covering `v2` CLI `--validate-only`, mocked 2-broker `start_broker`/`broker_ready`/`certificates`/`refresh_forwarder`/`recover`/A1-v3/B1-lean-v3/`finish` network cleanup, `child_docker` `--network-alias`, synthetic 12-vector packets for both `v2` and archived `v1` replay across both audit sources, and resealed mutations for `operation = WRITE`, `kafka_administration` `kafka-1:<internal_port>`, `kafka_launch_v3` & rogue Kafka containers, follower stop/start/intervening start/ISR shrink/recovery, leaked owned network, and cross-version downgrade/upgrade guards).
+  - `test_dapr_platform_broker_configuration.py` (**32/32**), `test_dapr_broker_execution_profile.py` (**6/6**), `test_builds_pin_alignment.py` (**13/13** + `--verify-repo .` exit `0`, validating both `v1` and `v2` locks against Builds `v6.12.2`), `test_qualify_internal_actor_admission.py` (**11/11**), `test_route_catalog_ci_tools.py` (**7/7**) — all **PASS** (**246/246** total Python tests).
+  - `tools/install-dapr-qualification-tools.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json --validate-only` and `tools/qualify-dapr-brokers.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json --brokers kafka --platform-config references/Hexalith.Platform/docs/implementation/story-4-17-kafka-phase-a.json --validate-only` — exit `0` (`vectors: 12`, `brokers: ["kafka"]`, `diagnosticVersion: 3`, `lockedInputs: 61`, rendered Kafka component SHA-256 `e8e49415…`).
+  - `dotnet build tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj --configuration Debug --no-restore -m:1` — **0 warnings, 0 errors**; `DurableBrokerConfigurationInputTests` — **21/21 PASS**.
+  - Verified byte-identity of all 6 prior locks (`runtime-lock.json`, `runtime-lock-1.19.1.json`, `runtime-lock-1.19.1-platform-config-v1.json`, `runtime-lock-1.19.2.json`, `runtime-lock-1.19.2-platform-config-v1.json`, `runtime-lock-1.19.2-kafka-only-v1.json`), `platform-candidate-02.json`, `<frozen-after-approval>`, `check-committed-files.sh`, `check-doc-versions.sh`, `actionlint`, and `git diff --check`.
+
+### Kafka Phase A handoff readback — 2026-12-01
+
+- `run-with-temp python3 -B tools/install-dapr-qualification-tools.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json --validate-only` — exit 0, profile SHA-256 matches the handoff above.
+- `python3 -B tools/qualify-dapr-brokers.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json --brokers kafka --platform-config "$TMPDIR/kafka-phase-a-fixture.json" --validate-only` under `run-with-temp` — exit 0, 61 locked inputs, 12 vectors, `diagnosticVersion: 2`. The synthetic schema-1 fixture used retry interval `200` and rebalance delay `100`, and the CLI reported `authentication: unverified-declaration`.
+- `run-with-temp python3 -B tools/tests/test_builds_pin_alignment.py --verify-repo .` — exit 0.
+- Local binary readback used the Kafka-only lock with `tools/install-dapr-qualification-tools.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json --destination "$TMPDIR/dapr-tools"` under `run-with-temp`. The installer verified both official Linux `amd64` archive hashes and extracted binary hashes. The verified pair is staged under `~/.local/share/hexalith/qualification/dapr-kafka-only-1.19.2/`. With `QUALIFICATION_DAPRD` set to its `runtime/daprd` and its `cli/` first on `PATH`, `daprd --version` reported `1.19.2` and `dapr version --runtime-path` against a disposable root linked to the staged runtime reported CLI `1.19.1` and runtime `1.19.2`. Platform still owns measurement on the allocated worker.
+- Kafka image audit readback used `skopeo copy --preserve-digests docker://docker.io/apache/kafka@sha256:ccd1314e47ec76909e01f86308b4dcf2064f19f7c89759234322314b0e319e26 "dir:$TMPDIR/kafka"` under `run-with-temp` followed by offline archive inspection. The manifest matched the [retained Linux `amd64` manifest](../../deploy/dapr/qualification/public-identities/1.19.2/apache-kafka-4.3.1-amd64.manifest.json), and the OCI config and all 12 layers matched their digest and size commitments. The qualification launch selects `/opt/kafka/config/log4j2.yaml` (SHA-256 `2208e2922f173e490b726ccd80b0b0e120068115abe9527338ff5861f704b989`) and defaults `kafka.logs.dir` to `/opt/kafka/logs`. The `INFO` logger `kafka.authorizer.logger` has additivity disabled and uses `AuthorizerAppender` for `kafka-authorizer.log` and its hourly segments. This closes the offline image configuration check. A live audit record is pending.
+- Workflow migration checks used `actionlint -no-color` on both broker workflow files, with no findings, and `run-with-temp python3 -B -m unittest discover -s tools/tests -p 'test_dapr*qualification.py'`, with 174/174 passing. Producer `--validate-only` with the exact Platform Kafka configuration reported 61 inputs and 12 vectors on the 1.19.2 profile. The Platform admission program passed on a Git archive of EventStore `d8f53d92d44596fe1648b54817a291f51ccb5826` and rejected both a changed profile hash and a changed configuration hash.
+- The hosted packet and qualification CI run are pending. Candidate-02 remains technical FAIL at 20/24. Story 3.21 remains `in-progress`, selected broker `null` and production eligibility `FAIL`.
+
+### Historical Dapr 1.19.1 input recovery
+
+- At EventStore base `3002da876a4c57d9f5a81aadf99042a7f5fe9af7`, both Dapr 1.19.1
+  locks rejected `DevelopmentRouteCatalogTransport.cs` with
+  `source/component bytes drifted`. Restored the exact [archived transport source](../../deploy/dapr/qualification/public-identities/1.19.1-platform-config-v1-inputs/src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs)
+  from the archive's declared revision `82c9d21dc26081a49e453c3c2cd792b3f6b1dbd2`.
+  Its SHA-256 `1c5381b918a83984fe2adfbba6599fa34885e8f09466a69722f18444792f0495`
+  matches both lock entries. The existing resolver now validates all 75 inputs in
+  the 1.19.1 lock and all 96 in the 1.19.1 Platform lock. The development transport
+  continues to use the DW-714 source. The locks, archive manifests and verifier
+  retain their committed bytes.
+- Ran `run-with-temp env PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p PATTERN`
+  for `test_dapr*qualification.py` (174/174), `test_dapr_platform_broker_configuration.py`
+  (32/32), `test_dapr_broker_execution_profile.py` (6/6), `test_builds_pin_alignment.py`
+  (13/13), `test_qualify_internal_actor_admission.py` (11/11) and
+  `test_route_catalog_ci_tools.py` (7/7). All 243 invocations passed.
+- `bash scripts/check-committed-files.sh`, `bash scripts/check-doc-versions.sh`
+  and `git diff --check` all exited 0.
 
 ### EventStore Hexalith.Builds v6.12.2 pin alignment (C1) — 2026-12-01
 

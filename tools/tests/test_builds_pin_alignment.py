@@ -81,6 +81,8 @@ EXPECTED_DAPR_TOOLCHAIN_DIGESTS = {
 }
 
 KAFKA_LOCK_RELPATH = "deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json"
+KAFKA_V2_LOCK_RELPATH = "deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json"
+KAFKA_LOCK_RELPATHS = (KAFKA_LOCK_RELPATH, KAFKA_V2_LOCK_RELPATH)
 
 
 def _local_name(tag: str) -> str:
@@ -398,68 +400,69 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
                         f"expected {expected_digest}, got {actual_digest!r}"
                     )
 
-        lock_path = repo_root / KAFKA_LOCK_RELPATH
-        lock_data: dict | None = None
-        if not lock_path.is_file():
-            errors.append(f"{KAFKA_LOCK_RELPATH}: missing lock file")
-        else:
-            try:
-                parsed_lock = json.loads(lock_path.read_text(encoding="utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                errors.append(f"{KAFKA_LOCK_RELPATH}: failed to parse JSON ({exc})")
+        for lock_relpath in KAFKA_LOCK_RELPATHS:
+            lock_path = repo_root / lock_relpath
+            lock_data: dict | None = None
+            if not lock_path.is_file():
+                errors.append(f"{lock_relpath}: missing lock file")
             else:
-                if not isinstance(parsed_lock, dict):
-                    errors.append(
-                        f"{KAFKA_LOCK_RELPATH}: expected JSON object, got {type(parsed_lock).__name__}"
-                    )
+                try:
+                    parsed_lock = json.loads(lock_path.read_text(encoding="utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    errors.append(f"{lock_relpath}: failed to parse JSON ({exc})")
                 else:
-                    lock_data = parsed_lock
-
-        if lock_data is not None:
-            lock_runtime_ver = _nested_dict_get(lock_data, "runtime", "version")
-            if not _exact_value(lock_runtime_ver, EXPECTED_DAPR_RUNTIME_VERSION):
-                errors.append(
-                    f"{KAFKA_LOCK_RELPATH}:runtime.version: expected {EXPECTED_DAPR_RUNTIME_VERSION!r}, "
-                    f"got {lock_runtime_ver!r}"
-                )
-            lock_cli_ver = _nested_dict_get(lock_data, "runtime", "cliVersion")
-            if not _exact_value(lock_cli_ver, EXPECTED_DAPR_CLI_VERSION):
-                errors.append(
-                    f"{KAFKA_LOCK_RELPATH}:runtime.cliVersion: expected {EXPECTED_DAPR_CLI_VERSION!r}, "
-                    f"got {lock_cli_ver!r}"
-                )
-            lock_sdk_ver = _nested_dict_get(lock_data, "sdk", "version")
-            if not _exact_value(lock_sdk_ver, EXPECTED_DAPR_SDK_VERSION):
-                errors.append(
-                    f"{KAFKA_LOCK_RELPATH}:sdk.version: expected {EXPECTED_DAPR_SDK_VERSION!r}, "
-                    f"got {lock_sdk_ver!r}"
-                )
-
-            lock_archives = _nested_dict_get(lock_data, "runtime", "archives")
-            if not isinstance(lock_archives, dict):
-                errors.append(f"{KAFKA_LOCK_RELPATH}:runtime.archives: expected object")
-            elif toolchain_data is not None:
-                lock_pairs = [
-                    ("dapr", ("cli", "1.19.1", "dapr_linux_amd64.tar.gz")),
-                    ("daprd", ("runtime", "1.19.2", "daprd_linux_amd64.tar.gz")),
-                    ("placement", ("runtime", "1.19.2", "placement_linux_amd64.tar.gz")),
-                    ("scheduler", ("runtime", "1.19.2", "scheduler_linux_amd64.tar.gz")),
-                ]
-                for lock_key, (section, ver, archive_name) in lock_pairs:
-                    lock_entry = lock_archives.get(lock_key)
-                    if not isinstance(lock_entry, dict):
+                    if not isinstance(parsed_lock, dict):
                         errors.append(
-                            f"{KAFKA_LOCK_RELPATH}:runtime.archives.{lock_key}: expected object"
+                            f"{lock_relpath}: expected JSON object, got {type(parsed_lock).__name__}"
                         )
-                        continue
-                    lock_sha = lock_entry.get("sha256")
-                    builds_sha = _nested_dict_get(toolchain_data, section, ver, archive_name)
-                    if not _exact_value(lock_sha, builds_sha):
-                        errors.append(
-                            f"dapr-toolchain-sha256.json:{section}.{ver}.{archive_name}: "
-                            f"diverges from {KAFKA_LOCK_RELPATH} runtime.archives.{lock_key}.sha256 "
-                            f"({builds_sha!r} != {lock_sha!r})"
-                        )
+                    else:
+                        lock_data = parsed_lock
+
+            if lock_data is not None:
+                lock_runtime_ver = _nested_dict_get(lock_data, "runtime", "version")
+                if not _exact_value(lock_runtime_ver, EXPECTED_DAPR_RUNTIME_VERSION):
+                    errors.append(
+                        f"{lock_relpath}:runtime.version: expected {EXPECTED_DAPR_RUNTIME_VERSION!r}, "
+                        f"got {lock_runtime_ver!r}"
+                    )
+                lock_cli_ver = _nested_dict_get(lock_data, "runtime", "cliVersion")
+                if not _exact_value(lock_cli_ver, EXPECTED_DAPR_CLI_VERSION):
+                    errors.append(
+                        f"{lock_relpath}:runtime.cliVersion: expected {EXPECTED_DAPR_CLI_VERSION!r}, "
+                        f"got {lock_cli_ver!r}"
+                    )
+                lock_sdk_ver = _nested_dict_get(lock_data, "sdk", "version")
+                if not _exact_value(lock_sdk_ver, EXPECTED_DAPR_SDK_VERSION):
+                    errors.append(
+                        f"{lock_relpath}:sdk.version: expected {EXPECTED_DAPR_SDK_VERSION!r}, "
+                        f"got {lock_sdk_ver!r}"
+                    )
+
+                lock_archives = _nested_dict_get(lock_data, "runtime", "archives")
+                if not isinstance(lock_archives, dict):
+                    errors.append(f"{lock_relpath}:runtime.archives: expected object")
+                elif toolchain_data is not None:
+                    lock_pairs = [
+                        ("dapr", ("cli", "1.19.1", "dapr_linux_amd64.tar.gz")),
+                        ("daprd", ("runtime", "1.19.2", "daprd_linux_amd64.tar.gz")),
+                        ("placement", ("runtime", "1.19.2", "placement_linux_amd64.tar.gz")),
+                        ("scheduler", ("runtime", "1.19.2", "scheduler_linux_amd64.tar.gz")),
+                    ]
+                    for lock_key, (section, ver, archive_name) in lock_pairs:
+                        lock_entry = lock_archives.get(lock_key)
+                        if not isinstance(lock_entry, dict):
+                            errors.append(
+                                f"{lock_relpath}:runtime.archives.{lock_key}: expected object"
+                            )
+                            continue
+                        lock_sha = lock_entry.get("sha256")
+                        builds_sha = _nested_dict_get(toolchain_data, section, ver, archive_name)
+                        if not _exact_value(lock_sha, builds_sha):
+                            errors.append(
+                                f"dapr-toolchain-sha256.json:{section}.{ver}.{archive_name}: "
+                                f"diverges from {lock_relpath} runtime.archives.{lock_key}.sha256 "
+                                f"({builds_sha!r} != {lock_sha!r})"
+                            )
 
         props_path = builds_dir / "Props" / "Directory.Packages.props"
         if not props_path.is_file():
@@ -532,9 +535,10 @@ def _make_disposable_repo(tmp_dir: Path) -> Path:
     pub_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / EXPECTED_PUBLICATION_RELPATH, pub_dst)
 
-    lock_dst = repo / KAFKA_LOCK_RELPATH
-    lock_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / KAFKA_LOCK_RELPATH, lock_dst)
+    for lock_relpath in KAFKA_LOCK_RELPATHS:
+        lock_dst = repo / lock_relpath
+        lock_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / lock_relpath, lock_dst)
 
     builds_dst = repo / "references" / "Hexalith.Builds"
     builds_dst.parent.mkdir(parents=True, exist_ok=True)
@@ -809,48 +813,49 @@ class BuildsPinAlignmentTests(unittest.TestCase):
                 self.assertIn(needle, proc.stderr)
 
     def test_mutated_malformed_and_deleted_kafka_lock_fail_closed(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="builds-pin-align-") as tmp:
-            repo = _make_disposable_repo(Path(tmp))
-            lock_path = repo / KAFKA_LOCK_RELPATH
+        for lock_relpath in KAFKA_LOCK_RELPATHS:
+            with self.subTest(lock=lock_relpath), tempfile.TemporaryDirectory(prefix="builds-pin-align-") as tmp:
+                repo = _make_disposable_repo(Path(tmp))
+                lock_path = repo / lock_relpath
 
-            # Mutated archive digest and versions.
-            data = json.loads(lock_path.read_text(encoding="utf-8"))
-            data["runtime"]["version"] = "1.19.1"
-            data["runtime"]["cliVersion"] = "1.19.0"
-            data["sdk"]["version"] = "1.19.0"
-            data["runtime"]["archives"]["daprd"]["sha256"] = "9" * 64
-            lock_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-            mutated_errors = verify_builds_pin_alignment(repo)
-            self.assertTrue(any(f"{KAFKA_LOCK_RELPATH}:runtime.version" in err for err in mutated_errors), mutated_errors)
-            self.assertTrue(any(f"{KAFKA_LOCK_RELPATH}:runtime.cliVersion" in err for err in mutated_errors), mutated_errors)
-            self.assertTrue(any(f"{KAFKA_LOCK_RELPATH}:sdk.version" in err for err in mutated_errors), mutated_errors)
-            self.assertTrue(any("diverges from" in err for err in mutated_errors), mutated_errors)
+                # Mutated archive digest and versions.
+                data = json.loads(lock_path.read_text(encoding="utf-8"))
+                data["runtime"]["version"] = "1.19.1"
+                data["runtime"]["cliVersion"] = "1.19.0"
+                data["sdk"]["version"] = "1.19.0"
+                data["runtime"]["archives"]["daprd"]["sha256"] = "9" * 64
+                lock_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                mutated_errors = verify_builds_pin_alignment(repo)
+                self.assertTrue(any(f"{lock_relpath}:runtime.version" in err for err in mutated_errors), mutated_errors)
+                self.assertTrue(any(f"{lock_relpath}:runtime.cliVersion" in err for err in mutated_errors), mutated_errors)
+                self.assertTrue(any(f"{lock_relpath}:sdk.version" in err for err in mutated_errors), mutated_errors)
+                self.assertTrue(any(f"diverges from {lock_relpath}" in err for err in mutated_errors), mutated_errors)
 
-            # Malformed nested structures (non-dict runtime/archives).
-            lock_path.write_text(json.dumps({"runtime": {"archives": "not-a-dict"}}), encoding="utf-8")
-            bad_nested_errors = verify_builds_pin_alignment(repo)
-            self.assertTrue(
-                any(f"{KAFKA_LOCK_RELPATH}:runtime.archives: expected object" in err for err in bad_nested_errors),
-                bad_nested_errors,
-            )
+                # Malformed nested structures (non-dict runtime/archives).
+                lock_path.write_text(json.dumps({"runtime": {"archives": "not-a-dict"}}), encoding="utf-8")
+                bad_nested_errors = verify_builds_pin_alignment(repo)
+                self.assertTrue(
+                    any(f"{lock_relpath}:runtime.archives: expected object" in err for err in bad_nested_errors),
+                    bad_nested_errors,
+                )
 
-            # Non-dict JSON and invalid UTF-8 bytes.
-            lock_path.write_text("[]\n", encoding="utf-8")
-            self.assertTrue(
-                any(f"{KAFKA_LOCK_RELPATH}: expected JSON object" in err for err in verify_builds_pin_alignment(repo))
-            )
-            lock_path.write_bytes(b"\xff\xfe\x00")
-            self.assertTrue(
-                any(f"{KAFKA_LOCK_RELPATH}: failed to parse JSON" in err for err in verify_builds_pin_alignment(repo))
-            )
+                # Non-dict JSON and invalid UTF-8 bytes.
+                lock_path.write_text("[]\n", encoding="utf-8")
+                self.assertTrue(
+                    any(f"{lock_relpath}: expected JSON object" in err for err in verify_builds_pin_alignment(repo))
+                )
+                lock_path.write_bytes(b"\xff\xfe\x00")
+                self.assertTrue(
+                    any(f"{lock_relpath}: failed to parse JSON" in err for err in verify_builds_pin_alignment(repo))
+                )
 
-            # Deleted lock file.
-            lock_path.unlink()
-            missing_errors = verify_builds_pin_alignment(repo)
-            self.assertTrue(
-                any(f"{KAFKA_LOCK_RELPATH}: missing lock file" in err for err in missing_errors),
-                missing_errors,
-            )
+                # Deleted lock file.
+                lock_path.unlink()
+                missing_errors = verify_builds_pin_alignment(repo)
+                self.assertTrue(
+                    any(f"{lock_relpath}: missing lock file" in err for err in missing_errors),
+                    missing_errors,
+                )
 
     def test_mutated_xml_commented_non_client_dapr_and_malformed_props_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="builds-pin-align-") as tmp:

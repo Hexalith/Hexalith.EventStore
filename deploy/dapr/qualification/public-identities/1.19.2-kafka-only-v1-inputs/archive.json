@@ -1,0 +1,6 @@
+{
+  "sourceRevision": "d8f53d92d44596fe1648b54817a291f51ccb5826",
+  "profile": "deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v1.json",
+  "profileSha256": "b7d623c28462732159b685663f61c5a815858a41ad0f0201c17be34f15fa7ab0",
+  "purpose": "Retain the exact executed Attempt 1 (Run 46678385439) input bytes displaced by the 1.19.2 Kafka-only v2 (Option A 2-broker KRaft RF=2 and operation = WRITE) implementation. Historical packets retain their source revision and profile."
+}

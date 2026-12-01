@@ -365,12 +365,51 @@ python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a --plat
   `Topic:LITERAL:qualification.events`, with `staleEffects == 0` and
   `newGenerationEffects == 1`. Does not claim wire CloudEvent-ID correlation or
   Phase B cold-cert/PKI revocation.
-- **Pending offline image check before hosted dispatch:** Confirm offline on the
-  pinned `apache/kafka:4.3.1` container image whether stock `StandardAuthorizerData`
-  writes to `/opt/kafka/logs/kafka-authorizer.log` or container stdout before
-  proposing separate single-attempt hosted dispatch.
+- **Historical v1 hosted status:** Hosted Attempt 1 (`Run 46678385439`) executed
+  on `runtime-lock-1.19.2-kafka-only-v1.json` (10/12 PASS, 2/12 FAIL); the
+  owner-approved successor `runtime-lock-1.19.2-kafka-only-v2.json` below
+  supersedes `v1` for active Phase A capture while keeping `v1` byte-identical
+  for replay.
 - **Non-authorizing refusal:** `--require-production-authority` always exits
   non-zero (`production eligibility FAIL`), citing missing adopted-AD-26
   PR/CI/maintainer promotion, Story 4.16 append/conflict-protection proof,
   Story 7.22 restore posture, Platform Phase B staging/Kubernetes rehearsal,
   and Story 3.19 publication/profile binding.
+
+## Kafka-only Phase A v2 profile (`runtime-lock-1.19.2-kafka-only-v2.json`)
+
+`runtime-lock-1.19.2-kafka-only-v2.json` (`profileId: "kafka-only-1.19.2-v2"`,
+`brokers: ["kafka"]`, `diagnosticVersion: 3`) is the owner-approved Option A
+successor after Platform Hosted Attempt 1 (`Run 46678385439`, 10/12 PASS,
+2/12 FAIL on `runtime-lock-1.19.2-kafka-only-v1.json`). `v1` remains
+byte-identical with displaced inputs archived under
+`public-identities/1.19.2-kafka-only-v1-inputs/` for faithful Attempt 1 replay.
+
+```bash
+profile=deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json
+python3 -B tools/install-dapr-qualification-tools.py --profile "$profile" --validate-only
+python3 -B tools/qualify-dapr-brokers.py --profile "$profile" --brokers kafka --platform-config /path/to/kafka-only-config.json --validate-only
+python3 -B tools/qualify-dapr-brokers.py --profile "$profile" --brokers kafka --platform-config /path/to/kafka-only-config.json --exclusive-worker "$QUALIFICATION_EXCLUSIVE_WORKER" --output /tmp/kafka-phase-a-v2
+python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a-v2 --platform-config /path/to/kafka-only-config.json --allow-failures
+python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a-v2 --platform-config /path/to/kafka-only-config.json
+python3 -B tools/validate-dapr-broker-qualification.py /tmp/kafka-phase-a-v2 --platform-config /path/to/kafka-only-config.json --require-production-authority
+```
+
+`diagnosticVersion: 3` changes over `v1` (`diagnosticVersion: 2`):
+
+- **2-broker KRaft Kafka `4.3.1` fixture (`A1` — `cancellation-backpressure`):**
+  Creates an owned disposable Docker network (`<run_id>-kafka-net`, mTLS SAN
+  `kafka-1`/`kafka-2`) with `broker-1` (`broker,controller`) and `broker-2`
+  (`broker`). `qualification.backpressure` uses `--replica-assignment 1:2`
+  (`RF=2`), bypassing Apache Kafka `4.3.1`'s `Partition.effectiveMinIsr` clamp
+  on `RF=1`. During the fault window, applies `min.insync.replicas=2`, stops
+  `broker-2` until `kafka-topics.sh --describe` confirms `Isr: 1`, runs 3 fault
+  publishes requiring exact `NOT_ENOUGH_REPLICAS` (`"kafka server: Messages are rejected since there are fewer in-sync replicas than required"`),
+  then restarts `broker-2`, removes `min.insync.replicas`, and confirms
+  `--describe --all` restored and `Isr: 1,2` recovered before the 2 post-fault
+  `204` controls and paused-broker `599` cancellation (`<= 10s`). Both broker
+  containers and the owned network are verified absent before `workspace-after.json`.
+- **Exact Kafka `4.3.1` audit casing (`B1-lean` — `secret-rotation`):** Matches
+  stock `StandardAuthorizerData.java:261` (`operation = WRITE`, lowercase
+  `operation`, uppercase `WRITE`) while preserving `v1`'s `Operation = Write`
+  replay semantics under `diagnosticVersion: 2`.
