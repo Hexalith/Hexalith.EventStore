@@ -74,7 +74,7 @@ public abstract partial class CachingProjectionActor(
             return new QueryResult(
                 true,
                 cached.PayloadBytes,
-                ProjectionType: _discoveredProjectionType,
+                ProjectionType: cached.ProjectionType,
                 Metadata: NormalizeCachedMetadata(cached.Metadata));
         }
 
@@ -121,7 +121,7 @@ public abstract partial class CachingProjectionActor(
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            _payloadCache[cacheKey] = new CacheEntry(result.PayloadBytes!, result.Metadata);
+            _payloadCache[cacheKey] = new CacheEntry(result.PayloadBytes!, result.ProjectionType, result.Metadata);
             Log.CacheMiss(logger, envelope.CorrelationId, Id.GetId(), currentETag[..Math.Min(8, currentETag.Length)]);
         }
         else if (currentETag is null) {
@@ -146,10 +146,11 @@ public abstract partial class CachingProjectionActor(
     /// <param name="envelope">The query envelope containing routing and payload data.</param>
     /// <returns>The query result from the domain service.</returns>
     /// <remarks>
-    /// Set <see cref="QueryResult.ProjectionType"/> on the returned <see cref="QueryResult"/> for optimal ETag caching.
-    /// If <c>ProjectionType</c> is null, the actor falls back to <c>envelope.Domain</c> for ETag lookups —
-    /// which is correct only when domain name equals projection type. Use the same short kebab-case name
-    /// as your <c>IQueryContract.ProjectionType</c>.
+    /// Set <see cref="QueryResult.ProjectionType"/> to the same short kebab-case name as your
+    /// <c>IQueryContract.ProjectionType</c> for actor-cache stamp lookups. A missing projection type falls
+    /// back to the envelope domain, which is correct only when it equals the projection type.
+    /// To enable HTTP revalidation, set <see cref="QueryResponseMetadata.ETag"/> to a strong validator
+    /// bound to the returned representation. Use <see cref="ProjectionQueryETag.Create"/> to derive it from the selected bytes.
     /// </remarks>
     protected abstract Task<QueryResult> ExecuteQueryAsync(QueryEnvelope envelope);
 
@@ -212,7 +213,7 @@ public abstract partial class CachingProjectionActor(
     /// <param name="projectionType">The projection type name to validate.</param>
     /// <returns><see langword="true"/> when <paramref name="projectionType"/> is valid for actor caching and self-routing ETags; otherwise <see langword="false"/>.</returns>
     private protected static bool IsValidProjectionType([NotNullWhen(true)] string? projectionType)
-        => !string.IsNullOrWhiteSpace(projectionType) && projectionType.Length <= 100 && !projectionType.Contains(':');
+        => SelfRoutingETag.IsValidProjectionType(projectionType);
 
     private static QueryResponseMetadata? NormalizeCachedMetadata(QueryResponseMetadata? metadata)
         => metadata is null
@@ -230,7 +231,7 @@ public abstract partial class CachingProjectionActor(
 
     private readonly record struct CacheEntryKey(string QueryType, string PayloadChecksum, string? PagingChecksum, string UserId);
 
-    private readonly record struct CacheEntry(byte[] PayloadBytes, QueryResponseMetadata? Metadata);
+    private readonly record struct CacheEntry(byte[] PayloadBytes, string? ProjectionType, QueryResponseMetadata? Metadata);
 
     private static partial class Log {
         [LoggerMessage(

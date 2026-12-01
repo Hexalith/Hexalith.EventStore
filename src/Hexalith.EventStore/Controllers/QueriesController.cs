@@ -409,6 +409,11 @@ public partial class QueriesController : ControllerBase {
 
         string? projectionVersionHeader = GetLosslessProjectionVersionHeader(metadata.ProjectionVersion);
         string? warningCodes = FormatWarningCodes(metadata.WarningCodes);
+        if (Request.Headers.IfNoneMatch is { Count: > 1 } fieldValues) {
+            // MVC's joined value drops empty fields. Preserve them so the list parser can reject them.
+            ifNoneMatch = string.Join(',', fieldValues.ToArray());
+        }
+
         bool conditionalMatch = producerETag is not null
             && (string.IsNullOrEmpty(metadata.ProjectionVersion) || projectionVersionHeader is not null)
             && (metadata.WarningCodes is not { Count: > 0 } || warningCodes is not null)
@@ -445,7 +450,7 @@ public partial class QueriesController : ControllerBase {
             Response.Headers.ETag = $"\"{producerETag}\"";
 
             if (conditionalMatch) {
-                Log.ETagPreCheckMatch(logger, correlationId, producerETag[..Math.Min(8, producerETag.Length)]);
+                Log.ConditionalETagMatched(logger, correlationId, producerETag[..Math.Min(8, producerETag.Length)]);
                 return StatusCode(StatusCodes.Status304NotModified);
             }
         }
@@ -467,7 +472,7 @@ public partial class QueriesController : ControllerBase {
         }
 
         if (HasExplicitPolicyInputs(request) || HasUnsafeQueryPayload(request)) {
-            Log.ETagPreCheckSkippedForPolicyInputs(logger, correlationId);
+            Log.ConditionalETagSkippedForPolicyInputs(logger, correlationId);
             return false;
         }
 
@@ -772,16 +777,16 @@ public partial class QueriesController : ControllerBase {
             EventId = 1062,
             Level = LogLevel.Debug,
             Message = "Post-routing conditional ETag match. Returning HTTP 304: CorrelationId={CorrelationId}, ETag={ETagPrefix}, Stage=ConditionalETagMatch")]
-        public static partial void ETagPreCheckMatch(ILogger logger, string correlationId, string eTagPrefix);
+        public static partial void ConditionalETagMatched(ILogger logger, string correlationId, string eTagPrefix);
 
         [LoggerMessage(
-            EventId = 1063,
+            EventId = 1077,
             Level = LogLevel.Debug,
             Message = "Post-routing conditional comparison skipped for wildcard validator: CorrelationId={CorrelationId}, Stage=ConditionalETagWildcardSkipped")]
         public static partial void WildcardIfNoneMatchSkipped(ILogger logger, string correlationId);
 
         [LoggerMessage(
-            EventId = 1065,
+            EventId = 1078,
             Level = LogLevel.Warning,
             Message = "Omitted non-strong producer ETag from projection-backed query response: CorrelationId={CorrelationId}, ProjectionType={ProjectionType}, Stage=InvalidProducerETagOmitted")]
         public static partial void InvalidProducerETagOmitted(ILogger logger, string correlationId, string projectionType);
@@ -796,7 +801,7 @@ public partial class QueriesController : ControllerBase {
             EventId = 1068,
             Level = LogLevel.Debug,
             Message = "Post-routing conditional comparison skipped because request carries explicit query policy inputs or non-empty payload. CorrelationId={CorrelationId}.")]
-        public static partial void ETagPreCheckSkippedForPolicyInputs(ILogger logger, string correlationId);
+        public static partial void ConditionalETagSkippedForPolicyInputs(ILogger logger, string correlationId);
 
         [LoggerMessage(
             EventId = 1069,

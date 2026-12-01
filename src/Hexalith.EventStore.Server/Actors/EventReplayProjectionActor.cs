@@ -1,8 +1,7 @@
+using System.Security.Cryptography;
 
-using System.Buffers.Text;
 using Dapr.Actors.Runtime;
 using Dapr.Actors.Client;
-using System.Security.Cryptography;
 
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Contracts.Queries;
@@ -356,19 +355,9 @@ public partial class EventReplayProjectionActor(
 
         ProjectionState state = result.Value;
         Log.PersistedStateReturned(logger, Id.GetId(), state.ProjectionType);
-        return QueryResult.FromPayload(state.GetState(), state.ProjectionType, GetRepresentationMetadata(state));
-    }
-
-    private static QueryResponseMetadata? GetRepresentationMetadata(ProjectionState state) {
-        string projectionType = state.ProjectionType;
-        // Use the same routable projection names as the actor cache.
-        if (!IsValidProjectionType(projectionType)) {
-            return null;
-        }
-
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        _ = SHA256.HashData(state.StateBytes, digest);
-        return new QueryResponseMetadata(ETag: SelfRoutingETag.Encode(projectionType, Base64Url.EncodeToString(digest[..16])));
+        string? eTag = ProjectionQueryETag.Create(state.ProjectionType, state.StateBytes);
+        QueryResponseMetadata? metadata = eTag is null ? null : new QueryResponseMetadata(ETag: eTag);
+        return QueryResult.FromPayload(state.GetState(), state.ProjectionType, metadata);
     }
 
     private static void ValidateState(ProjectionState state) {

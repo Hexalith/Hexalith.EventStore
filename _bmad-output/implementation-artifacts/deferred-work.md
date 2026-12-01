@@ -7068,3 +7068,13 @@ status: open
   summary: Notify projection hints on idempotent promotion retries and lost-committed-save recovery in `EventReplayProjectionActor` (medium, pre-existing).
   evidence: `PromoteReplayAsync` returns from its lost-committed-save `catch` (`src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.ReplayPublication.cs:132-138`) and `PromoteProjectionAsync` returns on an existing matching receipt (`src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.cs:146-150`) without calling `NotifyProjectionHintsAsync`, so the shared actor-cache stamp and SignalR refresh hint can be skipped after a committed promotion. The warm local cache is invalidated centrally in `SavePublicationStateAsync`, and HTTP validators are content-derived. Related to the rollback-notification entry above.
   status: open
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Invalidate earlier actor query entries after the cache-stamp service returns no stamp (medium, pre-existing).
+  evidence: `CachingProjectionActor.QueryAsync` uses the origin response when the stamp lookup returns null and retains earlier entries. If the old stamp is available again before an update notification arrives, it can select the previous cached response. Define the desired fail-open cache behavior and exercise the stamp recovery sequence.
+  status: open
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
+  summary: Review the opaque producer validator field in the HTTP 304 debug event (low, pre-existing).
+  evidence: `QueriesController` EventId 1062 has logged up to eight characters of an explicit producer tag since the story baseline. A shorter tag fits entirely in the existing field. Review log consumers before changing the event payload.
+  status: open

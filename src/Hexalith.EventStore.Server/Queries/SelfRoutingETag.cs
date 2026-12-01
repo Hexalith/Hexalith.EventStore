@@ -1,4 +1,5 @@
 
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 
 namespace Hexalith.EventStore.Server.Queries;
@@ -14,11 +15,11 @@ internal static class SelfRoutingETag {
     /// Encodes a projection type and suffix into a self-routing ETag.
     /// </summary>
     /// <param name="projectionType">The projection type name.</param>
-    /// <param name="guid">The base64url-encoded GUID or digest suffix.</param>
+    /// <param name="suffix">The base64url-encoded GUID or digest suffix.</param>
     /// <returns>A self-routing ETag string containing the encoded type and supplied suffix.</returns>
-    public static string Encode(string projectionType, string guid) {
+    public static string Encode(string projectionType, string suffix) {
         string encodedType = EncodeProjectionType(projectionType);
-        return $"{encodedType}.{guid}";
+        return $"{encodedType}.{suffix}";
     }
 
     /// <summary>
@@ -40,11 +41,11 @@ internal static class SelfRoutingETag {
     /// </summary>
     /// <param name="etag">The ETag string to decode.</param>
     /// <param name="projectionType">The decoded projection type, or null if decode fails.</param>
-    /// <param name="guidPart">The opaque suffix, or null if decode fails.</param>
+    /// <param name="suffix">The opaque suffix, or null if decode fails.</param>
     /// <returns>True if the ETag was successfully decoded; false otherwise.</returns>
-    public static bool TryDecode(string? etag, out string? projectionType, out string? guidPart) {
+    public static bool TryDecode(string? etag, out string? projectionType, out string? suffix) {
         projectionType = null;
-        guidPart = null;
+        suffix = null;
 
         if (string.IsNullOrEmpty(etag)) {
             return false;
@@ -56,16 +57,16 @@ internal static class SelfRoutingETag {
         }
 
         string encodedPrefix = etag[..dotIndex];
-        guidPart = etag[(dotIndex + 1)..];
+        suffix = etag[(dotIndex + 1)..];
 
-        if (string.IsNullOrEmpty(guidPart)) {
+        if (string.IsNullOrEmpty(suffix)) {
             return false;
         }
 
         try {
             string decoded = DecodeProjectionType(encodedPrefix);
             if (string.IsNullOrEmpty(decoded) || decoded.Contains(':')) {
-                guidPart = null;
+                suffix = null;
                 return false;
             }
 
@@ -73,10 +74,18 @@ internal static class SelfRoutingETag {
             return true;
         }
         catch (FormatException) {
-            guidPart = null;
+            suffix = null;
             return false;
         }
     }
+
+    /// <summary>
+    /// Validates projection type names used by actor caching and producer validators.
+    /// </summary>
+    /// <param name="projectionType">The projection type name to validate.</param>
+    /// <returns>True when the name contains a non-whitespace character, is at most 100 characters long, and contains no colon.</returns>
+    internal static bool IsValidProjectionType([NotNullWhen(true)] string? projectionType)
+        => !string.IsNullOrWhiteSpace(projectionType) && projectionType.Length <= 100 && !projectionType.Contains(':');
 
     private static string EncodeProjectionType(string projectionType) {
         byte[] bytes = Encoding.UTF8.GetBytes(projectionType);

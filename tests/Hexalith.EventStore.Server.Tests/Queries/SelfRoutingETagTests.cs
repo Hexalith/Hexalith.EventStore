@@ -79,11 +79,11 @@ public class SelfRoutingETagTests {
     public void TryDecode_ValidSelfRoutingETag_ReturnsTrue() {
         string etag = SelfRoutingETag.GenerateNew("order-list");
 
-        bool result = SelfRoutingETag.TryDecode(etag, out string? projectionType, out string? guidPart);
+        bool result = SelfRoutingETag.TryDecode(etag, out string? projectionType, out string? suffix);
 
         result.ShouldBeTrue();
         projectionType.ShouldBe("order-list");
-        guidPart.ShouldNotBeNullOrWhiteSpace();
+        suffix.ShouldNotBeNullOrWhiteSpace();
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class SelfRoutingETagTests {
     }
 
     [Fact]
-    public void TryDecode_EmptyGuidPart_ReturnsFalse() {
+    public void TryDecode_EmptySuffix_ReturnsFalse() {
         bool result = SelfRoutingETag.TryDecode("Y291bnRlcg.", out _, out _);
 
         result.ShouldBeFalse();
@@ -170,11 +170,11 @@ public class SelfRoutingETagTests {
         // but someone sends multiple dots — should use first dot
         string etag = SelfRoutingETag.Encode("counter", "part1.part2");
 
-        bool result = SelfRoutingETag.TryDecode(etag, out string? projectionType, out string? guidPart);
+        bool result = SelfRoutingETag.TryDecode(etag, out string? projectionType, out string? suffix);
 
         result.ShouldBeTrue();
         projectionType.ShouldBe("counter");
-        guidPart.ShouldBe("part1.part2");
+        suffix.ShouldBe("part1.part2");
     }
 
     // ===== Roundtrip tests =====

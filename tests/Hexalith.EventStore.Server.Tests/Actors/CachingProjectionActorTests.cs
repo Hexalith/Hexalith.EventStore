@@ -335,6 +335,38 @@ public class CachingProjectionActorTests {
     }
 
     [Fact]
+    public async Task QueryAsync_WarmUnnamedResultRemainsUnnamedAfterDiscovery() {
+        const string ProducerETag = "order-revision";
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("orders", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(GenerateTestETag("orders"));
+        _ = eTagService.GetCurrentETagAsync("order-list", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(GenerateTestETag("order-list"));
+
+        QueryResult named = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 1 }), "order-list");
+        QueryResult unnamed = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 2 }),
+            projectionType: null,
+            metadata: new QueryResponseMetadata(ETag: ProducerETag));
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, named, unnamed);
+
+        QueryResult discovery = await actor.QueryAsync(CreateEnvelope(domain: "orders", queryType: "GetOrderList"));
+        QueryEnvelope unnamedQuery = CreateEnvelope(domain: "orders", queryType: "GetUnnamedOrder");
+        QueryResult cold = await actor.QueryAsync(unnamedQuery);
+        QueryResult warm = await actor.QueryAsync(unnamedQuery);
+
+        discovery.ProjectionType.ShouldBe("order-list");
+        cold.ProjectionType.ShouldBeNull();
+        warm.ProjectionType.ShouldBeNull();
+        cold.Metadata.ShouldNotBeNull().ETag.ShouldBe(ProducerETag);
+        warm.Metadata.ShouldNotBeNull().ETag.ShouldBe(ProducerETag);
+        warm.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        actor.ExecuteCallCount.ShouldBe(2);
+        _ = await eTagService.Received(1).GetCurrentETagAsync("orders", "tenant1", Arg.Any<CancellationToken>());
+        _ = await eTagService.Received(2).GetCurrentETagAsync("order-list", "tenant1", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task QueryAsync_DiscoveryMismatch_FirstCallSkipsCache() {
         // Arrange — domain="orders", projection returns "order-list" (different)
         // First call uses envelope.Domain for ETag → potentially wrong projection.

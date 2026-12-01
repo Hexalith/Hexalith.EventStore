@@ -606,6 +606,7 @@ public partial class QueriesControllerTests {
     [InlineData("quoted-wildcard-list-member")]
     [InlineData("trailing-control")]
     [InlineData("unquoted")]
+    [InlineData("unquoted-opaque-list-member")]
     [InlineData("too-many")]
     [InlineData("oversized-list-member")]
     [InlineData("payload")]
@@ -631,6 +632,7 @@ public partial class QueriesControllerTests {
             "quoted-wildcard-list-member" => $"\"*\", \"{ProducerETag}\"",
             "trailing-control" => $"\"{ProducerETag}\"\r",
             "unquoted" => ProducerETag,
+            "unquoted-opaque-list-member" => $"\"{ProducerETag}\", other-opaque",
             "too-many" => string.Join(",", Enumerable.Repeat($"\"{ProducerETag}\"", 11)),
             "oversized-list-member" => $"\"{ProducerETag}\", \"{new string('x', 4097)}\"",
             _ => $"\"{ProducerETag}\"",
@@ -1196,7 +1198,7 @@ public partial class QueriesControllerTests {
     }
 
     [Fact]
-    public async Task Submit_IfNoneMatchMatchesButNonIdentityPayloadPresent_SkipsPreCheckAndReturns200() {
+    public async Task Submit_IfNoneMatchMatchesButNonIdentityPayloadPresent_SkipsConditionalComparisonAndReturns200() {
         string testETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
         IMediator mediator = Substitute.For<IMediator>();
@@ -1219,7 +1221,7 @@ public partial class QueriesControllerTests {
     [InlineData("filters")]
     [InlineData("order-by")]
     [InlineData("freshness")]
-    public async Task Submit_IfNoneMatchMatchesButPolicyInputsPresent_SkipsPreCheckAndReturns200(string policy) {
+    public async Task Submit_IfNoneMatchMatchesButPolicyInputsPresent_SkipsConditionalComparisonAndReturns200(string policy) {
         string testETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
         IMediator mediator = Substitute.For<IMediator>();
@@ -1294,9 +1296,10 @@ public partial class QueriesControllerTests {
             rbacValidator: rbacValidator);
 
         CommandAuthorizationException ex = await Should.ThrowAsync<CommandAuthorizationException>(
-            () => controller.Submit(CreateTestRequest(), null, CancellationToken.None));
+            () => controller.Submit(CreateTestRequest(), $"\"{GenerateTestETag()}\"", CancellationToken.None));
 
         ex.ReasonCode.ShouldBe(AuthorizationFailureReason.InsufficientPermission);
+        controller.Response.Headers.ETag.Count.ShouldBe(0);
         _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
     }
 
@@ -1324,9 +1327,10 @@ public partial class QueriesControllerTests {
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Submit_MultipleETagsOneMatches_Returns304(bool quoteTags) {
+    [InlineData(false, ", ")]
+    [InlineData(true, ", ")]
+    [InlineData(true, "\t,\t")]
+    public async Task Submit_MultipleETagsOneMatches_Returns304(bool quoteTags, string separator) {
         // Arrange — self-routing ETags in comma-separated list
         string matchingETag = GenerateTestETag();
         string otherETag1 = GenerateTestETag();
@@ -1337,7 +1341,7 @@ public partial class QueriesControllerTests {
         IETagService eTagService = Substitute.For<IETagService>();
 
         QueriesController controller = CreateController(mediator, eTagService);
-        string header = string.Join(", ", new[] { otherETag1, matchingETag, otherETag2 }
+        string header = string.Join(separator, new[] { otherETag1, matchingETag, otherETag2 }
             .Select(tag => quoteTags ? $"\"{tag}\"" : tag));
 
         // Act
@@ -1476,7 +1480,7 @@ public partial class QueriesControllerTests {
     }
 
     [Fact]
-    public async Task Submit_ETagPreCheckPerformance_P99UnderFiveMilliseconds() {
+    public async Task Submit_ConditionalETagMatchPerformance_P99UnderFiveMilliseconds() {
         // Exercise the conditional endpoint with a routed representation and a matching validator.
         string testETag = GenerateTestETag();
         IMediator mediator = Substitute.For<IMediator>();
@@ -1874,14 +1878,14 @@ public partial class QueriesControllerTests {
     }
 
     [Fact]
-    public async Task Submit_EmptyPagingObject_DoesNotSkipETagPreCheck() {
+    public async Task Submit_EmptyPagingObject_AllowsConditionalETagMatch() {
         string testETag = GenerateTestETag();
         IMediator mediator = Substitute.For<IMediator>();
         _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: testETag)));
         IETagService eTagService = Substitute.For<IETagService>();
         QueriesController controller = CreateController(mediator, eTagService);
-        // Paging object with all-null fields (no meaningful policy) must not skip the ETag pre-check
+        // A paging object with all-null fields does not select a different representation.
         SubmitQueryRequest request = CreateTestRequest() with {
             Paging = new QueryPagingOptions(),
         };
@@ -1910,7 +1914,7 @@ public partial class QueriesControllerTests {
         ok.Value.ShouldBeOfType<SubmitQueryResponse>().Metadata.ShouldNotBeNull().ETag.ShouldBeNull();
         controller.Response.Headers.ETag.Count.ShouldBe(0);
         (LogLevel Level, EventId EventId, string Message, IReadOnlyList<KeyValuePair<string, object?>> Properties) entry =
-            logger.Entries.Single(item => item.EventId.Id == 1065);
+            logger.Entries.Single(item => item.EventId.Id == 1078);
         entry.Level.ShouldBe(LogLevel.Warning);
         entry.Message.ShouldContain("InvalidProducerETagOmitted");
         entry.Message.ShouldNotContain(SecretToken);
@@ -1930,7 +1934,7 @@ public partial class QueriesControllerTests {
         IActionResult actionResult = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
         _ = actionResult.ShouldBeOfType<OkObjectResult>();
-        logger.Entries.ShouldNotContain(entry => entry.EventId.Id == 1065);
+        logger.Entries.ShouldNotContain(entry => entry.EventId.Id == 1078);
     }
 
     [Fact]
@@ -1945,7 +1949,7 @@ public partial class QueriesControllerTests {
 
         _ = actionResult.ShouldBeOfType<OkObjectResult>();
         logger.Entries.ShouldContain(entry => entry.Level == LogLevel.Debug
-            && entry.EventId.Id == 1063
+            && entry.EventId.Id == 1077
             && entry.Message.Contains("ConditionalETagWildcardSkipped", StringComparison.Ordinal));
     }
 

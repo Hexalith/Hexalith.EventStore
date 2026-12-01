@@ -68,7 +68,7 @@ The Aggregate Actor communicates through its DAPR Sidecar (rounded rectangle, la
 
 When the actor needs to invoke business logic, the eventstore sidecar uses DAPR Service Invocation to call the sample sidecar (another rounded rectangle), which forwards the request to the Domain Service (rectangle, labeled "Counter Sample"). The Domain Service processes the command using pure business logic and returns events back through the sidecar chain to the actor.
 
-After events are published, projection handlers can emit a projection-changed notification back to the Command API. The API uses that signal to refresh ETags and, when enabled, broadcast a SignalR message to connected clients that subscribed to the affected projection type and tenant.
+After events are published, projection handlers can emit a projection-changed notification back to the Command API. The API uses that signal to rotate the actor-cache stamp and, when enabled, broadcast a SignalR message to connected clients that subscribed to the affected projection type and tenant. Query producers supply HTTP validators bound to the returned representations.
 
 An Actor Placement service (stadium shape) manages actor assignment, ensuring each aggregate identity is handled by exactly one actor instance at a time.
 
@@ -157,7 +157,7 @@ The Command API Gateway (`eventstore`, port 8080) is the system's entry point. I
 
 The Command API Gateway also hosts the DAPR Actor runtime, making it the home for all `AggregateActor` instances. In the quickstart, this is the service you interacted with through Swagger UI at `http://localhost:8080/swagger`.
 
-It also fronts the read side: `POST /api/v1/queries` executes a query and returns the projection payload, `POST /api/v1/queries/validate` and `POST /api/v1/commands/validate` provide preflight authorization checks, and `POST /projections/changed` invalidates cached validators after projection updates.
+It also fronts the read side. `POST /api/v1/queries` executes a query and returns the projection payload. `POST /api/v1/queries/validate` and `POST /api/v1/commands/validate` provide preflight authorization checks. `POST /projections/changed` rotates the actor-cache stamp after projection updates.
 
 ### Idempotency Admission Authority
 
@@ -269,9 +269,9 @@ The same topology also supports a lightweight read path for projections:
 
 1. A client calls `POST /api/v1/queries` with tenant, domain, aggregate ID, and query type.
 2. The Command API authenticates and authorizes the user, then dispatches the query to the selected route.
-3. A projection handler resolves the current read model and returns its payload and metadata. The API can then return `304 Not Modified` when `If-None-Match` matches the routed projection's validator; otherwise it returns the payload.
+3. A projection handler resolves the current read model and returns its payload and metadata. The API can return `304 Not Modified` when `If-None-Match` matches the producer's strong validator for that representation and the request is eligible for revalidation. Otherwise it returns the payload.
 4. When new events update that projection, downstream handlers publish a `ProjectionChangedNotification`.
-5. The Command API receives `POST /projections/changed`, regenerates the ETag, and can broadcast a SignalR `ProjectionChanged` signal to subscribed clients.
+5. The Command API receives `POST /projections/changed`, rotates the actor-cache stamp, and can broadcast a SignalR `ProjectionChanged` signal to subscribed clients.
 
 This keeps write-side processing authoritative while giving read-side consumers efficient cache validation and near-real-time refresh hooks.
 

@@ -274,6 +274,13 @@ public partial class EventReplayProjectionActorTests
             updatedState);
         (await actor.StageReplayAsync(second).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Staged);
 
+        int readsAfterStage = state.Trace.Count(item => item == stateReadOp);
+        Hexalith.EventStore.Contracts.Queries.QueryResult staged = await actor.QueryAsync(envelope, TestContext.Current.CancellationToken).ConfigureAwait(true);
+        staged.Success.ShouldBeTrue();
+        staged.GetPayload().GetProperty("count").GetInt32().ShouldBe(42);
+        staged.Metadata.ShouldNotBeNull().ETag.ShouldBe(firstValidator);
+        state.Trace.Count(item => item == stateReadOp).ShouldBe(readsAfterStage);
+
         if (mode == "normal")
         {
             (await actor.PromoteReplayAsync(second).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);

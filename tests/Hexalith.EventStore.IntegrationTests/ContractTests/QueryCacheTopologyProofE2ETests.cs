@@ -518,18 +518,18 @@ public sealed partial class QueryCacheTopologyProofE2ETests {
         inner.ShouldNotBeNullOrWhiteSpace($"Expected non-empty ETag value for {query.DiagnosticIdentity}.");
 
         string[] parts = inner.Split('.');
-        parts.Length.ShouldBe(2, $"Expected self-routing ETag shape '<base64url projection>.<base64url guid>' for {query.DiagnosticIdentity}.");
+        parts.Length.ShouldBe(2, $"Expected self-routing ETag shape '<base64url projection>.<base64url suffix>' for {query.DiagnosticIdentity}.");
         Base64UrlRegex().IsMatch(parts[0]).ShouldBeTrue(
             $"Expected ETag projection prefix to be base64url for {query.DiagnosticIdentity}. Actual: {etag}");
-        Base64UrlGuidRegex().IsMatch(parts[1]).ShouldBeTrue(
-            $"Expected ETag GUID suffix to be 22-character base64url GUID for {query.DiagnosticIdentity}. Actual: {etag}");
+        Base64UrlSuffixRegex().IsMatch(parts[1]).ShouldBeTrue(
+            $"Expected a 22-character base64url ETag suffix for {query.DiagnosticIdentity}. Actual: {etag}");
 
         DecodeBase64Url(parts[0]).ShouldBe(
             expectedProjectionType,
             $"Expected ETag prefix to decode to projection type '{expectedProjectionType}' for {query.DiagnosticIdentity}.");
         DecodeBase64UrlToBytes(parts[1]).Length.ShouldBe(
             16,
-            $"Expected ETag GUID suffix to decode to 16 bytes for {query.DiagnosticIdentity}.");
+            $"Expected ETag suffix to decode to 16 bytes for {query.DiagnosticIdentity}.");
     }
 
     private static int ParseCountFromQueryBody(string body) {
@@ -693,7 +693,7 @@ public sealed partial class QueryCacheTopologyProofE2ETests {
     private static partial Regex Base64UrlRegex();
 
     [GeneratedRegex("^[A-Za-z0-9_-]{22}$")]
-    private static partial Regex Base64UrlGuidRegex();
+    private static partial Regex Base64UrlSuffixRegex();
 
     private sealed record QueryIdentity(
         string Tenant,

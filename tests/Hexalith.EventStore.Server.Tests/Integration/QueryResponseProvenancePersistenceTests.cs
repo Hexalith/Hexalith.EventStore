@@ -4,6 +4,7 @@ using System.Buffers.Text;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -445,6 +446,46 @@ public sealed class QueryResponseProvenancePersistenceTests(
         _ = await invoker.Received(5).InvokeAsync(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>());
         eTagService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("\"other\"", HttpStatusCode.NotModified)]
+    [InlineData("W/\"other\"", HttpStatusCode.OK)]
+    [InlineData("", HttpStatusCode.OK)]
+    public async Task RepeatedIfNoneMatch_RequiresEveryPhysicalFieldToBeValid(string secondField, HttpStatusCode expectedStatus)
+    {
+        const string ProducerETag = "revision-1";
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        IProjectionActorInvoker invoker = Substitute.For<IProjectionActorInvoker>();
+        _ = invoker.InvokeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
+            .Returns(QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { Value = 42 }), "counter",
+                new QueryResponseMetadata(ETag: ProducerETag)));
+        var router = new QueryRouter(invoker, NullLogger<QueryRouter>.Instance);
+        using WebApplicationFactory<EventStoreProgram> configuredFactory = CreateKestrelFactory(router, Substitute.For<IETagService>());
+        using HttpClient httpClient = CreateAuthorizedClient(configuredFactory);
+        Uri address = httpClient.BaseAddress.ShouldNotBeNull();
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(CreateCounterQuery(), JsonSerializerOptions.Web);
+
+        // Write the HTTP/1.1 request directly so the two fields reach Kestrel separately.
+        string headers = "POST /api/v1/queries HTTP/1.1\r\n"
+            + $"Host: {address.Authority}\r\n"
+            + $"Authorization: {httpClient.DefaultRequestHeaders.Authorization}\r\n"
+            + $"If-None-Match: \"{ProducerETag}\"\r\n"
+            + $"If-None-Match: {secondField}\r\n"
+            + "Content-Type: application/json\r\n"
+            + $"Content-Length: {body.Length}\r\n"
+            + "Connection: close\r\n\r\n";
+        using var connection = new TcpClient();
+        await connection.ConnectAsync(address.Host, address.Port, cancellationToken);
+        using NetworkStream stream = connection.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), cancellationToken);
+        await stream.WriteAsync(body, cancellationToken);
+
+        using var reader = new StreamReader(stream);
+        string statusLine = (await reader.ReadLineAsync(cancellationToken)).ShouldNotBeNull();
+        statusLine.ShouldStartWith($"HTTP/1.1 {(int)expectedStatus} ");
+        _ = await invoker.Received(1).InvokeAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>());
     }
 
     private WebApplicationFactory<EventStoreProgram> CreateKestrelFactory(IQueryRouter router, IETagService eTagService) {
