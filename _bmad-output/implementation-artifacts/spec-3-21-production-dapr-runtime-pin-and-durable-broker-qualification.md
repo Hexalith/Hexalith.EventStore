@@ -134,6 +134,8 @@ verification sections retain the earlier `6.8.5` restore and SDK hash results.
 
 ## Spec Change Log
 
+- 2026-12-01: Reconciled Platform Hosted Attempt 2 ([Run 46700491285](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46700491285), tag `qualification/kafka-phase-a/attempt-2-f61055a6` at Platform `f61055a6`, EventStore `d118c1f86b53b1bc723fcecb7107335b993f5951`, `runtime-lock-1.19.2-kafka-only-v2.json` SHA-256 `36c4c5b1…`, artifact `15515797311` ZIP SHA-256 `a493bb4c…`): **12/12 Kafka vectors independently verified PASS** (`failedScenarios: []`), integrity/technical/cleanup PASS, authority expected rejection (`0/0/1`), and byte-identical local replay from isolated `git archive`. Phase A technical gate satisfied; Story 3.21 remains `in-progress` pending Platform Phase B staging/Kubernetes rehearsal, adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof, Story 7.22 restore posture, and Story 5.7/3.19 handoffs.
+
 - 2026-12-01: Reconciled Platform Hosted Attempt 1 ([Run 46678385439](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46678385439), Platform `4ae73c1e`, EventStore `d8f53d92d`, `runtime-lock-1.19.2-kafka-only-v1.json` `b7d623c2…`): integrity/cleanup/authority `0/1/1`, technical **FAIL (10/12 PASS, 2/12 FAIL: `kafka/secret-rotation`, `kafka/cancellation-backpressure`)**. Applied owner-approved **Option A** in versioned successor `deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json` (`profileId: "kafka-only-1.19.2-v2"`, `diagnosticVersion: 3`, SHA-256 `36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265`): upgraded Phase A Kafka fixture to a 2-broker KRaft disposable Docker cluster on an owned network (`broker-1` `broker,controller`, `broker-2` `broker`, `--replica-assignment 1:2` on `qualification.backpressure`) with follower stop/ISR shrink (`2 -> 1`) + `min.insync.replicas=2` to reach genuine stock Kafka `4.3.1` `NOT_ENOUGH_REPLICAS` (bypassing Kafka `4.3.1` `Partition.effectiveMinIsr` clamping on `RF=1`), and fixed `diagnosticVersion: 3` `StandardAuthorizerData` audit matching to exact `operation = WRITE` while keeping `v1` (`b7d623c2…`) and all historical locks byte-identical with displaced `v1` inputs archived under `public-identities/1.19.2-kafka-only-v1-inputs/`. Preserves `<frozen-after-approval>`, `## Tasks & Acceptance`, `status: in-progress`, Candidate-02 (`20/24` FAIL), RabbitMQ DW-28 deferral, and all hosted/production/AD-26/4.16/G5 gates.
 
 - 2026-12-01: Owner approved [sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md](../planning-artifacts/sprint-change-proposal-2026-12-01-story-3-21-kafka-phase-a-admission.md) (`A1 + B1-lean + C1 (v6.12.2)`) for the forthcoming versioned Phase A Kafka-only 12-vector profile (`diagnosticVersion: 2`): `min.insync.replicas=2` (`NOT_ENOUGH_REPLICAS`) pressure rejection with non-vacuous zero acknowledged loss and bounded cancellation/recovery; dedicated live `old_publisher` rotation with pre-rotation `< 2.5s` control, `poll()/pid`/cert/KV separation, attributable Dapr `400–598` denial, stock broker `StandardAuthorizerData` `INFO` `DENY` audit, zero stale effects, and Phase B cold-cert deferral; and single tagged `Hexalith.Builds` `v6.12.2` (`9ebef318`) alignment with durable offline `hexalith-package-publication.v1.json` retention. Preserves `<frozen-after-approval>`, `## Tasks & Acceptance`, all historical locks/packets, Candidate-02 (`20/24` FAIL), RabbitMQ DW-28 deferral, `in-progress` status, and all hosted/production/AD-26/4.16/G5 gates.
@@ -820,15 +822,63 @@ keeping executed `v1` (`b7d623c2…`) and all historical locks byte-identical
 - **B1-lean rotation (`diagnosticVersion: 3`):** Matches exact Apache Kafka
   `4.3.1` `StandardAuthorizerData` format (`operation = WRITE`) while preserving
   `v1`'s `diagnosticVersion: 2` (`Operation = Write`) replay semantics untouched.
-- **Remaining external gates:** Commit/handoff of EventStore `v2` revision,
-  Platform workflow update to `runtime-lock-1.19.2-kafka-only-v2.json` and
-  separate owner approval for Hosted Attempt 2, Phase B staging/Kubernetes
-  rehearsal, adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof,
-  Story 7.22 restore posture, and accepted Story 5.7/3.19 handoff bindings.
-  Story 3.21 remains `in-progress`, selected broker `null`, production
-  eligibility `FAIL`, Candidate-02 `20/24` FAIL, and RabbitMQ deferred (DW-28).
+- **Remaining external gates:** Phase B staging/Kubernetes rehearsal binding the
+  same immutable Dapr `1.19.2` / Kafka `4.3.1` / Builds `v6.12.2` inputs,
+  adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof, Story 7.22
+  restore posture, and accepted Story 5.7/3.19 handoff bindings. Story 3.21
+  remains `in-progress`, selected broker `null`, production eligibility `FAIL`,
+  Candidate-02 `20/24` FAIL, and RabbitMQ deferred (DW-28).
+
+## Kafka Phase A Hosted Attempt 2 Result (12/12 PASS) — 2026-12-01
+
+Platform executed the owner-authorized Hosted Attempt 2 ([Run 46700491285](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46700491285),
+job `142832335572`, `5m11s`, `conclusion: success`, tag
+`qualification/kafka-phase-a/attempt-2-f61055a6` at Platform
+`f61055a69cdbfa49bd6653d873256c7b22de1bca`, EventStore
+`d118c1f86b53b1bc723fcecb7107335b993f5951`, profile
+`runtime-lock-1.19.2-kafka-only-v2.json` SHA-256 `36c4c5b1…`, config
+`f715a06e…`, workflow `e52c6829…`, artifact `15515797311` `852,755` B ZIP
+SHA-256 `a493bb4c1b1363b4ce6d1ca6fc200552ebb6ace656584db5fc9c822b9e6d29f8`):
+
+- **Integrity, technical, cleanup & authority (`0/0/1`):** Integrity **PASS**
+  (exit `0`, stdout SHA-256 `e618bbfc…`), Technical **PASS — 12/12** (exit `0`,
+  `failedScenarios: []`, stdout SHA-256 `e618bbfc…`), Cleanup **COMPLETE &
+  CREDITED** (`ownedResourcesRemaining: []`, `privateMaterialRemoved: true`,
+  `unrelatedContainersUnchanged: true`), Authority **EXPECTED REJECTION**
+  (exit `1`, stdout SHA-256 `a03a64c6…`, `productionEligibility: FAIL`,
+  `selectedBroker: null`).
+- **Independent local replay:** Isolated `git archive` of EventStore
+  `d118c1f86b53b1bc723fcecb7107335b993f5951` + Platform `f61055a6` config
+  reproduced exits `0/0/1` with byte-identical stdout SHA-256s and empty stderr.
+- **Closed Attempt 1 failures:**
+  - `kafka/cancellation-backpressure` **PASS**: `2` pre + `2` post `HTTP 204`
+    (`acknowledgedLoss: 0`), `3/3` fault publishes rejected `HTTP 500` with
+    exact `NOT_ENOUGH_REPLICAS` (`rejectedPersistedEffects: 0`,
+    `negativeConfirmRejected: true`), all 8 `pressureFaultObservation` receipts
+    verified (follower stop, ISR `2 -> 1`, follower restart, ISR `1 -> 1,2`),
+    and paused-broker `599` cancellation in `1.002s <= 10s`.
+  - `kafka/secret-rotation` **PASS**: pre-rotation `204`/`1` effect, new-gen
+    `204`/`1` effect, stale publish `500`/`0` effects, `oldGenerationDenied: true`,
+    `brokerAuditDenyMatched: true` (`authorizer-log-file`, `operation = WRITE`).
+  - All 10 other Kafka vectors (`app-topic-scopes`, `broker-restart`,
+    `crash-redelivery`, `durable-quarantine`, `failed-diversion`,
+    `missing-bindings`, `missing-secret`, `retention-expiry`,
+    `stable-id-deduplication`, `tls-negative`) **PASS**.
+- **Phase A technical gate satisfied; non-authorizing boundary preserved:**
+  Ready for Platform Phase B staging/Kubernetes rehearsal binding the same
+  immutable inputs; Story 3.21 remains `in-progress` pending Phase B rehearsal,
+  adopted AD-26 PR/CI/maintainer merge, Story 4.16 Path C1 proof, Story 7.22
+  restore posture, and Story 5.7/3.19 handoffs.
 
 ## Verification
+
+### Kafka Phase A Hosted Attempt 2 (Run 46700491285, 12/12 PASS) — 2026-12-01
+
+- Hosted run: [Run 46700491285](https://github.com/Hexalith/Hexalith.Platform/actions/runs/46700491285) (job `142832335572`, `5m11s`, `conclusion: success`), EventStore `d118c1f86b53b1bc723fcecb7107335b993f5951`, Platform `f61055a69cdbfa49bd6653d873256c7b22de1bca` (`qualification/kafka-phase-a/attempt-2-f61055a6`), artifact `platform-kafka-phase-a-46700491285-1` (ID `15515797311`, `852,755` B, `338` entries, ZIP SHA-256 `a493bb4c1b1363b4ce6d1ca6fc200552ebb6ace656584db5fc9c822b9e6d29f8` matching GitHub provider digest).
+- Independent local replay via isolated `git archive` of `d118c1f86b53b1bc723fcecb7107335b993f5951` + `f61055a6` config:
+  - `validate-dapr-broker-qualification.py <packet> --platform-config <cfg> --allow-failures` — exit `0`, stdout SHA-256 `e618bbfc7071fb917f28dc34ac2e004ac8ad4571c2e8d4114766ee894799c2de` (exact match, empty stderr).
+  - `validate-dapr-broker-qualification.py <packet> --platform-config <cfg>` — exit `0`, **12/12 PASS** (`failedScenarios: []`), stdout SHA-256 `e618bbfc7071fb917f28dc34ac2e004ac8ad4571c2e8d4114766ee894799c2de` (exact match, empty stderr).
+  - `validate-dapr-broker-qualification.py <packet> --platform-config <cfg> --require-production-authority` — exit `1` (expected refusal), stdout SHA-256 `a03a64c636f11983070c15c80f8e47c6ca725f5559cdd659b3ab41b389801163` (exact match, empty stderr).
 
 ### Kafka-only Phase A v2 (Option A, `diagnosticVersion: 3`, offline) — 2026-12-01
 
