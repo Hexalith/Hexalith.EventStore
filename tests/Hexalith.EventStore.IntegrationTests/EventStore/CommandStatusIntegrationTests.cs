@@ -7,6 +7,12 @@ using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.IntegrationTests.Helpers;
 using Hexalith.EventStore.Server.Commands;
 
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+using NSubstitute;
+
 using Shouldly;
 
 using CommandStatusResponse = Hexalith.EventStore.Models.CommandStatusResponse;
@@ -17,41 +23,41 @@ public class CommandStatusIntegrationTests(JwtAuthenticatedWebApplicationFactory
     : IClassFixture<JwtAuthenticatedWebApplicationFactory> {
 
     [Fact]
-    public async Task GetStatus_ExpiredCorrelationId_Returns404Async() {
+    public async Task GetStatus_ExpiredMessageId_Returns404Async() {
         // Arrange - write status with very short TTL
         string tenantId = "ttl-tenant";
         HttpClient client = CreateAuthenticatedClient(tenantId);
-        string correlationId = Guid.NewGuid().ToString();
+        const string messageId = "expired-message";
 
         // Set TTL to -1 so the entry is immediately expired (expiry in the past)
         factory.StatusStore.TtlSeconds = -1;
-        var record = new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow.AddHours(-1), "agg-expired", null, null, null, null);
-        await factory.StatusStore.WriteStatusAsync(tenantId, correlationId, record, CancellationToken.None);
+        var record = new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow.AddHours(-1),
+            "agg-expired", null, null, null, null, MessageId: messageId);
+        await factory.StatusStore.WriteStatusAsync(tenantId, messageId, record, CancellationToken.None);
         factory.StatusStore.TtlSeconds = CommandStatusConstants.DefaultTtlSeconds; // Reset
 
         // Act
-        HttpResponseMessage response = await GetStatusAsync(client, correlationId, tenantId);
+        HttpResponseMessage response = await GetStatusAsync(client, messageId, tenantId);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
     }
 
     [Fact]
-    public async Task GetStatus_NoAuthentication_Returns401Async() {
-        // Arrange - no auth header
-        HttpClient client = factory.CreateClient();
-        string correlationId = Guid.NewGuid().ToString();
+    public async Task GetStatus_NoAuthentication_Returns401WithoutReadAsync() {
+        ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
+        using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.Replace(ServiceDescriptor.Singleton(store))));
+        using HttpClient client = host.CreateClient();
 
-        // Act
-        HttpResponseMessage response = await client.GetAsync(
-            $"/api/v1/commands/status/{correlationId}");
+        using HttpResponseMessage response = await GetStatusAsync(client, "unauthenticated-message", "test-tenant");
 
-        // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        store.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task GetStatus_NonExistentCorrelationId_Returns404ProblemDetailsAsync() {
+    public async Task GetStatus_NonExistentMessageId_Returns404ProblemDetailsAsync() {
         // Arrange
         HttpClient client = CreateAuthenticatedClient("test-tenant");
         string nonExistentId = Guid.NewGuid().ToString();
@@ -111,15 +117,16 @@ public class CommandStatusIntegrationTests(JwtAuthenticatedWebApplicationFactory
         HttpClient client = CreateAuthenticatedClient(tenantId);
 
         // Pre-seed status via the store
-        string correlationId = Guid.NewGuid().ToString();
+        const string messageId = "seeded-message";
         await factory.StatusStore.WriteStatusAsync(
             tenantId,
-            correlationId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-ok", 3, null, null, null),
+            messageId,
+            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
+                "agg-ok", 3, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        HttpResponseMessage response = await GetStatusAsync(client, correlationId, tenantId);
+        HttpResponseMessage response = await GetStatusAsync(client, messageId, tenantId);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
@@ -218,36 +225,56 @@ public class CommandStatusIntegrationTests(JwtAuthenticatedWebApplicationFactory
     }
 
     [Fact]
-    public async Task PostCommands_ThenGetStatus_Returns200WithReceivedStatusAsync() {
-        // Arrange
-        HttpClient client = CreateAuthenticatedClient("test-tenant");
+    public async Task PostCommands_ThenGetStatus_UsesMessageIdAndNotIndexedCorrelationIdAsync() {
+        const string tenant = "test-tenant";
+        const string messageId = "submitted-status-message";
+        const string correlationId = "submitted-status-correlation";
+        using HttpClient client = CreateAuthenticatedClient(tenant);
 
         var request = new {
-            messageId = Guid.NewGuid().ToString(),
-            tenant = "test-tenant",
+            messageId,
+            correlationId,
+            tenant,
             domain = "test-domain",
             aggregateId = "agg-status-1",
             commandType = "CreateOrder",
             payload = new { amount = 100 },
         };
 
-        // Act - submit command
-        HttpResponseMessage submitResponse = await client.PostAsJsonAsync("/api/v1/commands", request);
+        using HttpResponseMessage submitResponse = await client.PostAsJsonAsync("/api/v1/commands", request);
         submitResponse.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         SubmitCommandResponse? submitResult = await submitResponse.Content.ReadFromJsonAsync<SubmitCommandResponse>();
         _ = submitResult.ShouldNotBeNull();
-        string statusKey = submitResult.MessageId.ShouldNotBeNull();
+        submitResult.MessageId.ShouldBe(messageId);
+        submitResult.CorrelationId.ShouldBe(correlationId);
 
-        // Act - query status
-        HttpResponseMessage statusResponse = await GetStatusAsync(client, statusKey, "test-tenant");
+        CommandStatusRecord storedRecord = (await factory.StatusStore.ReadStatusAsync(tenant, messageId)).ShouldNotBeNull();
+        storedRecord.Status.ShouldBe(CommandStatus.Received);
+        storedRecord.MessageId.ShouldBe(messageId);
+        storedRecord.CorrelationId.ShouldBe(correlationId);
+        storedRecord.AggregateId.ShouldBe(request.aggregateId);
+        CommandCorrelationResolution resolution = await factory.CorrelationIndex.ResolveAsync(tenant, correlationId);
+        resolution.Outcome.ShouldBe(CommandCorrelationResolutionOutcome.Resolved);
+        resolution.MessageId.ShouldBe(messageId);
 
-        // Assert
+        using HttpResponseMessage correlationResponse = await GetStatusAsync(client, correlationId, tenant);
+        correlationResponse.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        JsonElement problem = await correlationResponse.Content.ReadFromJsonAsync<JsonElement>();
+        problem.GetProperty("type").GetString().ShouldBe("https://hexalith.io/problems/command-status-not-found");
+        problem.GetProperty("detail").GetString()
+            .ShouldBe($"No command status found for message ID '{correlationId}' in the selected scope.");
+
+        using HttpResponseMessage statusResponse = await GetStatusAsync(client, messageId, tenant);
         statusResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
         CommandStatusResponse? status = await statusResponse.Content.ReadFromJsonAsync<CommandStatusResponse>();
         _ = status.ShouldNotBeNull();
         status.Status.ShouldBe("Received");
         status.StatusCode.ShouldBe(0);
-        status.AggregateId.ShouldBe("agg-status-1");
+        status.AggregateId.ShouldBe(request.aggregateId);
+        status.TenantId.ShouldBe(tenant);
+        status.MessageId.ShouldBe(messageId);
+        status.CorrelationId.ShouldBe(correlationId);
+        statusResponse.Headers.RetryAfter?.Delta.ShouldBe(TimeSpan.FromSeconds(1));
     }
 
     private static Task<HttpResponseMessage> GetStatusAsync(HttpClient client, string messageId, string tenant)

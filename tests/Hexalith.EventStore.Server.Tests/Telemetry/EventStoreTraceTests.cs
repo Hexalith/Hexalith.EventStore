@@ -73,6 +73,7 @@ public class EventStoreTraceTests {
     [Fact]
     public async Task QueryStatus_Controller_CreatesQueryStatusActivity_OnSuccessAsync() {
         // Arrange
+        const string messageId = "status-trace-message";
         string correlationId = Guid.NewGuid().ToString();
         Activity? capturedActivity = null;
 
@@ -84,7 +85,7 @@ public class EventStoreTraceTests {
         });
 
         ICommandStatusStore statusStore = Substitute.For<ICommandStatusStore>();
-        _ = statusStore.ReadStatusAsync("tenant-a", correlationId, Arg.Any<CancellationToken>())
+        _ = statusStore.ReadStatusAsync("tenant-a", messageId, Arg.Any<CancellationToken>())
             .Returns(new CommandStatusRecord(
                 CommandStatus.Completed,
                 DateTimeOffset.UtcNow,
@@ -92,7 +93,9 @@ public class EventStoreTraceTests {
                 EventCount: 1,
                 RejectionEventType: null,
                 FailureReason: null,
-                TimeoutDuration: null));
+                TimeoutDuration: null,
+                MessageId: messageId,
+                CorrelationId: "command-correlation"));
 
         ILogger<CommandStatusController> logger = Substitute.For<ILogger<CommandStatusController>>();
         var controller = new CommandStatusController(statusStore, logger) {
@@ -104,7 +107,7 @@ public class EventStoreTraceTests {
         };
 
         // Act
-        IActionResult action = await controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult action = await controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _ = action.ShouldBeOfType<OkObjectResult>();

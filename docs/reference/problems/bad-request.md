@@ -22,6 +22,7 @@ The request is malformed or missing a required parameter. This differs from [val
 GET /api/v1/commands/status/-not-a-message-id HTTP/1.1
 Host: localhost:7275
 Authorization: Bearer <your-jwt-token>
+X-Hexalith-Tenant: tenant-a
 ```
 
 ### Response
@@ -34,7 +35,7 @@ Content-Type: application/problem+json
     "type": "https://hexalith.io/problems/bad-request",
     "title": "Bad Request",
     "status": 400,
-    "detail": "Message or correlation identifier must be 1-128 characters of alphanumerics and hyphens (with alphanumeric anchors).",
+    "detail": "Message ID must be 1-128 characters of alphanumerics and hyphens (with alphanumeric anchors).",
     "instance": "/api/v1/commands/status/-not-a-message-id",
     "correlationId": "01HKQXYZ0000000000000000E5"
 }

@@ -7138,3 +7138,21 @@ status: open
   summary: Bind passing Story 4.16 AC1–AC10 production-path proof, trigger digest, DB roles, and prerequisite evidence (`3.17`/`3.18`/`3.19`/`3.21`/`5.6`/`5.7`/`7.6`/`7.22`) into canonical `deploy/dapr/production-profile.yaml` (AD-26) to close AC11 and `G-APPEND`.
   evidence: Split from Story 4.16 on 2026-12-01 (user approved `Split; 1A, 2B, 3A`) because canonical AD-26 profile (`3.19`), writer inventory (`3.17`), OpenBao secret custody (`7.6`), and Platform Phase B rehearsal (`3.21`) are not yet delivered; `G-APPEND` stays `FAIL/BLOCKED` until this final gate closes.
   status: open
+
+## Deferred from Story 2.20 review (2026-12-02)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-20-retire-gateway-command-status-correlation-fallback.md`
+  summary: Model the mutually exclusive tenant and platform scope headers in the gateway status OpenAPI operation.
+  evidence: The mandatory explicit scope predates Story 2.20. `CommandDocumentationTransformer` now describes the two headers, but Swagger's form and generated clients still lack named parameters.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-20-retire-gateway-command-status-correlation-fallback.md`
+  summary: Migrate existing live polling helpers to the accepted MessageId and the original explicit scope while keeping correlation for tracing.
+  evidence: `ContractTestHelpers`, `CommandLifecycleTests`, and `LiveCommandSurfaceSmokeTests` build status requests without a scope header at baseline. The traced callers submit no independent correlation ID, so the IDs coincide. The pre-existing missing scope can return 403 regardless of identity.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-20-retire-gateway-command-status-correlation-fallback.md`
+  summary: Include the explicit tenant header in the first-domain-service quickstart's Location polling example.
+  evidence: `docs/getting-started/first-domain-service.md` mentions only the same token, but the status route already requires explicit scope and returns 403 otherwise.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-2-20-retire-gateway-command-status-correlation-fallback.md`
+  summary: Correct the status key examples in the deployment and disaster recovery guides and distinguish physical Dapr key prefixes from the logical key.
+  evidence: The deployment progression, Docker Compose, and disaster recovery guides contain stale correlation-based key patterns. `CommandStatusConstants.BuildKey` was message-primary at the Story 2.20 baseline.

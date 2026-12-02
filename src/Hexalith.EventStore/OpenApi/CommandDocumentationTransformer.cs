@@ -25,9 +25,11 @@ public sealed class CommandDocumentationTransformer : IOpenApiOperationTransform
         }
         else if (string.Equals(context.Description.RelativePath, "api/v1/commands/status/{messageId}", StringComparison.OrdinalIgnoreCase)
             && string.Equals(context.Description.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase)) {
-            operation.Summary = "Gets the current processing status of a command by message ID, with bounded correlation compatibility.";
+            operation.Summary = "Gets the current processing status of a command by its exact message ID.";
             operation.Description =
-                "Tenant-scoped: only returns status for the authenticated user's authorized tenants (SEC-3).\n\n" +
+                "Send exactly one authorized scope header: X-Hexalith-Tenant for a tenant, or X-Hexalith-Scope for a platform domain. " +
+                "Follow the accepted Location when present, or use the accepted messageId with the original scope. " +
+                "A correlation ID is diagnostic only and is not resolved for status lookup.\n\n" +
                 "Command Lifecycle States:\n\n" +
                 "In-flight states continue polling with the Retry-After interval from the 202 response. " +
                 "Terminal states mean the command has reached its final outcome. In-flight states indicate " +
@@ -35,11 +37,14 @@ public sealed class CommandDocumentationTransformer : IOpenApiOperationTransform
             SetResponseDescription(
                 operation,
                 "404",
-                "No command status found for the given message or correlation identifier.");
+                "No command status found for the given message ID in the selected scope.");
+        }
+        else if (string.Equals(context.Description.RelativePath, "api/v1/commands/replay/{correlationId}", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(context.Description.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase)) {
             SetResponseDescription(
                 operation,
                 "409",
-                "The identifier matches multiple commands or authorized tenant scopes.");
+                "The replay identifier is ambiguous or the command is not replayable.");
         }
 
         return Task.CompletedTask;

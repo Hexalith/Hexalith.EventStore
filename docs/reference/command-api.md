@@ -37,7 +37,7 @@ Swagger UI is available at `/swagger`. The machine-readable OpenAPI spec is avai
 
 ### Correlation ID
 
-The optional `X-Correlation-ID` request header accepts one value of 1–128 ASCII letters, digits, or hyphens, including a leading or trailing hyphen. The gateway generates an ID for a missing or invalid header and returns the chosen ID on the response. It identifies this HTTP request for tracing and support, including the `correlationId` field on ProblemDetails. It does not set the command body's `correlationId`. That body value defaults to `messageId` and is carried on status records and events. Exact `messageId` lookup first reads every distinct authorized tenant scope. One exact match wins without consulting any correlation index, even when another authorized scope has colliding or ambiguous correlation evidence; multiple exact matches return `409 Conflict`. Only when there are no exact matches does bounded correlation-index compatibility run. Multiple indexed matches or an ambiguous correlation index return `409 Conflict`. Unindexed legacy records are used only when no authorized tenant has an indexed match; one such legacy match succeeds, while two or more return `409 Conflict`. The header and the command `correlationId` can differ even when the request sends the header.
+The optional `X-Correlation-ID` request header accepts one value of 1–128 ASCII letters, digits, or hyphens, including a leading or trailing hyphen. The gateway generates an ID for a missing or invalid header and returns the chosen ID on the response. It identifies this HTTP request for tracing and support, including the `correlationId` field on ProblemDetails. It does not set the command body's `correlationId`. That body value defaults to `messageId` and is carried on status records and events. Neither kind of correlation ID is a [status lookup key](#status-lookup-identity).
 
 ### Request Body Size Limit
 
@@ -304,17 +304,34 @@ Stable authorization reason codes are documented in [Forbidden](./problems/forbi
 
 ### Status Lookup Identity
 
-Query the processing status of a previously submitted command. Retain the submitted `messageId` and use it for status lookup. The server first checks exact `messageId` matches across every distinct authorized tenant scope. Exactly one wins without consulting correlation indexes; multiple exact matches return `409 Conflict`. Only when no exact match exists does bounded correlation-index compatibility run. Multiple indexed matches or an ambiguous correlation index return `409 Conflict`. Unindexed legacy status records support older callers that have only a correlation ID and are used only when no authorized tenant has an indexed match. Exactly one legacy match succeeds; two or more return `409 Conflict`. No unauthorized tenant scope is probed.
+The gateway reads one status key in one explicitly selected and authorized scope. A record is returned only when its retained `messageId` exactly matches the path value, including case. The gateway does not consult the correlation index, search other scopes, or use legacy records that do not retain the matching message ID.
+
+Send a human bearer token and exactly one scope header, using the original submission scope:
+
+- `X-Hexalith-Tenant: <tenant>` requires a grant for that tenant.
+- `X-Hexalith-Scope: platform:tenants` requires `tenants:read` and only returns status for the `tenants` domain.
+- `X-Hexalith-Scope: platform:global-administrators` requires `global-administrators:read` and only returns status for the `global-administrators` domain.
+
+Missing, combined, repeated, or unauthorized scope headers and `tenant` or `tenantId` query selectors are rejected before a status read.
+
+### Migrating Correlation-Based Pollers
+
+Before upgrading, update clients that poll with a `correlationId` distinct from the accepted `messageId`. A valid correlation-only lookup now returns `404 command-status-not-found` instead of a legacy success or ambiguity response. A value shared by both IDs still works only because it is the exact retained message ID. Follow the `202 Accepted` response's `Location` when present. Otherwise, retain and use the accepted response's `messageId` and the original tenant or platform scope. Keep correlation IDs for tracing and support. If you have only a trace ID, recover the original receipt or contact support. Do not resubmit to recover status.
+
+Even the original receipt cannot recover a status row that never retained a message ID. The gateway does not backfill those rows.
+
+NFR12 classifies this as a breaking HTTP behavior and OpenAPI change, not a patch or an additive deprecation. Release requires an approved SemVer-major proposal and Story 3.18's compatibility inventory, baseline and consumer checks. The status route, v1 identifier grammar and response schema are unchanged. Replay retains its correlation lookup and ambiguity contract.
 
 ### Path Parameter
 
-`messageId` — caller-supplied identifier from the submitted command. For compatibility, a correlation ID from the submit response is also accepted when it resolves to exactly one command. For either lookup, the entire value must consist of 1–128 ASCII letters, digits, or hyphens with an alphanumeric first and last character.
+`messageId` — the exact message ID from the accepted response. The entire value must consist of 1–128 ASCII letters, digits, or hyphens with an alphanumeric first and last character.
 
 ### Example
 
 ```bash
 $ curl "${EVENTSTORE_URL}/api/v1/commands/status/01HKQXYZ0000000000000000A1" \
-  -H "Authorization: Bearer $TOKEN"
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Hexalith-Tenant: tenant-a"
 ```
 
 ### Response — 200 OK
@@ -322,8 +339,8 @@ $ curl "${EVENTSTORE_URL}/api/v1/commands/status/01HKQXYZ0000000000000000A1" \
 | Field              | Type     | Description                                                                                                |
 | ------------------ | -------- | ---------------------------------------------------------------------------------------------------------- |
 | correlationId      | string   | The command's correlation ID.                                                                              |
-| messageId          | string?  | Submitted command identity; null for a legacy record without a retained message ID.                       |
-| tenantId           | string?  | Authorized tenant scope of the matched status record.                                                     |
+| messageId          | string?  | Exact retained command identity. Always present in a successful gateway status GET.                       |
+| tenantId           | string?  | Storage tenant of the matched record. Platform status returns `system`, which is not a request scope. Reuse the original `X-Hexalith-Scope` header. |
 | status             | string   | One of: Received, Processing, EventsStored, EventsPublished, Completed, Rejected, PublishFailed, TimedOut. |
 | statusCode         | integer  | Numeric enum value (0-7).                                                                                  |
 | timestamp          | string   | ISO 8601 timestamp of last status update.                                                                  |
@@ -405,34 +422,36 @@ Terminal states: Completed, Rejected, PublishFailed, TimedOut. See [Command Life
 
 | Status                | Condition                                                       | Body                                              |
 | --------------------- | --------------------------------------------------------------- | ------------------------------------------------- |
-| 400 Bad Request       | Message or correlation identifier has invalid syntax            | RFC 7807 ProblemDetails                           |
+| 400 Bad Request       | Message ID has invalid syntax                                   | RFC 7807 ProblemDetails                           |
 | 401 Unauthorized      | Missing or invalid JWT token                                    | —                                                 |
-| 403 Forbidden         | No `eventstore:tenant` claims found in JWT                      | RFC 7807 ProblemDetails                           |
-| 404 Not Found         | Command not found in authorized tenants                         | RFC 7807 ProblemDetails                           |
-| 409 Conflict          | Identifier matches multiple records or authorized tenant scopes | RFC 7807 ProblemDetails; inspect the submitted command and tenant scope before retrying |
+| 403 Forbidden         | Explicit scope is missing, invalid, or unauthorized            | RFC 7807 ProblemDetails                           |
+| 404 Not Found         | No exact retained message ID in the selected authorized scope  | RFC 7807 [command-status-not-found](./problems/command-status-not-found.md) |
 | 429 Too Many Requests | Per-tenant rate limit exceeded                                  | RFC 7807 ProblemDetails with `Retry-After` header |
 
-> **Note:** A `404` response means the command was not found among your authorized tenants. This is intentional — the API does not distinguish between "command does not exist" and "you are not authorized for that tenant" to prevent tenant enumeration.
+> **Note:** A `404` does not reveal whether the command exists outside the selected authorized scope.
 
 ## POST /api/v1/commands/replay/{correlationId}
 
 Replay a previously failed command. Only commands in terminal failure states (Rejected, PublishFailed, TimedOut) can be replayed.
 
+Send a human bearer token and one explicitly authorized tenant or platform scope using the [same scope headers as status polling](#status-lookup-identity). Replay does not search other scopes.
+
 ### Path Parameter
 
-`correlationId` — the route parameter retains its historical name, but supply the original command's `messageId` when available. Replay retains its existing per-tenant lookup semantics: within each authorized tenant, an exact message match takes precedence over bounded correlation-index compatibility. Direct and indexed matches across authorized tenants count together, so an exact message in one scope plus an indexed correlation match in another returns `409 Conflict`. An ambiguous correlation index also returns `409 Conflict`. Unindexed legacy records are considered only when there are no direct or indexed matches; multiple such legacy matches are ambiguous. Replay does not use the status endpoint's exact-first pass across all authorized scopes. The entire lookup value must consist of 1–128 ASCII letters, digits, or hyphens with an alphanumeric first and last character.
+`correlationId` — the route parameter retains its historical name, but supply the original command's `messageId` when available. Replay first checks for an exact retained message ID in the selected scope. If it finds no exact match, it consults the correlation index for that scope. An ambiguous index returns `409 Conflict` without falling back. If the index yields no archive in the selected scope, replay can still use a legacy archive row under the requested key. This correlation compatibility applies to replay only. The entire lookup value must consist of 1–128 ASCII letters, digits, or hyphens with an alphanumeric first and last character.
 
 ### Example
 
 ```bash
 $ curl -X POST https://localhost:5001/api/v1/commands/replay/01HKQXYZ0000000000000000A1 \
   -H "Authorization: Bearer $TOKEN" \
+  -H "X-Hexalith-Tenant: tenant-a" \
   -H "Content-Type: application/json"
 ```
 
 ### Response — 202 Accepted
 
-`202 Accepted` means the replayed command was received and queued for asynchronous processing. It does NOT mean the replay succeeded — poll the status endpoint using the **new** `messageId` returned in the response.
+`202 Accepted` means the replayed command was received and queued for asynchronous processing. It does NOT mean the replay succeeded. Poll the status endpoint using the **new** `messageId` returned in the response and the same scope header.
 
 The response includes a `Location` header pointing to the status endpoint for the new `messageId`, and a `Retry-After: 1` header.
 
@@ -464,15 +483,15 @@ The response includes a `Location` header pointing to the status endpoint for th
 | -------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------- |
 | 400 Bad Request            | Message or correlation identifier has invalid syntax                                             | RFC 7807 ProblemDetails                           |
 | 401 Unauthorized           | Missing or invalid JWT token                                                      | —                                                 |
-| 403 Forbidden              | No `eventstore:tenant` claims or tenant mismatch                                  | RFC 7807 ProblemDetails                           |
+| 403 Forbidden              | Explicit scope is missing, invalid, or unauthorized                              | RFC 7807 ProblemDetails                           |
 | 404 Not Found              | Command not found or archive expired                                              | RFC 7807 ProblemDetails                           |
-| 409 Conflict               | Identifier is ambiguous across commands or authorized tenants, or command is not replayable (Completed, still in-flight, or status expired) | RFC 7807 ProblemDetails                           |
+| 409 Conflict               | Correlation index is ambiguous in the selected scope, or command is not replayable (Completed, still in-flight, or status expired) | RFC 7807 ProblemDetails                           |
 | 413 Payload Too Large      | Request body exceeds 1 MB limit                                                   | —                                                 |
 | 415 Unsupported Media Type | Missing or incorrect `Content-Type` header (must be `application/json`)           | —                                                 |
 | 429 Too Many Requests      | Per-tenant rate limit exceeded                                                    | RFC 7807 ProblemDetails with `Retry-After` header |
 | 500 Internal Server Error  | Unhandled server exception (rare)                                                 | RFC 7807 ProblemDetails                           |
 
-> **Note:** A `404` response uses the same intentional ambiguity as the status endpoint — the API does not distinguish between "command does not exist" and "you are not authorized for that tenant" to prevent tenant enumeration.
+> **Note:** A `404` does not reveal whether the command exists outside the selected authorized scope.
 
 ## Command Status Lifecycle
 
@@ -575,7 +594,8 @@ $ curl -X POST "${EVENTSTORE_URL}/api/v1/commands" \
 
 ```bash
 $ curl "${EVENTSTORE_URL}/api/v1/commands/status/01HKQXYZ0000000000000000F6" \
-  -H "Authorization: Bearer $TOKEN"
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Hexalith-Tenant: tenant-a"
 ```
 
 **Step 4 — Observe terminal status:**

@@ -139,22 +139,27 @@ public class OpenApiSpecTests : IClassFixture<OpenApiWebApplicationFactory> {
         submitDescription.ShouldContain("Location header pointing to the status polling endpoint");
         submitOperation.GetProperty("responses").GetProperty("202").GetProperty("description").GetString().ShouldBe("Command accepted for processing. Check status at the Location header URL.");
 
-        statusOperation.GetProperty("summary").GetString().ShouldBe("Gets the current processing status of a command by message ID, with bounded correlation compatibility.");
+        statusOperation.GetProperty("summary").GetString().ShouldBe("Gets the current processing status of a command by its exact message ID.");
         _ = statusDescription.ShouldNotBeNull();
+        statusDescription.ShouldContain("exactly one authorized scope header");
+        statusDescription.ShouldContain("A correlation ID is diagnostic only and is not resolved for status lookup.");
         statusDescription.ShouldContain("Command Lifecycle States");
         statusDescription.ShouldContain("Terminal states mean the command has reached its final outcome");
-        statusOperation.GetProperty("responses").GetProperty("404").GetProperty("description").GetString().ShouldBe("No command status found for the given message or correlation identifier.");
+        statusOperation.GetProperty("responses").GetProperty("404").GetProperty("description").GetString()
+            .ShouldBe("No command status found for the given message ID in the selected scope.");
     }
 
     [Fact]
-    public async Task OpenApiDocument_StatusAmbiguity_Declares409ProblemDetails()
+    public async Task OpenApiDocument_Declares409ProblemDetailsForReplayButNotStatus()
     {
         JsonElement doc = await GetOpenApiDocumentAsync();
 
-        JsonElement response = doc.GetProperty("paths")
-            .GetProperty("/api/v1/commands/status/{messageId}").GetProperty("get")
+        JsonElement paths = doc.GetProperty("paths");
+        paths.GetProperty("/api/v1/commands/status/{messageId}").GetProperty("get")
+            .GetProperty("responses").TryGetProperty("409", out _).ShouldBeFalse();
+        JsonElement response = paths.GetProperty("/api/v1/commands/replay/{correlationId}").GetProperty("post")
             .GetProperty("responses").GetProperty("409");
-        response.GetProperty("description").GetString().ShouldBe("The identifier matches multiple commands or authorized tenant scopes.");
+        response.GetProperty("description").GetString().ShouldBe("The replay identifier is ambiguous or the command is not replayable.");
         JsonElement schema = response.GetProperty("content")
             .GetProperty("application/problem+json").GetProperty("schema");
         schema.GetProperty("$ref").GetString().ShouldBe("#/components/schemas/ProblemDetails");

@@ -110,20 +110,37 @@ public class ErrorReferenceEndpointTests : IClassFixture<OpenApiWebApplicationFa
     }
 
     [Fact]
-    public async Task ErrorReferencePage_CommandAmbiguity_ExplainsCrossTenantMessageIdCollisions()
+    public async Task ErrorReferencePage_CommandAmbiguity_AppliesToReplayOnly()
     {
         using HttpClient client = _factory.CreateClient();
         using HttpResponseMessage response = await client.GetAsync("/problems/command-correlation-ambiguous");
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         string body = await response.Content.ReadAsStringAsync();
 
-        body.ShouldContain("multiple commands or authorized tenant scopes");
-        body.ShouldContain("A MessageId can still be ambiguous across authorized tenant scopes.");
-        body.ShouldContain("Have an operator verify the intended tenant scope");
+        body.ShouldContain("Replay uses one explicitly authorized scope.");
+        body.ShouldContain("It tries an exact message ID first, then the correlation index, then a legacy archive row");
+        body.ShouldContain("An ambiguous correlation index in that scope returns this error instead of falling back.");
+        body.ShouldContain("Command status GET does not perform correlation lookup.");
+        body.ShouldContain("/api/v1/commands/replay/");
+        body.ShouldNotContain("/api/v1/commands/status/");
+        body.ShouldContain("use it for replay with the original authorized scope");
+        body.ShouldNotContain("across authorized tenant scopes");
         body.ShouldContain("Do not infer command success or resubmit the business command");
         body.ShouldContain("response correlationId (the request diagnostic reference)");
-        body.ShouldNotContain("Query again using the command MessageId.");
-        body.ShouldNotContain("Do not retry correlation lookup until a unique MessageId is available.");
+    }
+
+    [Fact]
+    public async Task ErrorReferencePage_CommandStatusNotFound_RequiresTheExactMessageIdAndOriginalScope()
+    {
+        using HttpClient client = _factory.CreateClient();
+        using HttpResponseMessage response = await client.GetAsync("/problems/command-status-not-found");
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        string body = await response.Content.ReadAsStringAsync();
+
+        body.ShouldContain("No status record with the exact message ID was found in the selected authorized scope.");
+        body.ShouldContain("A correlation ID is not a status lookup key.");
+        body.ShouldContain("use the accepted MessageId with the original scope");
+        body.ShouldContain("Do not resubmit to recover status.");
     }
 
     [Fact]

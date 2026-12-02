@@ -150,9 +150,9 @@ public static class ErrorReferenceEndpoints {
         },
 
         new("command-correlation-ambiguous", "Ambiguous Command Correlation", 409,
-            "The identifier matches multiple commands or authorized tenant scopes, so status lookup cannot select one safely.",
-            """{"type":"https://hexalith.io/problems/command-correlation-ambiguous","title":"Ambiguous Command Correlation","status":409,"detail":"The identifier matches multiple commands or authorized tenant scopes. Verify the command MessageId and authorized tenant scope; contact support if a MessageId lookup remains ambiguous."}""",
-            ["Verify the MessageId returned by command submission and the authorized tenant scope.", "A MessageId can still be ambiguous across authorized tenant scopes. Have an operator verify the intended tenant scope; repeating the same lookup does not resolve ambiguity.", "Do not infer command success or resubmit the business command because status lookup returned 409. Contact support with the response correlationId (the request diagnostic reference), not only the command identifier being queried."]),
+            "Replay uses one explicitly authorized scope. It tries an exact message ID first, then the correlation index, then a legacy archive row if no indexed archive is found. An ambiguous correlation index in that scope returns this error instead of falling back. Command status GET does not perform correlation lookup.",
+            """{"type":"https://hexalith.io/problems/command-correlation-ambiguous","title":"Ambiguous Command Correlation","status":409,"detail":"The correlation identifier maps to multiple commands. Replay using the command MessageId.","instance":"/api/v1/commands/replay/01JAXYZ1234567890ABCDEFGH"}""",
+            ["Verify the MessageId from the original command submission and use it for replay with the original authorized scope.", "Do not infer command success or resubmit the business command. If the original MessageId is unavailable, contact support with the response correlationId (the request diagnostic reference)."]),
 
         new("rate-limit-exceeded", "Rate Limit Exceeded", 429,
             "The per-tenant rate limit has been exceeded for the current time window.",
@@ -173,9 +173,9 @@ public static class ErrorReferenceEndpoints {
         },
 
         new("command-status-not-found", "Command Status Not Found", 404,
-            "No command status record was found for the given message or correlation identifier. The command may not have been submitted or the status may have expired.",
-            """{"type":"https://hexalith.io/problems/command-status-not-found","title":"Not Found","status":404,"detail":"No command status found for message or correlation identifier '01JAXYZ1234567890ABCDEFGH'."}""",
-            ["Verify the MessageId from the original 202 Accepted response.", "Status records may expire after the configured retention period."]),
+            "No status record with the exact message ID was found in the selected authorized scope. A correlation ID is not a status lookup key.",
+            """{"type":"https://hexalith.io/problems/command-status-not-found","title":"Not Found","status":404,"detail":"No command status found for message ID '01JAXYZ1234567890ABCDEFGH' in the selected scope."}""",
+            ["Follow the original 202 Accepted Location when present, or use the accepted MessageId with the original scope.", "Status records may expire after the configured retention period.", "If you only kept a correlation ID, recover the original receipt or contact support. Do not resubmit to recover status."]),
 
         new("unsupported-api-version", "Unsupported API Version", 400,
             "The API version in the request path is not supported by this service.",

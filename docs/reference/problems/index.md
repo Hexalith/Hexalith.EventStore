@@ -27,13 +27,13 @@ Some responses include Hexalith-specific extension fields:
 | Status | Error Type | Description |
 | ------ | ---------- | ----------- |
 | 400    | [validation-error](./validation-error.md) | Command validation failed (missing or invalid fields) |
-| 400    | [bad-request](./bad-request.md) | Malformed request (e.g., missing correlation ID) |
+| 400    | [bad-request](./bad-request.md) | Malformed request (e.g., invalid status message ID) |
 | 401    | [authentication-required](./authentication-required.md) | Missing or invalid JWT token |
 | 401    | [token-expired](./token-expired.md) | Expired JWT token |
 | 403    | [forbidden](./forbidden.md) | Tenant or domain authorization denied |
 | 404    | [not-found](./not-found.md) | Requested resource not found |
 | 404    | [command-status-not-found](./command-status-not-found.md) | No command status for the given message ID in the selected scope |
-| 409    | [command-correlation-ambiguous](./command-correlation-ambiguous.md) | Status identifier matches multiple commands or authorized tenant scopes |
+| 409    | [command-correlation-ambiguous](./command-correlation-ambiguous.md) | Replay correlation index is ambiguous in the selected authorized scope |
 | 409    | [concurrency-conflict](./concurrency-conflict.md) | Optimistic concurrency conflict (retry recommended) |
 | 429    | [rate-limit-exceeded](./rate-limit-exceeded.md) | Per-tenant or per-consumer rate limit exceeded |
 | 429    | [backpressure-exceeded](./backpressure-exceeded.md) | Per-resource capacity limit exceeded |

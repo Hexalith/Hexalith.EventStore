@@ -14,7 +14,7 @@ Your identity was authenticated successfully, but gateway tenant/RBAC validation
 - Your token does not include the `eventstore:tenant` claim for the requested tenant
 - The tenant ID in the command does not match any of your authorized tenants
 - Query endpoint authorization failed (insufficient permissions for the requested query type)
-- Command status query attempted without any tenant claims
+- Command status query attempted without one explicitly selected and authorized tenant or platform scope
 - Hexalith.Tenants reports the tenant as missing, disabled, suspended, stale, ambiguous, or unavailable
 
 ## Example

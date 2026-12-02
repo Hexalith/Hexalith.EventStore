@@ -42,13 +42,16 @@ public interface IEventStoreGatewayClient {
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Reads a command's recorded status through <c>GET /api/v1/commands/status/{messageId}</c>, including the
-    /// bounded correlation-identifier compatibility lookup supported by the gateway.
+    /// Reads a command's recorded status through <c>GET /api/v1/commands/status/{messageId}</c>.
     /// </summary>
-    /// <param name="messageId">The command message identifier, or a tracing correlation identifier for compatibility lookup.</param>
+    /// <param name="messageId">The exact message identifier from the accepted command response.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The recorded status, or <c>null</c> when no status exists for the identifier.</returns>
     /// <remarks>
+    /// The current gateway requires the original explicitly authorized tenant or platform scope on the HTTP
+    /// request. Only older gateways that still support correlation lookup can resolve a tracing correlation
+    /// identifier in place of the accepted message ID.
+    ///
     /// The default preserves compatibility with gateway implementations created before status reads were added and
     /// fails closed by reporting no recorded status.
     /// </remarks>

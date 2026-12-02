@@ -7,11 +7,13 @@
 
 ## What Happened
 
-Status lookup cannot select one command safely. The supplied identifier can match
-multiple commands through the correlation index, match MessageId records in more
-than one authorized tenant, or match a direct record in one authorized tenant and
-a correlation-index record in another. Multiple legacy records can also be ambiguous.
-The response does not list matching command, aggregate or tenant identities.
+Replay uses one explicitly authorized tenant or platform scope. It first checks
+for an exact retained message ID and then consults the correlation index in that
+scope. If the index is ambiguous, replay returns this error and does not fall back
+to a legacy archive row. When the index yields no matching archive, a legacy row
+under the requested key may still be used. The response does not list matching
+command, aggregate or tenant identities. Command status GET does not perform
+correlation lookup.
 
 ## Example
 
@@ -23,24 +25,20 @@ Content-Type: application/problem+json
     "type": "https://hexalith.io/problems/command-correlation-ambiguous",
     "title": "Ambiguous Command Correlation",
     "status": 409,
-    "detail": "The identifier matches multiple commands or authorized tenant scopes. Verify the command MessageId and authorized tenant scope; contact support if a MessageId lookup remains ambiguous.",
-    "instance": "/api/v1/commands/status/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "detail": "The correlation identifier maps to multiple commands. Replay using the command MessageId.",
+    "instance": "/api/v1/commands/replay/01ARZ3NDEKTSV4RRFFQ69G5FAV",
     "correlationId": "01ARZ3NDEKTSV4RRFFQ69G5FAW"
 }
 ```
 
 ## How to Fix
 
-1. Verify the MessageId returned by the original command submission rather than
-   assuming a correlation identifier uniquely identifies the command.
-2. Have an operator verify the intended environment and authorized tenant scope.
-   The status route has no tenant-selector parameter. A MessageId alone does not
-   resolve every cross-tenant collision.
-3. If the MessageId lookup remains ambiguous, contact support. Repeating the same
-   lookup cannot disambiguate it. Do not infer command success or submit the
-   business command again merely because its status lookup returned 409. Give support
-   the response `correlationId`, which identifies this status request for diagnostics;
-   it can differ from the command MessageId or correlation identifier in the URL.
+1. Use the exact message ID returned by the original submission with its
+   original authorized scope.
+2. If you cannot recover the original message ID, contact support. Repeating the same request
+   cannot disambiguate it. Do not infer command success or submit the
+   business command again merely because replay returned 409. Give support
+   the response `correlationId`, which identifies this replay request for diagnostics.
+   It can differ from the command message ID or correlation identifier in the URL.
 
-See [status lookup identity](../command-api.md#status-lookup-identity) for the
-existing lookup contract.
+See the [command replay lookup rules](../command-api.md#post-apiv1commandsreplaycorrelationid).

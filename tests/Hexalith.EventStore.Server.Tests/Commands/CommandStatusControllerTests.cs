@@ -10,6 +10,8 @@ using Hexalith.EventStore.Testing.Fakes;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using NSubstitute;
@@ -21,7 +23,7 @@ namespace Hexalith.EventStore.Server.Tests.Commands;
 public class CommandStatusControllerTests {
     private readonly InMemoryCommandStatusStore _statusStore = new();
     private readonly CommandStatusController _controller;
-    private const string CorrelationId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    private const string StatusMessageId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
     public CommandStatusControllerTests() {
         _controller = new CommandStatusController(_statusStore, NullLogger<CommandStatusController>.Instance);
@@ -29,13 +31,33 @@ public class CommandStatusControllerTests {
     }
 
     [Fact]
+    public void ControllerActivation_UsesTheConstructorWithoutTheIndex()
+    {
+        var compatibilityConstructor = typeof(CommandStatusController).GetConstructor(
+            [typeof(ICommandStatusStore), typeof(ILogger<CommandStatusController>), typeof(ICommandCorrelationIndex)]);
+        _ = compatibilityConstructor.ShouldNotBeNull();
+        var indexParameter = compatibilityConstructor.GetParameters()[2];
+        indexParameter.HasDefaultValue.ShouldBeTrue();
+        indexParameter.DefaultValue.ShouldBeNull();
+
+        var services = new ServiceCollection()
+            .AddSingleton<ICommandStatusStore>(_statusStore)
+            .AddSingleton<ILogger<CommandStatusController>>(NullLogger<CommandStatusController>.Instance)
+            .AddSingleton<ICommandCorrelationIndex>(_ => throw new InvalidOperationException("Status activation requested the index."));
+        using ServiceProvider provider = services.BuildServiceProvider();
+        ObjectFactory factory = ActivatorUtilities.CreateFactory(typeof(CommandStatusController), Type.EmptyTypes);
+
+        _ = factory(provider, []).ShouldBeOfType<CommandStatusController>();
+    }
+
+    [Fact]
     public async Task GetStatus_PreservesCommittedCommandProofThroughTheHttpResponse()
     {
         SetupHttpContext("tenant-a");
-        await _statusStore.WriteStatusAsync("tenant-a", CorrelationId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "aggregate", 1, null, null, null)
+        await _statusStore.WriteStatusAsync("tenant-a", StatusMessageId,
+            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "aggregate", 1, null, null, null, MessageId: StatusMessageId)
                 { CommittedEventSequence = 8, Domain = "tenants" }, CancellationToken.None);
-        CommandStatusResponse response = (await _controller.GetStatus(CorrelationId, CancellationToken.None))
+        CommandStatusResponse response = (await _controller.GetStatus(StatusMessageId, CancellationToken.None))
             .ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<CommandStatusResponse>();
         response.CommittedEventSequence.ShouldBe(8);
         response.Domain.ShouldBe("tenants");
@@ -51,10 +73,10 @@ public class CommandStatusControllerTests {
     {
         SetupHttpContext("tenant-a");
         var record = new CommandStatusRecord(CommandStatus.PublishFailed, DateTimeOffset.UtcNow,
-            "aggregate", 2, null, "publication unavailable", null) { Retryable = retryable };
-        await _statusStore.WriteStatusAsync("tenant-a", CorrelationId, record, CancellationToken.None);
+            "aggregate", 2, null, "publication unavailable", null, MessageId: StatusMessageId) { Retryable = retryable };
+        await _statusStore.WriteStatusAsync("tenant-a", StatusMessageId, record, CancellationToken.None);
 
-        CommandStatusResponse response = (await _controller.GetStatus(CorrelationId, CancellationToken.None))
+        CommandStatusResponse response = (await _controller.GetStatus(StatusMessageId, CancellationToken.None))
             .ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<CommandStatusResponse>();
 
         response.Status.ShouldBe("PublishFailed");
@@ -79,14 +101,14 @@ public class CommandStatusControllerTests {
             new Claim(EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType, "tenants"),
         ]);
         var record = new CommandStatusRecord(CommandStatus.PublishFailed, DateTimeOffset.UtcNow,
-            "aggregate", 2, null, "publication unavailable", null, CorrelationId, CorrelationId)
+            "aggregate", 2, null, "publication unavailable", null, StatusMessageId, StatusMessageId)
         {
             Domain = "tenants",
             Retryable = retryable,
         };
-        await _statusStore.WriteStatusAsync("tenant-a", CorrelationId, record, CancellationToken.None);
+        await _statusStore.WriteStatusAsync("tenant-a", StatusMessageId, record, CancellationToken.None);
 
-        CommandStatusResponse response = (await _controller.GetWorkloadStatus("tenant-a", CorrelationId, CancellationToken.None))
+        CommandStatusResponse response = (await _controller.GetWorkloadStatus("tenant-a", StatusMessageId, CancellationToken.None))
             .ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<CommandStatusResponse>();
         response.Status.ShouldBe("PublishFailed");
         response.Retryable.ShouldBe(retryable);
@@ -94,160 +116,125 @@ public class CommandStatusControllerTests {
     }
 
     [Fact]
-    public async Task GetStatus_ExistingStatus_Returns200WithRecord() {
-        // Arrange
-        string correlationId = CorrelationId;
-        SetupHttpContext("tenant-a");
-        await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow, "agg-1", null, null, null, null),
-            CancellationToken.None);
-
-        // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
-
-        // Assert
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        CommandStatusResponse response = okResult.Value.ShouldBeOfType<CommandStatusResponse>();
-        response.Status.ShouldBe("Received");
-        response.AggregateId.ShouldBe("agg-1");
-        response.MessageId.ShouldBeNull("legacy correlation-primary records must not infer command identity");
-    }
-
-    [Fact]
-    public async Task GetStatus_MessagePrimary_ReturnsDistinctMessageAndCorrelationIdentity() {
+    public async Task GetStatus_ExactMessage_ReadsOnlyTheSelectedTenantAndPreservesBothIdentities()
+    {
         const string messageId = "01MESSAGEPRIMARY000000000001";
         const string correlationId = "01CORRELATIONTRACE0000000001";
-        var store = new InMemoryCommandStatusStore();
-        await store.WriteStatusAsync(
-            "tenant-a",
-            messageId,
-            new CommandStatusRecord(
-                CommandStatus.Completed,
-                DateTimeOffset.UtcNow,
-                "agg-1",
-                1,
-                null,
-                null,
-                null,
-                messageId,
-                correlationId),
-            CancellationToken.None);
-        var controller = CreateController(store, new InMemoryCommandCorrelationIndex(), "tenant-a");
+        const string indexedMessageId = "same-scope-indexed-command";
+        using var cancellationSource = new CancellationTokenSource();
+        CancellationToken cancellationToken = cancellationSource.Token;
+        ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
+        ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
+        _ = store.ReadStatusAsync("tenant-a", messageId, cancellationToken)
+            .Returns(new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow,
+                "selected-aggregate", null, null, null, null, messageId, correlationId));
+        _ = store.ReadStatusAsync("tenant-b", messageId, cancellationToken)
+            .Returns(new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
+                "other-aggregate", 1, null, null, null, messageId, "other-correlation"));
+        _ = index.ResolveAsync("tenant-a", messageId, cancellationToken)
+            .Returns(new CommandCorrelationResolution(CommandCorrelationResolutionOutcome.Resolved, indexedMessageId));
+        _ = store.ReadStatusAsync("tenant-a", indexedMessageId, cancellationToken)
+            .Returns(new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
+                "indexed-aggregate", 1, null, null, null, indexedMessageId, messageId));
+        var controller = CreateController(store, index, "tenant-a", "tenant-b");
 
-        IActionResult result = await controller.GetStatus(messageId, CancellationToken.None);
+        CommandStatusResponse response = (await controller.GetStatus(messageId, cancellationToken))
+            .ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<CommandStatusResponse>();
 
-        CommandStatusResponse response = result.ShouldBeOfType<OkObjectResult>()
-            .Value.ShouldBeOfType<CommandStatusResponse>();
         response.TenantId.ShouldBe("tenant-a");
+        response.AggregateId.ShouldBe("selected-aggregate");
+        response.Status.ShouldBe("Received");
         response.MessageId.ShouldBe(messageId);
         response.CorrelationId.ShouldBe(correlationId);
+        controller.Response.Headers["Retry-After"].ToString().ShouldBe("1");
+        _ = await store.Received(1).ReadStatusAsync("tenant-a", messageId, cancellationToken);
+        store.ReceivedCalls().Count().ShouldBe(1);
+        index.ReceivedCalls().ShouldBeEmpty();
     }
 
-    [Fact]
-    public async Task GetStatus_UniqueCorrelationIndexResolution_ReadsMessagePrimaryRecord() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetStatus_WithLegacyConstructor_IgnoresUniqueAndAmbiguousCorrelationMappings(bool ambiguous)
+    {
         const string messageId = "01MESSAGEPRIMARY000000000002";
         const string correlationId = "01CORRELATIONTRACE0000000002";
-        var store = new InMemoryCommandStatusStore();
-        var index = new InMemoryCommandCorrelationIndex();
-        await store.WriteStatusAsync(
-            "tenant-a",
-            messageId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-2", 0, null, null, null, messageId, correlationId),
-            CancellationToken.None);
-        _ = await index.AddAsync("tenant-a", correlationId, messageId);
+        ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
+        ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
+        _ = index.ResolveAsync("tenant-a", correlationId, Arg.Any<CancellationToken>())
+            .Returns(ambiguous
+                ? new CommandCorrelationResolution(CommandCorrelationResolutionOutcome.Ambiguous)
+                : new CommandCorrelationResolution(CommandCorrelationResolutionOutcome.Resolved, messageId));
+        _ = store.ReadStatusAsync("tenant-a", messageId, Arg.Any<CancellationToken>())
+            .Returns(new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
+                "aggregate", 0, null, null, null, messageId, correlationId));
         var controller = CreateController(store, index, "tenant-a");
 
         IActionResult result = await controller.GetStatus(correlationId, CancellationToken.None);
 
-        CommandStatusResponse response = result.ShouldBeOfType<OkObjectResult>()
-            .Value.ShouldBeOfType<CommandStatusResponse>();
-        response.MessageId.ShouldBe(messageId);
-        response.CorrelationId.ShouldBe(correlationId);
-    }
-
-    [Fact]
-    public async Task GetStatus_AmbiguousCorrelation_ReturnsSupportSafe409() {
-        const string correlationId = "01AMBIGUOUSCORRELATION000001";
-        var index = new InMemoryCommandCorrelationIndex();
-        _ = await index.AddAsync("tenant-a", correlationId, "01MESSAGE000000000000000001");
-        _ = await index.AddAsync("tenant-a", correlationId, "01MESSAGE000000000000000002");
-        var controller = CreateController(new InMemoryCommandStatusStore(), index, "tenant-a");
-
-        IActionResult result = await controller.GetStatus(correlationId, CancellationToken.None);
-
-        ObjectResult conflict = result.ShouldBeOfType<ObjectResult>();
-        conflict.StatusCode.ShouldBe(StatusCodes.Status409Conflict);
-        ProblemDetails problem = conflict.Value.ShouldBeOfType<ProblemDetails>();
-        problem.Type.ShouldBe("https://hexalith.io/problems/command-correlation-ambiguous");
-        problem.Detail.ShouldContain("MessageId");
-        problem.Detail.ShouldNotContain("01MESSAGE000000000000000001");
-    }
-
-    /// <summary>
-    /// A collision in another granted tenant does not expand an explicit status lookup.
-    /// </summary>
-    /// <param name="matchKind">The direct or legacy collision shape.</param>
-    [Theory]
-    [InlineData("direct")]
-    [InlineData("legacy")]
-    public async Task GetStatus_CrossTenantCollisionUsesOnlyExplicitScope(string matchKind)
-    {
-        const string lookupId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        var store = new InMemoryCommandStatusStore();
-        var index = new InMemoryCommandCorrelationIndex();
-        await store.WriteStatusAsync("tenant-a", lookupId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
-                "private-aggregate-a", 1, null, null, null,
-                matchKind == "legacy" ? null : lookupId, "private-correlation-a"),
-            CancellationToken.None);
-        await store.WriteStatusAsync("tenant-b", lookupId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
-                "private-aggregate-b", 1, null, null, null,
-                matchKind == "legacy" ? null : lookupId, "private-correlation-b"),
-            CancellationToken.None);
-        var controller = CreateController(store, index, "tenant-a", "tenant-b");
-
-        IActionResult result = await controller.GetStatus(lookupId, CancellationToken.None);
-
-        CommandStatusResponse response = result.ShouldBeOfType<OkObjectResult>()
-            .Value.ShouldBeOfType<CommandStatusResponse>();
-        response.TenantId.ShouldBe("tenant-a");
-        response.AggregateId.ShouldBe("private-aggregate-a");
-        response.AggregateId.ShouldNotBe("private-aggregate-b");
+        AssertStatusNotFound(result);
+        _ = await store.Received(1).ReadStatusAsync("tenant-a", correlationId, CancellationToken.None);
+        store.ReceivedCalls().Count().ShouldBe(1);
+        index.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task GetStatus_ExactMessageWinsAcrossTenantOrderingAndAmbiguousIndexes(bool reverseOrder, bool ambiguous)
+    [InlineData(null)]
+    [InlineData("another-message")]
+    [InlineData("message-a")]
+    public async Task GetStatus_KeyWithoutExactRetainedMessageId_Returns404(string? retainedMessageId)
     {
-        const string lookupId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        const string indexedMessage = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-        var store = new InMemoryCommandStatusStore();
-        var index = new InMemoryCommandCorrelationIndex();
-        await store.WriteStatusAsync("exact-tenant", lookupId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
-                "exact-aggregate", 1, null, null, null, lookupId, "trace"), CancellationToken.None);
-        await store.WriteStatusAsync("compat-tenant", indexedMessage,
-            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow,
-                "other-aggregate", 1, null, null, null, indexedMessage, lookupId), CancellationToken.None);
-        _ = await index.AddAsync("compat-tenant", lookupId, indexedMessage);
-        if (ambiguous)
+        const string requestedId = "Message-a";
+        ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
+        ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
+        _ = store.ReadStatusAsync("tenant-a", requestedId, Arg.Any<CancellationToken>())
+            .Returns(new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
+                "aggregate", 1, null, null, null, retainedMessageId, requestedId));
+        var controller = CreateController(store, index, "tenant-a");
+
+        AssertStatusNotFound(await controller.GetStatus(requestedId, CancellationToken.None));
+        _ = await store.Received(1).ReadStatusAsync("tenant-a", requestedId, CancellationToken.None);
+        store.ReceivedCalls().Count().ShouldBe(1);
+        index.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("platform:tenants", "tenants:read", "tenants", true)]
+    [InlineData("platform:global-administrators", "global-administrators:read", "global-administrators", true)]
+    [InlineData("platform:tenants", "tenants:read", "global-administrators", false)]
+    [InlineData("platform:global-administrators", "global-administrators:read", "tenants", false)]
+    [InlineData("platform:tenants", "tenants:read", null, false)]
+    public async Task GetStatus_PlatformScope_OnlyReturnsItsDomain(
+        string platformScope, string permission, string? domain, bool found)
+    {
+        const string messageId = "platform-message";
+        ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
+        ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
+        _ = store.ReadStatusAsync("system", messageId, Arg.Any<CancellationToken>())
+            .Returns(new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
+                "aggregate", 1, null, null, null, messageId, "platform-trace") { Domain = domain });
+        var controller = CreateController(store, index);
+        controller.Request.Headers["X-Hexalith-Scope"] = platformScope;
+        ((ClaimsIdentity)controller.User.Identity!).AddClaim(new Claim("eventstore:permission", permission));
+
+        IActionResult result = await controller.GetStatus(messageId, CancellationToken.None);
+
+        if (found)
         {
-            _ = await index.AddAsync("compat-tenant", lookupId, "another-message");
+            CommandStatusResponse response = result.ShouldBeOfType<OkObjectResult>()
+                .Value.ShouldBeOfType<CommandStatusResponse>();
+            response.MessageId.ShouldBe(messageId);
+            response.CorrelationId.ShouldBe("platform-trace");
+            response.Domain.ShouldBe(domain);
         }
-        var controller = CreateController(store, index, reverseOrder
-            ? ["compat-tenant", "exact-tenant"] : ["exact-tenant", "compat-tenant"]);
-        controller.Request.Headers["X-Hexalith-Tenant"] = "exact-tenant";
+        else
+        {
+            AssertStatusNotFound(result);
+        }
 
-        CommandStatusResponse response = (await controller.GetStatus(lookupId, CancellationToken.None))
-            .ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<CommandStatusResponse>();
-        response.MessageId.ShouldBe(lookupId);
-        response.TenantId.ShouldBe("exact-tenant");
-        response.AggregateId.ShouldBe("exact-aggregate");
+        _ = await store.Received(1).ReadStatusAsync("system", messageId, CancellationToken.None);
+        store.ReceivedCalls().Count().ShouldBe(1);
+        index.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -255,12 +242,12 @@ public class CommandStatusControllerTests {
     {
         ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
         ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
-        store.ReadStatusAsync("tenant-a", CorrelationId, Arg.Any<CancellationToken>())
+        store.ReadStatusAsync("tenant-a", StatusMessageId, Arg.Any<CancellationToken>())
             .Returns(new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
-                "aggregate", 1, null, null, null, CorrelationId, "trace"));
+                "aggregate", 1, null, null, null, StatusMessageId, "trace"));
         var controller = CreateController(store, index, "tenant-a", "tenant-a", "tenant-b");
 
-        (await controller.GetStatus(CorrelationId, CancellationToken.None))
+        (await controller.GetStatus(StatusMessageId, CancellationToken.None))
             .ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
         _ = await store.DidNotReceive().ReadStatusAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         _ = await index.DidNotReceive().ResolveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -268,73 +255,78 @@ public class CommandStatusControllerTests {
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GetStatus_CompatibilityCollisionInAnotherTenantDoesNotExpandExplicitScope(bool reverseOrder)
+    [InlineData(null, null)]
+    [InlineData("ungranted-tenant", null)]
+    [InlineData("tenant-a", "platform:tenants")]
+    [InlineData(null, "platform:tenants")]
+    public async Task GetStatus_InvalidOrUnauthorizedScope_Returns403WithoutRead(
+        string? tenantHeader, string? platformHeader)
     {
-        var store = new InMemoryCommandStatusStore();
-        var index = new InMemoryCommandCorrelationIndex();
-        foreach (string tenant in new[] { "tenant-a", "tenant-b" })
-        {
-            string messageId = "message-" + tenant;
-            await store.WriteStatusAsync(tenant, messageId,
-                new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
-                    "aggregate", 1, null, null, null, messageId, CorrelationId), CancellationToken.None);
-            _ = await index.AddAsync(tenant, CorrelationId, messageId);
-        }
-        var controller = CreateController(store, index, reverseOrder
-            ? ["tenant-b", "tenant-a"] : ["tenant-a", "tenant-b"]);
-
-        CommandStatusResponse response = (await controller.GetStatus(CorrelationId, CancellationToken.None))
-            .ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<CommandStatusResponse>();
-        response.TenantId.ShouldBe(reverseOrder ? "tenant-b" : "tenant-a");
-    }
-
-    [Fact]
-    public async Task GetStatus_CompatibilityRejectsDuplicateNormalizedClaims()
-    {
-        var store = new InMemoryCommandStatusStore();
-        var index = new InMemoryCommandCorrelationIndex();
-        await store.WriteStatusAsync("tenant-a", "message-a",
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
-                "aggregate", 1, null, null, null, "message-a", CorrelationId), CancellationToken.None);
-        _ = await index.AddAsync("tenant-a", CorrelationId, "message-a");
-        var controller = CreateController(store, index, "tenant-a", "tenant-a");
-
-        (await controller.GetStatus(CorrelationId, CancellationToken.None))
-            .ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
-    }
-
-    [Fact]
-    public async Task GetStatus_AuthorizedTenantOnly_DoesNotProbeOtherTenantStatusOrIndex() {
         ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
         ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
-        _ = index.ResolveAsync("tenant-a", CorrelationId, Arg.Any<CancellationToken>())
-            .Returns(new CommandCorrelationResolution(CommandCorrelationResolutionOutcome.NotFound));
         var controller = CreateController(store, index, "tenant-a");
+        _ = controller.Request.Headers.Remove("X-Hexalith-Tenant");
+        if (tenantHeader is not null)
+        {
+            controller.Request.Headers["X-Hexalith-Tenant"] = tenantHeader;
+        }
 
-        _ = await controller.GetStatus(CorrelationId, CancellationToken.None);
+        if (platformHeader is not null)
+        {
+            controller.Request.Headers["X-Hexalith-Scope"] = platformHeader;
+        }
 
-        _ = await store.Received(1).ReadStatusAsync("tenant-a", CorrelationId, Arg.Any<CancellationToken>());
-        _ = await index.Received(1).ResolveAsync("tenant-a", CorrelationId, Arg.Any<CancellationToken>());
-        _ = await store.DidNotReceive().ReadStatusAsync("tenant-secret", Arg.Any<string>(), Arg.Any<CancellationToken>());
-        _ = await index.DidNotReceive().ResolveAsync("tenant-secret", Arg.Any<string>(), Arg.Any<CancellationToken>());
+        ObjectResult result = (await controller.GetStatus("command-message", CancellationToken.None))
+            .ShouldBeOfType<ObjectResult>();
+        result.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        result.Value.ShouldBeOfType<ProblemDetails>().Type.ShouldBe("https://hexalith.io/problems/forbidden");
+        store.ReceivedCalls().ShouldBeEmpty();
+        index.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("X-Hexalith-Tenant", "tenant-a", null)]
+    [InlineData("X-Hexalith-Scope", "platform:tenants", null)]
+    [InlineData(null, null, "tenant")]
+    [InlineData(null, null, "tenantId")]
+    public async Task GetStatus_RepeatedScopeHeaderOrQuerySelector_Returns403WithoutRead(
+        string? repeatedHeader, string? headerValue, string? querySelector)
+    {
+        ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
+        ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
+        var controller = CreateController(store, index, "tenant-a");
+        if (repeatedHeader is not null)
+        {
+            _ = controller.Request.Headers.Remove("X-Hexalith-Tenant");
+            controller.Request.Headers[repeatedHeader] = new Microsoft.Extensions.Primitives.StringValues([headerValue!, headerValue!]);
+            ((ClaimsIdentity)controller.User.Identity!).AddClaim(new Claim("eventstore:permission", "tenants:read"));
+        }
+        else
+        {
+            controller.Request.QueryString = new QueryString($"?{querySelector}=tenant-a");
+        }
+
+        ObjectResult result = (await controller.GetStatus(StatusMessageId, CancellationToken.None))
+            .ShouldBeOfType<ObjectResult>();
+        result.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        store.ReceivedCalls().ShouldBeEmpty();
+        index.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task GetStatus_NonExistentCorrelationId_Returns404ProblemDetails() {
+    public async Task GetStatus_NonExistentMessageId_Returns404ProblemDetails() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         ObjectResult objResult = result.ShouldBeOfType<ObjectResult>();
         objResult.StatusCode.ShouldBe(404);
         ProblemDetails pd = objResult.Value.ShouldBeOfType<ProblemDetails>();
-        pd.Detail!.ShouldContain(correlationId);
+        pd.Detail!.ShouldContain(messageId);
         pd.Type.ShouldBe("https://hexalith.io/problems/command-status-not-found");
         pd.Title.ShouldBe("Not Found");
         pd.Extensions.ShouldContainKey("correlationId");
@@ -344,17 +336,17 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_TenantMismatch_Returns404ProblemDetails() {
         // Arrange - status belongs to tenant-a
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow, "agg-1", null, null, null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow, "agg-1", null, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Query as tenant-b (SEC-3: should return 404 not 403)
         SetupHttpContext("tenant-b");
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         ObjectResult objResult = result.ShouldBeOfType<ObjectResult>();
@@ -364,11 +356,11 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_NoTenantClaims_Returns403ProblemDetails() {
         // Arrange - user with no tenant claims
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContextWithClaims([]); // no tenant claims
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         ObjectResult objResult = result.ShouldBeOfType<ObjectResult>();
@@ -383,17 +375,17 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_MultipleTenantClaims_UsesSelectedTenantOnly() {
         // Arrange - status belongs to tenant-b, user has [tenant-a, tenant-b]
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         await _statusStore.WriteStatusAsync(
-            "tenant-b", correlationId,
-            new CommandStatusRecord(CommandStatus.Processing, DateTimeOffset.UtcNow, "agg-multi", null, null, null, null),
+            "tenant-b", messageId,
+            new CommandStatusRecord(CommandStatus.Processing, DateTimeOffset.UtcNow, "agg-multi", null, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         SetupHttpContextWithClaims(["tenant-a", "tenant-b"]);
         _controller.Request.Headers["X-Hexalith-Tenant"] = "tenant-b";
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
@@ -404,15 +396,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_CompletedStatus_IncludesEventCount() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-done", 5, null, null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-done", 5, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
@@ -425,11 +417,11 @@ public class CommandStatusControllerTests {
     public async Task GetStatus_CompletedNoOp_PreservesZeroEventCount() {
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", CorrelationId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-done", 0, null, null, null),
+            "tenant-a", StatusMessageId,
+            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-done", 0, null, null, null, MessageId: StatusMessageId),
             CancellationToken.None);
 
-        IActionResult result = await _controller.GetStatus(CorrelationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(StatusMessageId, CancellationToken.None);
 
         CommandStatusResponse response = result.ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<CommandStatusResponse>();
         response.Status.ShouldBe("Completed");
@@ -439,15 +431,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_RejectedStatus_IncludesRejectionEventType() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, "agg-rej", null, "OrderRejected", null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, "agg-rej", null, "OrderRejected", null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
@@ -459,15 +451,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_RejectedInfrastructureFailure_IncludesFailureReason() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, "agg-rej", null, null, "Service unavailable", null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, "agg-rej", null, null, "Service unavailable", null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
@@ -481,35 +473,37 @@ public class CommandStatusControllerTests {
     [InlineData("   ")]
     [InlineData("-edge-")]
     [InlineData("legacy\n")]
-    public async Task GetStatus_InvalidLookupIdentifier_Returns400(string identifier) {
-        // Arrange
-        SetupHttpContext("tenant-a");
+    public async Task GetStatus_InvalidMessageId_Returns400WithoutRead(string identifier)
+    {
+        ICommandStatusStore store = Substitute.For<ICommandStatusStore>();
+        ICommandCorrelationIndex index = Substitute.For<ICommandCorrelationIndex>();
+        var controller = CreateController(store, index, "tenant-a");
 
-        // Act
-        IActionResult result = await _controller.GetStatus(identifier, CancellationToken.None);
+        ObjectResult result = (await controller.GetStatus(identifier, CancellationToken.None))
+            .ShouldBeOfType<ObjectResult>();
 
-        // Assert
-        ObjectResult objResult = result.ShouldBeOfType<ObjectResult>();
-        objResult.StatusCode.ShouldBe(400);
-        ProblemDetails pd = objResult.Value.ShouldBeOfType<ProblemDetails>();
-        pd.Detail.ShouldBe("Message or correlation identifier must be 1-128 characters of alphanumerics and hyphens (with alphanumeric anchors).");
-        pd.Type.ShouldBe("https://hexalith.io/problems/bad-request");
-        pd.Extensions.ShouldContainKey("correlationId");
-        _controller.HttpContext.Response.ContentType.ShouldBe("application/problem+json");
+        result.StatusCode.ShouldBe(StatusCodes.Status400BadRequest);
+        ProblemDetails problem = result.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Detail.ShouldBe("Message ID must be 1-128 characters of alphanumerics and hyphens (with alphanumeric anchors).");
+        problem.Type.ShouldBe("https://hexalith.io/problems/bad-request");
+        problem.Extensions.ShouldContainKey("correlationId");
+        controller.Response.ContentType.ShouldBe("application/problem+json");
+        store.ReceivedCalls().ShouldBeEmpty();
+        index.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
     public async Task GetStatus_TimedOutStatus_IncludesIso8601Duration() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.TimedOut, DateTimeOffset.UtcNow, "agg-timeout", null, null, null, TimeSpan.FromSeconds(30)),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.TimedOut, DateTimeOffset.UtcNow, "agg-timeout", null, null, null, TimeSpan.FromSeconds(30), MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        IActionResult result = await _controller.GetStatus(correlationId, CancellationToken.None);
+        IActionResult result = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
@@ -521,15 +515,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_NonTerminalStatus_IncludesRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow, "agg-1", null, null, null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow, "agg-1", null, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers["Retry-After"].ToString().ShouldBe("1");
@@ -538,15 +532,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_ProcessingStatus_IncludesRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Processing, DateTimeOffset.UtcNow, "agg-proc", null, null, null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Processing, DateTimeOffset.UtcNow, "agg-proc", null, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers["Retry-After"].ToString().ShouldBe("1");
@@ -555,15 +549,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_EventsStoredStatus_IncludesRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.EventsStored, DateTimeOffset.UtcNow, "agg-stored", null, null, null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.EventsStored, DateTimeOffset.UtcNow, "agg-stored", null, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers["Retry-After"].ToString().ShouldBe("1");
@@ -572,15 +566,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_EventsPublishedStatus_IncludesRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.EventsPublished, DateTimeOffset.UtcNow, "agg-pub", null, null, null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.EventsPublished, DateTimeOffset.UtcNow, "agg-pub", null, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers["Retry-After"].ToString().ShouldBe("1");
@@ -589,15 +583,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_CompletedStatus_DoesNotIncludeRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-done", 5, null, null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-done", 5, null, null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers.ContainsKey("Retry-After").ShouldBeFalse();
@@ -606,15 +600,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_RejectedStatus_DoesNotIncludeRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, "agg-rej", null, "OrderRejected", null, null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, "agg-rej", null, "OrderRejected", null, null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers.ContainsKey("Retry-After").ShouldBeFalse();
@@ -623,15 +617,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_TimedOutStatus_DoesNotIncludeRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.TimedOut, DateTimeOffset.UtcNow, "agg-timeout", null, null, null, TimeSpan.FromSeconds(30)),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.TimedOut, DateTimeOffset.UtcNow, "agg-timeout", null, null, null, TimeSpan.FromSeconds(30), MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers.ContainsKey("Retry-After").ShouldBeFalse();
@@ -640,15 +634,15 @@ public class CommandStatusControllerTests {
     [Fact]
     public async Task GetStatus_PublishFailedStatus_DoesNotIncludeRetryAfterHeader() {
         // Arrange
-        string correlationId = CorrelationId;
+        const string messageId = StatusMessageId;
         SetupHttpContext("tenant-a");
         await _statusStore.WriteStatusAsync(
-            "tenant-a", correlationId,
-            new CommandStatusRecord(CommandStatus.PublishFailed, DateTimeOffset.UtcNow, "agg-pubfail", null, null, "Pub/sub unavailable", null),
+            "tenant-a", messageId,
+            new CommandStatusRecord(CommandStatus.PublishFailed, DateTimeOffset.UtcNow, "agg-pubfail", null, null, "Pub/sub unavailable", null, MessageId: messageId),
             CancellationToken.None);
 
         // Act
-        _ = await _controller.GetStatus(correlationId, CancellationToken.None);
+        _ = await _controller.GetStatus(messageId, CancellationToken.None);
 
         // Assert
         _controller.HttpContext.Response.Headers.ContainsKey("Retry-After").ShouldBeFalse();
@@ -768,6 +762,14 @@ public class CommandStatusControllerTests {
         response.Retryable.ShouldBeNull();
         response.RecoveryReasonCode.ShouldBeNull();
         response.DrainAttemptCount.ShouldBeNull();
+    }
+
+    private static void AssertStatusNotFound(IActionResult action)
+    {
+        ObjectResult result = action.ShouldBeOfType<ObjectResult>();
+        result.StatusCode.ShouldBe(StatusCodes.Status404NotFound);
+        result.Value.ShouldBeOfType<ProblemDetails>().Type
+            .ShouldBe("https://hexalith.io/problems/command-status-not-found");
     }
 
     private static CommandStatusController CreateController(

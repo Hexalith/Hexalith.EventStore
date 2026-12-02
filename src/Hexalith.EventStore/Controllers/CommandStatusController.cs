@@ -24,15 +24,27 @@ namespace Hexalith.EventStore.Controllers;
 [ApiController]
 [Route("api/v1/commands/status")]
 [Tags("Commands")]
+[method: Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
 public class CommandStatusController(
     ICommandStatusStore statusStore,
-    ILogger<CommandStatusController> logger,
-    ICommandCorrelationIndex? correlationIndex = null) : ControllerBase {
+    ILogger<CommandStatusController> logger) : ControllerBase {
+    /// <summary>Preserves the original packaged constructor for existing clients.</summary>
+    /// <param name="statusStore">The command status store.</param>
+    /// <param name="logger">The controller logger.</param>
+    /// <param name="correlationIndex">An unused compatibility parameter. Status does not resolve correlation IDs.</param>
+    public CommandStatusController(
+        ICommandStatusStore statusStore,
+        ILogger<CommandStatusController> logger,
+        ICommandCorrelationIndex? correlationIndex = null)
+        : this(statusStore, logger)
+    {
+    }
+
     /// <summary>
-    /// Gets the current processing status of a command by message ID, with bounded correlation compatibility.
+    /// Gets the current processing status of a command by its exact message ID.
     /// </summary>
     /// <remarks>
-    /// Tenant-scoped: only returns status for the authenticated user's authorized tenants (SEC-3).
+    /// Returns status only in the authenticated user's explicitly selected, authorized tenant or platform scope.
     ///
     /// **Command Lifecycle States:**
     ///
@@ -53,11 +65,10 @@ public class CommandStatusController(
     /// or permission to resubmit. Enum terminal and replay classifications remain compatible.
     /// </remarks>
     /// <response code="200">Command status found. See response body for current state.</response>
-    /// <response code="400">Bad request. Invalid message or correlation identifier format.</response>
+    /// <response code="400">Bad request. Invalid message ID format.</response>
     /// <response code="401">Authentication required.</response>
-    /// <response code="403">Forbidden. No tenant authorization claims found.</response>
-    /// <response code="404">No command status found for the given message or correlation identifier.</response>
-    /// <response code="409">The identifier matches multiple commands or authorized tenant scopes.</response>
+    /// <response code="403">Forbidden. An authorized explicit scope is required.</response>
+    /// <response code="404">No command status found for the given message ID in the selected scope.</response>
     /// <response code="429">Rate limit exceeded. Retry after the Retry-After interval.</response>
     [Hexalith.EventStore.Contracts.Routing.EventStoreTechnicalHttpController]
     [HttpGet("{messageId}")]
@@ -67,7 +78,6 @@ public class CommandStatusController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict, "application/problem+json")]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status429TooManyRequests, "application/problem+json")]
     public async Task<IActionResult> GetStatus(string messageId, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(messageId);
@@ -84,17 +94,14 @@ public class CommandStatusController(
 
         try {
             if (!MessageIdGrammar.IsValid(messageId, version: 1)) {
-                _ = (activity?.SetStatus(ActivityStatusCode.Error, "InvalidCorrelationId"));
+                _ = (activity?.SetStatus(ActivityStatusCode.Error, "InvalidMessageId"));
                 return CreateProblemDetails(
                     StatusCodes.Status400BadRequest,
                     ProblemTypeUris.BadRequest,
                     "Bad Request",
-                    $"Message or correlation identifier must be 1-{CorrelationIdMiddleware.MaxIdentifierLength} characters of alphanumerics and hyphens (with alphanumeric anchors).",
+                    "Message ID must be 1-128 characters of alphanumerics and hyphens (with alphanumeric anchors).",
                     requestCorrelationId);
             }
-
-            // Store correlationId in HttpContext.Items for error handler access
-            HttpContext.Items["StatusCorrelationId"] = messageId;
 
             if (!TryResolveExplicitStatusScope(out string storageTenant)) {
                 logger.LogWarning(
@@ -110,99 +117,29 @@ public class CommandStatusController(
                     requestCorrelationId);
             }
 
-            List<string> tenantClaims = [storageTenant];
-
-            var directRecords = new List<(string Tenant, CommandStatusRecord? Record)>();
-            var exactMatches = new List<(string Tenant, CommandStatusRecord Record)>();
-
-            // Establish exact message identity across every distinct authorized scope before
-            // consulting compatibility evidence. A correlation collision cannot mask an exact ID.
-            foreach (string tenant in tenantClaims)
+            _ = activity?.SetTag(EventStoreActivitySource.TagTenantId, storageTenant);
+            CommandStatusRecord? record = await statusStore
+                .ReadStatusAsync(storageTenant, messageId, cancellationToken)
+                .ConfigureAwait(false);
+            if (record is not null
+                && string.Equals(record.MessageId, messageId, StringComparison.Ordinal)
+                && StatusDomainAllowed(record.Domain, Request.Headers["X-Hexalith-Scope"].ToString()))
             {
-                _ = (activity?.SetTag(EventStoreActivitySource.TagTenantId, tenant));
-                CommandStatusRecord? directRecord = await statusStore
-                    .ReadStatusAsync(tenant, messageId, cancellationToken)
-                    .ConfigureAwait(false);
-                if (directRecord is not null && !StatusDomainAllowed(directRecord.Domain,
-                        Request.Headers["X-Hexalith-Scope"].ToString()))
-                    directRecord = null;
-                directRecords.Add((tenant, directRecord));
-                if (directRecord is not null
-                    && string.Equals(directRecord.MessageId, messageId, StringComparison.Ordinal))
-                {
-                    exactMatches.Add((tenant, directRecord));
-                }
+                return CreateStatusResult(storageTenant, messageId, record, activity);
             }
 
-            if (exactMatches.Count > 1)
-            {
-                return CreateAmbiguityProblemDetails(requestCorrelationId);
-            }
-
-            if (exactMatches.Count == 1)
-            {
-                (string tenant, CommandStatusRecord record) = exactMatches[0];
-                return CreateStatusResult(tenant, messageId, record, activity);
-            }
-
-            var matches = new List<(string Tenant, string MessageId, CommandStatusRecord Record)>();
-            var legacyMatches = new List<(string Tenant, CommandStatusRecord Record)>();
-            foreach ((string tenant, CommandStatusRecord? directRecord) in directRecords)
-            {
-                if (correlationIndex is not null) {
-                    CommandCorrelationResolution resolution = await correlationIndex
-                        .ResolveAsync(tenant, messageId, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    if (resolution.Outcome == CommandCorrelationResolutionOutcome.Ambiguous) {
-                        return CreateAmbiguityProblemDetails(requestCorrelationId);
-                    }
-
-                    if (resolution is { Outcome: CommandCorrelationResolutionOutcome.Resolved, MessageId: not null }) {
-                        CommandStatusRecord? indexedRecord = await statusStore
-                            .ReadStatusAsync(tenant, resolution.MessageId, cancellationToken)
-                            .ConfigureAwait(false);
-                        if (indexedRecord is not null && !StatusDomainAllowed(indexedRecord.Domain,
-                                Request.Headers["X-Hexalith-Scope"].ToString()))
-                            indexedRecord = null;
-                        if (indexedRecord is not null) {
-                            matches.Add((tenant, resolution.MessageId, indexedRecord));
-                            continue;
-                        }
-                    }
-                }
-
-                if (directRecord is not null) {
-                    legacyMatches.Add((tenant, directRecord));
-                }
-            }
-
-            if (matches.Count > 1 || (matches.Count == 0 && legacyMatches.Count > 1)) {
-                return CreateAmbiguityProblemDetails(requestCorrelationId);
-            }
-
-            if (matches.Count == 1) {
-                (string tenant, string resolvedMessageId, CommandStatusRecord record) = matches[0];
-                return CreateStatusResult(tenant, resolvedMessageId, record, activity);
-            }
-
-            if (legacyMatches.Count == 1) {
-                (string tenant, CommandStatusRecord record) = legacyMatches[0];
-                return CreateStatusResult(tenant, messageId, record, activity);
-            }
-
-            // Not found in any authorized tenant -> 404 (also covers tenant mismatch per SEC-3)
             logger.LogDebug(
-                "Status not found: CorrelationId={CorrelationId}, TenantsSearched={Tenants}",
+                "Status not found: MessageId={MessageId}, CorrelationId={CorrelationId}, Tenant={Tenant}",
                 messageId,
-                string.Join(",", tenantClaims));
+                requestCorrelationId,
+                storageTenant);
 
             _ = (activity?.SetStatus(ActivityStatusCode.Error, "NotFound"));
             return CreateProblemDetails(
                 StatusCodes.Status404NotFound,
                 ProblemTypeUris.CommandStatusNotFound,
                 "Not Found",
-                $"No command status found for message or correlation identifier '{messageId}'.",
+                $"No command status found for message ID '{messageId}' in the selected scope.",
                 requestCorrelationId);
         }
         catch (OperationCanceledException) {
@@ -310,16 +247,6 @@ public class CommandStatusController(
 
         _ = (activity?.SetStatus(ActivityStatusCode.Ok));
         return Ok(CommandStatusResponse.FromRecord(messageId, record, tenant));
-    }
-
-    private ObjectResult CreateAmbiguityProblemDetails(string requestCorrelationId) {
-        _ = (Activity.Current?.SetStatus(ActivityStatusCode.Error, "AmbiguousCorrelation"));
-        return CreateProblemDetails(
-            StatusCodes.Status409Conflict,
-            ProblemTypeUris.CommandCorrelationAmbiguous,
-            "Ambiguous Command Correlation",
-            "The identifier matches multiple commands or authorized tenant scopes. Verify the command MessageId and authorized tenant scope; contact support if a MessageId lookup remains ambiguous.",
-            requestCorrelationId);
     }
 
     private ObjectResult CreateProblemDetails(int statusCode, string type, string title, string detail, string correlationId) {
