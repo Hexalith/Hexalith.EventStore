@@ -43,7 +43,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: '2026-07-05T20:01:46+02:00'
-last_updated: 2026-12-01
+last_updated: 2026-12-02
 project: eventstore
 project_key: NOKEY
 tracking_system: file-system
@@ -140,7 +140,7 @@ development_status:
   # G-RUNTIME-PARITY and G-HIGH-RISK stay blocked; backlog Story 9.2 owns G-HIGH-RISK. The
   # row grants no release, promotion, deployment, readiness, or consumer-removal authority.
   3-15-corrected-deployed-runtime-parity-closure: done
-  3-16-latest-compatible-dependency-and-root-submodule-refresh: backlog
+  3-16-latest-compatible-dependency-and-root-submodule-refresh: in-progress
   # 2026-11-09: module Dapr inventory/guard consumes Platform qualification; existing scoped exceptions remain unchanged.
   3-17-dapr-boundary-inventory-and-enforcement: backlog
   # Added 2026-10-07 (sprint-change-proposal-2026-10-07): G-COMPAT, FR36-C3 publication
@@ -199,7 +199,7 @@ development_status:
   # Final proof waits for qualified capability, 5.6/5.7 isolation/migration and ratified AD-26; lifecycle stays backlog.
   # 2026-11-09 scope/ownership: ../planning-artifacts/sprint-change-proposal-2026-11-09.md
   # 2026-11-29 owner decision (sprint-change-proposal-2026-11-29-readiness-decisions.md): Path C1 selected (PostgreSQL storage trigger + StateRevision + 5.6/5.7 DB role isolation under AD-34 exception), superseding Dapr 1.20 RC wait; routed to bmad-architecture for AD-5/AD-26/AD-34 amendment. G-APPEND remains FAIL/BLOCKED.
-  4-16-append-write-once-conformance-through-enforced-envelope: review
+  4-16-append-write-once-conformance-through-enforced-envelope: in-progress
   # 2026-11-10: immutable authority import verified; 111 focused tests + offline check + actionlint pass.
   # 2026-11-29: reconciled review -> done. Committed (b882c1005), hosted oq8-governing-design.yml passed
   # (runs 44775644088, 44726206620, 44780280952), spec-4-17 records status: 'done', and manual Phase 4 seal retired.
