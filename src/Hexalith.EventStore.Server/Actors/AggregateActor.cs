@@ -1341,6 +1341,10 @@ public partial class AggregateActor(
                                 throw new InvalidOperationException("SnapshotStreamUnavailable");
                             }
                         }
+                        else if (streamHead.Value.SourceErasurePending)
+                        {
+                            throw new InvalidOperationException("SourceHeadChanged: actor source erasure is pending.");
+                        }
                         else if (streamHead.Value.CurrentSequence < 0
                             || streamHead.Value.StateRevision < 0
                             || streamHead.Value.CurrentSequence == 0
@@ -1432,11 +1436,18 @@ public partial class AggregateActor(
 
                         _ = (activity?.SetStatus(ActivityStatusCode.Ok));
                     }
-                    catch (ConcurrencyConflictException) when (persistenceConflictRetryCount < maxPersistenceConflictRetries) {
-                        persistenceConflictRetryCount++;
-                        await StateManager.ClearCacheAsync(cancellationToken).ConfigureAwait(false);
-                        _stateCacheUnsafe = false;
-                        goto RetryAfterPersistenceConflict;
+                    catch (ConcurrencyConflictException conflict) {
+                        if (persistenceConflictRetryCount < maxPersistenceConflictRetries)
+                        {
+                            await PreparePersistenceConflictRetryAsync(
+                                command, causationId, conflict, ++persistenceConflictRetryCount,
+                                maxPersistenceConflictRetries, cancellationToken).ConfigureAwait(false);
+                            goto RetryAfterPersistenceConflict;
+                        }
+
+                        return await CompleteConcurrencyConflictAsync(
+                            command, causationId, conflict, stateMachine, pipelineKeyPrefix,
+                            processActivity, startTicks, maxPersistenceConflictRetries).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException) {
                         ProtectedDataDiagnosticRedactor.RecordActivityException(activity, ex, "rehydrate");
@@ -1846,56 +1857,9 @@ public partial class AggregateActor(
 
                             if (!eventBatchCommitted
                                 && persistenceConflictRetryCount < maxPersistenceConflictRetries) {
-                                persistenceConflictRetryCount++;
-                                Log.PersistenceConflictRetry(
-                                    logger,
-                                    command.CorrelationId,
-                                    causationId,
-                                    command.TenantId,
-                                    command.Domain,
-                                    command.AggregateId,
-                                    command.CommandType,
-                                    persistenceConflictRetryCount,
-                                    maxPersistenceConflictRetries);
-
-                                try
-                                {
-                                    await StateManager.ClearCacheAsync(cancellationToken).ConfigureAwait(false);
-                                    _stateCacheUnsafe = false;
-                                    cancellationToken.ThrowIfCancellationRequested();
-                                }
-                                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                                {
-                                    (bool discarded, string discardExceptionType) =
-                                        await TryDiscardFailedBatchAsync().ConfigureAwait(false);
-                                    if (!discarded)
-                                    {
-                                        Log.ActorStateRemediationFailed(
-                                            logger,
-                                            Host.Id.GetId(),
-                                            command.CorrelationId,
-                                            "PersistenceConflict",
-                                            conflict!.GetType().Name,
-                                            "ClearCacheBeforeRetryCancellation",
-                                            nameof(OperationCanceledException),
-                                            discardExceptionType,
-                                            failedBatchDiscarded: false,
-                                            durableStateObservation: "Unobserved");
-                                    }
-
-                                    throw;
-                                }
-                                catch (Exception remediationException)
-                                {
-                                    throw await CreateRemediationExceptionAsync(
-                                        command.CorrelationId,
-                                        "PersistenceConflict",
-                                        conflict!,
-                                        "ClearCacheBeforeRetry",
-                                        remediationException,
-                                        attemptDiscard: true).ConfigureAwait(false);
-                                }
-
+                                await PreparePersistenceConflictRetryAsync(
+                                    command, causationId, conflict!, ++persistenceConflictRetryCount,
+                                    maxPersistenceConflictRetries, cancellationToken).ConfigureAwait(false);
                                 goto RetryAfterPersistenceConflict;
                             }
 
@@ -2090,7 +2054,7 @@ public partial class AggregateActor(
 
                         if (!recoveryBatchCommitted)
                         {
-                            if (ex is InvalidOperationException)
+                            if (IsRetryablePersistenceConflict(ex))
                             {
                                 throw new ConcurrencyConflictException(
                                     command.CorrelationId,
@@ -2472,36 +2436,45 @@ public partial class AggregateActor(
         string sourceErasureOperation = SourceErasureOperation(identity);
         ConditionalValue<AggregateMetadata> sourceMetadata = await StateManager
             .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey).ConfigureAwait(false);
-        if (sourceMetadata.HasValue && sourceMetadata.Value.StateRevision < 0)
+        if (sourceMetadata.HasValue
+            && (sourceMetadata.Value.CurrentSequence < 0 || sourceMetadata.Value.StateRevision is < 0 or long.MaxValue))
         {
             throw new InvalidOperationException("Aggregate stream metadata is corrupt.");
         }
 
-        TrustedEffectErasureProgress progress;
-        if (savedProgress.HasValue)
+        TrustedEffectErasureProgress progress = savedProgress.HasValue
+            ? savedProgress.Value with { CapabilityNonce = request.Nonce }
+            : new TrustedEffectErasureProgress(0, 1, Completed: false, request.Nonce);
+        bool erasurePending = sourceMetadata.HasValue && sourceMetadata.Value.SourceErasurePending;
+        if (!erasurePending || !savedProgress.HasValue)
         {
-            progress = savedProgress.Value with { CapabilityNonce = request.Nonce };
-        }
-        else
-        {
+            // Preparing progress does not freeze the head. If that first save committed but
+            // setting SourceErasurePending conflicted, bind the resumed cursor to the newer
+            // head before attempting the pending mark against the same metadata revision.
             long lastSequence = sourceMetadata.HasValue ? sourceMetadata.Value.CurrentSequence : 0;
-            if (lastSequence < 0)
+            if (lastSequence < progress.LastSequence)
             {
                 throw new InvalidOperationException("Aggregate stream metadata is corrupt.");
             }
 
-            long lastGlobalPosition = 0;
-            if (lastSequence > 0 && erasureFence is not null)
+            long lastGlobalPosition = progress.LastGlobalPosition;
+            if (lastSequence > 0 && erasureFence is not null
+                && (lastSequence != progress.LastSequence || lastGlobalPosition <= 0))
             {
                 ConditionalValue<EventEnvelope> lastEvent = await StateManager
                     .TryGetStateAsync<EventEnvelope>(identity.EventStreamKeyPrefix + lastSequence)
                     .ConfigureAwait(false);
-                if (!lastEvent.HasValue || lastEvent.Value.GlobalPosition <= 0)
+                if (!lastEvent.HasValue || lastEvent.Value.Identity != identity
+                    || lastEvent.Value.SequenceNumber != lastSequence || lastEvent.Value.GlobalPosition <= 0)
                     throw new InvalidOperationException("Aggregate erasure has no authoritative final event position.");
                 lastGlobalPosition = lastEvent.Value.GlobalPosition;
             }
-            progress = new TrustedEffectErasureProgress(lastSequence, 1, Completed: false,
-                request.Nonce, lastGlobalPosition);
+
+            progress = progress with { LastSequence = lastSequence, LastGlobalPosition = lastGlobalPosition };
+        }
+        else if (progress.LastSequence != sourceMetadata.Value.CurrentSequence)
+        {
+            throw new InvalidOperationException("Aggregate erasure progress disagrees with the frozen stream head.");
         }
 
         string[] sourceErasureRoutes = progress.SourceProjectionRoutes ?? SourceErasureRoutes(identity);
@@ -5091,7 +5064,7 @@ public partial class AggregateActor(
 
             if (!committed)
             {
-                if (ex is InvalidOperationException)
+                if (IsRetryablePersistenceConflict(ex))
                 {
                     throw new ConcurrencyConflictException(
                         command.CorrelationId,
@@ -5558,6 +5531,45 @@ public partial class AggregateActor(
         LogStageTransition(CommandStatus.Rejected, command, causationId, startTicks);
         LogCommandCompletedSummary(command, causationId, CommandStatus.Rejected, startTicks);
         return failResult;
+    }
+
+    private async Task PreparePersistenceConflictRetryAsync(
+        CommandEnvelope command,
+        string causationId,
+        ConcurrencyConflictException conflict,
+        int retryCount,
+        int maxRetries,
+        CancellationToken cancellationToken)
+    {
+        Log.PersistenceConflictRetry(
+            logger, command.CorrelationId, causationId, command.TenantId, command.Domain,
+            command.AggregateId, command.CommandType, retryCount, maxRetries);
+
+        try
+        {
+            await StateManager.ClearCacheAsync(cancellationToken).ConfigureAwait(false);
+            _stateCacheUnsafe = false;
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            (bool discarded, string discardExceptionType) = await TryDiscardFailedBatchAsync().ConfigureAwait(false);
+            if (!discarded)
+            {
+                Log.ActorStateRemediationFailed(
+                    logger, Host.Id.GetId(), command.CorrelationId, "PersistenceConflict", conflict.GetType().Name,
+                    "ClearCacheBeforeRetryCancellation", nameof(OperationCanceledException), discardExceptionType,
+                    failedBatchDiscarded: false, durableStateObservation: "Unobserved");
+            }
+
+            throw;
+        }
+        catch (Exception remediationException)
+        {
+            throw await CreateRemediationExceptionAsync(
+                command.CorrelationId, "PersistenceConflict", conflict, "ClearCacheBeforeRetry",
+                remediationException, attemptDiscard: true).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -6193,11 +6205,9 @@ public partial class AggregateActor(
     {
         ArgumentNullException.ThrowIfNull(exception);
 
-        if (exception is ObjectDisposedException)
-        {
-            return false;
-        }
-
+        const string sqlStateMarker = "SQLSTATE ";
+        const string serializationFailure = "40001";
+        bool sawSerializationFailure = false;
         bool sawNonRetryableSqlState = false;
         var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<Exception>();
@@ -6215,14 +6225,19 @@ public partial class AggregateActor(
                 return false;
             }
 
-            if (!string.IsNullOrEmpty(current.Message))
+            ReadOnlySpan<char> message = current.Message.AsSpan();
+            int marker;
+            while ((marker = message.IndexOf(sqlStateMarker, StringComparison.OrdinalIgnoreCase)) >= 0)
             {
-                if (current.Message.Contains("SQLSTATE 40001", StringComparison.OrdinalIgnoreCase))
+                message = message[(marker + sqlStateMarker.Length)..];
+                if (message.StartsWith(serializationFailure, StringComparison.Ordinal)
+                    && (message.Length == serializationFailure.Length
+                        || (!char.IsLetterOrDigit(message[serializationFailure.Length])
+                            && message[serializationFailure.Length] != '_')))
                 {
-                    return true;
+                    sawSerializationFailure = true;
                 }
-
-                if (current.Message.Contains("SQLSTATE ", StringComparison.OrdinalIgnoreCase))
+                else
                 {
                     sawNonRetryableSqlState = true;
                 }
@@ -6245,7 +6260,8 @@ public partial class AggregateActor(
             }
         }
 
-        return !sawNonRetryableSqlState && exception is InvalidOperationException;
+        return !sawNonRetryableSqlState && (sawSerializationFailure
+            || (exception.GetType() == typeof(InvalidOperationException) && exception.InnerException is null));
     }
 
     private async Task SaveErasureStateAsync()
@@ -7027,7 +7043,7 @@ public partial class AggregateActor(
                 throw;
             }
 
-            ConcurrencyConflictException? conflict = ex is InvalidOperationException
+            ConcurrencyConflictException? conflict = IsRetryablePersistenceConflict(ex)
                 ? new ConcurrencyConflictException(
                     command.CorrelationId,
                     command.AggregateId,

@@ -77,6 +77,24 @@ public sealed class AppendWriteOncePathC1Tests
         AggregateActor.IsRetryablePersistenceConflict(
             new UnauthorizedAccessException("auth denied"))
             .ShouldBeFalse();
+        AggregateActor.IsRetryablePersistenceConflict(
+            new InvalidOperationException("wrapper", new HttpRequestException("sidecar unavailable")))
+            .ShouldBeFalse();
+        AggregateActor.IsRetryablePersistenceConflict(
+            new InvalidOperationException("wrapper", new UnauthorizedAccessException("auth denied")))
+            .ShouldBeFalse();
+        AggregateActor.IsRetryablePersistenceConflict(new InvalidOperationException("mislabeled (SQLSTATE 400010)"))
+            .ShouldBeFalse();
+        AggregateActor.IsRetryablePersistenceConflict(new Exception("mislabeled (SQLSTATE 40001_extra)"))
+            .ShouldBeFalse();
+        AggregateActor.IsRetryablePersistenceConflict(new AggregateException(
+            new ObjectDisposedException("state-manager"), new Exception("race (SQLSTATE 40001)")))
+            .ShouldBeFalse();
+        AggregateActor.IsRetryablePersistenceConflict(new AggregateException(
+            new Exception("invalid (SQLSTATE P0001)"), new Exception("race (SQLSTATE 40001)")))
+            .ShouldBeFalse();
+        AggregateActor.IsRetryablePersistenceConflict(new Exception("race (SQLSTATE 40001), invalid (SQLSTATE P0001)"))
+            .ShouldBeFalse();
     }
 
     [Fact]
@@ -183,6 +201,39 @@ public sealed class AppendWriteOncePathC1Tests
         AggregateMetadata finalMetadata = durable[identity.MetadataKey].ShouldBeOfType<AggregateMetadata>();
         finalMetadata.CurrentSequence.ShouldBe(2);
         finalMetadata.StateRevision.ShouldBe(2);
+    }
+
+    /// <summary>A turn that lost to an erasure mark must stop before calling the domain again.</summary>
+    [Fact]
+    public async Task ProcessCommandAsync_StopsBeforeDomainWhenErasureBecamePendingDuringConflict()
+    {
+        var state = new FaultInjectingActorStateManager();
+        CommandEnvelope command = CreateTestEnvelope(correlationId: "corr-erasure-retry");
+        AggregateIdentity identity = command.AggregateIdentity;
+        var head = new AggregateMetadata(1, FixedNow, null) { StateRevision = 1 };
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [identity.MetadataKey] = head,
+            [identity.EventStreamKeyPrefix + "1"] = CreateValidEvent(identity, 1),
+        });
+        ActorTestContext context = CreateActor(stateManager: state,
+            concurrencyOptions: new CommandConcurrencyOptions { MaxPersistenceConflictRetries = 1 });
+        _ = context.Invoker.InvokeAsync(command, Arg.Any<object?>(), Arg.Any<CancellationToken>())
+            .Returns(DomainResult.Success([new TestEvent()]), DomainResult.NoOp());
+        var marked = head with { StateRevision = 2, SourceErasurePending = true };
+        state.FaultOnCall("SaveState", 2, new IOException("revision CAS (SQLSTATE 40001)"), manager =>
+            manager.InjectConcurrentWinnerAsync(new Dictionary<string, object>
+            {
+                [identity.MetadataKey] = marked,
+                [TrustedEffectErasureProgress.StateName] = new TrustedEffectErasureProgress(1, 1, false, "nonce"),
+            }));
+
+        CommandProcessingResult result = await context.Actor.ProcessCommandAsync(command);
+
+        result.Accepted.ShouldBeFalse();
+        _ = await context.Invoker.Received(1).InvokeAsync(command, Arg.Any<object?>(), Arg.Any<CancellationToken>());
+        state.CommittedState[identity.MetadataKey].ShouldBe(marked);
+        state.CommittedState.ShouldNotContainKey(identity.EventStreamKeyPrefix + "2");
     }
 
     [Fact]
@@ -329,6 +380,34 @@ public sealed class AppendWriteOncePathC1Tests
         _ = await Should.ThrowAsync<InvalidOperationException>(() => context.Actor.GetRetainedFloorAsync());
         SourceProofInspection proofInspection = await context.Actor.InspectSourceProofAsync();
         proofInspection.Status.ShouldBe(SourceProofInspectionStatus.Invalid);
+    }
+
+    /// <summary>Both source-range APIs reject corrupt metadata before consuming the prefix.</summary>
+    [Fact]
+    public async Task ReadSourceRanges_RejectNegativeStateRevisionBeforeReadingEvents()
+    {
+        var state = new FaultInjectingActorStateManager();
+        AggregateIdentity identity = CreateTestEnvelope().AggregateIdentity;
+        EventEnvelope sourceEvent = CreateValidEvent(identity, 1);
+        SourceProof proof = SourceProofCodec.Extend(
+            SourceProofCodec.CreateSeed(identity, UniqueIdHelper.GenerateSortableUniqueStringId()), sourceEvent);
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [identity.MetadataKey] = new AggregateMetadata(1, FixedNow, null)
+            {
+                StateRevision = -1,
+                SourceProof = proof,
+            },
+            [identity.EventStreamKeyPrefix + "1"] = sourceEvent,
+        });
+        ActorTestContext context = CreateActor(stateManager: state);
+
+        SourceEventRange measured = await context.Actor.ReadMeasuredEventsBoundedRangeAsync(0, 1, 1, 4096);
+        measured.ReasonCode.ShouldBe("source_conflict");
+        measured.Events.ShouldBeEmpty();
+        (await Should.ThrowAsync<InvalidOperationException>(
+            () => context.Actor.ReadEventsBoundedRangeAsync(0, 1, 1, 4096))).Message.ShouldBe("source_conflict");
+        state.Trace.ShouldNotContain("TryGetState:" + identity.EventStreamKeyPrefix + "1");
     }
 
     [Fact]
@@ -499,6 +578,100 @@ public sealed class AppendWriteOncePathC1Tests
         (await lostAckCtx.Actor.ProcessCommandAsync(
             CreateTestEnvelope(correlationId: "corr-ccs-lostack") with { MessageId = "msg-ccs-lostack" })).Accepted.ShouldBeTrue();
         lostAckState.CommittedState[identity.MetadataKey].ShouldBeOfType<AggregateMetadata>().StateRevision.ShouldBe(2);
+    }
+
+    /// <summary>Only a proven non-commit with a retryable database result may start another capture turn.</summary>
+    [Theory]
+    [InlineData("retry")]
+    [InlineData("exhausted")]
+    [InlineData("permanent")]
+    [InlineData("unavailable")]
+    [InlineData("clear-failed")]
+    [InlineData("retry-clear-failed")]
+    public async Task CaptureCompleteCommandSourceAsync_OnlyRetriesProvenConflicts(string scenario)
+    {
+        var state = new FaultInjectingActorStateManager();
+        CommandEnvelope command = CreateTestEnvelope(correlationId: "corr-capture-fault");
+        AggregateIdentity identity = command.AggregateIdentity;
+        ICompleteCommandSourceAuthority authority = Substitute.For<ICompleteCommandSourceAuthority>();
+        _ = authority.Requires(identity).Returns(true);
+        _ = authority.AuthorizeAsync(identity, Arg.Any<CancellationToken>())
+            .Returns(new CompleteCommandSourceAuthorization(identity, "epoch-1", FixedNow.AddMinutes(5)));
+        using ServiceProvider services = new ServiceCollection().AddSingleton(authority).BuildServiceProvider();
+        ActorTestContext context = CreateActor(stateManager: state, serviceProvider: services,
+            timeProvider: new FakeTimeProvider(FixedNow),
+            concurrencyOptions: new CommandConcurrencyOptions { MaxPersistenceConflictRetries = scenario == "exhausted" ? 0 : 1 });
+        CompleteCommandSource? delivered = null;
+        _ = context.Invoker.InvokeCompleteSourceAsync(command, Arg.Any<object>(), Arg.Any<CompleteCommandSource>(),
+                Arg.Any<string?>(), Arg.Any<TrustedEffectOrigin?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                delivered = call.Arg<CompleteCommandSource>();
+                return DomainResult.Success([new TestEvent()]);
+            });
+        SourceProof winnerProof = SourceProofCodec.CreateSeed(identity, UniqueIdHelper.GenerateSortableUniqueStringId());
+        var winner = new AggregateMetadata(0, FixedNow, null) { SourceProof = winnerProof, StateRevision = 1 };
+        state.FaultOnCall("SaveState", 2,
+            new InvalidOperationException(scenario == "permanent"
+                ? "invalid metadata (SQLSTATE P0001)"
+                : "revision CAS (SQLSTATE 40001)"), async manager =>
+            {
+                if (scenario is "retry" or "exhausted" or "retry-clear-failed")
+                {
+                    await manager.InjectConcurrentWinnerAsync(new Dictionary<string, object> { [identity.MetadataKey] = winner });
+                }
+
+                if (scenario is "clear-failed" or "retry-clear-failed")
+                {
+                    int clears = manager.Trace.Count(operation => operation == "ClearCache");
+                    manager.FaultOnCall("ClearCache", clears + (scenario == "clear-failed" ? 1 : 2),
+                        new IOException("actor cache clear unavailable"));
+                }
+
+                if (scenario == "unavailable")
+                {
+                    string op = $"TryGetState:{identity.MetadataKey}";
+                    manager.FaultOnCall(op, manager.Trace.Count(operation => operation == op) + 1,
+                        new IOException("durable metadata readback unavailable"));
+                }
+            });
+
+        if (scenario == "retry-clear-failed")
+        {
+            ActorStateRemediationException failure = await Should.ThrowAsync<ActorStateRemediationException>(
+                () => context.Actor.ProcessCommandAsync(command));
+            failure.RemediationOperation.ShouldBe("ClearCacheBeforeRetry");
+            failure.FailedBatchDiscarded.ShouldBeTrue();
+        }
+        else
+        {
+            CommandProcessingResult result = await context.Actor.ProcessCommandAsync(command);
+            result.Accepted.ShouldBe(scenario == "retry");
+            (result.FailureReason == "ConcurrencyConflict").ShouldBe(scenario == "exhausted");
+        }
+
+        if (scenario == "retry")
+        {
+            delivered.ShouldNotBeNull().Proof.ShouldBe(SourceProofCodec.ToNative(winnerProof));
+            AggregateMetadata durable = state.CommittedState[identity.MetadataKey].ShouldBeOfType<AggregateMetadata>();
+            durable.StateRevision.ShouldBe(2);
+            durable.CurrentSequence.ShouldBe(1);
+        }
+        else
+        {
+            delivered.ShouldBeNull();
+            state.CommittedState.ShouldNotContainKey(identity.EventStreamKeyPrefix + "1");
+            if (scenario is "exhausted" or "retry-clear-failed")
+            {
+                state.CommittedState[identity.MetadataKey].ShouldBe(winner);
+                _ = await context.DeadLetterPublisher.DidNotReceiveWithAnyArgs().PublishDeadLetterAsync(default!, default!, default);
+            }
+            else
+            {
+                state.CommittedState.ShouldNotContainKey(identity.MetadataKey);
+                _ = await context.DeadLetterPublisher.ReceivedWithAnyArgs(1).PublishDeadLetterAsync(default!, default!, default);
+            }
+        }
     }
 
     [Theory]

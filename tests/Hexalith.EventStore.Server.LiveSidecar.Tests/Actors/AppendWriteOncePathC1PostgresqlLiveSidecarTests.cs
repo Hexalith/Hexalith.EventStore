@@ -30,8 +30,9 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Actors;
 
 /// <summary>
 /// Story 4.16 Path C1 disposable Docker PostgreSQL + Dapr <c>state.postgresql</c> v1 candidate-feasibility suite.
-/// Proves AC1–AC4, AC6–AC7, and AC10 barrier-removal falsification via fresh owning-actor readback against a
-/// real <c>daprd</c> sidecar and the test-only reference AD-5 PL/pgSQL trigger.
+/// Exercises AC1–AC4, AC6–AC7, and AC10 barrier-removal falsification via fresh owning-actor readback against a
+/// real <c>daprd</c> sidecar and the test-only reference AD-5 PL/pgSQL trigger. The Story 4.16 verification
+/// record tracks candidate conformance gaps that a passing suite does not resolve.
 /// </summary>
 [Collection("PathC1PostgresqlLive")]
 [Trait("Category", "LiveSidecar")]
@@ -508,15 +509,25 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         baseline.CurrentSequence.ShouldBe(2);
         baseline.StateRevision.ShouldBe(1);
 
-        // 1. Late collision at the end of a multi-key batch (event 3 + metadata rev 2 + snapshot + checkpoint + witness + colliding event 1)
+        // 1. Late collision at the end of a batch staging all coupled state, including publication and effect evidence.
         EventEnvelope event3 = CreateRawEvent(identity, sequence: 3, tag: "ac4-ev3");
         EventEnvelope collidingEvent1 = CreateRawEvent(identity, sequence: 1, tag: "ac4-collide-ev1");
+        var publication = new UnpublishedPublicationIndex(
+            [new(event3.MessageId, event3.CorrelationId, event3.Timestamp)]);
+        var effect = new EffectIdentity(identity.TenantId, identity.Domain, identity.AggregateId, 2,
+            "PathC1RollbackProbe", identity.Domain, identity.AggregateId, 0);
+        string receiptKey = $"effect_receipt_{event3.MessageId}";
+        var receipt = new EffectReceipt(event3.MessageId, effect, "rollback-probe", TrustedEffectDisposition.Success,
+            "pathc1-test", "rollback-probe", event3.CausationId, ResultPayload: null);
+        var publicationBefore = await _fixture.GetRawActorStateAsync(identity, UnpublishedPublicationIndex.StateKey);
         string lateCollisionTx = JsonSerializer.Serialize(new object[]
         {
             new { operation = "upsert", request = new { key = $"{identity.EventStreamKeyPrefix}3", value = event3 } },
             new { operation = "upsert", request = new { key = identity.MetadataKey, value = baseline with { CurrentSequence = 3, StateRevision = 2 } } },
             new { operation = "upsert", request = new { key = identity.SnapshotKey, value = new { sequenceNumber = 3 } } },
             new { operation = "upsert", request = new { key = $"{identity.PipelineKeyPrefix}ac4-cp", value = new { status = "EventsStored" } } },
+            new { operation = "upsert", request = new { key = UnpublishedPublicationIndex.StateKey, value = publication } },
+            new { operation = "upsert", request = new { key = receiptKey, value = receipt } },
             new { operation = "upsert", request = new { key = AggregateActor.EventBatchCommitWitnessKey, value = "ac4-witness" } },
             new { operation = "upsert", request = new { key = $"{identity.EventStreamKeyPrefix}1", value = collidingEvent1 } },
         }, WebJson);
@@ -528,6 +539,8 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         (await _fixture.GetRawActorStateAsync(identity, $"{identity.EventStreamKeyPrefix}3")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
         (await _fixture.GetRawActorStateAsync(identity, identity.SnapshotKey)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
         (await _fixture.GetRawActorStateAsync(identity, $"{identity.PipelineKeyPrefix}ac4-cp")).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (await _fixture.GetRawActorStateAsync(identity, UnpublishedPublicationIndex.StateKey)).ShouldBe(publicationBefore);
+        (await _fixture.GetRawActorStateAsync(identity, receiptKey)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
         (await _fixture.GetRawActorStateAsync(identity, AggregateActor.EventBatchCommitWitnessKey)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
         AggregateMetadata afterCollision = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
         afterCollision.CurrentSequence.ShouldBe(2);
@@ -856,8 +869,9 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
 
     /// <summary>
     /// AC7: Authorized bounded erasure (70 events across two 64-event batches) succeeds and advances <c>StateRevision</c>,
-    /// while raw deletes, forged/cleared <c>sourceErasurePending</c>, TTL, post-erasure recreation, tombstone tampering,
-    /// and suspended pre-erasure writers fail closed.
+    /// while raw deletes, an unsupported pending mark, clearing pending, TTL, post-erasure recreation, tombstone
+    /// tampering, and suspended pre-erasure writers fail closed. The forced-erasure race does not prove that the
+    /// reference trigger can authenticate the origin of the pending-erasure progress record.
     /// </summary>
     [Fact]
     public async Task AC7_AuthorizedResumableErasure_AndAdversarialRejections()

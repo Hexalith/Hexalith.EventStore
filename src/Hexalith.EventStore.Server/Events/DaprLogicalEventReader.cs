@@ -54,6 +54,11 @@ internal sealed class DaprLogicalEventReader
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sequenceNumber);
         cancellationToken.ThrowIfCancellationRequested();
         ConditionalValue<AggregateMetadata> before = await ReadMetadataAsync(identity, cancellationToken).ConfigureAwait(false);
+        if (before.HasValue && before.Value.StateRevision < 0)
+        {
+            throw new InvalidOperationException("SourceHeadChanged: actor metadata has an invalid state revision.");
+        }
+
         using DaprLogicalEventPreparation prepared = await PrepareCoreAsync(identity, sequenceNumber,
             cancellationToken, expectedAggregateType, budget, maximumStoredBytes, maximumReadableBytes,
             requireUnversioned, arrayBudget).ConfigureAwait(false);

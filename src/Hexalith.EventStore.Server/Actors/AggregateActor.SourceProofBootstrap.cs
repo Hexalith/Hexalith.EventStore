@@ -60,6 +60,7 @@ public partial class AggregateActor
                 throw new InvalidOperationException("source_conflict");
             return new(SourceProofInspectionStatus.Available, true, metadata.CurrentSequence, false, metadata.SourceProof);
         }
+        if (metadata.StateRevision == long.MaxValue) throw new InvalidOperationException("source_conflict");
 
         SourceProof proof = SourceProofCodec.CreateSeed(identity, UniqueIdHelper.GenerateSortableUniqueStringId());
         long sourceBytes = 0;
@@ -117,10 +118,10 @@ public partial class AggregateActor
         {
             _stateCacheUnsafe = true;
             await StateManager.ClearCacheAsync().ConfigureAwait(false);
+            _stateCacheUnsafe = false;
             ProjectionDeliveryCostDiagnostics.Record(ProjectionDeliveryCost.SourceAnchorReadbacks);
             ConditionalValue<AggregateMetadata> durable = await ReadBootstrapMetadataAsync(identity).ConfigureAwait(false);
             if (!durable.HasValue || durable.Value != anchored) throw;
-            _stateCacheUnsafe = false;
             return new(SourceProofInspectionStatus.Available, true, metadata.CurrentSequence, false, proof);
         }
 

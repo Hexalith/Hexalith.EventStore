@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Dapr.Actors.Runtime;
 using Hexalith.Commons.UniqueIds;
@@ -50,6 +51,8 @@ public partial class AggregateActor
         // so retry/restart cannot silently assign a different incarnation to the same captured command.
         bool needsSave = !stored.HasValue || stored.Value.SourceProof is null;
         long loadedRevision = stored.HasValue ? stored.Value.StateRevision : 0;
+        if (needsSave && loadedRevision == long.MaxValue)
+            throw new InvalidOperationException("CompleteCommandSourceUnavailable");
         AggregateMetadata captured = (stored.HasValue ? stored.Value : new AggregateMetadata(0, now, null)) with
         {
             SourceProof = rebuilt,
@@ -60,6 +63,7 @@ public partial class AggregateActor
             await StateManager.SetStateAsync(identity.MetadataKey, captured, cancellationToken).ConfigureAwait(false);
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 await StateManager.SaveStateAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception saveException)
@@ -77,26 +81,24 @@ public partial class AggregateActor
                     // Preserve the primary save failure while keeping _stateCacheUnsafe = true.
                 }
 
-                if (saveException is OperationCanceledException)
+                if (!cleared || saveException is OperationCanceledException)
                 {
                     throw;
                 }
 
-                bool committed = false;
-                if (cleared)
+                bool committed;
+                try
                 {
-                    try
-                    {
-                        ConditionalValue<AggregateMetadata> durable = await StateManager
-                            .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey, CancellationToken.None)
-                            .ConfigureAwait(false);
-                        committed = durable.HasValue && durable.Value == captured;
-                    }
-                    catch
-                    {
-                        _stateCacheUnsafe = true;
-                        throw saveException;
-                    }
+                    ConditionalValue<AggregateMetadata> durable = await StateManager
+                        .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    committed = durable.HasValue && durable.Value == captured;
+                }
+                catch
+                {
+                    _stateCacheUnsafe = true;
+                    ExceptionDispatchInfo.Throw(saveException);
+                    throw;
                 }
 
                 if (!committed)

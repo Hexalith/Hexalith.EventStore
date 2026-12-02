@@ -815,6 +815,35 @@ public sealed class DaprLogicalEventReaderTests
         error.Message.ShouldContain("SourceHeadChanged");
     }
 
+    /// <summary>A corrupt revision is rejected before either logical read fetches an event.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReadAsync_RejectsNegativeStateRevisionBeforeReadingEvents(bool paged)
+    {
+        using EventDomainRegistry registry = CreateRegistry();
+        IActorStateManager stateManager = Substitute.For<IActorStateManager>();
+        _ = stateManager.TryGetStateAsync<AggregateMetadata>(Identity.MetadataKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<AggregateMetadata>(true,
+                new AggregateMetadata(1, DateTimeOffset.UnixEpoch, null) { StateRevision = -1 }));
+        DaprLogicalEventReader reader = CreateReader(registry, stateManager, new NoOpEventPayloadProtectionService());
+
+        InvalidOperationException error = await Should.ThrowAsync<InvalidOperationException>(async () =>
+        {
+            if (paged)
+            {
+                _ = await reader.ReadPageAsync(Identity, "r", 1, 1, CancellationToken.None);
+            }
+            else
+            {
+                _ = await reader.ReadAsync(Identity, 1, CancellationToken.None);
+            }
+        });
+
+        error.Message.ShouldStartWith("SourceHeadChanged");
+        _ = stateManager.DidNotReceiveWithAnyArgs().TryGetStateAsync<EventEnvelope>(default!, default);
+    }
+
     private static DaprLogicalEventReader CreateReader(EventDomainRegistry registry,
         IActorStateManager stateManager, IEventPayloadProtectionService protection)
     {

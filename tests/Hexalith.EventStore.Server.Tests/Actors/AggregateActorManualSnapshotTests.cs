@@ -654,6 +654,47 @@ public class AggregateActorManualSnapshotTests {
         ((SnapshotRecord)stateManager.CommittedState[identity.SnapshotKey]).SnapshotEnvelopeVersion.ShouldBe(0);
     }
 
+    /// <summary>A matching snapshot and revision do not prove a save if the durable stream head differs.</summary>
+    [Theory]
+    [InlineData(false, "SnapshotReadbackMismatch")]
+    [InlineData(true, "InfrastructureFailure")]
+    public async Task CreateManualSnapshotAsync_DifferentDurableHeadDoesNotConfirmSave(bool lostAck, string expectedReason)
+    {
+        var identity = new AggregateIdentity("tenant-a", "orders", "order-1");
+        var stateManager = new FaultInjectingActorStateManager();
+        await SeedStreamAsync(stateManager, identity);
+        if (lostAck)
+        {
+            stateManager.FaultAfterCall("SaveState", 1, new IOException("lost snapshot save acknowledgement"));
+        }
+
+        stateManager.ActBeforeCall("SaveState", 1, manager =>
+        {
+            int clears = manager.Trace.Count(operation => operation == "ClearCache");
+            manager.ActBeforeCall("ClearCache", clears + 1, observer =>
+            {
+                AggregateMetadata saved = observer.CommittedState[identity.MetadataKey].ShouldBeOfType<AggregateMetadata>();
+                saved.StateRevision.ShouldBe(1);
+                return observer.InjectConcurrentWinnerAsync(new Dictionary<string, object>
+                {
+                    [identity.MetadataKey] = saved with { CurrentSequence = 3 },
+                });
+            });
+            return Task.CompletedTask;
+        });
+        AggregateActor actor = CreateActor(identity, stateManager,
+            CreateStagingSnapshotManager(identity, stateManager), CreateReconstructor(identity));
+
+        ManualSnapshotResult result = await actor.CreateManualSnapshotAsync("corr-ambiguous");
+
+        stateManager.Trace.ShouldContain("ConcurrentWinner", string.Join(", ", stateManager.Trace));
+        stateManager.CommittedState.ShouldContainKey(identity.SnapshotKey);
+        result.Outcome.ShouldBe(ManualSnapshotOutcome.InfrastructureFailure);
+        result.ReasonCode.ShouldBe(expectedReason);
+        stateManager.CommittedState[identity.SnapshotKey].ShouldBeOfType<SnapshotRecord>().SequenceNumber.ShouldBe(2);
+        stateManager.Trace.Count(operation => operation == "SaveState").ShouldBe(1);
+    }
+
     [Fact]
     public async Task CreateManualSnapshotAsync_SaveFailsBeforeCommit_ReturnsBoundedFailureAndDiscardsSnapshot() {
         var identity = new AggregateIdentity("tenant-a", "orders", "order-1");

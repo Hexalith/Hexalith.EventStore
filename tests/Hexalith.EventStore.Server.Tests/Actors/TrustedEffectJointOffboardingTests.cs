@@ -67,6 +67,65 @@ public sealed class TrustedEffectJointOffboardingTests
             Arg.Any<CancellationToken>());
     }
 
+    /// <summary>Retry refreshes a prepared cursor if a concurrent append prevented the pending mark.</summary>
+    [Fact]
+    public async Task ResumedErasureAfterPendingMarkConflictUsesLatestHeadAndClearsUnsafeCache()
+    {
+        (EffectIdentity identity, AggregateIdentity target) = TargetIdentity();
+        const long latestPosition = 75;
+        var state = new FaultInjectingActorStateManager();
+        var event1 = new EventEnvelope("event-a", target.AggregateId, "work-item", target.TenantId, target.Domain,
+            1, 42, _now, "correlation-a", "cause-a", "operator-a", "v1", "Occurred", 1, "json", [], null);
+        var before = new AggregateMetadata(1, _now, null) { StateRevision = 10 };
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [target.MetadataKey] = before,
+            [target.EventStreamKeyPrefix + "1"] = event1,
+        });
+        state.FaultOnCall("SaveState", 2, new IOException("pending mark conflicted (SQLSTATE 40001)"),
+            manager => manager.InjectConcurrentWinnerAsync(new Dictionary<string, object>
+            {
+                [target.MetadataKey] = before with { CurrentSequence = 2, StateRevision = 11 },
+                [target.EventStreamKeyPrefix + "2"] = event1 with
+                {
+                    MessageId = "event-b",
+                    SequenceNumber = 2,
+                    GlobalPosition = latestPosition,
+                },
+            }));
+        // Clear 1 opens erasure, clear 2 follows Save 1, clear 3 after the conflict is unavailable.
+        state.FaultOnCall("ClearCache", 3, new IOException("temporarily unable to clear actor state"));
+        using StaticIdempotencyDigestKeyProvider keys = CreateKeys();
+        ITrustedEffectErasureAuthority authority = new TrustedEffectErasureCapability(keys, new FakeTimeProvider(_now));
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton(Substitute.For<ISharedProjectionSourceWriteFence>())
+            .AddSingleton(Options.Create(new SharedProjectionSourceCaptureOptions { EnabledDomains = [target.Domain] }))
+            .BuildServiceProvider();
+        ActorTestContext actor = AggregateActorTestHelper.CreateActor(stateManager: state,
+            trustedEffectErasureAuthority: authority, serviceProvider: services);
+
+        TrustedEffectAggregateErasure original = await SignedErasureAsync(authority, identity);
+        _ = await Should.ThrowAsync<IOException>(() => actor.Actor.EraseTrustedEffectEvidenceAsync(original));
+        state.CommittedState[target.MetadataKey].ShouldBeOfType<AggregateMetadata>().SourceErasurePending.ShouldBeFalse();
+        state.CommittedState[TrustedEffectErasureProgress.StateName].ShouldBeOfType<TrustedEffectErasureProgress>()
+            .LastSequence.ShouldBe(1);
+        (await Should.ThrowAsync<InvalidOperationException>(() => actor.Actor.InspectSourceProofAsync()))
+            .Message.ShouldBe("delivery_state_unavailable");
+
+        TrustedEffectAggregateErasure resume = await SignedErasureAsync(authority, identity);
+        await actor.Actor.EraseTrustedEffectEvidenceAsync(resume);
+
+        TrustedEffectErasureProgress complete = state.CommittedState[TrustedEffectErasureProgress.StateName]
+            .ShouldBeOfType<TrustedEffectErasureProgress>();
+        complete.Completed.ShouldBeTrue();
+        complete.LastSequence.ShouldBe(2);
+        complete.LastGlobalPosition.ShouldBe(latestPosition);
+        state.CommittedState.Keys.ShouldNotContain(key => key.StartsWith(target.EventStreamKeyPrefix, StringComparison.Ordinal));
+        SourceProofInspection inspection = await actor.Actor.InspectSourceProofAsync();
+        inspection.Status.ShouldBe(SourceProofInspectionStatus.Unsupported);
+        inspection.Erased.ShouldBeTrue();
+    }
+
     /// <summary>Legal hold retains both partitions; authorized retry erases both before final purge.</summary>
     [Fact]
     public async Task LegalHoldAndAuthorizedOffboardingShareSourceTargetErasure()

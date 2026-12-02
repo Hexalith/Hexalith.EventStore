@@ -191,6 +191,13 @@ accepted_exceptions:
       post-erasure writes, unauthorized deletes, forged/cleared sourceErasurePending, invalid
       stateRevision, and regressing currentSequence) raise non-40001 errors (ERRCODE = 'P0001')
       and fail closed without conflict retry.
+      For a valid-shaped metadata update, evaluate revision CAS before currentSequence
+      regression so a stale writer that lost to a multi-event batch reports 40001. PostgreSQL
+      runs BEFORE INSERT even for INSERT ... ON CONFLICT DO UPDATE, so apply first-insert
+      metadata validation only when the row is absent and enforce existing-row rules on UPDATE.
+      Deny event inserts while sourceErasurePending is true, keep currentSequence unchanged
+      throughout pending erasure, deny inserts and updates after completion, and reject
+      updates and deletes of the completed effect_erasure_progress fence itself.
     credential_boundary: >-
       Platform provisions separate PostgreSQL roles (Stories 5.6/5.7): the DBA/migration role
       owns the trigger and DDL; the eventstore runtime role holds DML only (cannot alter or drop
