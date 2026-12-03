@@ -239,7 +239,8 @@ public class EventStoreAuthorizationRegistrationTests {
 
         Type[] behaviorOrder = scope.ServiceProvider
             .GetServices<IPipelineBehavior<SubmitCommand, SubmitCommandResult>>()
-            .Select(b => b.GetType().GetGenericTypeDefinition())
+            .Select(b => b.GetType())
+            .Select(type => type.IsGenericType ? type.GetGenericTypeDefinition() : type)
             .ToArray();
 
         IHttpContextAccessor httpContextAccessor = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
@@ -278,6 +279,7 @@ public class EventStoreAuthorizationRegistrationTests {
             typeof(RouteCatalogEligibilityBehavior<,>),
             typeof(LoggingBehavior<,>),
             typeof(ValidationBehavior<,>),
+            typeof(OwnerCommandRefusalBehavior),
         ]);
         executionOrder.ShouldBe([
             "AuthorizationBehavior.Passed",

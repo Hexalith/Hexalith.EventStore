@@ -43,7 +43,7 @@ public static class Extensions {
         _ = builder.AddDefaultHealthChecks();
         _ = builder.Services.AddServiceDiscovery();
         _ = builder.Services.ConfigureHttpClientDefaults(static http => {
-            _ = http.AddStandardResilienceHandler()
+            _ = http.AddStandardResilienceHandler(BoundedInvocationResilienceExtensions.PreserveGovernedSingleAttempt)
                 .SelectPipelineBy(static _ => GetResiliencePipelineKey);
             _ = http.AddServiceDiscovery();
         });

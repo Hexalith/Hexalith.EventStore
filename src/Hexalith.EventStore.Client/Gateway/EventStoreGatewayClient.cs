@@ -132,6 +132,46 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     }
 
     /// <inheritdoc />
+    public async Task<GovernedCommandResponse> SendGovernedCommandAsync(GovernedCommandRequest request, string proof,
+        bool lookup = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Command);
+        ArgumentException.ThrowIfNullOrWhiteSpace(proof);
+        if (proof.Length > 8192 || _httpClient.DefaultRequestHeaders.Contains("Authorization")
+            || _httpClient.DefaultRequestHeaders.Contains("X-Hexalith-Scope")
+            || _httpClient.DefaultRequestHeaders.Contains("X-Hexalith-Tenant")
+            || !TenantCanonicalizer.TryCanonicalize(request.Command.Tenant, out string tenant)
+            || tenant != request.Command.Tenant)
+            throw new InvalidOperationException("Governed command transport requires one exact tenant-bound workload scope.");
+
+        string path = "api/v1/commands/bound/workload/governed" + (lookup ? "/receipt" : "");
+        using HttpResponseMessage response = await SendWorkloadAsync(HttpMethod.Post, path, request,
+            EventStoreGatewayWorkloadOperations.CommandSubmit, tenant, cancellationToken, governedCommandProof: proof)
+            .ConfigureAwait(false);
+        var status = (int)response.StatusCode switch
+        {
+            200 => GovernedCommandStatus.Committed,
+            409 => GovernedCommandStatus.Conflict,
+            404 => GovernedCommandStatus.NotFound,
+            403 => GovernedCommandStatus.Refused,
+            503 => GovernedCommandStatus.Unknown,
+            _ => (GovernedCommandStatus?)null,
+        };
+        if (status is null)
+        {
+            await ThrowGatewayExceptionAsync(response, cancellationToken).ConfigureAwait(false);
+            throw new EventStoreGatewayException((int)response.StatusCode, "Invalid governed reply");
+        }
+        GovernedCommandResponse? result = await response.Content.ReadFromJsonAsync<GovernedCommandResponse>(
+            JsonOptions, cancellationToken).ConfigureAwait(false);
+        if (result?.Status != status && !(status == GovernedCommandStatus.Unknown && result?.Status == GovernedCommandStatus.Refused)
+            || (status == GovernedCommandStatus.Committed) != (result?.Receipt is not null))
+            throw new EventStoreGatewayException((int)response.StatusCode, "Invalid governed reply");
+        return result!;
+    }
+
+    /// <inheritdoc />
     public async Task<CommandStatusQueryResponse?> GetWorkloadCommandStatusAsync(
         string tenant, string messageId, CancellationToken cancellationToken = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
@@ -229,10 +269,11 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     private async Task<HttpResponseMessage> SendWorkloadAsync(
         HttpMethod method, string path, object? body, string operation, string tenant,
         CancellationToken cancellationToken, string? streamReadProof = null, string? boundCommandProof = null,
-        string? explicitScope = null, string? nativeScanProof = null) {
+        string? explicitScope = null, string? nativeScanProof = null, string? governedCommandProof = null) {
         string? assertion = _workloadAssertions is null
             ? null
             : body switch {
+                GovernedCommandRequest governed => await _workloadAssertions.IssueAsync(operation, tenant, governed.Command.Domain, cancellationToken).ConfigureAwait(false),
                 BoundWorkloadCommandRequest bound => await _workloadAssertions.IssueAsync(operation, tenant, bound.Command.Domain, cancellationToken).ConfigureAwait(false),
                 SubmitCommandRequest command => await _workloadAssertions.IssueAsync(operation, tenant, command.Domain, cancellationToken).ConfigureAwait(false),
                 StreamReadRequest stream => await _workloadAssertions.IssueAsync(operation, tenant, stream.Domain, cancellationToken).ConfigureAwait(false),
@@ -252,6 +293,10 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
         }
         if (nativeScanProof is not null) {
             request.Headers.TryAddWithoutValidation(BoundNativeSourceScanProof.HeaderName, nativeScanProof);
+        }
+        if (governedCommandProof is not null) {
+            request.Options.Set(GovernedCommandRequest.SingleAttempt, true);
+            request.Headers.TryAddWithoutValidation(BoundGovernedCommandProof.HeaderName, governedCommandProof);
         }
         if (boundCommandProof is not null) {
             request.Headers.TryAddWithoutValidation(BoundWorkloadCommandProof.HeaderName, boundCommandProof);

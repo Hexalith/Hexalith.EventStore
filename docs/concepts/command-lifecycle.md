@@ -6,6 +6,8 @@ When you send a command to Hexalith.EventStore, it passes through a precise pipe
 
 > **Prerequisites:** [Architecture Overview](architecture-overview.md) — understand the system topology and DAPR building blocks before diving into the command flow
 
+For the separate opt-in path that commits a lifetime result and audit with the events, see [Governed Command Owner](governed-commands.md).
+
 ## What Happens When You Send a Command?
 
 When you sent `IncrementCounter` in the quickstart, here is what happened behind the scenes. The command traveled through eight distinct phases, each with a clear responsibility. The pipeline ensures that every command is authenticated and validated, that an eligible opaque-key first writer receives one protected execution, and that resulting events are safely persisted before publication.

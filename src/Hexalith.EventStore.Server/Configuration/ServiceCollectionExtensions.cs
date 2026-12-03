@@ -9,6 +9,7 @@ using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.DomainServices;
 using Hexalith.EventStore.Server.Events;
+using Hexalith.EventStore.Server.Governed;
 using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 
@@ -163,6 +164,9 @@ public static class EventStoreServerServiceCollectionExtensions {
         _ = services.AddHostedService<FoldedSnapshotQualificationHostedService>();
         services.TryAddSingleton<ITopicNameValidator, TopicNameValidator>();
         services.TryAddTransient<IProjectionUpdateOrchestrator, ProjectionUpdateOrchestrator>();
+        services.TryAddSingleton(provider => new GovernedCommandDomains(
+            (provider.GetService<IConfiguration>() ?? configuration)
+                .GetSection(GovernedCommandDomains.Section).Get<string[]>() ?? []));
         IConfigurationSection refusalSection = configuration.GetSection(OwnerCommandRefusalOptions.SectionName);
         _ = services.AddOptions<OwnerCommandRefusalOptions>()
             // Validate and cache once at startup. Do not register a configuration change token.
@@ -184,7 +188,7 @@ public static class EventStoreServerServiceCollectionExtensions {
             provider.GetRequiredService<ILogger<SubmitCommandHandler>>(), provider.GetService<ICommandCorrelationIndex>(),
             provider.GetService<IProjectionActivationOutbox>(), provider.GetService<IIdempotencyAdmissionCoordinator>(),
             provider.GetService<IConfiguration>(), provider.GetRequiredService<Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority>(),
-            provider.GetService<ProjectionActivationWorkerCapability>()));
+            provider.GetService<ProjectionActivationWorkerCapability>(), provider.GetService<GovernedCommandDomains>()));
         // MediatR's assembly scan may precede server registration. Replace only that
         // known default descriptor; consumer concrete and request-handler overrides win.
         foreach (ServiceDescriptor descriptor in services.Where(static descriptor =>

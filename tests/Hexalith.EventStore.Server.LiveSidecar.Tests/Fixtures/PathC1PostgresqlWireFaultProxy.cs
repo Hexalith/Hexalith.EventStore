@@ -134,6 +134,15 @@ public sealed class PathC1PostgresqlWireFaultProxy : IAsyncDisposable
         byte[] eventMarkerBytes = Encoding.UTF8.GetBytes($"||{targetActorId}||{targetActorId}:events:");
         byte[] witnessMarkerBytes = Encoding.UTF8.GetBytes($"||{targetActorId}||{AggregateActor.EventBatchCommitWitnessKey}");
 
+        Arm(actorBytes, eventMarkerBytes, witnessMarkerBytes, dropSubsequentReadbacks);
+    }
+
+    internal void ArmGovernedCommitAckDrop(string record, string operation, bool dropSubsequentReadbacks)
+        => Arm(Encoding.UTF8.GetBytes(operation), Encoding.UTF8.GetBytes(record),
+            Encoding.UTF8.GetBytes(operation), dropSubsequentReadbacks);
+
+    private void Arm(byte[] actorBytes, byte[] eventMarkerBytes, byte[] witnessMarkerBytes, bool dropSubsequentReadbacks)
+    {
         lock (_stateLock)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);

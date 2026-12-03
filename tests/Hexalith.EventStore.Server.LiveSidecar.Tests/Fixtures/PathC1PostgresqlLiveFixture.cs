@@ -20,6 +20,7 @@ using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.DomainServices;
 using Hexalith.EventStore.Server.Events;
+using Hexalith.EventStore.Server.Governed;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Testing.Fakes;
 
@@ -37,6 +38,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 /// </summary>
 public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
 {
+    internal const string GovernedComponent = "governed-owner-state";
     private const string PostgresImage = "postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636";
     private const string OwnerLabel = "hexalith.pathc1.owner";
     private const int HealthTimeoutSeconds = 60;
@@ -178,6 +180,33 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
             Environment.SetEnvironmentVariable("DAPR_GRPC_PORT", _previousDaprGrpcPort);
         }
     }
+
+    internal LiveGovernedAuthority GovernedAuthority { get; } = new();
+    internal LiveGovernedCounterContract GovernedContract { get; } = new();
+
+    internal GovernedCommandOwner CreateGovernedOwner(DaprClient client)
+        => new(client, GovernedAuthority, [GovernedContract], TimeProvider.System, new GovernedCommandDomains(["governed-counter"]));
+
+    internal async Task<GovernedCommandInstallation> ProvisionGovernedAsync(CancellationToken token)
+    {
+        var client = Services.GetRequiredService<DaprClient>();
+        var metadata = await client.GetMetadataAsync(token).ConfigureAwait(false);
+        var installation = new GovernedCommandInstallation("tenant-gov-" + Guid.NewGuid().ToString("N"),
+            Guid.NewGuid().ToString("N"), GovernedComponent, AppId, Guid.NewGuid().ToString("N"),
+            metadata.Extended["daprRuntimeVersion"], DateTimeOffset.UtcNow.AddMinutes(10));
+        GovernedAuthority.Installation = installation;
+        GovernedAuthority.DeniedPhase = null;
+        GovernedAuthority.ErasureApproved = false;
+        GovernedContract.BeforeEvaluate = null;
+        string address = DaprGovernedCommandStore.Address(installation, "owner-fence");
+        var metadataEntries = new Dictionary<string, string> { ["partitionKey"] = installation.Tenant };
+        // Qualification provisions one fresh namespace while no owner can execute. No runtime seeding API.
+        await client.SaveStateAsync(GovernedComponent, address, new GovernedOwnerState(installation.InstallationId,
+            installation.Fence, 1, []), metadata: metadataEntries, cancellationToken: token).ConfigureAwait(false);
+        return installation;
+    }
+
+    internal Task<string> ExecuteGovernedSqlAsync(string sql) => ExecutePostgresSqlAsync(sql);
 
     /// <summary>Resets in-memory test fakes, race controls, and wire fault proxy state between tests.</summary>
     public void ResetTestState()
@@ -520,6 +549,7 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
         builder.Configuration["Dapr:HttpPort"] = _daprHttpPort.ToString(CultureInfo.InvariantCulture);
         builder.Configuration["Dapr:GrpcPort"] = _daprGrpcPort.ToString(CultureInfo.InvariantCulture);
         builder.Configuration["EventStore:Actors:AggregateActorTypeName"] = AggregateActorTypeName;
+        builder.Configuration["EventStore:GovernedCommandDomains:0"] = "governed-counter";
         builder.Configuration["EventStore:Drain:InitialDrainDelay"] = "00:00:01";
         builder.Configuration["EventStore:Drain:DrainPeriod"] = "00:00:01";
         builder.Configuration["EventStore:ProjectionDispatch:RetryWorkerInterval"] = "00:10:00";
@@ -541,6 +571,7 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
         _ = builder.Services.AddSingleton(AppendDurabilityRaceControl);
         _ = builder.Services.AddSingleton<IGlobalPositionAllocator, LiveSidecarGlobalPositionAllocator>();
         _ = builder.Services.AddEventStoreServer(builder.Configuration);
+        _ = builder.Services.AddSingleton(sp => CreateGovernedOwner(sp.GetRequiredService<DaprClient>()));
         _ = builder.Services.AddSingleton<ITrustedEffectErasureAuthority, TrustedEffectErasureCapability>();
         _ = builder.Services.AddSingleton<IAggregateStateReconstructor, PathC1CounterReconstructor>();
         _ = builder.Services.AddEventStoreFoldedSnapshotQualification<Hexalith.EventStore.Sample.Counter.State.CounterState>(
@@ -719,6 +750,25 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
               - {{AppId}}
             """;
 
+        string governedYaml = $$"""
+            apiVersion: dapr.io/v1alpha1
+            kind: Component
+            metadata:
+              name: {{GovernedComponent}}
+            spec:
+              type: state.postgresql
+              version: v1
+              metadata:
+                - name: connectionString
+                  value: "{{_postgresConnectionString}}"
+                - name: tableName
+                  value: "governed_state"
+                - name: metadataTableName
+                  value: "governed_state_metadata"
+            scopes:
+              - {{AppId}}
+            """;
+
         string pubSubYaml = $$"""
             apiVersion: dapr.io/v1alpha1
             kind: Component
@@ -738,6 +788,7 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
 
         File.WriteAllText(Path.Combine(tempDir, "statestore.yaml"), stateStoreYaml);
         File.WriteAllText(Path.Combine(tempDir, "pubsub.yaml"), pubSubYaml);
+        File.WriteAllText(Path.Combine(tempDir, "governed.yaml"), governedYaml);
         return tempDir;
     }
 

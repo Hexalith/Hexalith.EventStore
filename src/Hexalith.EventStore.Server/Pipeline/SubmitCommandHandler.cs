@@ -2,6 +2,7 @@ using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.Server.Governed;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
@@ -23,6 +24,7 @@ namespace Hexalith.EventStore.Server.Pipeline;
 /// </summary>
 public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, SubmitCommandResult> {
     private ProjectionActivationWorkerCapability? projectionActivationWorker { get; }
+    private GovernedCommandDomains? governedDomains { get; }
     private ICommandStatusStore statusStore { get; }
     private ICommandArchiveStore archiveStore { get; }
     private ICommandRouter commandRouter { get; }
@@ -69,9 +71,10 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
         IIdempotencyAdmissionCoordinator? idempotencyAdmissionCoordinator = null,
         IConfiguration? humanAuthorityConfiguration = null,
         Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority = null,
-        ProjectionActivationWorkerCapability? projectionActivationWorker = null)
+        ProjectionActivationWorkerCapability? projectionActivationWorker = null, GovernedCommandDomains? governedDomains = null)
     {
         this.projectionActivationWorker = projectionActivationWorker;
+        this.governedDomains = governedDomains;
         this.statusStore = statusStore;
         this.archiveStore = archiveStore;
         this.commandRouter = commandRouter;
@@ -113,6 +116,8 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
 
     public async Task<SubmitCommandResult> Handle(SubmitCommand request, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(request);
+        if (governedDomains?.Contains(request.Domain) == true)
+            throw new OwnerCommandRefusedException("governed_command_required", request.CorrelationId);
         DispatchDiagnostics? diagnostics = DispatchDiagnostics.Create(logger, cancellationToken);
         RouteCatalogDispatchLease? catalogLease;
         using (var stage = diagnostics?.Start(DispatchStageName.SubmitAcquire))
