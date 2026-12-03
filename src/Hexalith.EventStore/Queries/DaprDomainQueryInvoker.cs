@@ -17,6 +17,8 @@ namespace Hexalith.EventStore.Queries;
 /// The caller's human bearer is never forwarded to a domain service (FR28). The platform outbound handler attaches
 /// EventStore's own short-lived workload assertion for the <c>query</c> operation; the acting user travels only as
 /// <see cref="QueryEnvelope.UserId"/>, and any administrator flag is re-verified by the domain-service boundary.
+/// The named resilience policy handles dispatch through headers. The invoker gives parsed response bodies an
+/// independent deadline with the same configured duration and does not retry an interrupted body.
 /// </remarks>
 public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
     /// <summary>The independently bounded HTTP client used only for domain queries.</summary>
@@ -27,6 +29,8 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
     private IDomainServiceResolver resolver { get; }
     private ILogger<DaprDomainQueryInvoker> logger { get; }
     private Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority { get; }
+    private readonly TimeSpan _bodyBudget;
+    private readonly TimeProvider _clock;
 
     /// <summary>Creates a catalog-enforced runtime entry point.</summary>
     public DaprDomainQueryInvoker(
@@ -46,18 +50,25 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
         IHttpClientFactory httpClientFactory,
         IDomainServiceResolver resolver,
         ILogger<DaprDomainQueryInvoker> logger,
-        Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority = null)
+        Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority = null,
+        TimeSpan? bodyBudget = null,
+        TimeProvider? clock = null)
     {
         this.daprClient = daprClient;
         this.httpClientFactory = httpClientFactory;
         this.resolver = resolver;
         this.logger = logger;
         this.catalogAuthority = catalogAuthority;
-
+        _bodyBudget = bodyBudget ?? GetInvocationTimeout(new DomainServiceOptions());
+        _clock = clock ?? TimeProvider.System;
     }
 
     /// <summary>The domain-service method name for handler-based queries (the SDK's <c>/query</c> endpoint).</summary>
     public const string QueryMethodName = "query";
+
+    /// <summary>Uses the validated domain invocation policy for each independently bounded HTTP phase.</summary>
+    internal static TimeSpan GetInvocationTimeout(DomainServiceOptions options)
+        => TimeSpan.FromSeconds(Math.Max(30, options.InvocationTimeoutSeconds));
 
     /// <inheritdoc/>
     public async Task<QueryResult> InvokeAsync(QueryEnvelope query, CancellationToken cancellationToken = default) {
@@ -92,14 +103,15 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
                 query);
             if (query.CallerAuthority is not null) httpRequest.Options.Set(QueryCallerAuthorityBinding.RequestBindings, QueryCallerAuthorityBinding.Bind(query));
             HttpClient httpClient = httpClientFactory.CreateClient(HttpClientName);
-            using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
+            long requestStarted = _clock.GetTimestamp();
+            using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             if (httpResponse.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return QueryResult.Failure("safe-denial");
             if (committed is not null && httpResponse.StatusCode == HttpStatusCode.ServiceUnavailable)
                 throw new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogUnavailableException("The committed query receiver refused catalog authority.");
             if (!httpResponse.IsSuccessStatusCode && httpResponse.StatusCode != HttpStatusCode.BadRequest)
                 return QueryResult.Failure(QueryAdapterFailureReason.QueryExecutionFailure);
-            QueryResult? result = await httpResponse.Content
-                .ReadFromJsonAsync<QueryResult>(cancellationToken)
+            QueryResult? result = await ReadBodyAsync(httpClient, httpResponse.Content, requestStarted, cancellationToken)
                 .ConfigureAwait(false);
             if (httpResponse.StatusCode == HttpStatusCode.BadRequest)
             {
@@ -115,6 +127,10 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
         catch (Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogUnavailableException) {
             throw;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
         catch (OperationCanceledException) {
             throw;
         }
@@ -128,6 +144,47 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
                 query.QueryType,
                 query.CorrelationId);
             return QueryResult.Failure(QueryAdapterFailureReason.QueryExecutionFailure);
+        }
+    }
+
+    private async Task<QueryResult?> ReadBodyAsync(HttpClient client, HttpContent content, long requestStarted, CancellationToken cancellationToken)
+    {
+        long bodyStarted = _clock.GetTimestamp();
+        TimeSpan budget = _bodyBudget;
+        if (client.Timeout != Timeout.InfiniteTimeSpan)
+        {
+            TimeSpan remaining = client.Timeout - _clock.GetElapsedTime(requestStarted, bodyStarted);
+            if (remaining < budget) budget = remaining;
+        }
+
+        if (budget <= TimeSpan.Zero)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new TimeoutException();
+        }
+
+        using var deadline = new CancellationTokenSource(budget, _clock);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        void CheckDeadline()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested || _clock.GetElapsedTime(bodyStarted) >= budget)
+                throw new TimeoutException();
+        }
+
+        try
+        {
+            // ResponseHeadersRead deliberately leaves consumption outside resilience retries.
+            await content.LoadIntoBufferAsync(client.MaxResponseContentBufferSize, lifetime.Token).ConfigureAwait(false);
+            CheckDeadline();
+            QueryResult? result = await content.ReadFromJsonAsync<QueryResult>(lifetime.Token).ConfigureAwait(false);
+            CheckDeadline();
+            return result;
+        }
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The domain query response body exceeded its invocation budget.", exception);
         }
     }
 }

@@ -2,6 +2,7 @@ using Hexalith.EventStore.Queries;
 using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.Server.DomainServices;
 using Hexalith.EventStore.ServiceDefaults;
+using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http.Resilience;
@@ -27,19 +28,26 @@ public static class DomainQueryRoutingServiceCollectionExtensions {
 
         _ = services.AddHttpClient(DaprDomainQueryInvoker.HttpClientName)
             .AddEventStoreBoundedInvocationResilience();
-        // Only this host-owned query pipeline encloses the domain service's complete invocation.
-        // Resolve the server's validated options while retaining the shared thirty-second minimum.
+        // The named resilience pipeline owns dispatch through headers. Body consumption gets a
+        // separate deadline using the same options-derived budget, without retrying the invocation.
         _ = services.AddOptions<HttpStandardResilienceOptions>(DaprDomainQueryInvoker.HttpClientName + "-standard")
             .Configure<IOptions<DomainServiceOptions>>(static (options, domainServices) =>
             {
-                TimeSpan timeout = TimeSpan.FromSeconds(Math.Max(30, domainServices.Value.InvocationTimeoutSeconds));
+                TimeSpan timeout = DaprDomainQueryInvoker.GetInvocationTimeout(domainServices.Value);
                 options.AttemptTimeout.Timeout = timeout;
                 options.TotalRequestTimeout.Timeout = timeout;
                 options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(
                     Math.Max(options.CircuitBreaker.SamplingDuration.TotalSeconds, timeout.TotalSeconds * 2));
             });
         services.TryAddSingleton<IDomainQueryHandlerRegistry, DaprDomainQueryHandlerRegistry>();
-        services.TryAddTransient<IDomainQueryInvoker, DaprDomainQueryInvoker>();
+        services.TryAddTransient<IDomainQueryInvoker>(static provider => new DaprDomainQueryInvoker(
+            provider.GetRequiredService<Dapr.Client.DaprClient>(),
+            provider.GetRequiredService<IHttpClientFactory>(),
+            provider.GetRequiredService<IDomainServiceResolver>(),
+            provider.GetRequiredService<ILogger<DaprDomainQueryInvoker>>(),
+            provider.GetRequiredService<IRouteCatalogAuthority>(),
+            DaprDomainQueryInvoker.GetInvocationTimeout(provider.GetRequiredService<IOptions<DomainServiceOptions>>().Value),
+            provider.GetService<TimeProvider>()));
 
         // Register the concrete projection-actor router and decorate IQueryRouter with the handler-aware
         // router. The factory passes the concrete QueryRouter as the inner router (resolving IQueryRouter

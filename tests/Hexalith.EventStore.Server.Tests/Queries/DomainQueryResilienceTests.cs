@@ -10,6 +10,7 @@ using Hexalith.EventStore.Queries;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.DomainServices;
 using Hexalith.EventStore.Server.Tests.Routing;
+using Hexalith.EventStore.Server.Tests.Security;
 using Hexalith.EventStore.ServiceDefaults;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
@@ -159,6 +160,135 @@ public sealed class DomainQueryResilienceTests
         await canceled.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         attempts.ShouldBe(1);
         capture.OutstandingLeases.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(null, 30, HttpStatusCode.OK)]
+    [InlineData(45, 45, HttpStatusCode.OK)]
+    [InlineData(45, 45, HttpStatusCode.BadRequest)]
+    public async Task NativeQueryBodyHasItsOwnConfiguredDeadlineWithoutRetrying(int? invocationSeconds, int budget, HttpStatusCode status)
+    {
+        var clock = new RetainedHistoryTimeProvider(DateTimeOffset.UnixEpoch);
+        int attempts = 0;
+        using var content = new NativeQueryTestContent((_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+        var capture = new BoundedInvocationResilienceCapture((request, _) =>
+        {
+            AssertOwnedQuery(request);
+            Interlocked.Increment(ref attempts);
+            clock.Advance(TimeSpan.FromSeconds(29));
+            return Task.FromResult(new HttpResponseMessage(status) { Content = content });
+        });
+        using ServiceProvider services = Services(capture, registrations => registrations.AddSingleton<TimeProvider>(clock), invocationSeconds);
+        CancellationToken watchdog = TestContext.Current.CancellationToken;
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(watchdog);
+        Task<QueryResult> query = services.GetRequiredService<IDomainQueryInvoker>().InvokeAsync(Query(), caller.Token);
+        try
+        {
+            CancellationToken bodyToken = await content.Started.WaitAsync(TimeSpan.FromSeconds(5), watchdog);
+            capture.OutstandingLeases.ShouldBe(1, "the query's committed route remains fenced through body processing");
+            clock.LastDueTime.ShouldBe(TimeSpan.FromSeconds(budget));
+            clock.Advance(TimeSpan.FromSeconds(budget - 1));
+            bodyToken.IsCancellationRequested.ShouldBeFalse();
+            query.IsCompleted.ShouldBeFalse();
+            clock.Advance(TimeSpan.FromSeconds(1));
+
+            QueryResult result = await query.WaitAsync(TimeSpan.FromSeconds(5), watchdog);
+            result.Success.ShouldBeFalse();
+            result.ErrorMessage.ShouldBe(QueryAdapterFailureReason.QueryExecutionFailure);
+            bodyToken.IsCancellationRequested.ShouldBeTrue();
+            content.Disposed.ShouldBeTrue();
+            attempts.ShouldBe(1);
+            capture.OutstandingLeases.ShouldBe(0);
+        }
+        finally
+        {
+            await caller.CancelAsync();
+        }
+    }
+
+    [Fact]
+    public async Task NativeQueryBodyCallerCancellationRemainsCancellationAndReleasesTheQueryFence()
+    {
+        var clock = new RetainedHistoryTimeProvider(DateTimeOffset.UnixEpoch);
+        using var content = new NativeQueryTestContent((_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+        var capture = new BoundedInvocationResilienceCapture((request, _) =>
+        {
+            AssertOwnedQuery(request);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        using ServiceProvider services = Services(capture, registrations => registrations.AddSingleton<TimeProvider>(clock));
+        CancellationToken watchdog = TestContext.Current.CancellationToken;
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(watchdog);
+        Task<QueryResult> query = services.GetRequiredService<IDomainQueryInvoker>().InvokeAsync(Query(), caller.Token);
+        CancellationToken bodyToken = await content.Started.WaitAsync(TimeSpan.FromSeconds(5), watchdog);
+        await caller.CancelAsync();
+
+        OperationCanceledException error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => query.WaitAsync(TimeSpan.FromSeconds(5), watchdog));
+        error.CancellationToken.ShouldBe(caller.Token);
+        bodyToken.IsCancellationRequested.ShouldBeTrue();
+        content.Disposed.ShouldBeTrue();
+        capture.OutstandingLeases.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "safe-denial")]
+    [InlineData(HttpStatusCode.NotFound, "safe-denial")]
+    [InlineData(HttpStatusCode.InternalServerError, QueryAdapterFailureReason.QueryExecutionFailure)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, null)]
+    public async Task NativeQueryStatusWithoutBodyKeepsTheClosedOutcome(HttpStatusCode status, string? failure)
+    {
+        using var content = new NativeQueryTestContent((_, _) => throw new InvalidOperationException("Unexpected body read."));
+        var capture = new BoundedInvocationResilienceCapture((request, _) =>
+        {
+            AssertOwnedQuery(request);
+            return Task.FromResult(new HttpResponseMessage(status) { Content = content });
+        });
+        using ServiceProvider services = Services(capture, registrations =>
+            registrations.Configure<HttpStandardResilienceOptions>(DaprDomainQueryInvoker.HttpClientName + "-standard", options =>
+                options.Retry.ShouldHandle = static _ => ValueTask.FromResult(false)));
+        IDomainQueryInvoker invoker = services.GetRequiredService<IDomainQueryInvoker>();
+
+        if (failure is null)
+        {
+            await Should.ThrowAsync<RouteCatalogUnavailableException>(() => invoker.InvokeAsync(Query(), TestContext.Current.CancellationToken));
+        }
+        else
+        {
+            QueryResult result = await invoker.InvokeAsync(Query(), TestContext.Current.CancellationToken);
+            result.Success.ShouldBeFalse();
+            result.ErrorMessage.ShouldBe(failure);
+        }
+
+        content.Started.IsCompleted.ShouldBeFalse();
+        content.Disposed.ShouldBeTrue();
+        capture.OutstandingLeases.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NativeQueryBodyRetainsTheNamedClientsBufferBound(bool fits)
+    {
+        byte[] response = JsonSerializer.SerializeToUtf8Bytes(
+            QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { items = Array.Empty<object>() }), "tenant-index"),
+            JsonSerializerOptions.Web);
+        using var content = new NativeQueryTestContent(
+            (stream, token) => stream.WriteAsync(response.AsMemory(), token).AsTask());
+        var capture = new BoundedInvocationResilienceCapture((request, _) =>
+        {
+            AssertOwnedQuery(request);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        using ServiceProvider services = Services(capture, registrations => registrations.AddHttpClient(DaprDomainQueryInvoker.HttpClientName,
+            client => client.MaxResponseContentBufferSize = fits ? response.Length : response.Length - 1));
+        QueryResult result = await services.GetRequiredService<IDomainQueryInvoker>().InvokeAsync(Query(), TestContext.Current.CancellationToken);
+
+        result.Success.ShouldBe(fits);
+        result.ErrorMessage.ShouldBe(fits ? null : QueryAdapterFailureReason.QueryExecutionFailure);
+        content.Started.IsCompleted.ShouldBeTrue();
+        content.Disposed.ShouldBeTrue();
+        capture.OutstandingLeases.ShouldBe(0);
     }
 
     [Theory(Timeout = 60000)]
