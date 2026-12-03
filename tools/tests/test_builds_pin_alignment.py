@@ -1,4 +1,4 @@
-"""Offline alignment and tamper regression tests for Story 3.21 C1 (Hexalith.Builds v6.12.2)."""
+"""Verify the active Builds release pin and replay the historical Story 3.21 C1 identity."""
 
 from __future__ import annotations
 
@@ -11,30 +11,68 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-EXPECTED_VERSION = "6.12.2"
-EXPECTED_TAG = "v6.12.2"
-EXPECTED_TAG_REF = f"refs/tags/{EXPECTED_TAG}"
-EXPECTED_COMMIT_SHA = "9ebef3185051adc0dc0c0393e9c33998f048d712"
-EXPECTED_TREE_SHA = "ff6e7b1b14bd52563be1cb30fff99c88585fd9c8"
-EXPECTED_PUBLICATION_RELPATH = (
-    "deploy/dapr/qualification/public-identities/builds-v6.12.2/hexalith-package-publication.v1.json"
+@dataclass(frozen=True)
+class BuildsPin:
+    version: str
+    commit: str
+    tree: str
+    publication_sha256: str
+    artifact_run: int
+    artifact_id: int
+    artifact_digest: str
+    cli_archive_sha256: str
+    tooling_dll_sha256: str
+
+    @property
+    def tag(self) -> str:
+        return f"v{self.version}"
+
+    @property
+    def tag_ref(self) -> str:
+        return f"refs/tags/{self.tag}"
+
+    @property
+    def publication_relpath(self) -> str:
+        return f"deploy/dapr/qualification/public-identities/builds-{self.tag}/hexalith-package-publication.v1.json"
+
+
+# The frozen C1 receipt remains tied to this exact historical publication.
+STORY_3_21_C1_PIN = BuildsPin(
+    version="6.12.2",
+    commit="9ebef3185051adc0dc0c0393e9c33998f048d712",
+    tree="ff6e7b1b14bd52563be1cb30fff99c88585fd9c8",
+    publication_sha256="d007b6dd2cdfa6885ab45642bb1eb9cb8252cd1f374604b04d1c841ef5d27dac",
+    artifact_run=46589344222,
+    artifact_id=15459042264,
+    artifact_digest="sha256:870318053c1a8c5c2dbdf548cfb131b222fd22b056ace7f7b4cb37cb13818cd2",
+    cli_archive_sha256="2e02e6b483701c9f4ad31d721f81b10ef4f763d207a0b3351f6cc85e7eed13c9",
+    tooling_dll_sha256="4416c0612a1026850391821b440e14561c371720858663cda66b06ddc7533397",
 )
-EXPECTED_PUBLICATION_SHA256 = "d007b6dd2cdfa6885ab45642bb1eb9cb8252cd1f374604b04d1c841ef5d27dac"
+
+# Only the active published tuple is accepted by the live checkout gate.
+ACTIVE_PIN = BuildsPin(
+    version="6.13.0",
+    commit="46ccf74424acb17366f556aec3222ad2b6c8d99f",
+    tree="5945a55fa2e572228d6ab8dd0f3cfbe793d444c8",
+    publication_sha256="31a248453fc273ea8ef4efc6baab7632208d6035df69a695c40d9a7877f430fd",
+    artifact_run=46847446799,
+    artifact_id=15585989600,
+    artifact_digest="sha256:632400318bfa1d3327d6170fcad4df2614213c086df7718d4476f3adcab2f474",
+    cli_archive_sha256="9a9d5681cb459c5df1b6a5764927f79a09a4ee03019f36a9acec7f5a47d73ac0",
+    tooling_dll_sha256="677b0622e5bbcd8c92ac8e1d879bbb453a429de386041b13f58a174f31674c5b",
+)
+
 EXPECTED_PUBLICATION_SIZE = 50_575
 MAX_COMMITTED_FILE_BYTES = 1_048_576
-EXPECTED_ARTIFACT_RUN = 46589344222
-EXPECTED_ARTIFACT_ID = 15459042264
-EXPECTED_ARTIFACT_DIGEST = "sha256:870318053c1a8c5c2dbdf548cfb131b222fd22b056ace7f7b4cb37cb13818cd2"
 EXPECTED_CLI_PACKAGE_ID = "Hexalith.Builds.Module.Cli"
 EXPECTED_CLI_TOOL_KEY = "hexalith.builds.module.cli"
-EXPECTED_CLI_ARCHIVE_SHA256 = "2e02e6b483701c9f4ad31d721f81b10ef4f763d207a0b3351f6cc85e7eed13c9"
 EXPECTED_CLI_FILES_COUNT = 330
 EXPECTED_TOOLING_DLL_KEY = "tools/net11.0/any/Hexalith.Builds.Tooling.dll"
-EXPECTED_TOOLING_DLL_SHA256 = "4416c0612a1026850391821b440e14561c371720858663cda66b06ddc7533397"
 
 EXPECTED_TOOL_FIELDS = frozenset({"version", "commands", "rollForward"})
 EXPECTED_OTHER_TOOLS = {
@@ -115,14 +153,14 @@ def _nested_dict_get(mapping: object, *keys: str) -> object:
     return current
 
 
-def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
-    """Validate EventStore Builds v6.12.2 pin alignment and return fail-closed error strings."""
+def verify_builds_pin_alignment(repo_root: Path, *, pin: BuildsPin = ACTIVE_PIN) -> list[str]:
+    """Validate a known Builds publication tuple and return fail-closed error strings."""
     errors: list[str] = []
 
-    pub_path = repo_root / EXPECTED_PUBLICATION_RELPATH
+    pub_path = repo_root / pin.publication_relpath
     pub_data: dict | None = None
     if not pub_path.is_file():
-        errors.append(f"publication.path: missing retained manifest at {EXPECTED_PUBLICATION_RELPATH}")
+        errors.append(f"publication.path: missing retained manifest at {pin.publication_relpath}")
     else:
         raw_bytes = pub_path.read_bytes()
         if len(raw_bytes) > MAX_COMMITTED_FILE_BYTES:
@@ -134,9 +172,9 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
                 f"publication.size: expected {EXPECTED_PUBLICATION_SIZE}, got {len(raw_bytes)}"
             )
         actual_pub_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-        if actual_pub_sha256 != EXPECTED_PUBLICATION_SHA256:
+        if actual_pub_sha256 != pin.publication_sha256:
             errors.append(
-                f"publication.fileSha256: expected {EXPECTED_PUBLICATION_SHA256}, got {actual_pub_sha256}"
+                f"publication.fileSha256: expected {pin.publication_sha256}, got {actual_pub_sha256}"
             )
         try:
             parsed_pub = json.loads(raw_bytes.decode("utf-8"))
@@ -159,25 +197,25 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
             errors.append(
                 f"publication.repository: expected 'Hexalith/Hexalith.Builds', got {pub_data.get('repository')!r}"
             )
-        if not _exact_value(pub_data.get("version"), EXPECTED_VERSION):
+        if not _exact_value(pub_data.get("version"), pin.version):
             errors.append(
-                f"publication.version: expected {EXPECTED_VERSION!r}, got {pub_data.get('version')!r}"
+                f"publication.version: expected {pin.version!r}, got {pub_data.get('version')!r}"
             )
-        if not _exact_value(pub_data.get("sha"), EXPECTED_COMMIT_SHA):
+        if not _exact_value(pub_data.get("sha"), pin.commit):
             errors.append(
-                f"publication.sha: expected {EXPECTED_COMMIT_SHA!r}, got {pub_data.get('sha')!r}"
+                f"publication.sha: expected {pin.commit!r}, got {pub_data.get('sha')!r}"
             )
-        if not _exact_value(pub_data.get("artifactRun"), EXPECTED_ARTIFACT_RUN):
+        if not _exact_value(pub_data.get("artifactRun"), pin.artifact_run):
             errors.append(
-                f"publication.artifactRun: expected {EXPECTED_ARTIFACT_RUN}, got {pub_data.get('artifactRun')!r}"
+                f"publication.artifactRun: expected {pin.artifact_run}, got {pub_data.get('artifactRun')!r}"
             )
-        if not _exact_value(pub_data.get("artifactId"), EXPECTED_ARTIFACT_ID):
+        if not _exact_value(pub_data.get("artifactId"), pin.artifact_id):
             errors.append(
-                f"publication.artifactId: expected {EXPECTED_ARTIFACT_ID}, got {pub_data.get('artifactId')!r}"
+                f"publication.artifactId: expected {pin.artifact_id}, got {pub_data.get('artifactId')!r}"
             )
-        if not _exact_value(pub_data.get("artifactDigest"), EXPECTED_ARTIFACT_DIGEST):
+        if not _exact_value(pub_data.get("artifactDigest"), pin.artifact_digest):
             errors.append(
-                f"publication.artifactDigest: expected {EXPECTED_ARTIFACT_DIGEST!r}, "
+                f"publication.artifactDigest: expected {pin.artifact_digest!r}, "
                 f"got {pub_data.get('artifactDigest')!r}"
             )
 
@@ -198,10 +236,10 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
             else:
                 cli_entry = cli_entries[0]
                 archive_sha = cli_entry.get("archiveSha256")
-                if not _exact_value(archive_sha, EXPECTED_CLI_ARCHIVE_SHA256):
+                if not _exact_value(archive_sha, pin.cli_archive_sha256):
                     errors.append(
                         f"publication.packages[{EXPECTED_CLI_PACKAGE_ID}].archiveSha256: "
-                        f"expected {EXPECTED_CLI_ARCHIVE_SHA256}, got {archive_sha!r}"
+                        f"expected {pin.cli_archive_sha256}, got {archive_sha!r}"
                     )
                 files_map = cli_entry.get("files")
                 if not isinstance(files_map, dict):
@@ -213,10 +251,10 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
                             f"expected {EXPECTED_CLI_FILES_COUNT}, got {len(files_map)}"
                         )
                     tooling_sha = files_map.get(EXPECTED_TOOLING_DLL_KEY)
-                    if not _exact_value(tooling_sha, EXPECTED_TOOLING_DLL_SHA256):
+                    if not _exact_value(tooling_sha, pin.tooling_dll_sha256):
                         errors.append(
                             f"publication.packages[{EXPECTED_CLI_PACKAGE_ID}].files[{EXPECTED_TOOLING_DLL_KEY}]: "
-                            f"expected {EXPECTED_TOOLING_DLL_SHA256}, got {tooling_sha!r}"
+                            f"expected {pin.tooling_dll_sha256}, got {tooling_sha!r}"
                         )
 
     tools_path = repo_root / ".config" / "dotnet-tools.json"
@@ -259,7 +297,7 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
                 expected_all_tools = {
                     **EXPECTED_OTHER_TOOLS,
                     EXPECTED_CLI_TOOL_KEY: {
-                        "version": EXPECTED_VERSION,
+                        "version": pin.version,
                         "commands": ["hexalith-module"],
                         "rollForward": False,
                     },
@@ -317,9 +355,9 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
             errors.append(f"references/Hexalith.Builds:HEAD: git rev-parse failed ({head_proc.stderr.strip()})")
         else:
             actual_head = head_proc.stdout.strip()
-            if actual_head != EXPECTED_COMMIT_SHA:
+            if actual_head != pin.commit:
                 errors.append(
-                    f"references/Hexalith.Builds:HEAD: expected {EXPECTED_COMMIT_SHA}, got {actual_head}"
+                    f"references/Hexalith.Builds:HEAD: expected {pin.commit}, got {actual_head}"
                 )
             if pub_data is not None and pub_data.get("sha") and actual_head != pub_data["sha"]:
                 errors.append(
@@ -334,20 +372,20 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
             )
         else:
             actual_tree = tree_proc.stdout.strip()
-            if actual_tree != EXPECTED_TREE_SHA:
+            if actual_tree != pin.tree:
                 errors.append(
-                    f"references/Hexalith.Builds:tree: expected {EXPECTED_TREE_SHA}, got {actual_tree}"
+                    f"references/Hexalith.Builds:tree: expected {pin.tree}, got {actual_tree}"
                 )
 
-        tag_proc = _run_git(builds_dir, "rev-parse", "--verify", f"{EXPECTED_TAG_REF}^{{commit}}")
+        tag_proc = _run_git(builds_dir, "rev-parse", "--verify", f"{pin.tag_ref}^{{commit}}")
         if tag_proc.returncode != 0:
             errors.append(
-                f"references/Hexalith.Builds:tag.{EXPECTED_TAG}: missing tag {EXPECTED_TAG_REF} "
+                f"references/Hexalith.Builds:tag.{pin.tag}: missing tag {pin.tag_ref} "
                 f"({tag_proc.stderr.strip()})"
             )
         elif head_proc.returncode == 0 and tag_proc.stdout.strip() != head_proc.stdout.strip():
             errors.append(
-                f"references/Hexalith.Builds:tag.{EXPECTED_TAG}: {EXPECTED_TAG_REF} resolves to "
+                f"references/Hexalith.Builds:tag.{pin.tag}: {pin.tag_ref} resolves to "
                 f"{tag_proc.stdout.strip()}, HEAD is {head_proc.stdout.strip()}"
             )
 
@@ -525,15 +563,20 @@ def verify_builds_pin_alignment(repo_root: Path) -> list[str]:
     return errors
 
 
-def _make_disposable_repo(tmp_dir: Path) -> Path:
+def _make_disposable_repo(tmp_dir: Path, pin: BuildsPin = ACTIVE_PIN) -> Path:
     """Create a minimal disposable copy of the aligned inputs for tamper testing."""
     repo = tmp_dir / "repo"
     (repo / ".config").mkdir(parents=True)
-    shutil.copy2(ROOT / ".config" / "dotnet-tools.json", repo / ".config" / "dotnet-tools.json")
+    tools_path = repo / ".config" / "dotnet-tools.json"
+    shutil.copy2(ROOT / ".config" / "dotnet-tools.json", tools_path)
+    if pin != ACTIVE_PIN:
+        tools = json.loads(tools_path.read_bytes())
+        tools["tools"][EXPECTED_CLI_TOOL_KEY]["version"] = pin.version
+        tools_path.write_text(json.dumps(tools, indent=2) + "\n", encoding="utf-8")
 
-    pub_dst = repo / EXPECTED_PUBLICATION_RELPATH
+    pub_dst = repo / pin.publication_relpath
     pub_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / EXPECTED_PUBLICATION_RELPATH, pub_dst)
+    shutil.copy2(ROOT / pin.publication_relpath, pub_dst)
 
     for lock_relpath in KAFKA_LOCK_RELPATHS:
         lock_dst = repo / lock_relpath
@@ -552,7 +595,7 @@ def _make_disposable_repo(tmp_dir: Path) -> Path:
     )
     if clone_proc.returncode != 0:
         raise RuntimeError(f"local Builds clone failed: {clone_proc.stderr}")
-    checkout_proc = _run_git(builds_dst, "checkout", "--quiet", EXPECTED_TAG)
+    checkout_proc = _run_git(builds_dst, "checkout", "--quiet", pin.tag_ref)
     if checkout_proc.returncode != 0:
         raise RuntimeError(f"local Builds checkout failed: {checkout_proc.stderr}")
     return repo
@@ -572,12 +615,27 @@ class BuildsPinAlignmentTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn("PASS: Builds v6.12.2 pin alignment verified", proc.stdout)
+        self.assertIn(f"PASS: Builds {ACTIVE_PIN.tag} pin alignment verified", proc.stdout)
 
     def test_disposable_clone_baseline_passes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="builds-pin-align-") as tmp:
             repo = _make_disposable_repo(Path(tmp))
             self.assertEqual([], verify_builds_pin_alignment(repo))
+
+    def test_historical_c1_tuple_is_preserved_but_cannot_satisfy_active_gate(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="builds-pin-align-c1-") as tmp:
+            repo = _make_disposable_repo(Path(tmp), STORY_3_21_C1_PIN)
+            self.assertEqual([], verify_builds_pin_alignment(repo, pin=STORY_3_21_C1_PIN))
+
+            active_manifest = repo / ACTIVE_PIN.publication_relpath
+            active_manifest.parent.mkdir(parents=True)
+            shutil.copy2(ROOT / ACTIVE_PIN.publication_relpath, active_manifest)
+            errors = verify_builds_pin_alignment(repo)
+            self.assertTrue(any(error.startswith("references/Hexalith.Builds:HEAD:") for error in errors), errors)
+            self.assertTrue(
+                any(error.startswith(f"dotnet-tools.json:tools.{EXPECTED_CLI_TOOL_KEY}.version:") for error in errors),
+                errors,
+            )
 
     def test_mutated_dotnet_tools_cli_version_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="builds-pin-align-") as tmp:
@@ -632,7 +690,7 @@ class BuildsPinAlignmentTests(unittest.TestCase):
             (repo / "references" / "Hexalith.Builds" / "Props" / "dapr-toolchain-sha256.json").write_text(
                 "null\n", encoding="utf-8"
             )
-            (repo / EXPECTED_PUBLICATION_RELPATH).write_text("[]\n", encoding="utf-8")
+            (repo / ACTIVE_PIN.publication_relpath).write_text("[]\n", encoding="utf-8")
 
             errors = verify_builds_pin_alignment(repo)
             self.assertTrue(any("dotnet-tools.json: expected JSON object" in err for err in errors), errors)
@@ -645,7 +703,7 @@ class BuildsPinAlignmentTests(unittest.TestCase):
     def test_mutated_publication_fields_and_duplicates_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="builds-pin-align-") as tmp:
             repo = _make_disposable_repo(Path(tmp))
-            pub_path = repo / EXPECTED_PUBLICATION_RELPATH
+            pub_path = repo / ACTIVE_PIN.publication_relpath
             data = json.loads(pub_path.read_text(encoding="utf-8"))
             data["version"] = "6.12.1"
             data["sha"] = "6d560cb3726c95ce3d2a574cb2bf692d8dda6223"
@@ -687,7 +745,7 @@ class BuildsPinAlignmentTests(unittest.TestCase):
     def test_mutated_publication_bytes_only_and_missing_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="builds-pin-align-") as tmp:
             repo = _make_disposable_repo(Path(tmp))
-            pub_path = repo / EXPECTED_PUBLICATION_RELPATH
+            pub_path = repo / ACTIVE_PIN.publication_relpath
             pub_path.write_bytes(pub_path.read_bytes() + b"\n")
 
             errors = verify_builds_pin_alignment(repo)
@@ -709,7 +767,7 @@ class BuildsPinAlignmentTests(unittest.TestCase):
                 proc = _run_git(builds_dir, *git_args)
                 self.assertEqual(0, proc.returncode, proc.stderr)
 
-            # Same-tree untagged commit (simulating untagged 6d560cb3 over v6.12.2 tree).
+            # A same-tree untagged commit cannot substitute for the published tag.
             empty_proc = _run_git(
                 builds_dir,
                 "commit",
@@ -727,7 +785,7 @@ class BuildsPinAlignmentTests(unittest.TestCase):
                 same_tree_errors,
             )
             self.assertTrue(
-                any(f"references/Hexalith.Builds:tag.{EXPECTED_TAG}" in err for err in same_tree_errors),
+                any(f"references/Hexalith.Builds:tag.{ACTIVE_PIN.tag}" in err for err in same_tree_errors),
                 same_tree_errors,
             )
             self.assertFalse(
@@ -764,14 +822,14 @@ class BuildsPinAlignmentTests(unittest.TestCase):
             builds_dir = repo / "references" / "Hexalith.Builds"
 
             # Delete the real tag and spoof it with a branch of the same name at HEAD.
-            del_tag = _run_git(builds_dir, "tag", "-d", EXPECTED_TAG)
+            del_tag = _run_git(builds_dir, "tag", "-d", ACTIVE_PIN.tag)
             self.assertEqual(0, del_tag.returncode, del_tag.stderr)
-            spoof_branch = _run_git(builds_dir, "branch", EXPECTED_TAG, "HEAD")
+            spoof_branch = _run_git(builds_dir, "branch", ACTIVE_PIN.tag, "HEAD")
             self.assertEqual(0, spoof_branch.returncode, spoof_branch.stderr)
 
             tag_errors = verify_builds_pin_alignment(repo)
             self.assertTrue(
-                any(f"references/Hexalith.Builds:tag.{EXPECTED_TAG}" in err for err in tag_errors),
+                any(f"references/Hexalith.Builds:tag.{ACTIVE_PIN.tag}" in err for err in tag_errors),
                 tag_errors,
             )
 
@@ -908,7 +966,7 @@ def _cli_main(argv: list[str]) -> int:
             for err in errors:
                 print(f"FAIL: {err}", file=sys.stderr)
             return 1
-        print(f"PASS: Builds {EXPECTED_TAG} pin alignment verified ({repo_root})")
+        print(f"PASS: Builds {ACTIVE_PIN.tag} pin alignment verified ({repo_root})")
         return 0
     print("Usage: test_builds_pin_alignment.py --verify-repo <repo-root>", file=sys.stderr)
     return 2
