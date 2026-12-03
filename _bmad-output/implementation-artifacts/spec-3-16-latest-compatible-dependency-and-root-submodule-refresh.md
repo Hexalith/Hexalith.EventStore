@@ -63,6 +63,21 @@ context:
 
 ## Implementation Notes
 
+### Authorized Builds catalog revision and upstream check (2026-12-03)
+
+- The Builds candidate `5e2294657d91dc542445d38e20287aeb4c075999` on local branch `feat/story-3-16-jsonschema-net-9-7-1` changes only JsonSchema.Net `9.7.0 → 9.7.1` from fresh Builds main `60420d25e9ae3183d873afa507fb261844c9a26f`. NuGet registration and flat-container data agree that `9.7.1` is listed and is the latest stable version. Builds' pinned commitlint `21.3.0` accepted the full message before and after the local commit. The candidate includes its upstream base's Conversations, Folders and Projects changes, so the earlier EventStore consumer evidence at published Builds `v6.13.0` does not qualify adoption of this branch. [Commit patch](evidence/story-3-16/upstream-20261203T122936Z/builds-jsonschema-net-9.7.1.patch) · [Verification receipt](evidence/story-3-16/upstream-20261203T122936Z/builds-catalog-revision.log)
+- The incremental audit generated from the exact candidate commit passed deterministic validation for 337 packages, 158 families and one source. It refreshed only JsonSchema.Net and preserved the other 157 families unchanged, retaining all 2,731 prior family and 7,644 prior package history records. The audited and selected version is the listed `9.7.1`. Audit SHA-256 `3c1067170f61add86c92eecc2c6629187ca5a7a34194aa0ef8baa4be2065604a`. The catalog revision is committed locally, but the follow-up audit is a reviewable proposal and has not been committed. [Audit proposal](evidence/story-3-16/upstream-20261203T122936Z/builds-audit-proposal.json) · [Completeness and delta](evidence/story-3-16/upstream-20261203T122936Z/builds-audit-delta.log)
+- Direct `git ls-remote --exit-code <.gitmodules URL> refs/heads/main` resolved all ten roots at `2026-12-03T12:29:36Z` against EventStore `c88fa03ab18ba166bb756fa86784435a459015f7`. All ten exact tips are fast-forwards. Five previously unavailable objects were inspected using scratch fetches. Four tips moved since the prior observation. [Exact roots](evidence/story-3-16/upstream-20261203T122936Z/root-upstream.json) · [Ancestry and changed paths](evidence/story-3-16/upstream-20261203T122936Z/root-ancestry.json) · [Exact CI runs](evidence/story-3-16/upstream-20261203T122936Z/exact-ci.json)
+
+| Newly observed root | Exact upstream tip | Remaining gate |
+| --- | --- | --- |
+| FrontComposer | `45a49690229bdb37897a16885b1edd5c65037477` | [Dependency governance](https://github.com/Hexalith/Hexalith.FrontComposer/actions/runs/47098833098) and [Quality](https://github.com/Hexalith/Hexalith.FrontComposer/actions/runs/47098832916) failed. |
+| McpCli | `6ba00dde1c3ab42d79708a49a2136d0a416866b6` | [Build and tests](https://github.com/Hexalith/Hexalith.McpCli/actions/runs/47090751760) failed. |
+| Memories | `43356dc70e160ab7eddce5dbb4d9cde1bdb9a66e` | [Unit/contract CI](https://github.com/Hexalith/Hexalith.Memories/actions/runs/47098780875) failed. |
+| Platform | `9181db1dc92f1db4c9c286d66208c494d91a32f9` | [Tuple preflight](https://github.com/Hexalith/Hexalith.Platform/actions/runs/47098850132) and the [later qualified-source run](https://github.com/Hexalith/Hexalith.Platform/actions/runs/47101627037) failed. |
+
+- The unchanged Builds tip still has [failing CI](https://github.com/Hexalith/Hexalith.Builds/actions/runs/47084357819), and `v6.13.0` remains the latest published Builds release. The Tenants source-reference integration failure remains. AI.Tools, Commons and PolymorphicSerializations retain green exact CI, and CiCd retains green exact Evidence and Delivery. No EventStore pin, nested checkout or publication was changed. A fresh tip check is still required immediately before any adoption. [Failed jobs](evidence/story-3-16/upstream-20261203T122936Z/exact-failed-jobs.json) · [Builds releases](evidence/story-3-16/upstream-20261203T122936Z/builds-releases.json)
+
 ### Local compatibility follow-up at EventStore `6e2a5d7d5` (2026-12-03)
 
 - At `6e2a5d7d58376b16e53928497c42666bbafdf023`, all ten root worktrees are clean at their parent pins. Eight previously observed upstream objects still exist locally and are fast-forwards. The previously observed Builds and CiCd tip objects are still absent, with ancestry checks exiting 128. No local or cached identity replaces the required immediate upstream re-resolution. No root checkout, catalog selection, tool pin, runtime profile or nested submodule changed. [Preflight](evidence/story-3-16/invocation-6e2a5d7d5/preflight.log) · [Local root inventory](evidence/story-3-16/invocation-6e2a5d7d5/root-local-inventory.tsv)
@@ -203,6 +218,7 @@ The earlier preflight differs from the direct re-resolution for several upstream
 - 2026-12-03 — Rechecked all ten upstream roots and refreshed NuGet discovery against the same published Builds authority without advancing any pin or changing completion status.
 - 2026-12-03 — Rechecked the local root identities and NuGet observations at `ba0258f81`, and extended the IdentityModel candidate verification without adopting it or changing completion status.
 - 2026-12-03 — Validated the unchanged catalog observations at `6e2a5d7d5` and retested the JsonSchema.Net candidate without adopting it or changing completion status.
+- 2026-12-03 — Committed the authorized JsonSchema.Net catalog declaration locally in Builds, validated its proposed audit, and refreshed all ten upstream identities without changing EventStore pins or completion status.
 
 ## Review Triage Log
 
@@ -210,6 +226,11 @@ The earlier preflight differs from the direct re-resolution for several upstream
 
 - Run Builds `Tools/validate-{central-package-versions,platform-version-catalog,dapr-package-versions,package-version-exceptions,package-version-audit,consumer-package-authority}.ps1`, `Tools/test-authoritative-package-catalog.ps1` and `Tools/test-package-version-audit-{generator,validator}.ps1` with documented inputs.
 - Under `run-with-temp`, restore/build `.slnx` with `-warnaserror` and transitive NuGet audit for `Configuration/UseHexalithProjectReferences` pairs `Debug/true` and `Release/false`. Run built test assemblies individually, manifest pack/API verification and `git diff --check`.
+
+### Authorized catalog commit `5e2294657d91dc542445d38e20287aeb4c075999`
+
+- In Builds, `pwsh -NoProfile -File Tools/audit-central-package-versions.ps1 -Source https://api.nuget.org/v3/index.json -PriorAuditPath "$TMPDIR/prior-audit.json" -Family 'package:jsonschema.net' -OutputPath "$TMPDIR/refreshed-audit.json"` and `pwsh -NoProfile -File Tools/validate-package-version-audit.ps1 -AuditPath "$TMPDIR/refreshed-audit.json"` exited 0 on the exact commit. The central package, Dapr, Platform, exception-inventory and authoritative-catalog checks also passed on the one-row candidate. [Catalog and audit receipt](evidence/story-3-16/upstream-20261203T122936Z/builds-catalog-revision.log)
+- On disposable EventStore `c88fa03ab18ba166bb756fa86784435a459015f7` copies with that exact Builds commit, the Testing and Builds Module projects restored and built using `dotnet restore --no-http-cache` and `dotnet build --no-restore` with warnings as errors and transitive NuGet audit. Their asset files resolved only `JsonSchema.Net/9.7.1` for that package. EventStore Testing passed 344/344 and the focused Builds schema lane passed 456/456 per mode, with no skips. The first Debug Testing run had 343 passes and one failure. `SyntheticOriginalSourceTests.WorkerRecoversAndRetiresCrashLeftControls` timed out waiting for the worker response and passed on the serialized full-suite retry. This is a flaky test for the EventStore Testing owner to investigate, not a basis for weakening the gate. The focused results do not replace exact-SHA CI or cross-consumer qualification. [Initial Debug](evidence/story-3-16/upstream-20261203T122936Z/builds-revision-Debug.log) · [Debug Testing retry](evidence/story-3-16/upstream-20261203T122936Z/builds-revision-Debug-testing-retry.log) · [Release](evidence/story-3-16/upstream-20261203T122936Z/builds-revision-Release-retry.log)
 
 ### Local verification at EventStore `6e2a5d7d5`
 
