@@ -144,9 +144,12 @@ development_status:
   # Builds v6.13.0 resolves active pin alignment and audit provenance locally without rolling back Tenants.
   # Local source/package builds and prior exact-pin packaging passed. No catalog or gitlink was advanced.
   # Fresh NuGet audit found 33 newer stable rows across 15 families. Projects, the coupled Redis family,
-  # and SonarAnalyzer have local refusal evidence in the story. All ten upstream roots were rechecked.
-  # Immediate re-resolution before adoption, Builds timeout fixtures, Server tracked-content, FrontComposer
-  # source, consumer authority, exact-SHA green CI and maintainer PR approval remain open.
+  # and SonarAnalyzer have local refusal evidence. The prior handoff queried all ten upstream roots.
+  # At ba0258f81, all ten local roots still match their pins and NuGet metadata is unchanged.
+  # IdentityModel 8.25.0 has a seven-row Builds review patch with 578 consumer tests passing per mode.
+  # Full AppHost passed 417/417 per mode. Server tracked-content and pipeline-order verification remain open.
+  # Immediate re-resolution before adoption, Builds timeout fixtures, FrontComposer source, consumer
+  # authority, exact-SHA green CI and maintainer PR approval remain open.
   # Frozen Story 3.21 inputs are unchanged.
   3-16-latest-compatible-dependency-and-root-submodule-refresh: in-progress
   # 2026-11-09: module Dapr inventory/guard consumes Platform qualification; existing scoped exceptions remain unchanged.
