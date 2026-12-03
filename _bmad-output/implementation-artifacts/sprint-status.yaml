@@ -140,6 +140,9 @@ development_status:
   # G-RUNTIME-PARITY and G-HIGH-RISK stay blocked; backlog Story 9.2 owns G-HIGH-RISK. The
   # row grants no release, promotion, deployment, readiness, or consumer-removal authority.
   3-15-corrected-deployed-runtime-parity-closure: done
+  # 2026-12-03: later checked-in pins are reconciled in the Story 3.16 spec.
+  # Builds audit provenance, Story 3.21 pin alignment, exact-SHA CI and owner approval remain open.
+  # A live local audit validates all 337 rows, but its audit-only patch is not adopted.
   3-16-latest-compatible-dependency-and-root-submodule-refresh: in-progress
   # 2026-11-09: module Dapr inventory/guard consumes Platform qualification; existing scoped exceptions remain unchanged.
   3-17-dapr-boundary-inventory-and-enforcement: backlog
