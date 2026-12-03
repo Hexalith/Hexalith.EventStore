@@ -142,7 +142,10 @@ development_status:
   3-15-corrected-deployed-runtime-parity-closure: done
   # 2026-12-03: later checked-in pins are reconciled in the Story 3.16 spec.
   # Builds v6.13.0 resolves active pin alignment and audit provenance locally without rolling back Tenants.
-  # Frozen Story 3.21 inputs are unchanged. EventStore exact-SHA CI and owner approval remain open.
+  # Exact local source/package builds and packaging passed. Folders 2.5.0 remains an unapplied candidate.
+  # Frozen Story 3.21 inputs are unchanged. The local Builds timeout fixtures, Server tracked-content guard,
+  # FrontComposer source and consumer authority lanes, live upstream Git rechecks, exact-SHA CI and
+  # maintainer PR approval remain open.
   3-16-latest-compatible-dependency-and-root-submodule-refresh: in-progress
   # 2026-11-09: module Dapr inventory/guard consumes Platform qualification; existing scoped exceptions remain unchanged.
   3-17-dapr-boundary-inventory-and-enforcement: backlog
