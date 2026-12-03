@@ -27,6 +27,7 @@ public sealed class DurableTaskExecutionLiveTests(ITestOutputHelper output)
         using DaprClient second = DurableTaskAdmissionLiveTests.Client("HEXALITH_G1_REPLICA_GRPC");
         var primary = new DaprReadModelStore(first);
         var replica = new DaprReadModelStore(second);
+        await DurableTaskPreviousRowFixture.PersistAsync(first, second, output);
         (DurableTaskAdmission admission, DurableTaskLease lease) = await DurableTaskExecutionTests.CommitWithLostReplyAsync(primary, replica,
             DurableTaskStepLookupRuntimeClient.IsConfigured ? VerifyBindingBeforeOwnerEffectAsync : null);
 
@@ -78,6 +79,7 @@ public sealed class DurableTaskExecutionLiveTests(ITestOutputHelper output)
         using DaprClient second = DurableTaskAdmissionLiveTests.Client("HEXALITH_G1_REPLICA_GRPC");
         var primary = new DaprReadModelStore(first);
         var replica = new DaprReadModelStore(second);
+        await DurableTaskPreviousRowFixture.RecoverAsync(first, second, output);
         (DurableTaskAdmission admission, DurableTaskLease lease, long staleFence) = await DurableTaskExecutionTests.RecoverAfterLostReplyAsync(
             primary, replica, VerifyPendingLookupAfterTakeoverAsync);
         string key = DurableTaskExecutionTests.OwnerKey(lease.Task, 2);
