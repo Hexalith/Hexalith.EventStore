@@ -31,6 +31,24 @@ public class EventStoreServerServiceCollectionExtensionsTests {
     private static readonly string _strongDigestKey = Convert.ToBase64String(Enumerable.Repeat((byte)0x2A, 32).ToArray());
 
     [Theory]
+    [InlineData("*", "canonical_execution_unavailable")]
+    [InlineData("Counter", "canonical_execution_unavailable")]
+    [InlineData("counter", "")]
+    [InlineData("counter", "Do not disclose this detail.")]
+    public void OwnerCommandRefusalsRejectInvalidDomainNamesAndPublicCodes(string domain, string code)
+    {
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { [$"EventStore:OwnerCommandRefusals:Domains:{domain}"] = code }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(configuration);
+        services.AddEventStoreServer(configuration);
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        _ = Should.Throw<OptionsValidationException>(() => provider.GetRequiredService<IOptions<OwnerCommandRefusalOptions>>().Value);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void DefaultSubmitAliasUsesOwningFactoryInBothAssemblyScanOrders(bool scanBeforeServer)

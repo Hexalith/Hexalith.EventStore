@@ -21,6 +21,8 @@ public static class ProblemTypeUris {
     public const string IdempotencyConflict = "https://hexalith.io/problems/idempotency-conflict";
     public const string IdempotencyKeyExpired = "https://hexalith.io/problems/idempotency-key-expired";
     public const string IdempotencyAdmissionFailure = "https://hexalith.io/problems/idempotency-admission-failure";
+    /// <summary>Identifies a nonretryable refusal before owner command admission.</summary>
+    public const string OwnerCommandRefused = "https://hexalith.io/problems/owner-command-refused";
     public const string CommandCorrelationAmbiguous = "https://hexalith.io/problems/command-correlation-ambiguous";
     public const string RateLimitExceeded = "https://hexalith.io/problems/rate-limit-exceeded";
     public const string BackpressureExceeded = "https://hexalith.io/problems/backpressure-exceeded";

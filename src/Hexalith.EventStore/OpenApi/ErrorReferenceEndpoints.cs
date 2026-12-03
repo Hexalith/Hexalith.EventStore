@@ -149,6 +149,14 @@ public static class ErrorReferenceEndpoints {
             ],
         },
 
+        new("owner-command-refused", "Command execution unavailable.", 503,
+            "The EventStore owner has closed command submission for this domain. No execution was admitted and no command receipt was written. The code is set by the owner.",
+            """{"type":"https://hexalith.io/problems/owner-command-refused","title":"Command execution unavailable.","status":503,"detail":"This command is unavailable in the current configuration.","reasonCode":"owner_execution_unavailable","code":"owner_execution_unavailable","category":"service_unavailable","retryable":false,"clientAction":"none","correlationId":"01JAXYZ1234567890ABCDEFGH"}""",
+            ["Do not automatically retry.", "Use the configured code to explain the refusal to the caller."])
+        {
+            DocumentationUrl = "https://github.com/Hexalith/Hexalith.EventStore/blob/main/docs/reference/command-api.md#owner-command-refusal",
+        },
+
         new("command-correlation-ambiguous", "Ambiguous Command Correlation", 409,
             "Replay uses one explicitly authorized scope. It tries an exact message ID first, then the correlation index, then a legacy archive row if no indexed archive is found. An ambiguous correlation index in that scope returns this error instead of falling back. Command status GET does not perform correlation lookup.",
             """{"type":"https://hexalith.io/problems/command-correlation-ambiguous","title":"Ambiguous Command Correlation","status":409,"detail":"The correlation identifier maps to multiple commands. Replay using the command MessageId.","instance":"/api/v1/commands/replay/01JAXYZ1234567890ABCDEFGH"}""",

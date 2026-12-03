@@ -144,6 +144,11 @@ with exactly one `IRejectionEvent`. Missing rules and no opinion continue the
 existing exact catalog resolution, target/version checks and admission chain;
 an undeclared command still refuses with 503.
 
+The SDK callback is a domain-service receiver rule. Its typed rejection event
+does not opt the EventStore owner out of persisting an ordinary rejection.
+To refuse EventStore submission before any command writes, use
+[owner command refusal](command-api.md#owner-command-refusal) on the EventStore host.
+
 This path requires existing transport authorization, an authenticated service
 surface, a committed schema-three catalog, exact root/epoch/activation binding,
 and the local host's committed V1 process domain and tenant scope. It applies only

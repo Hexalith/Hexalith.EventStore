@@ -45,6 +45,7 @@ Some responses include Hexalith-specific extension fields:
 | 500    | [internal-server-error](./internal-server-error.md) | Unexpected server failure |
 | 501    | [not-implemented](./not-implemented.md) | Query endpoint not available |
 | 503    | [service-unavailable](./service-unavailable.md) | Processing pipeline temporarily down |
+| 503    | [owner-command-refused](../command-api.md#owner-command-refusal) | The owner has closed command submission for the domain. Do not retry. |
 
 ## Protected Data Errors
 

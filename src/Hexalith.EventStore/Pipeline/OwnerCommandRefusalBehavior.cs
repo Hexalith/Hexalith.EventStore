@@ -1,0 +1,34 @@
+using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.Server.Configuration;
+using Hexalith.EventStore.Server.Pipeline.Commands;
+using Hexalith.EventStore.ServiceDefaults.Routing;
+
+using MediatR;
+
+using Microsoft.Extensions.Options;
+
+namespace Hexalith.EventStore.Pipeline;
+
+/// <summary>Refuses gateway commands before execution, including when a host replaces the command handler.</summary>
+internal sealed class OwnerCommandRefusalBehavior(IOptionsMonitor<OwnerCommandRefusalOptions> options)
+    : IPipelineBehavior<SubmitCommand, SubmitCommandResult>
+{
+    /// <inheritdoc />
+    public async Task<SubmitCommandResult> Handle(
+        SubmitCommand request,
+        RequestHandlerDelegate<SubmitCommandResult> next,
+        CancellationToken cancellationToken)
+    {
+        if (!options.CurrentValue.Domains.TryGetValue(request.Domain, out string? code))
+            return await next().ConfigureAwait(false);
+
+        // Use the generation already held by the gateway eligibility behavior.
+        // No new catalog lease, protected-key admission, or dispatch is needed.
+        cancellationToken.ThrowIfCancellationRequested();
+        var snapshot = RouteCatalogRemoteCall.Current.LastOrDefault()?.Snapshot
+            ?? throw new RouteCatalogUnavailableException("The owner command refusal requires a committed route catalog.");
+        var selected = snapshot.Resolve("command", request.Tenant, request.Domain, request.CommandType);
+        _ = snapshot.Admission(selected.Declaration);
+        throw new OwnerCommandRefusedException(code, request.CorrelationId);
+    }
+}

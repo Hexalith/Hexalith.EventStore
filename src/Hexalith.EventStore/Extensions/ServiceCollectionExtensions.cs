@@ -46,6 +46,7 @@ public static class EventStoreServiceCollectionExtensions {
         _ = services.AddExceptionHandler<IdempotencyKeyExpiredExceptionHandler>();
         _ = services.AddExceptionHandler<IdempotencyConflictExceptionHandler>();
         _ = services.AddExceptionHandler<IdempotencyAdmissionFailureExceptionHandler>();
+        _ = services.AddExceptionHandler<OwnerCommandRefusedExceptionHandler>();
         _ = services.AddExceptionHandler<CommandIdentityConflictExceptionHandler>();
         _ = services.AddExceptionHandler<ConcurrencyConflictExceptionHandler>();
         _ = services.AddExceptionHandler<DomainCommandRejectedExceptionHandler>();
@@ -460,6 +461,7 @@ public static class EventStoreServiceCollectionExtensions {
             _ = cfg.AddOpenBehavior(typeof(RouteCatalogEligibilityBehavior<,>));
             _ = cfg.AddOpenBehavior(typeof(LoggingBehavior<,>));
             _ = cfg.AddOpenBehavior(typeof(ValidationBehavior<,>));
+            _ = cfg.AddBehavior<OwnerCommandRefusalBehavior>();
         });
 
         _ = services.AddValidatorsFromAssemblyContaining<SubmitCommandRequestValidator>();

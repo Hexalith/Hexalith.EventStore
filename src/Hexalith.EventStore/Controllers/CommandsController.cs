@@ -68,7 +68,7 @@ public class CommandsController(
     /// <response code="409">Concurrency conflict. Retry after the interval in the Retry-After header.</response>
     /// <response code="422">Unprocessable entity. The command was rejected by domain business rules.</response>
     /// <response code="429">Rate limit exceeded. Retry after the Retry-After interval.</response>
-    /// <response code="503">Service unavailable. The processing pipeline is temporarily down.</response>
+    /// <response code="503">Service unavailable or a nonretryable owner command refusal. Check the problem type and retryable field before retrying.</response>
     [HttpPost]
     [HttpPost("submit")]
     [Authorize(Policy = Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreHttpHostSecurityExtensions.HumanPolicy)]

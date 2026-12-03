@@ -51,6 +51,8 @@ public class ErrorReferenceHandlerParityTests(OpenApiWebApplicationFactory facto
                 new BackpressureExceededException(CorrelationId, "tenant-a", "orders", "order-1", 100, 100)),
             (typeof(IdempotencyConflictExceptionHandler), "idempotency-conflict", new IdempotencyConflictException(CorrelationId)),
             (typeof(IdempotencyKeyExpiredExceptionHandler), "idempotency-key-expired", new IdempotencyKeyExpiredException(CorrelationId)),
+            (typeof(OwnerCommandRefusedExceptionHandler), "owner-command-refused",
+                new OwnerCommandRefusedException("owner_execution_unavailable", CorrelationId)),
             (typeof(IdempotencyAdmissionFailureExceptionHandler), "idempotency-admission-failure",
                 new IdempotencyAdmissionFailureException(CorrelationId, "idempotency_admission_unavailable", "service_unavailable",
                     true, "retry_later", 503, "Idempotency admission is temporarily unavailable. Retry later.")),

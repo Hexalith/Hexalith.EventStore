@@ -206,6 +206,48 @@ Every idempotency Problem Details response carries `code`, `category`, `retryabl
 
 An equivalent `pending` admission returns `202 Accepted` with the current request correlation and the first writer's stable execution `messageId`; it performs no additional domain work. A recoverable admission resumes only its persisted checkpoint under the existing fence.
 
+### Owner command refusal
+
+An EventStore operator can close command submission for an entire domain without
+changing its command or query catalog. Set the following on **every EventStore
+command-ingress replica** and restart those replicas. Use the exact lowercase
+domain name. The value is a public machine-readable code, not display text.
+
+```json
+{
+  "EventStore": {
+    "OwnerCommandRefusals": {
+      "Domains": {
+        "chatbot": "canonical_execution_unavailable"
+      }
+    }
+  }
+}
+```
+
+The equivalent environment variable is
+`EventStore__OwnerCommandRefusals__Domains__chatbot=canonical_execution_unavailable`.
+Unlisted domains are unaffected. Apply this configuration before exposing a
+closed domain's command routes. It cannot revoke commands already admitted by
+another replica or stop recovery for earlier commits.
+
+After normal authentication, authorization, validation and catalog admission,
+the gateway returns HTTP 503 with Problem Details type
+`https://hexalith.io/problems/owner-command-refused`, the configured `code`
+and `reasonCode`, `retryable: false`, and `clientAction: "none"`. There is
+no `Retry-After` or status location. In the .NET SDK, read these fields on
+`EventStoreGatewayException`. Do not automatically retry this response.
+
+The refusal precedes idempotency admission, actor dispatch, and projection
+scheduling. It does not create, look up, replace, or return an execution
+receipt through submission, even when the caller provides an existing
+idempotency key. Stream and status reads retain their existing behavior. This
+policy covers the human, workload, and bound-workload command submission routes
+and replays that enter the same command pipeline. It is not a switch for
+operator maintenance, internal actor callbacks, or the separate trusted-effect
+protocol. An ordinary domain-service admission rejection still returns an
+`IRejectionEvent` that can be persisted with a rejected outcome.
+
 ### Optimistic Concurrency Retry
 
 EventStore retries state-store optimistic concurrency conflicts that occur before the `EventsStored` checkpoint is successfully committed. The retry limit is configured by `EventStore:CommandConcurrency:MaxPersistenceConflictRetries`; the default is `1`, meaning one automatic retry after the first conflicting commit attempt.

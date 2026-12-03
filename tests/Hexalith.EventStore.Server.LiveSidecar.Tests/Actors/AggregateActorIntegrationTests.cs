@@ -1,4 +1,6 @@
 
+using System.Text.Json;
+
 using Dapr.Actors;
 using Dapr.Actors.Client;
 
@@ -350,5 +352,15 @@ public class AggregateActorIntegrationTests
         result.Accepted.ShouldBeFalse("Rejection should result in Accepted=false");
         result.ErrorMessage.ShouldNotBeNullOrWhiteSpace();
         result.EventCount.ShouldBe(1, "Rejection event should be persisted");
+        EventEnvelope rejected = (await proxy.GetEventsAsync(0)).ShouldHaveSingleItem();
+        rejected.EventTypeName.ShouldBe(typeof(Hexalith.EventStore.Sample.Counter.Events.CounterCannotGoNegative).FullName);
+        rejected.SequenceNumber.ShouldBe(1);
+        string receiptJson = await _fixture.GetActorStateJsonAsync(_fixture.AggregateActorTypeName,
+            command.AggregateIdentity.ActorId, $"idempotency:{command.MessageId}");
+        IdempotencyRecord receipt = JsonSerializer.Deserialize<IdempotencyRecord>(
+            receiptJson, JsonSerializerOptions.Web).ShouldNotBeNull();
+        receipt.Disposition.ShouldBe(IdempotencyRecordDisposition.Terminal);
+        receipt.Accepted.ShouldBeFalse();
+        receipt.EventCount.ShouldBe(1);
     }
 }

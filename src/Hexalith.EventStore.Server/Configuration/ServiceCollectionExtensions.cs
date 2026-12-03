@@ -163,6 +163,18 @@ public static class EventStoreServerServiceCollectionExtensions {
         _ = services.AddHostedService<FoldedSnapshotQualificationHostedService>();
         services.TryAddSingleton<ITopicNameValidator, TopicNameValidator>();
         services.TryAddTransient<IProjectionUpdateOrchestrator, ProjectionUpdateOrchestrator>();
+        IConfigurationSection refusalSection = configuration.GetSection(OwnerCommandRefusalOptions.SectionName);
+        _ = services.AddOptions<OwnerCommandRefusalOptions>()
+            // Validate and cache once at startup. Do not register a configuration change token.
+            .Configure(options => refusalSection.Bind(options,
+                static binder => binder.ErrorOnUnknownConfiguration = true))
+            .Validate(_ => refusalSection.Value is null
+                && refusalSection.GetSection(nameof(OwnerCommandRefusalOptions.Domains)).Value is null
+                && refusalSection.GetSection(nameof(OwnerCommandRefusalOptions.Domains)).GetChildren()
+                    .All(static entry => entry.Value is not null && !entry.GetChildren().Any()),
+                "Owner command refusals must map domain names to scalar codes under Domains.")
+            .Validate(static options => options.IsValid(), "Owner command refusals require canonical domain names and bounded snake_case codes.")
+            .ValidateOnStart();
         // Keep the published handler constructor unchanged. Runtime composition supplies the
         // private ownership seam explicitly, without adding a competing public DI constructor.
         services.TryAddTransient<SubmitCommandHandler>(provider => new SubmitCommandHandler(
