@@ -269,6 +269,12 @@ public class RouteCatalogV3IngressTests
             foreach (var operation in expected)
             {
                 JsonElement exported = actual[operation.RouteId];
+                exported.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal).ShouldBe(
+                    ["contractVersion", "digest", "domain", "eligibility", "kind", "messageType", "requestSchema", "resultSchema", "routeId"]);
+                exported.GetProperty("contractVersion").GetString().ShouldBe(operation.ContractVersion);
+                exported.GetProperty("kind").GetString().ShouldBe(operation.Kind);
+                exported.GetProperty("domain").GetString().ShouldBe(operation.Domain);
+                exported.GetProperty("messageType").GetString().ShouldBe(operation.MessageType);
                 exported.GetProperty("eligibility").GetString().ShouldBe(operation.Eligibility);
                 exported.GetProperty("digest").GetString().ShouldBe(operation.Digest);
                 JsonElement.DeepEquals(exported.GetProperty("requestSchema"), operation.RequestSchema).ShouldBeTrue();

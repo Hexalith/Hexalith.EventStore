@@ -2,7 +2,7 @@
 title: 'Hide restricted Folders commands from connected agent discovery'
 type: 'bugfix'
 created: '2026-12-03'
-status: 'in-progress'
+status: 'in-review'
 route: 'dispatch'
 review_loop_iteration: 0
 baseline_commit: 'ba0258f81de242e5a77afad064ace371c57e36db'
@@ -36,8 +36,8 @@ context: ['{project-root}/docs/reference/development-route-catalog.md']
 
 - [x] Update Gateway metadata policy and HTTP tests. Keep normal generation, cache and response contracts. Verify both visible eligible rows and hidden restricted rows for an agent, authorized UI metadata, and refusal of missing or ambiguous surface claims.
 - [x] Update Folders catalog eligibility and the earliest shared legacy/native mutation seam. Verify both commands still forward for authorized human bearers and that agent/service denials make no content or Gateway writes at those seams.
-- [ ] In `run-with-temp`, build an exact-source candidate cohort without the unrelated dirty Folders and McpCli edits. Start the existing isolated Folders durability topology with the candidate Gateway and Folders artifacts. Bind both unmodified McpCli heads with candidate Folders Contracts and a signed `agent` profile to the live Gateway. Use the existing confidential human role in the isolated issuer for positive controls. Record actual components, startup/readiness, resolved dependencies, catalog root/generation and artifact identities.
-- [ ] Save redacted before/after persisted state and request observations outside scratch. Record the full base revisions and exact candidate patch/artifact digests or commit IDs, commands, results, evidence links and any unresolved release blockers. Stop only the owned topology.
+- [x] In `run-with-temp`, build an exact-source candidate cohort without the unrelated dirty Folders and McpCli edits. Start the existing isolated Folders durability topology with the candidate Gateway and Folders artifacts. Bind both unmodified McpCli heads with candidate Folders Contracts and a signed `agent` profile to the live Gateway. Use the existing confidential human role in the isolated issuer for positive controls. Record actual components, startup/readiness, resolved dependencies, catalog root/generation and artifact identities.
+- [x] Save redacted before/after persisted state and request observations outside scratch. Record the full base revisions and exact candidate patch/artifact digests or commit IDs, commands, results, evidence links and any unresolved release blockers. Stop only the owned topology.
 
 **Acceptance Criteria**
 
@@ -55,6 +55,20 @@ context: ['{project-root}/docs/reference/development-route-catalog.md']
 
 ## Review Triage Log
 
+| Reviewer | Verdict | Evidence and disposition |
+| --- | --- | --- |
+| Blind, edge, verification | medium | The stock standalone AppHost public clients do not mint `ui`. A deployment must bind its confidential human issuer before promotion. The isolated credentialed success does not qualify stock public credentials. |
+| Blind | medium | The new bare Folders 403 responses do not establish archived OpenAPI Problem Details parity for denied callers. Retain the finding for release review. The live proof covers successful authorized legacy wire behavior and durable refusal, not generated-client error parsing. |
+| Blind | medium | The pre-run manifest captured the earlier overlay. Replaced its spec link with the attempt-3-only manifest using final fixture, test assembly and loaded runtime hashes. |
+| Blind, edge, verification | medium | The verified AppHost overlay calls a pinned evidence-directory driver. The selected driver's results are retained, but its process API accepts only an exit code and the stock README does not yet invoke it. No maintained CI rerun is claimed. |
+| Blind, verification | medium | The selected heads receipt observes `unknown_operation`, not a network POST count. At the pinned McpCli source, operation lookup returns this error before the submission path. Do not represent that as a measured request count on this topology. |
+| Blind | low | Direct status probes bind four explicit Gateway message IDs. The legacy/native legs bind effects through stream/admission/content comparisons and component capture tests rather than per-attempt correlation-index reads. |
+| Blind | low | The live `service` identity is a signed service-surface bearer on the human endpoint, not an exercised workload/verified-origin submission. Keep the claim scoped accordingly. |
+| Blind, verification | low | Extended the HTTP assertions to pin the exact field inventory, version, kind, domain and wire identity for every returned row. Product bytes are unchanged. |
+| Blind | low | This exact scenario proves authorized UI archive and two add paths. It does not cover every file mutation variant or a confidential caller lacking tenant/folder grants. Existing authorization checks remain in place. |
+| Edge | low | Historical authorization can refuse before the handler, including when its evidence is unavailable. The new check guards the subsequent work and does not change precedence or claim a universal 403 response. |
+| Edge | low | The recorded driver bounds each head invocation and runs under a bounded owned launcher. There is no separate C# child timeout. |
+
 ## Design Notes
 
 An isolated release-candidate run establishes this upstream fix only. Folders' published `2.5.0` helper cannot compose a source-free deployment, and the dependency graph and remaining Folders 5.13/5.14 requirements are separate Story 6.1 gates. The standalone Folders realm's public clients do not establish confidential UI identity. The isolated run must use an issuer-bound confidential human identity and say exactly what was exercised.
@@ -64,4 +78,8 @@ An isolated release-candidate run establishes this upstream fix only. Folders' p
 - Focused Gateway and Folders catalog/admission checks through the repository's .NET 11 xUnit v3 lanes. Follow the Folders AppHost test README for the real, isolated durability lane.
 - A deployment receipt must distinguish connected CLI/MCP evidence, server-side refusal and persisted-state comparison, and authorized human durable effects. Record any exact command and failure if stopped before that receipt exists.
 - Gateway component verification on `ba0258f81de242e5a77afad064ace371c57e36db` plus the scoped controller and test changes used `dotnet tests/Hexalith.EventStore.Server.Tests/bin/Debug/net11.0/Hexalith.EventStore.Server.Tests.dll -class '*RouteCatalogV3IngressTests' -showLiveOutput`. Build had zero warnings/errors and four tests passed with no skips. [Run log](../../../verification-folders-discovery-6-1/gateway-focused.txt).
+- The review-only metadata wire-field assertions passed the same four tests with zero warnings, errors or skips. [Rerun](../../../verification-folders-discovery-6-1/gateway-wire-identity-rerun.txt).
 - Folders focused verification on `21381765ae29b0b9c0e5b9d4562d96f099f9e6df` plus the scoped catalog, endpoint and fixture changes passed 337 tests across seven classes, with zero failures, errors or skips. [Run log and exact commands](../../../verification-folders-discovery-6-1/folders-focused-v3.txt).
+- Isolated run passed one composition case and the explicit `WorkspaceContentDurabilityAcceptanceTests.ConnectedDiscoveryShouldRespectConfidentialMutationBoundary` case. The Folders-owned Gateway ran on an allocated Dapr HTTP port and committed generation 1 against owned Redis. The private issuer issued agent, service and confidential UI credentials for the same granted test subject. [Topology](../../../verification-folders-discovery-6-1/live-topology-inputs.txt) · [Owned backend and catalog](../../../verification-folders-discovery-6-1/live-owned-backend-observation.json) · [Command](../../../verification-folders-discovery-6-1/live-command.txt) · [Result](../../../verification-folders-discovery-6-1/live-result.json).
+- Both real McpCli heads from `6ba00dde1c3ab42d79708a49a2136d0a416866b6` showed 33 matching operations, including `CreateFolder`, and rejected discovery/submit for both restricted operations. Direct and legacy/native denials left command status, both streams, admission and content/body state unchanged. The confidential human positive produced one archive event and two file mutation events, and the persisted bytes matched. [Connected heads](../../../verification-folders-discovery-6-1/live-heads-result.jsonl) · [Durable effects](../../../verification-folders-discovery-6-1/live-observations.txt).
+- [Passing attempt's exact sources, patch and artifact identities](../../../verification-folders-discovery-6-1/passing-live-manifest.txt) · [Test-only Contracts and McpCli build](../../../verification-folders-discovery-6-1/live-mcpcli-manifest.txt). The selected candidate is unpublished and exact-SHA hosted CI and maintainer PR approval are not in this run. Story 6.1 remains open with its separate upstream and published-helper prerequisites.
