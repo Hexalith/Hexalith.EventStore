@@ -22,6 +22,7 @@ namespace Hexalith.EventStore.Client.Gateway;
 public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     private const int MaxMetadataHeaderValueLength = 4096;
     private const int MaxWarningCodeCount = 16;
+    private static readonly TimeSpan QueryResponseBodyTimeout = TimeSpan.FromSeconds(30);
 
     internal static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -36,6 +37,7 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     private readonly EventStoreGatewayClientOptions _options;
     private readonly IEventStoreGatewayWorkloadAssertionSource? _workloadAssertions;
     private readonly IEventStoreGatewayStreamReadProofSource? _streamReadProofs;
+    private readonly TimeProvider _clock;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="EventStoreGatewayClient"/> class.
@@ -67,11 +69,22 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
         HttpClient httpClient,
         IOptions<EventStoreGatewayClientOptions> options,
         IEventStoreGatewayWorkloadAssertionSource? workloadAssertions = null,
-        IEventStoreGatewayStreamReadProofSource? streamReadProofs = null) {
+        IEventStoreGatewayStreamReadProofSource? streamReadProofs = null)
+        : this(httpClient, options, workloadAssertions, streamReadProofs, TimeProvider.System) {
+    }
+
+    /// <summary>Initializes the gateway with a monotonic clock for query body deadlines.</summary>
+    internal EventStoreGatewayClient(
+        HttpClient httpClient,
+        IOptions<EventStoreGatewayClientOptions> options,
+        IEventStoreGatewayWorkloadAssertionSource? workloadAssertions,
+        IEventStoreGatewayStreamReadProofSource? streamReadProofs,
+        TimeProvider clock) {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
         _workloadAssertions = workloadAssertions;
         _streamReadProofs = streamReadProofs;
+        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         if (_options.MaxStreamReadResponseBytes <= 0) {
             throw new ArgumentOutOfRangeException(nameof(options), "MaxStreamReadResponseBytes must be greater than zero.");
         }
@@ -433,9 +446,11 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
             httpRequest.Headers.IfNoneMatch.ParseAdd(normalizedIfNoneMatch);
         }
 
+        long requestStarted = _clock.GetTimestamp();
         using HttpResponseMessage response = await SendTranslatingAsync(
-            () => _httpClient.SendAsync(httpRequest, cancellationToken),
+            () => _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken),
             cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // P2: check 304 and non-success BEFORE extracting ETag so a weak ETag on an error
         // response does not shadow the real ProblemDetails exception.
@@ -471,11 +486,7 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
             };
         }
 
-        if (!response.IsSuccessStatusCode) {
-            await ThrowGatewayExceptionAsync(response, cancellationToken).ConfigureAwait(false);
-        }
-
-        SubmitQueryResponse? result = await ReadQueryResponseAsync(response, cancellationToken)
+        SubmitQueryResponse? result = await ReadBoundedQueryResponseAsync(response, requestStarted, cancellationToken)
             .ConfigureAwait(false);
 
         if (result is null || string.IsNullOrWhiteSpace(result.CorrelationId)) {
@@ -770,6 +781,73 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
         }
 
         return $"\"{value}\"";
+    }
+
+    private async Task<SubmitQueryResponse?> ReadBoundedQueryResponseAsync(
+        HttpResponseMessage response,
+        long requestStarted,
+        CancellationToken cancellationToken) {
+        long bodyStarted = _clock.GetTimestamp();
+        // The resilience handler's budget ends at headers. Give the body its own bounded
+        // phase while retaining the caller's shorter finite HttpClient end-to-end limit.
+        TimeSpan budget = QueryResponseBodyTimeout;
+        if (_httpClient.Timeout != Timeout.InfiniteTimeSpan) {
+            TimeSpan remaining = _httpClient.Timeout - _clock.GetElapsedTime(requestStarted, bodyStarted);
+            if (remaining < budget) {
+                budget = remaining;
+            }
+        }
+
+        if (budget <= TimeSpan.Zero) {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw CreateTransportException(new TimeoutException(), timedOut: true);
+        }
+
+        using var deadline = new CancellationTokenSource(budget, _clock);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        void CheckDeadline() {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested || _clock.GetElapsedTime(bodyStarted) >= budget) {
+                throw CreateTransportException(new TimeoutException(), timedOut: true);
+            }
+        }
+
+        try {
+            // ResponseHeadersRead bypasses HttpClient's automatic cap. Keep the same
+            // minimum buffer limit for successful responses and error response bodies.
+            await response.Content.LoadIntoBufferAsync(_httpClient.MaxResponseContentBufferSize, lifetime.Token).ConfigureAwait(false);
+            CheckDeadline();
+            if (!response.IsSuccessStatusCode) {
+                await ThrowGatewayExceptionAsync(response, lifetime.Token).ConfigureAwait(false);
+            }
+
+            SubmitQueryResponse? result = await ReadQueryResponseAsync(response, lifetime.Token).ConfigureAwait(false);
+            CheckDeadline();
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested) {
+            throw CreateTransportException(exception, timedOut: true);
+        }
+        catch (TaskCanceledException exception) {
+            // HttpClient's former automatic buffering used the transport timeout
+            // mapping for this exception even without a canceled caller token.
+            throw CreateTransportException(exception, timedOut: true);
+        }
+        catch (EventStoreGatewayException) {
+            // Buffered ProblemDetails and malformed success envelopes can fail during
+            // parsing. Do not let a mapped response error bypass the body deadline.
+            CheckDeadline();
+            throw;
+        }
+        catch (HttpRequestException exception) {
+            CheckDeadline();
+            throw CreateTransportException(exception, timedOut: false);
+        }
     }
 
     private static async Task<SubmitQueryResponse?> ReadQueryResponseAsync(
