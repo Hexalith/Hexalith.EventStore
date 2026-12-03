@@ -1,5 +1,6 @@
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
+using Hexalith.EventStore.Server.Governed;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
@@ -10,7 +11,7 @@ using Microsoft.Extensions.Options;
 namespace Hexalith.EventStore.Pipeline;
 
 /// <summary>Refuses gateway commands before execution, including when a host replaces the command handler.</summary>
-internal sealed class OwnerCommandRefusalBehavior(IOptionsMonitor<OwnerCommandRefusalOptions> options)
+internal sealed class OwnerCommandRefusalBehavior(IOptionsMonitor<OwnerCommandRefusalOptions> options, GovernedCommandDomains? governedDomains = null)
     : IPipelineBehavior<SubmitCommand, SubmitCommandResult>
 {
     /// <inheritdoc />
@@ -19,6 +20,8 @@ internal sealed class OwnerCommandRefusalBehavior(IOptionsMonitor<OwnerCommandRe
         RequestHandlerDelegate<SubmitCommandResult> next,
         CancellationToken cancellationToken)
     {
+        if (governedDomains?.Contains(request.Domain) == true)
+            throw new OwnerCommandRefusedException("governed_command_required", request.CorrelationId);
         if (!options.CurrentValue.Domains.TryGetValue(request.Domain, out string? code))
             return await next().ConfigureAwait(false);
 

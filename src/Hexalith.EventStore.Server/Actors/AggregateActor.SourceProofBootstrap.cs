@@ -17,6 +17,7 @@ public partial class AggregateActor
     /// <inheritdoc/>
     public async Task<SourceProofInspection> BootstrapSourceProofAsync(SourceProofBootstrapRequest request)
     {
+        RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(request);
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
         SourceProofBootstrapAuthority authority = serviceProvider?.GetService<SourceProofBootstrapAuthority>()

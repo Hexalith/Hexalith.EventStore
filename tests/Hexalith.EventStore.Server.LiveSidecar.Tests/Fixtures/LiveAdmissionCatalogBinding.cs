@@ -10,12 +10,15 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 internal sealed record LiveAdmissionCatalogBinding(string RunId, string HostId, string AppId,
     string ConsumerAppId, string SampleAppId, string[] Tenants, string ActiveGeneration, string[] Readers)
 {
+    internal bool GovernedRoute { get; init; }
+
     internal const string EnvironmentVariable = "HEXALITH_LIVE_ADMISSION_CATALOG";
 
     internal string Revision => Digest(JsonSerializer.Serialize(new
     {
         RunId, ConsumerAppId, SampleAppId, Tenants, ActiveGeneration, Readers,
-        Schema = LiveIncrementCounterIdempotencyIntentAdapter.DeclarationDigest,
+        Schema = GovernedRoute ? LiveIncrementCounterIdempotencyIntentAdapter.DeclarationDigest + "-governed"
+            : LiveIncrementCounterIdempotencyIntentAdapter.DeclarationDigest,
     }));
 
     internal string Profile => "Testing-" + Revision;

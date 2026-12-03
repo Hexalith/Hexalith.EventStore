@@ -39,6 +39,13 @@ public partial class AggregateActor
     /// <inheritdoc/>
     public async Task<SourceProofInspection> InspectSourceProofAsync()
     {
+        if (IsGovernedStream())
+        {
+            var tail = await GovernedOwner.ReadTailAsync(GetAggregateIdentityFromActorId()).ConfigureAwait(false);
+            return tail is { Erased: false, SourceProof: not null }
+                ? new(SourceProofInspectionStatus.Available, true, tail.EventCount, false, tail.SourceProof)
+                : new(SourceProofInspectionStatus.Unsupported, false, 0, tail?.Erased ?? false, null);
+        }
         ProjectionDeliveryCostDiagnostics.Record(ProjectionDeliveryCost.SourceInspections);
         // Recovery may finalize commands or reconcile counters. It belongs to the
         // existing recovery turn, and cannot be hidden inside a read-only Current probe.
@@ -118,6 +125,8 @@ public partial class AggregateActor
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxCount, 256);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxBytes, 2);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxBytes, 2_097_152);
+        if (IsGovernedStream())
+            return await ReadGovernedMeasuredRangeAsync(fromSequence, toSequence, maxCount, maxBytes).ConfigureAwait(false);
         if (toSequence == fromSequence)
         {
             return EmptySourceRange();

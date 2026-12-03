@@ -1,5 +1,9 @@
+using Hexalith.EventStore.Contracts.Commands;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http.Resilience;
+
+using Polly;
 
 namespace Hexalith.EventStore.ServiceDefaults;
 
@@ -31,6 +35,7 @@ public static class BoundedInvocationResilienceExtensions
             options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(30);
             options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
             options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(60);
+            PreserveGovernedSingleAttempt(options);
         }).SelectPipelineBy(static _ => Extensions.GetResiliencePipelineKey);
         builder.ConfigureAdditionalHttpMessageHandlers(static (handlers, _) =>
         {
@@ -39,5 +44,14 @@ public static class BoundedInvocationResilienceExtensions
             handlers.Insert(0, resilience);
         });
         return builder;
+    }
+
+    // The marker is in-process only. Never transform an unknown owner effect into a second submission.
+    internal static void PreserveGovernedSingleAttempt(HttpStandardResilienceOptions options)
+    {
+        var ordinaryRetry = options.Retry.ShouldHandle;
+        options.Retry.ShouldHandle = args =>
+            args.Context.GetRequestMessage()?.Options.TryGetValue(GovernedCommandRequest.SingleAttempt, out bool once) == true && once
+                ? ValueTask.FromResult(false) : ordinaryRetry(args);
     }
 }

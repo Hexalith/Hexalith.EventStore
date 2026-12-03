@@ -134,9 +134,20 @@ internal sealed class LiveAdmissionRouteCatalog : IRouteCatalogAuthority
     private CommittedRouteCatalogSnapshot CreateSnapshot(string tenant)
     {
         var command = LiveIncrementCounterIdempotencyIntentAdapter.Policy;
+        if (_binding.GovernedRoute)
+        {
+            var route = command.Route with
+            {
+                RouteId = "live-governed-counter-increment",
+                Domain = "governed-counter",
+                MessageType = "IncrementGovernedCounter",
+                Execution = command.Route.Execution! with { Aliases = ["IncrementGovernedCounter"] },
+            };
+            command = command with { Route = route };
+        }
         RouteContractDeclaration[] declarations = [command.Route, SampleCatalog.Projection];
         RouteOperationContract[] operations = [
-            RouteOperationSchema.Create(command.Route, typeof(SubmitCommand), typeof(CommandProcessingResult), "public", "UI-only", JsonSerializerOptions.Web),
+            RouteOperationSchema.Create(command.Route, typeof(SubmitCommand), typeof(CommandProcessingResult), "public", _binding.GovernedRoute ? "confirmation-required" : "UI-only", JsonSerializerOptions.Web),
             RouteOperationSchema.Create(SampleCatalog.Projection, typeof(ProjectionRequest), typeof(ProjectionResponse), "internal", "UI-only", JsonSerializerOptions.Web)];
         long generation = BinaryPrimitives.ReadInt64BigEndian(Convert.FromHexString(_revision).AsSpan(0, 8)) & 9007199254740991;
         if (generation == 0) throw Refusal();

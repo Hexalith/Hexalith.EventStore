@@ -22,6 +22,11 @@ public interface IEventStoreGatewayClient {
         BoundWorkloadCommandRequest request, string proof, CancellationToken cancellationToken = default)
         => Task.FromException<SubmitCommandResponse>(new InvalidOperationException("Bound workload command transport is unavailable."));
 
+    /// <summary>Submits an exact signed governed command or performs a read-only receipt lookup.</summary>
+    Task<GovernedCommandResponse> SendGovernedCommandAsync(GovernedCommandRequest request, string proof,
+        bool lookup = false, CancellationToken cancellationToken = default)
+        => Task.FromException<GovernedCommandResponse>(new InvalidOperationException("Governed command transport is unavailable."));
+
     /// <summary>Reads one message-primary status through the workload-only channel.</summary>
     Task<CommandStatusQueryResponse?> GetWorkloadCommandStatusAsync(
         string tenant, string messageId, CancellationToken cancellationToken = default)

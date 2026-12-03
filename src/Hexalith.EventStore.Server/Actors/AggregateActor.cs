@@ -139,6 +139,8 @@ public partial class AggregateActor(
     /// </para>
     /// </summary>
     protected override async Task OnActivateAsync() {
+        if (IsGovernedStream())
+            return;
         _pendingCountReconciliationRequired = true;
         try {
             UnpublishedPublicationIndex index = await ReadPublicationIndexAsync().ConfigureAwait(false);
@@ -195,6 +197,7 @@ public partial class AggregateActor(
         TrustedEffectContext context,
         string gatewayProof)
     {
+        RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(submission);
         ArgumentNullException.ThrowIfNull(context);
         ITrustedEffectAdmissionPolicy policy = trustedEffectAdmissionPolicy
@@ -433,6 +436,7 @@ public partial class AggregateActor(
     /// <inheritdoc/>
     public async Task<IdempotencyCheckResult> ReconcileFencedCommandAsync(FencedCommandEnvelope request)
     {
+        RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Command);
         ArgumentNullException.ThrowIfNull(request.ExecutionContext);
@@ -460,6 +464,7 @@ public partial class AggregateActor(
     async Task<IdempotencyLegacySourceInspection> IIdempotencyLegacySourceActor.InspectLegacySourceAsync(
         IdempotencyLegacySourceRequest request)
     {
+        RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(request);
         var tenantValidator = new TenantValidator(Host.LoggerFactory.CreateLogger<TenantValidator>());
         tenantValidator.Validate(request.TenantPartition, Host.Id.GetId());
@@ -514,6 +519,7 @@ public partial class AggregateActor(
     async Task<IdempotencyLegacySourceInspection> IIdempotencyLegacySourceActor.SetLegacySourceRedirectAsync(
         IdempotencyLegacySourceRedirectRequest request)
     {
+        RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Source);
         var tenantValidator = new TenantValidator(Host.LoggerFactory.CreateLogger<TenantValidator>());
@@ -659,6 +665,7 @@ public partial class AggregateActor(
         string? humanAuthorityReceipt = null) {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
+        RefuseGovernedStreamWriter();
         if (effectAdmission is null && command.MessageId.StartsWith("wrk-", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The trusted effect message namespace is reserved.");
@@ -2130,6 +2137,8 @@ public partial class AggregateActor(
     /// <inheritdoc/>
     public async Task<EventEnvelope[]> GetEventsAsync(long fromSequence) {
         fromSequence = Math.Max(0, fromSequence);
+        if (IsGovernedStream())
+            return await ReadGovernedEventsAsync(fromSequence, null, int.MaxValue).ConfigureAwait(false);
         await EnsureStateCacheBarrierAsync(correlationId: null, activity: null).ConfigureAwait(false);
 
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
@@ -2196,6 +2205,8 @@ public partial class AggregateActor(
         // silently coerced negatives, hiding caller bugs.
         ArgumentOutOfRangeException.ThrowIfNegative(fromSequence);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
+        if (IsGovernedStream())
+            return await ReadGovernedEventsAsync(fromSequence, toSequence, maxCount).ConfigureAwait(false);
         if (toSequence.HasValue && toSequence.Value <= fromSequence) {
             return [];
         }
@@ -2268,6 +2279,8 @@ public partial class AggregateActor(
     /// <inheritdoc/>
     public async Task<long?> GetRetainedFloorAsync()
     {
+        if (IsGovernedStream())
+            return (await GovernedOwner.ReadTailAsync(GetAggregateIdentityFromActorId()).ConfigureAwait(false)) is { Erased: false } ? 1 : null;
         await EnsureStateCacheBarrierAsync(correlationId: null, activity: null).ConfigureAwait(false);
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
         ConditionalValue<AggregateMetadata> stored = await StateManager
@@ -2294,6 +2307,7 @@ public partial class AggregateActor(
     /// <inheritdoc/>
     public async Task FenceTrustedEffectsAsync(TrustedEffectAggregateErasure request)
     {
+        RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(request);
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
         try
@@ -2344,6 +2358,7 @@ public partial class AggregateActor(
     /// <inheritdoc/>
     public async Task EraseTrustedEffectEvidenceAsync(TrustedEffectAggregateErasure request)
     {
+        RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.EffectIds);
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
@@ -2571,6 +2586,11 @@ public partial class AggregateActor(
 
     /// <inheritdoc/>
     public async Task<AggregateStreamMetadata> GetStreamMetadataAsync() {
+        if (IsGovernedStream())
+        {
+            var tail = await GovernedOwner.ReadTailAsync(GetAggregateIdentityFromActorId()).ConfigureAwait(false);
+            return new(tail is { Erased: false }, tail?.EventCount ?? 0, tail?.Erased ?? false);
+        }
         await EnsureStateCacheBarrierAsync(correlationId: null, activity: null).ConfigureAwait(false);
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
         ConditionalValue<AggregateMetadata> metadataResult;
@@ -2610,6 +2630,7 @@ public partial class AggregateActor(
 
     /// <inheritdoc/>
     public async Task<ManualSnapshotResult> CreateManualSnapshotAsync(string? correlationId) {
+        RefuseGovernedStreamWriter();
         AggregateIdentity identity = GetAggregateIdentityFromActorId();
         long currentSequence = 0;
         SnapshotRecord? attemptedSnapshot = null;
@@ -3171,6 +3192,8 @@ public partial class AggregateActor(
 
     /// <inheritdoc/>
     public async Task ReceiveReminderAsync(string reminderName, byte[] state, TimeSpan dueTime, TimeSpan period) {
+        if (IsGovernedStream())
+            return;
         ArgumentNullException.ThrowIfNull(reminderName);
 
         if (reminderName == PayloadProtectionCompletionJournal.ReminderName)

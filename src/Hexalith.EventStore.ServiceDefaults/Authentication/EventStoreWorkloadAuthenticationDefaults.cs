@@ -48,6 +48,9 @@ public static class EventStoreWorkloadAuthenticationDefaults
     /// <summary>Gets the claim type naming one operation the assertion grants.</summary>
     public const string OperationClaimType = "eventstore:operation";
 
+    /// <summary>Gets the verified assertion expiry copied by the receiving authentication scheme.</summary>
+    public const string VerifiedExpirationClaimType = "eventstore:verified-expiration";
+
     /// <summary>Gets the claim type recording an authenticated sidecar channel.</summary>
     public const string ChannelClaimType = "eventstore:channel";
 
