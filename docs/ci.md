@@ -22,6 +22,7 @@ hook. Enabled project exclusions always map to a real hook or qualification job.
 | Azure authority schema | `after-unit-tests`, only `AzureIdentityAuthoritySchemaTests`; no Azure authority or custody secrets |
 | Manifest package inventory, archive validation and all package consumers | `after-unit-tests`; pack existing Release output, then compile isolated consumers |
 | Hosted checkpointed process API | The DomainService package consumer executes the real process-host proof |
+| Actor-admission diagnostics, broker execution profile and profile bridge | `after-unit-tests`; offline product suites with no live authority |
 | Folded snapshot compatibility | `after-unit-tests`; pack existing current-module output and compile isolated old/current consumers |
 | Server live sidecars | `after-integration-tests`; fixture-owned Dapr 1.18.2 sidecar/placement/scheduler and private Redis ports |
 | Published compatibility | `after-integration-tests`; original authenticated 1.18.4 private archives and isolated historical consumers |
@@ -31,7 +32,7 @@ hook. Enabled project exclusions always map to a real hook or qualification job.
 | Real Azure conformance | Explicit rendered manual qualification on the designated private runner and approval environment |
 
 Product fixture preparation may install isolated runtimes and create disposable
-backends. It never replaces shared Dapr 1.19.1 infrastructure. Private 1.18.2
+backends. It never replaces the infrastructure pinned by shared Builds. Private 1.18.2
 resources have unique names, loopback ports and exact owned container IDs;
 cleanup checks owner labels and preserves the shared infrastructure snapshot.
 Catalog and payload 1.18.7 selectors are independent of the shared runtime.
@@ -48,7 +49,19 @@ startup path and would move the cleanup checks outside the test. Each lane
 should preload the reviewed digest, then let the fixture check it and start its
 own container. [GitHub Actions service container lifecycle](https://docs.github.com/en/actions/tutorials/use-containerized-services/use-docker-service-containers)
 
-The manual `payload-azure` job requires all of the following:
+The MVP deployment target is on-premises Kubernetes. Qualify the applicable
+native and Kubernetes/kind product routes. Live Azure and its private runner,
+environment, owner authority and custody provisioning are deferred until
+post-MVP.
+
+The historical published consumers use the SDK 10.0.402 latest-patch policy.
+Folded snapshot compatibility still executes a net10.0 consumer, and the
+profile and package checks use the historical runtimes where required. Keep .NET
+10 Core and ASP.NET runtimes available alongside the current .NET 11 toolchain.
+A successful local check does not prove that the shared hosted job provides
+this toolchain.
+
+The future manual `payload-azure` job requires all of the following:
 
 - A compatible published immutable Builds release and successful ordinary CI
   at the exact qualification source SHA.
@@ -88,8 +101,8 @@ It validates its fixture commit messages against the exact root legacy policy
 while that file exists, then the canonical Builds policy after adoption retires
 the root tooling. No root `node_modules` installation is required by this check.
 
-Release publication follows CiCd's central scheduled nightly process. The story
-remains open until the actual adopted perimeter, normal checker, green CI and
-next scheduled publication or valid no-release outcome are recorded. A manual
-Azure request still requires its separate owner authority; a missing prerequisite
-or an unexecuted lane is reported as such.
+Release publication follows CiCd's central nightly process. The migration
+remains open until the adopted perimeter, normal checker and green CI are
+verified and EventStore has its own passing publication or valid no-release
+outcome. Use a central nightly run started after adoption on main, scheduled
+or authorized with `qualify-bump: false`. An unexecuted lane is reported as such.

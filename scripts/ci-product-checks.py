@@ -73,7 +73,9 @@ def offline(output: Path) -> None:
                         "test_dapr*qualification.py", "test_dapr_phase_b_rehearsal.py",
                         "test_builds_pin_alignment.py",
                         "test_route_catalog_ci_tools.py", "test_published_runtime_archives.py",
-                        "test_qualify_internal_actor_admission.py", "test_managed_product_fixtures.py"):
+                        "test_qualify_internal_actor_admission.py", "test_actor_admission_diagnostics.py",
+                        "test_dapr_broker_execution_profile.py", "test_profile_bridge_build.py",
+                        "test_managed_product_fixtures.py"):
             run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/tests", "-p", pattern,
                 environment=environment)
         packages = scratch / "packages"
