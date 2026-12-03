@@ -21,12 +21,13 @@ public sealed class RoutingCatalogMetadataController(IRouteCatalogAuthority? aut
         await using var release = lease.ConfigureAwait(false);
         var envelope = lease.Snapshot.Envelope;
         if (envelope.SchemaVersion != 3) return StatusCode(503);
-        if (RouteCatalogSurfacePolicy.Surface(User) is null) return Forbid();
+        string? surface = RouteCatalogSurfacePolicy.Surface(User);
+        if (surface is null) return Forbid();
         Response.Headers.CacheControl = "no-store";
         return Ok(new
         {
             envelope.SchemaVersion, envelope.Generation, lease.Snapshot.RootDigest,
-            operations = envelope.Operations!.Where(o => o.Ingress == "public").Select(operation => new
+            operations = envelope.Operations!.Where(o => o.Ingress == "public" && (o.Eligibility != "UI-only" || surface == "ui")).Select(operation => new
             {
                 operation.RouteId, operation.ContractVersion, operation.Eligibility, operation.Digest,
                 operation.RequestSchema, operation.ResultSchema,

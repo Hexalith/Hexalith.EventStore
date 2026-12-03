@@ -123,13 +123,19 @@ public class RouteCatalogV3IngressTests
         finally { Directory.Delete(directory, true); }
     }
     [Fact]
-    public async Task ActualHttpCommandQueryAndGeneratedIngressRefuseAgentBeforeEffectsAndMetadataExcludesHistory()
+    public async Task ActualHttpIngressAndMetadataHideUiOnlyOperationsFromNonUiSurfaces()
     {
         var original = new RouteCatalogTestFixture().Envelope;
         string removed = original.Declarations.First(d => d.Kind == "command" && d.RouteId != "counter-increment-counter").RouteId;
         var declarations = original.Declarations.Where(d => d.RouteId != removed).ToArray();
         var operations = declarations.Select(d => new RouteOperationContract(d.RouteId, d.ContractVersion,
-            d.Kind == "projection" || d.Execution!.RequiresDelegatedContext ? "internal" : "public", "UI-only",
+            d.Kind == "projection" || d.Execution!.RequiresDelegatedContext ? "internal" : "public", d.RouteId switch
+            {
+                "greeting-send-greeting" => "agent-eligible",
+                "counter-reset-counter" => "confirmation-required",
+                "counter-decrement-counter" => "step-up",
+                _ => "UI-only",
+            },
             JsonSerializer.SerializeToElement(new { type = "object" }), JsonSerializer.SerializeToElement(new { type = "object" }), string.Empty,
             d.Kind, d.Domain, d.MessageType ?? d.ProjectionType)).Select(o => o with { Digest = RouteCatalogCodec.ComputeOperationContractDigest(o) }).ToArray();
         var policies = original.Idempotency.Where(i => i.RouteId != removed).Select(i => i with { Generation = 2 })
@@ -193,12 +199,12 @@ public class RouteCatalogV3IngressTests
         });
         app.UseAuthentication(); app.UseAuthorization(); app.MapControllers(); await app.StartAsync();
         using var client = app.GetTestClient();
-        string Token(string surface) => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        string Token(params string[] surfaces) => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = "catalog-test", Audience = "catalog-test", Expires = DateTime.UtcNow.AddMinutes(5),
             SigningCredentials = new(new SymmetricSecurityKey(signing), SecurityAlgorithms.HmacSha256),
             Subject = new ClaimsIdentity([new("sub", "test-user"), new("eventstore:tenant", "tenant-a"),
-                new(RouteCatalogSurfacePolicy.ClaimType, surface)]),
+                .. surfaces.Select(surface => new Claim(RouteCatalogSurfacePolicy.ClaimType, surface))]),
         });
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("agent"));
         var command = declarations.Single(d => d.RouteId == "counter-increment-counter");
@@ -215,8 +221,23 @@ public class RouteCatalogV3IngressTests
         metadata.StatusCode.ShouldBe(HttpStatusCode.OK);
         string content = await metadata.Content.ReadAsStringAsync();
         content.ShouldNotContain("retainedIdempotency"); content.ShouldNotContain("keyMap"); content.ShouldNotContain(removed);
-        foreach (var operation in operations.Where(o => o.Ingress == "internal")) content.ShouldNotContain(operation.RouteId);
+        AssertMetadata(metadata, content, includeUiOnly: false);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("service"));
+        using var serviceMetadata = await client.GetAsync("/api/v1/routing/catalog");
+        AssertMetadata(serviceMetadata, await serviceMetadata.Content.ReadAsStringAsync(), includeUiOnly: false);
+
+        foreach (string[] invalid in new string[][] { [], ["bogus"], ["ui", "ui"], ["agent", "ui"] })
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token(invalid));
+            using var refusedMetadata = await client.GetAsync("/api/v1/routing/catalog");
+            refusedMetadata.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+            leases.ShouldBe(0);
+        }
+
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("ui"));
+        using var uiMetadata = await client.GetAsync("/api/v1/routing/catalog");
+        AssertMetadata(uiMetadata, await uiMetadata.Content.ReadAsStringAsync(), includeUiOnly: true);
         using var allowed = await client.PostAsJsonAsync("/api/v1/commands", new SubmitCommandRequest("01JAAAAAAAAAAAAAAAAAAAAAAB", "tenant-a", command.Domain,
             "counter-a", command.MessageType!, JsonSerializer.SerializeToElement(new { amount = 1 })));
         allowed.StatusCode.ShouldBe(HttpStatusCode.Accepted); commandEffects.Effects.ShouldBe(1); leases.ShouldBe(0);
@@ -232,5 +253,28 @@ public class RouteCatalogV3IngressTests
                 retainedOperationAbsent = removed, retainedEntries = envelope.RetainedIdempotency!.Count,
                 internalOperationsExcluded = operations.Where(operation => operation.Ingress == "internal").Select(operation => operation.RouteId).ToArray(),
             }));
+
+        void AssertMetadata(HttpResponseMessage response, string body, bool includeUiOnly)
+        {
+            response.StatusCode.ShouldBe(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.ShouldBeTrue();
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement root = document.RootElement;
+            root.GetProperty("schemaVersion").GetInt32().ShouldBe(3);
+            root.GetProperty("generation").GetInt64().ShouldBe(envelope.Generation);
+            root.GetProperty("rootDigest").GetString().ShouldBe(snapshot.RootDigest);
+            var actual = root.GetProperty("operations").EnumerateArray().ToDictionary(o => o.GetProperty("routeId").GetString()!);
+            var expected = operations.Where(o => o.Ingress == "public" && (includeUiOnly || o.Eligibility != "UI-only")).ToArray();
+            actual.Keys.Order(StringComparer.Ordinal).ShouldBe(expected.Select(o => o.RouteId).Order(StringComparer.Ordinal));
+            foreach (var operation in expected)
+            {
+                JsonElement exported = actual[operation.RouteId];
+                exported.GetProperty("eligibility").GetString().ShouldBe(operation.Eligibility);
+                exported.GetProperty("digest").GetString().ShouldBe(operation.Digest);
+                JsonElement.DeepEquals(exported.GetProperty("requestSchema"), operation.RequestSchema).ShouldBeTrue();
+                JsonElement.DeepEquals(exported.GetProperty("resultSchema"), operation.ResultSchema).ShouldBeTrue();
+            }
+            leases.ShouldBe(0);
+        }
     }
 }
