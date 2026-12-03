@@ -22,6 +22,15 @@ public static class DevelopmentRouteCatalogTransportExtensions
     /// <summary>Preserves ACLs and application credentials while binding every selected native sidecar to owned trust.</summary>
     public static void WithEventStoreDevelopmentRouteCatalogTransport(this IResourceBuilder<ProjectResource> project,
         DevelopmentRouteCatalogTransport transport)
+        => Configure(project, transport);
+
+    /// <summary>Binds a container's host-side Dapr executable to the same owned Development trust and closed receiver policy.</summary>
+    public static void WithEventStoreDevelopmentRouteCatalogTransport(this IResourceBuilder<ContainerResource> container,
+        DevelopmentRouteCatalogTransport transport)
+        => Configure(container, transport);
+
+    private static void Configure<TResource>(IResourceBuilder<TResource> project, DevelopmentRouteCatalogTransport transport)
+        where TResource : class, IResourceWithEnvironment
     {
         ArgumentNullException.ThrowIfNull(project); ArgumentNullException.ThrowIfNull(transport);
         var sidecar = project.Resource.Annotations.OfType<DaprSidecarAnnotation>().Single().Sidecar;

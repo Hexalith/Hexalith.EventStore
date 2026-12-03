@@ -107,6 +107,21 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
         return Compose(builder, gateway, owners, receivers, ReadYamlOrJson(stateStoreComponentPath), daprNamespace, options);
     }
 
+    /// <summary>Composes the existing signed Development catalog for a co-located Linux container cohort.</summary>
+    /// <remarks>The selected containers must run under the same non-root filesystem identity as the AppHost.
+    /// The caller must supply compiled owner and adapter assemblies matching the pinned receiver images.
+    /// The shared per-run directory is writable by enrolled hosts because activation requires independent observations.
+    /// Native Admin actor-state owner reads still require project resources.</remarks>
+    public static DevelopmentRouteCatalogComposition AddEventStoreDevelopmentContainerRouteCatalog(
+        this IDistributedApplicationBuilder builder, IResourceBuilder<ContainerResource> gateway,
+        IReadOnlyList<DevelopmentRouteCatalogOwner<ContainerResource>> owners,
+        IReadOnlyList<DevelopmentRouteCatalogReceiver<ContainerResource>> receivers,
+        string stateStoreComponentPath, DevelopmentRouteCatalogCompositionOptions options, string daprNamespace = "default")
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return Compose(builder, gateway, owners, receivers, ReadYamlOrJson(stateStoreComponentPath), daprNamespace, options);
+    }
+
     private static DevelopmentRouteCatalogComposition Compose(IDistributedApplicationBuilder builder, IResourceBuilder<ProjectResource> gateway,
         IReadOnlyList<DevelopmentRouteCatalogOwner> owners, IReadOnlyList<DevelopmentRouteCatalogReceiver> receivers,
         JsonObject stateComponent, string daprNamespace, DevelopmentRouteCatalogCompositionOptions? options)
@@ -124,7 +139,7 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
     private static DevelopmentRouteCatalogComposition Compose<TProject>(IDistributedApplicationBuilder builder, IResourceBuilder<TProject> gateway,
         IReadOnlyList<DevelopmentRouteCatalogOwner<TProject>> owners, IReadOnlyList<DevelopmentRouteCatalogReceiver<TProject>> receivers,
         JsonObject stateComponent, string daprNamespace, DevelopmentRouteCatalogCompositionOptions? options)
-        where TProject : class, IDotnetProgramResource, IResourceWithEnvironment, IResourceWithWaitSupport
+        where TProject : class, IResourceWithEnvironment, IResourceWithWaitSupport
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(gateway);
@@ -141,8 +156,14 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
             || owners.Any(owner => !receivers.Any(receiver => ReferenceEquals(receiver.Project.Resource, owner.Project.Resource)))
             || owners.Select(owner => owner.Project.Resource).Distinct().Count() != owners.Count)
             throw new InvalidOperationException("An exact gateway, owner and receiver cohort is required.");
-        var selected = builder.Resources.OfType<IDotnetProgramResource>().Where(project => project.Annotations.OfType<DaprSidecarAnnotation>().Any()).ToArray();
-        var apps = selected.ToDictionary(project => project, project => AppId(project));
+        bool containers = gateway.Resource is ContainerResource;
+        if (containers && (!OperatingSystem.IsLinux() || receivers.Any(receiver => receiver.ActorStateOwners.Count > 0)))
+            throw new InvalidOperationException("Container catalog composition is Linux-only and does not support native Admin actor-state owner reads.");
+        var selected = builder.Resources.Where(resource => (containers ? resource is ContainerResource : resource is IDotnetProgramResource)
+            && resource.Annotations.OfType<DaprSidecarAnnotation>().Any()).ToArray();
+        var apps = selected.ToDictionary(resource => resource, AppId);
+        if (containers && receivers.Any(receiver => !DevelopmentRouteCatalogContainerFiles.IsPinned((ContainerResource)(IResource)receiver.Project.Resource)))
+            throw new InvalidOperationException("Every container catalog receiver must select a digest-pinned image.");
         if (receivers.Any(receiver => !apps.ContainsKey(receiver.Project.Resource))
             || receivers.SelectMany(receiver => receiver.Invocations).Any(invocation => !apps.ContainsKey(invocation.Caller.Resource)))
             throw new InvalidOperationException("Every receiver and declared caller must have one actual selected Dapr identity.");
@@ -168,10 +189,13 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
         string instance = Guid.NewGuid().ToString("N");
         string directory = Directory.CreateTempSubdirectory("hexalith-route-catalog-").FullName;
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        string runRoot = directory;
         DevelopmentRouteCatalogCustody? custody = null;
         try
         {
             custody = new DevelopmentRouteCatalogCustody(options);
+            DevelopmentRouteCatalogContainerFiles? containerFiles = containers ? new(directory, custody) : null;
+            if (containerFiles is not null) directory = containerFiles.HostRunDirectory;
             var catalog = BuildCatalog(gatewayAppId, logicalOwners, apps, options, custody);
             string root = RouteCatalogCodec.ComputeRootDigest(catalog);
             Write(directory, "catalog.json", RouteCatalogCodec.Encode(catalog));
@@ -191,9 +215,10 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
                     throw new InvalidOperationException("Initial Redis metadata must be literal; dynamic or secret values belong to modeled metadata parameters.");
                 authority.WithMetadata(item!["name"]!.GetValue<string>(), literal);
             }
+            string configurationDirectory = containerFiles?.InputsDirectory ?? directory;
             var observer = new DevelopmentRouteCatalogComponentObserver(authority.Resource, receivers.Select(receiver => receiver.Project.Resource).ToArray(), apps,
-                receivers.ToDictionary(receiver => (IDotnetProgramResource)receiver.Project.Resource, receiver => Path.Combine(directory, receiver.Project.Resource.Name + ".configuration.json")),
-                directory, custody.BackendBytes);
+                receivers.ToDictionary(receiver => (IResource)receiver.Project.Resource, receiver => Path.Combine(configurationDirectory, receiver.Project.Resource.Name + ".configuration.json")),
+                directory, custody.BackendBytes, containerFiles?.RenderedComponentPath);
             builder.Services.AddSingleton<IDistributedApplicationEventingSubscriber>(observer);
             if (receivers.Any(receiver => receiver.ActorStateOwners.Count > 0))
                 builder.Services.AddSingleton<IDistributedApplicationEventingSubscriber>(new DevelopmentRouteCatalogOwnerReadObserver<TProject>(builder, receivers, apps, directory));
@@ -218,13 +243,20 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
                         operations = group.Select(grant => new { name = grant.Method, httpVerb = grant.HttpMethods, action = "allow" }).ToArray(),
                     }).ToArray(),
                 });
-                string aclPath = Write(directory, project.Resource.Name + ".configuration.json", JsonSerializer.SerializeToUtf8Bytes(configuration));
+                string aclPath = Write(configurationDirectory, project.Resource.Name + ".configuration.json", JsonSerializer.SerializeToUtf8Bytes(configuration));
                 sidecar.Annotations[sidecar.Annotations.IndexOf(annotation)] = new DaprSidecarOptionsAnnotation(annotation.Options with { Config = aclPath });
                 builder.CreateResourceBuilder(sidecar).WithReference(authority);
-                project.WithGeneratedEventStoreAppChannelToken();
+                if (project.Resource is ContainerResource container)
+                {
+                    containerFiles!.Attach(builder.CreateResourceBuilder(container));
+                }
+                else
+                {
+                    project.WithGeneratedEventStoreAppChannelToken();
+                }
                 project.WithEnvironment("ASPNETCORE_ENVIRONMENT", Environments.Development).WithEnvironment("DOTNET_ENVIRONMENT", Environments.Development);
                 void Set(string name, string value) => project.WithEnvironment("EventStore__RouteCatalog__DevelopmentBootstrap__" + name, value);
-                Set("Directory", directory); Set("HostId", project.Resource.Name); Set("AppId", apps[project.Resource]);
+                Set("Directory", containerFiles?.Map(directory) ?? directory); Set("HostId", project.Resource.Name); Set("AppId", apps[project.Resource]);
                 Set("CoordinatorHostId", gateway.Resource.Name); Set("AttemptId", instance); Set("InstanceId", instance);
                 Set("AuthorityRole", RouteCatalogAuthorityComponentPolicy.IsolatedRole);
                 if (receiver.TechnicalHttp)
@@ -233,15 +265,18 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
                     if (!ReferenceEquals(project.Resource, gateway.Resource)) Set("Role", "admin-receiver");
                 }
                 if (receivers.Any(peer => peer.TechnicalHttp)) Set("BindingVersion", "2");
-                Set("CatalogPath", Path.Combine(directory, "catalog.json")); Set("RootDigest", root);
+                Set("CatalogPath", Map(Path.Combine(directory, "catalog.json"))); Set("RootDigest", root);
                 if (custody.PredecessorActivationPath is { } predecessorActivation)
                 {
-                    Set("PredecessorActivationPath", predecessorActivation);
-                    Set("PredecessorReadbackPath", custody.PredecessorReadbackPath!);
+                    Set("PredecessorActivationPath", containerFiles?.PredecessorActivationPath ?? predecessorActivation);
+                    Set("PredecessorReadbackPath", containerFiles?.PredecessorReadbackPath ?? custody.PredecessorReadbackPath!);
                 }
                 if (custody.PredecessorRootDigest is { } predecessor) Set("PredecessorRootDigest", predecessor);
-                project.WithEnvironment(context => context.EnvironmentVariables["EventStore__RouteCatalog__DevelopmentBootstrap__ComponentPath"] = componentPath);
-                Set("AccessControlPath", aclPath);
+                if (containerFiles is null)
+                    project.WithEnvironment(context => context.EnvironmentVariables["EventStore__RouteCatalog__DevelopmentBootstrap__ComponentPath"] = componentPath);
+                else
+                    Set("ComponentPath", Map(containerFiles.RenderedComponentPath));
+                Set("AccessControlPath", Map(aclPath));
                 Set("DeclaredInvocations", JsonSerializer.Serialize(grants));
                 for (int i = 0; i < hosts.Length; i++) Set("RequiredHostIds__" + i, hosts[i]);
                 string[] selectedApps = apps.Values.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -256,10 +291,15 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
                     project.WaitForStart(builder.CreateResourceBuilder(wait.Resource));
                 }
             }
+            string Map(string path) => containerFiles?.Map(path) ?? path;
             for (int i = 0; i < logicalOwners.Length; i++)
             {
-                gateway.WithEnvironment("EventStore__RouteCatalog__DevelopmentBootstrap__OwnerAssemblies__" + i, logicalOwners[i].Contracts.Location);
-                gateway.WithEnvironment("EventStore__RouteCatalog__DevelopmentBootstrap__AdapterAssemblies__" + i, logicalOwners[i].Adapters.Location);
+                string contracts = logicalOwners[i].Contracts.Location;
+                string adapters = logicalOwners[i].Adapters.Location;
+                if (containerFiles is not null)
+                    (contracts, adapters) = containerFiles.StageOwner(builder.CreateResourceBuilder((ContainerResource)(IResource)gateway.Resource), i, contracts, adapters);
+                gateway.WithEnvironment("EventStore__RouteCatalog__DevelopmentBootstrap__OwnerAssemblies__" + i, contracts);
+                gateway.WithEnvironment("EventStore__RouteCatalog__DevelopmentBootstrap__AdapterAssemblies__" + i, adapters);
             }
             gateway.WithEnvironment("EventStore__IdempotencyAdmission__Enabled", "true")
                 .WithEnvironment("EventStore__IdempotencyAdmission__DigestKeySource", "Configuration")
@@ -268,14 +308,14 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
                 .WithEnvironment("EventStore__IdempotencyAdmission__DigestKeySecretName", options.LogicalSecretName)
                 .WithEnvironment("EventStore__IdempotencyAdmission__DigestKeySecretGeneration", options.SecretMapGeneration);
             foreach (var pair in keys) gateway.WithEnvironment("EventStore__IdempotencyAdmission__DigestKeys__" + pair.Key, pair.Value);
-            return new(directory, root, custody);
+            return new(directory, root, custody, runRoot);
         }
-        catch { custody?.Dispose(); Directory.Delete(directory, recursive: true); throw; }
+        catch { custody?.Dispose(); Directory.Delete(runRoot, recursive: true); throw; }
     }
 
-    private static RouteCatalogEnvelope BuildCatalog<TProject>(string gatewayAppId, IReadOnlyList<DevelopmentRouteCatalogOwner<TProject>> owners, IReadOnlyDictionary<IDotnetProgramResource, string> apps,
+    private static RouteCatalogEnvelope BuildCatalog<TProject>(string gatewayAppId, IReadOnlyList<DevelopmentRouteCatalogOwner<TProject>> owners, IReadOnlyDictionary<IResource, string> apps,
         DevelopmentRouteCatalogCompositionOptions options, DevelopmentRouteCatalogCustody custody)
-        where TProject : class, IDotnetProgramResource, IResourceWithEnvironment, IResourceWithWaitSupport
+        where TProject : class, IResourceWithEnvironment, IResourceWithWaitSupport
     {
         long generation = custody.PredecessorBytes is { } predecessor ? checked(RouteCatalogCodec.Decode(predecessor, custody.PredecessorRootDigest).Generation + 1) : 1;
         List<RouteContractDeclaration> declarations = []; List<RouteOperationContract> operations = [];
@@ -316,17 +356,17 @@ public static partial class DevelopmentRouteCatalogAspireExtensions
     }
 
     /// <summary>Finds the toolkit executable whose parent is the selected application.</summary>
-    internal static ExecutableResource GetGeneratedSidecar(DistributedApplicationModel model, IDotnetProgramResource owner, string name)
+    internal static ExecutableResource GetGeneratedSidecar(DistributedApplicationModel model, IResource owner, string name)
     {
         var executable = model.Resources.OfType<ExecutableResource>().Single(resource => resource.Name == name);
         if (executable is IDotnetProgramResource || !executable.Annotations.OfType<ResourceRelationshipAnnotation>()
             .Any(relation => relation.Type == "Parent" && ReferenceEquals(relation.Resource, owner)))
-            throw new InvalidOperationException("A selected .NET application's generated Dapr executable must belong to that application.");
+            throw new InvalidOperationException("A selected application's generated Dapr executable must belong to that application.");
         return executable;
     }
 
-    private static IDaprSidecarResource Sidecar(IDotnetProgramResource project) => project.Annotations.OfType<DaprSidecarAnnotation>().Single().Sidecar;
-    private static string AppId(IDotnetProgramResource project) => Sidecar(project).Annotations.OfType<DaprSidecarOptionsAnnotation>().Single().Options.AppId
+    private static IDaprSidecarResource Sidecar(IResource project) => project.Annotations.OfType<DaprSidecarAnnotation>().Single().Sidecar;
+    private static string AppId(IResource project) => Sidecar(project).Annotations.OfType<DaprSidecarOptionsAnnotation>().Single().Options.AppId
         ?? throw new InvalidOperationException("A selected sidecar lacks its actual AppId.");
     internal static JsonObject ReadYamlOrJson(string path)
     {

@@ -8,6 +8,30 @@ canonical schema-three bytes before children start. Every participant independen
 observes its installed endpoints, policies, operations, sidecar identity and actual
 rendered authority component before the shared authority commits the generation.
 
+### Digest-pinned containers in an isolated Development job
+
+For a co-located Linux container cohort, use
+`AddEventStoreDevelopmentContainerRouteCatalog`. Select the exact digest for
+each enrolled receiver and provide the compiled contract and adapter assemblies
+from that cohort. The helper uses the same canonical catalog, closed ACL,
+rendered Dapr authority and prepare/ready/commit barrier as the project path.
+Only the enrolled images get the writable run directory for their independent
+observations and acknowledgments. ACL and rendered component inputs are mapped
+read-only from a separate directory, and the Gateway alone gets a read-only
+snapshot of the compiled owners. The AppHost and the enrolled images must run
+with the same non-root filesystem identity. Do not mount custody, widen the
+private directory permissions, or add untrusted participants. The container
+overload does not support native Admin actor-state owner reads.
+
+Apply `WithEventStoreDevelopmentRouteCatalogTransport` to each container's
+host-side Dapr executable before composition when using an owned transport.
+It binds the pinned Dapr CLI and runtime to the job's Sentry, Placement,
+Scheduler and mTLS trust without opening a listening address or changing the
+receiver ACL. The native CLI can otherwise address the default
+`localhost:50001` even when the disposable Sentry uses a different port.
+Use Aspire's allocated Dapr endpoints for probes. The configured host port
+is not an observation of the allocated native or container tunnel endpoint.
+
 The modeled Redis authority has an owner-profile component name, `keyPrefix=name`, no actor
 role and exactly the selected participant scopes. It preserves the selected backend
 and late metadata overrides. The helper locates the component through the sidecar's

@@ -355,8 +355,13 @@ public static class EventStoreServerServiceCollectionExtensions {
             });
         }
         services.AddActors(options => {
+            string? daprHttpEndpoint = configuration["DAPR_HTTP_ENDPOINT"];
             string? daprHttpPort = configuration["DAPR_HTTP_PORT"];
-            if (!string.IsNullOrEmpty(daprHttpPort)) {
+            if (!string.IsNullOrEmpty(daprHttpEndpoint)) {
+                // Aspire can expose an out-of-container sidecar through a private tunnel.
+                options.HttpEndpoint = daprHttpEndpoint;
+            }
+            else if (!string.IsNullOrEmpty(daprHttpPort)) {
                 options.HttpEndpoint = $"http://127.0.0.1:{daprHttpPort}";
             }
 

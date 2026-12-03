@@ -4,13 +4,15 @@ namespace Hexalith.EventStore.Aspire;
 public sealed class DevelopmentRouteCatalogComposition : IAsyncDisposable
 {
     private readonly DevelopmentRouteCatalogCustody _custody;
+    private readonly string _runRoot;
     private bool _disposed;
 
-    internal DevelopmentRouteCatalogComposition(string directory, string rootDigest, DevelopmentRouteCatalogCustody custody)
+    internal DevelopmentRouteCatalogComposition(string directory, string rootDigest, DevelopmentRouteCatalogCustody custody, string? runRoot = null)
     {
         Directory = directory;
         RootDigest = rootDigest;
         _custody = custody;
+        _runRoot = runRoot ?? directory;
     }
 
     /// <summary>The newly created private directory; it never belongs to a checkout or another run.</summary>
@@ -29,7 +31,7 @@ public sealed class DevelopmentRouteCatalogComposition : IAsyncDisposable
             if (System.IO.Directory.Exists(Directory))
             {
                 _custody.Retain(Directory);
-                System.IO.Directory.Delete(Directory, recursive: true);
+                System.IO.Directory.Delete(_runRoot, recursive: true);
             }
             return ValueTask.CompletedTask;
         }

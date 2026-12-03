@@ -12,11 +12,11 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Hexalith.EventStore.Aspire;
 
 /// <summary>Binds observations to the ordinary toolkit-rendered authority after all modeled backend overrides and before any child starts.</summary>
-internal sealed class DevelopmentRouteCatalogComponentObserver(IDaprComponentResource authority, IReadOnlyList<IDotnetProgramResource> participants,
-    IReadOnlyDictionary<IDotnetProgramResource, string> selectedAppIds, IReadOnlyDictionary<IDotnetProgramResource, string> accessControlPaths,
-    string custodyRunDirectory, byte[]? retainedBackend) : IDistributedApplicationEventingSubscriber
+internal sealed class DevelopmentRouteCatalogComponentObserver(IDaprComponentResource authority, IReadOnlyList<IResource> participants,
+    IReadOnlyDictionary<IResource, string> selectedAppIds, IReadOnlyDictionary<IResource, string> accessControlPaths,
+    string custodyRunDirectory, byte[]? retainedBackend, string? containerComponentPath = null) : IDistributedApplicationEventingSubscriber
 {
-    private readonly Dictionary<IDotnetProgramResource, ExecutableResource> _executables = [];
+    private readonly Dictionary<IResource, ExecutableResource> _executables = [];
     private readonly SemaphoreSlim _publication = new(1, 1);
     private byte[]? _currentBackend;
     private DistributedApplicationExecutionContext? _execution;
@@ -75,6 +75,8 @@ internal sealed class DevelopmentRouteCatalogComponentObserver(IDaprComponentRes
         DevelopmentRouteCatalogCustody.RequirePrivate(path);
         JsonObject component = DevelopmentRouteCatalogAspireExtensions.ReadYamlOrJson(path);
         var metadata = component["spec"]!["metadata"]!.AsArray();
+        if (containerComponentPath is not null && !File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(containerComponentPath)))
+            throw new InvalidOperationException("The private container copy differs from the authority loaded by the actual sidecar.");
         if (authority.Options?.LocalPath is not null || component["kind"]?.GetValue<string>() != "Component"
             || component["metadata"]?["name"]?.GetValue<string>() != authority.Name || component["spec"]?["type"]?.GetValue<string>() != "state.redis"
             || component["metadata"]?["labels"]?[RouteCatalogAuthorityComponentPolicy.RoleLabel]?.GetValue<string>() != RouteCatalogAuthorityComponentPolicy.IsolatedRole
@@ -162,6 +164,8 @@ internal sealed class DevelopmentRouteCatalogComponentObserver(IDaprComponentRes
         // modeled output in place; preserve its late-resolved backend/auth metadata and loading path.
         await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(component), token).ConfigureAwait(false);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        if (containerComponentPath is not null)
+            DevelopmentRouteCatalogCustody.WriteNew(containerComponentPath, File.ReadAllBytes(path));
         ComponentPath = path;
         // Retain only dependencies actually referenced by the rendered authority. Run-scoped
         // workload issuer credentials and unrelated application secrets keep their deletion policy.

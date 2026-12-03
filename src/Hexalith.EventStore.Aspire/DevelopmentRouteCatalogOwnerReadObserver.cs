@@ -18,7 +18,7 @@ namespace Hexalith.EventStore.Aspire;
 
 /// <summary>Retains actual selected owner coordinates without publishing their private API credentials.</summary>
 internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDistributedApplicationEventingSubscriber
-    where TProject : class, IDotnetProgramResource, IResourceWithEnvironment
+    where TProject : class, IResourceWithEnvironment
 {
     private readonly DistributedApplicationExecutionContext _execution;
     private readonly Dictionary<IDotnetProgramResource, (string AppId, int Port)> _owners = [];
@@ -31,7 +31,7 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
     private ResourceNotificationService? _notifications;
 
     internal DevelopmentRouteCatalogOwnerReadObserver(IDistributedApplicationBuilder builder, IReadOnlyList<DevelopmentRouteCatalogReceiver<TProject>> receivers,
-        IReadOnlyDictionary<IDotnetProgramResource, string> apps, string directory)
+        IReadOnlyDictionary<IResource, string> apps, string directory)
     {
         _execution = builder.ExecutionContext;
         foreach (var receiver in receivers.Where(receiver => receiver.ActorStateOwners.Count > 0))
@@ -39,17 +39,18 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
             if (!receiver.TechnicalHttp || receiver.ActorStateOwners.Select(owner => owner.Resource).Distinct().Count() != receiver.ActorStateOwners.Count
                 || receiver.ActorStateOwners.Any(owner => !receivers.Any(peer => ReferenceEquals(peer.Project.Resource, owner.Resource))))
                 throw new InvalidOperationException("Native owner reads require actual selected peers and the explicit technical receiver profile.");
-            var selected = receiver.ActorStateOwners.Select(owner => owner.Resource).ToArray();
+            var selected = receiver.ActorStateOwners.Select(owner => (IDotnetProgramResource)owner.Resource).ToArray();
             string path = Path.Combine(directory, receiver.Project.Resource.Name + ".actor-state-owners.json");
-            _receivers.Add((receiver.Project.Resource, selected, path));
+            _receivers.Add(((IDotnetProgramResource)receiver.Project.Resource, selected, path));
             foreach (var owner in receiver.ActorStateOwners)
             {
-                if (_owners.ContainsKey(owner.Resource)) continue;
-                var sidecar = Sidecar(owner.Resource);
+                var resource = (IDotnetProgramResource)owner.Resource;
+                if (_owners.ContainsKey(resource)) continue;
+                var sidecar = Sidecar(resource);
                 int port = sidecar.Annotations.OfType<DaprSidecarOptionsAnnotation>().Single().Options.DaprHttpPort
                     ?? throw new InvalidOperationException("The existing native owner read transport requires its actual fixed Dapr HTTP port.");
-                _owners.Add(owner.Resource, (apps[owner.Resource], port));
-                _credentialInitialization.Add(owner.Resource, new SemaphoreSlim(1, 1));
+                _owners.Add(resource, (apps[resource], port));
+                _credentialInitialization.Add(resource, new SemaphoreSlim(1, 1));
                 string generated = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
                 var parameter = builder.AddParameter(owner.Resource.Name + "-catalog-owner-api-token", () => generated, secret: true);
                 // Preserve an owner's existing private API credential; otherwise give only this
@@ -60,7 +61,7 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
                 }));
                 owner.WithEnvironment(async context =>
                 {
-                    object credential = await CredentialAsync(owner.Resource, context.CancellationToken).ConfigureAwait(false);
+                    object credential = await CredentialAsync(resource, context.CancellationToken).ConfigureAwait(false);
                     if (context.EnvironmentVariables.TryGetValue("DAPR_API_TOKEN", out var existing)
                         && await ValueAsync(existing, context.CancellationToken).ConfigureAwait(false) != await ValueAsync(credential, context.CancellationToken).ConfigureAwait(false))
                         throw new InvalidOperationException("The selected owner's application and sidecar API credentials disagree.");

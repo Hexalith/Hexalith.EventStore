@@ -31,6 +31,23 @@ public class EventStoreServerServiceCollectionExtensionsTests {
     private static readonly string _strongDigestKey = Convert.ToBase64String(Enumerable.Repeat((byte)0x2A, 32).ToArray());
 
     [Theory]
+    [InlineData("http://dapr-tunnel.test:43210", "3501", "http://dapr-tunnel.test:43210")]
+    [InlineData("http://dapr-tunnel.test:43210", null, "http://dapr-tunnel.test:43210")]
+    [InlineData(null, "3501", "http://127.0.0.1:3501")]
+    public void ActorRuntimeUsesExplicitDaprEndpointBeforeLoopbackPort(string? endpoint, string? port, string expected)
+    {
+        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["DAPR_HTTP_ENDPOINT"] = endpoint, ["DAPR_HTTP_PORT"] = port }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(configuration);
+        services.AddEventStoreServer(configuration);
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IOptions<ActorRuntimeOptions>>().Value.HttpEndpoint.ShouldBe(expected);
+    }
+
+    [Theory]
     [InlineData("*", "canonical_execution_unavailable")]
     [InlineData("Counter", "canonical_execution_unavailable")]
     [InlineData("counter", "")]
