@@ -147,6 +147,9 @@ development_status:
   # and SonarAnalyzer have local refusal evidence. The prior handoff queried all ten upstream roots.
   # At ba0258f81, all ten local roots still match their pins and NuGet metadata is unchanged.
   # IdentityModel 8.25.0 has a seven-row Builds review patch with 578 consumer tests passing per mode.
+  # At 6e2a5d7d5, fresh discovery validates the same 337 listed rows and 15 newer stable families.
+  # All ten local roots still match their pins and all four intentional prerelease channels are unchanged.
+  # JsonSchema.Net 9.7.1 passed 800 focused tests per mode and the private package/API gates without adoption.
   # Full AppHost passed 417/417 per mode. Server tracked-content and pipeline-order verification remain open.
   # Immediate re-resolution before adoption, Builds timeout fixtures, FrontComposer source, consumer
   # authority, exact-SHA green CI and maintainer PR approval remain open.
