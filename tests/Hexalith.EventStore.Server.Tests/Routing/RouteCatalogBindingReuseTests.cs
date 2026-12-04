@@ -51,6 +51,7 @@ public sealed class RouteCatalogBindingReuseTests(ITestOutputHelper output)
     [InlineData("callback")]
     [InlineData("domain-auxiliary")]
     [InlineData("sidecar")]
+    [InlineData("sidecar-skips")]
     [InlineData("cap-app")]
     [InlineData("cap-domain")]
     [InlineData("cap-version")]
@@ -102,6 +103,26 @@ public sealed class RouteCatalogBindingReuseTests(ITestOutputHelper output)
             memo.Count.ShouldBe(1);
         }
         scope.CacheHits.ShouldBe(1);
+    }
+
+    /// <summary>Explicit skip policy round-trips and the default does not change older serialized declarations.</summary>
+    [Fact]
+    public void SidecarSkipPolicyRoundTripsAndOmitsDefault()
+    {
+        var defaultTransport = new RouteCatalogSidecarTransport("Owner", new string('a', 64), "pubsub", "events");
+        string defaultJson = JsonSerializer.Serialize(defaultTransport, JsonSerializerOptions.Web);
+        using JsonDocument document = JsonDocument.Parse(defaultJson);
+        document.RootElement.TryGetProperty("acknowledgedSkips", out _).ShouldBeFalse();
+        JsonSerializer.Deserialize<RouteCatalogSidecarTransport>(defaultJson, JsonSerializerOptions.Web).ShouldBe(defaultTransport);
+
+        RouteCatalogSidecarTransport explicitTransport = defaultTransport with
+        {
+            AcknowledgedSkips = EventStoreSubscriptionSkipPolicy.UnknownEventType | EventStoreSubscriptionSkipPolicy.NoHandlers,
+        };
+        string explicitJson = JsonSerializer.Serialize(explicitTransport, JsonSerializerOptions.Web);
+        using JsonDocument explicitDocument = JsonDocument.Parse(explicitJson);
+        explicitDocument.RootElement.GetProperty("acknowledgedSkips").GetInt32().ShouldBe((int)explicitTransport.AcknowledgedSkips);
+        JsonSerializer.Deserialize<RouteCatalogSidecarTransport>(explicitJson, JsonSerializerOptions.Web).ShouldBe(explicitTransport);
     }
 
     /// <summary>Caller mutation cannot rewrite a successful memo entry or its nested private collection buffers.</summary>
@@ -340,6 +361,8 @@ public sealed class RouteCatalogBindingReuseTests(ITestOutputHelper output)
             case "callback": auxiliary[2] = auxiliary[2] with { DaprCallback = auxiliary[2].DaprCallback! with { FrameworkDigest = hash } }; break;
             case "domain-auxiliary": auxiliary[3] = auxiliary[3] with { DomainAuxiliary = auxiliary[3].DomainAuxiliary! with { ScopeMethod = "changed-scope" } }; break;
             case "sidecar": auxiliary[4] = auxiliary[4] with { Sidecar = auxiliary[4].Sidecar! with { TopicName = "changed-topic" } }; break;
+            case "sidecar-skips": auxiliary[4] = auxiliary[4] with
+                { Sidecar = auxiliary[4].Sidecar! with { AcknowledgedSkips = EventStoreSubscriptionSkipPolicy.UnknownEventType } }; break;
             case "cap-app": capabilities[0] = capabilities[0] with { AppId = "changed-app" }; break;
             case "cap-domain": capabilities[0] = capabilities[0] with { Domain = "changed-domain" }; break;
             case "cap-version": capabilities[0] = capabilities[0] with { ContractVersion = "V77" }; break;

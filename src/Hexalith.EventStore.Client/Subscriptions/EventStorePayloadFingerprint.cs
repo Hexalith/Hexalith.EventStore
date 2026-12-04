@@ -43,7 +43,7 @@ public static class EventStorePayloadFingerprint {
             MetadataVersion = envelope.MetadataVersion ?? 1,
             PayloadVersion = envelope.PayloadVersion ?? 1,
             envelope.SerializationFormat,
-            Payload = Compute(envelope.Payload),
+            Payload = envelope.Payload is { } payload ? Compute(payload) : null,
             envelope.EventContractType,
             envelope.StoredEventContractType,
             envelope.StoredPayloadVersion,
@@ -58,7 +58,20 @@ public static class EventStorePayloadFingerprint {
             envelope.RegistryFingerprint,
             envelope.IsAdapted,
             ReadableExtensions = envelope.ReadableExtensions?.OrderBy(item => item.Key, StringComparer.Ordinal),
-            envelope.VerifiedEffectiveEvent,
+            VerifiedEffectiveEvent = envelope.VerifiedEffectiveEvent is { } view
+                ? new
+                {
+                    view.SequenceNumber,
+                    StoredDigest = Compute(view.StoredDigest),
+                    view.EventContractType,
+                    view.PayloadVersion,
+                    view.SerializationFormat,
+                    EffectivePayload = Compute(view.EffectivePayload),
+                    RouteClaim = Compute(view.RouteClaim),
+                    view.RouteKeyId,
+                    RouteSignature = Compute(view.RouteSignature),
+                }
+                : null,
         }));
     }
 }

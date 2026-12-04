@@ -506,8 +506,8 @@ Configuration section: `EventStore:SubscriberDelivery`
 | `MaximumDeliveryAttempts` | int | `10` | Failed deliveries recorded before a bound poison sink captures the event. Must be 1–1000 and equal the Operations `MaximumDeliveryAttempts` |
 | `MaximumDeliveryAge` | TimeSpan? | none | Age after the event timestamp beyond which handlers no longer run; a bound poison sink then captures the delivery. Must be positive and at most 365 days |
 | `AcknowledgedSkips` | flags | `None` | Skips acknowledged without capture: `UnknownEventType`, `NoHandlers`, `AggregateMismatch`. Each also needs the matching entry in the committed route catalog |
-| `DevelopmentMarkerCapacity` | int | `10000` | Maximum in-memory markers, including active and ambiguous attempts. Development and tests only |
-| `DevelopmentMarkerRetention` | TimeSpan | `1.00:00:00` | Minimum time a completed in-memory marker still deduplicates a redelivery. Development and tests only |
+| `DevelopmentMarkerCapacity` | int | `10000` | Maximum in-memory markers, including active and ambiguous attempts. The oldest completed marker is evicted first under pressure. Development and tests only |
+| `DevelopmentMarkerRetention` | TimeSpan | `1.00:00:00` | Maximum age of a completed in-memory marker. Capacity pressure can evict it sooner. Development and tests only |
 | `DevelopmentOperationsAppId` | string? | none | Development only: binds the isolated Operations poison sink to this Dapr app ID |
 
 Outside Development a delivery needs a durable marker store and the forwarded `cloudevent.*` headers that `UseEventStoreDomainService()` configures.

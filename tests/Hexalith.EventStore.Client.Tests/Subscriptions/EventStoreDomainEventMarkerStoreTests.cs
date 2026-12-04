@@ -76,11 +76,10 @@ public sealed class EventStoreDomainEventMarkerStoreTests {
         (await store.MarkFencedDispatchedAsync(completed)).ShouldBeTrue();
         await store.MarkFencedCompletedAsync(completed);
 
-        clock.Now += TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1);
-        (await store.TryAcquireContentAsync("pressure", "d")).Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
-
-        clock.Now += TimeSpan.FromTicks(1);
+        clock.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
+        (await store.TryAcquireContentAsync(completed.MessageId, completed.Fingerprint)).Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Completed);
         (await store.TryAcquireContentAsync("pressure", "d")).Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        (await store.TryAcquireContentAsync(completed.MessageId, completed.Fingerprint)).Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
         (await store.TryAcquireContentAsync(active.MessageId, active.Fingerprint)).Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
         (await store.TryAcquireContentAsync(dispatched.MessageId, dispatched.Fingerprint)).Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.CompletionPending);
         await store.ReleaseFenceAsync(active);
@@ -89,6 +88,123 @@ public sealed class EventStoreDomainEventMarkerStoreTests {
         (await store.TryAcquireContentAsync(replacement.MessageId, replacement.Fingerprint))
             .Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
     }
+
+    [Fact]
+    public async Task DevelopmentCapacityEvictsCompletedInFifoOrderEvenAtIdenticalTimestamps()
+    {
+        var store = new InMemoryEventStoreDomainEventMarkerStore(new EventStoreDomainEventsOptions
+        {
+            DevelopmentMarkerCapacity = 3,
+        }, new ManualClock());
+        foreach (string key in new[] { "first", "second", "third" })
+        {
+            (await store.TryAcquireAsync(key)).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+            await store.MarkCompletedAsync(key);
+        }
+
+        (await store.TryAcquireAsync("one")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        (await store.TryAcquireAsync("second")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Completed);
+        (await store.TryAcquireAsync("third")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Completed);
+        (await store.TryAcquireAsync("first")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        (await store.TryAcquireAsync("third")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Completed);
+        (await store.TryAcquireAsync("second")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        (await store.TryAcquireAsync("third")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
+    }
+
+    [Fact]
+    public async Task DevelopmentRetentionExpiresAtBoundaryEvenAfterWallClockRollback()
+    {
+        var clock = new ManualClock();
+        var store = new InMemoryEventStoreDomainEventMarkerStore(new EventStoreDomainEventsOptions
+        {
+            DevelopmentMarkerCapacity = 3,
+            DevelopmentMarkerRetention = TimeSpan.FromMinutes(1),
+        }, clock);
+        (await store.TryAcquireAsync("original")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        await store.MarkCompletedAsync("original");
+        clock.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
+        clock.Now -= TimeSpan.FromDays(1);
+        (await store.TryAcquireAsync("original")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Completed);
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        (await store.TryAcquireAsync("original")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+    }
+
+    [Fact]
+    public async Task DevelopmentFencesRejectInvalidTransitionsWithoutChangingOwnership()
+    {
+        var store = new InMemoryEventStoreDomainEventMarkerStore();
+        EventStoreDomainEventMarkerLease lease = (await store.TryAcquireContentAsync("fenced", "fingerprint")).Lease.ShouldNotBeNull();
+        EventStoreDomainEventMarkerLease stale = lease with { Fence = Guid.NewGuid() };
+        EventStoreDomainEventMarkerLease mismatched = lease with { Fingerprint = "different" };
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedDispatchedAsync(stale));
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedDispatchedAsync(mismatched));
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedCompletedAsync(lease));
+        await store.ReleaseFenceAsync(stale);
+        await store.ReleaseFenceAsync(mismatched);
+        (await store.TryAcquireContentAsync(lease.MessageId, lease.Fingerprint)).Result
+            .ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
+        (await store.MarkFencedDispatchedAsync(lease)).ShouldBeTrue();
+        await store.MarkFencedCompletedAsync(lease);
+        (await store.TryAcquireContentAsync(lease.MessageId, lease.Fingerprint)).Result
+            .ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Completed);
+    }
+
+    [Fact]
+    public async Task DevelopmentEmptyFenceCannotAdvanceOrReleaseLegacyMarker()
+    {
+        var store = new InMemoryEventStoreDomainEventMarkerStore();
+        (await store.TryAcquireAsync("legacy")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        var forged = new EventStoreDomainEventMarkerLease("legacy", null!, Guid.Empty);
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedDispatchedAsync(forged));
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedCompletedAsync(forged));
+        await store.ReleaseFenceAsync(forged);
+        (await store.TryAcquireAsync("legacy")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(1000000, true)]
+    [InlineData(1000001, false)]
+    public void DevelopmentCapacityValidatesBounds(int capacity, bool valid)
+    {
+        var options = new EventStoreDomainEventsOptions { DevelopmentMarkerCapacity = capacity };
+        if (valid)
+        {
+            _ = new InMemoryEventStoreDomainEventMarkerStore(options);
+        }
+        else
+        {
+            _ = Should.Throw<ArgumentOutOfRangeException>(() => new InMemoryEventStoreDomainEventMarkerStore(options));
+        }
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(365, true)]
+    [InlineData(366, false)]
+    public void DevelopmentRetentionValidatesBounds(int days, bool valid)
+    {
+        var options = new EventStoreDomainEventsOptions { DevelopmentMarkerRetention = TimeSpan.FromDays(days) };
+        if (valid)
+        {
+            _ = new InMemoryEventStoreDomainEventMarkerStore(options);
+        }
+        else
+        {
+            _ = Should.Throw<ArgumentOutOfRangeException>(() => new InMemoryEventStoreDomainEventMarkerStore(options));
+        }
+    }
+
+    [Fact]
+    public void DevelopmentStoreRequiresOptions()
+        => Should.Throw<ArgumentNullException>(() => new InMemoryEventStoreDomainEventMarkerStore(null!));
 
     [Fact]
     public async Task DevelopmentConcurrentAcquisitionEnforcesCapacityAndSingleOwner()
@@ -118,7 +234,19 @@ public sealed class EventStoreDomainEventMarkerStoreTests {
     {
         public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
 
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        private long Timestamp { get; set; }
+
         public override DateTimeOffset GetUtcNow() => Now;
+
+        public override long GetTimestamp() => Timestamp;
+
+        public void Advance(TimeSpan elapsed)
+        {
+            Now += elapsed;
+            Timestamp += elapsed.Ticks;
+        }
     }
 
     [Fact]
@@ -215,6 +343,193 @@ public sealed class EventStoreDomainEventMarkerStoreTests {
         _ = await Should.ThrowAsync<DaprException>(() => store.TryAcquireContentAsync("message-1", "fingerprint"));
 
         _ = await daprClient.DidNotReceiveWithAnyArgs().TryDeleteStateAsync(default!, default!, default!, default!, default!, default);
+    }
+
+    [Theory]
+    [InlineData("missing-component")]
+    [InlineData("missing-etag")]
+    [InlineData("non-state")]
+    [InlineData("blank-app")]
+    public async Task DaprMarkerStore_RejectsUnqualifiedMetadataBeforeProbe(string missing)
+    {
+        DaprClient client = Substitute.For<DaprClient>();
+        DaprComponentsMetadata[] components = missing switch
+        {
+            "missing-component" => [new("other", "state.redis", "v1", ["ETAG"])],
+            "missing-etag" => [new("markers", "state.redis", "v1", [])],
+            "non-state" => [new("markers", "pubsub.redis", "v1", ["ETAG"])],
+            _ => [new("markers", "state.redis", "v1", ["ETAG"])],
+        };
+        client.GetMetadataAsync(Arg.Any<CancellationToken>()).Returns(new DaprMetadata(
+            missing == "blank-app" ? " " : "subscriber", [], new Dictionary<string, string>(StringComparer.Ordinal), components));
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => CreateDaprStore(client).TryAcquireContentAsync("message-1", "fingerprint"));
+        _ = await client.DidNotReceiveWithAnyArgs().TrySaveStateAsync<EventStoreDomainEventMarkerRecord>(
+            default!, default!, default!, default!, default!, default!, default);
+    }
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task DaprMarkerStore_RejectsBlankComponentBeforeQueryingMetadata(string? component)
+    {
+        DaprClient client = Substitute.For<DaprClient>();
+        var store = new DaprEventStoreDomainEventMarkerStore(client,
+            Options.Create(new EventStoreDomainEventsOptions { MarkerStateStoreName = component! }));
+
+        _ = await Should.ThrowAsync<ArgumentException>(() => store.TryAcquireContentAsync("message-1", "fingerprint"));
+        _ = await client.DidNotReceiveWithAnyArgs().GetMetadataAsync(default);
+    }
+
+    [Theory]
+    [InlineData("overwrite")]
+    [InlineData("changed-readback")]
+    [InlineData("delete-rejected")]
+    public async Task DaprMarkerStore_RejectsFailedProbeEvidence(string failed)
+    {
+        DaprClient client = CreateNonRedisProbeClient(failed);
+        DaprEventStoreDomainEventMarkerStore store = CreateDaprStore(client);
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.TryAcquireContentAsync("message-1", "fingerprint"));
+        _ = await client.DidNotReceive().GetStateAndETagAsync<EventStoreDomainEventMarkerRecord?>(
+            "markers", Arg.Is<string>(key => !key.Contains(":probe:", StringComparison.Ordinal)), Arg.Any<ConsistencyMode?>(),
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DaprMarkerStore_QualifiesNonRedisExplicitRejectionWithSameNamedPubSub()
+    {
+        DaprClient client = CreateNonRedisProbeClient();
+        SetFencedReadback(client, (null, string.Empty));
+
+        EventStoreDomainEventMarkerAdmission admission = await CreateDaprStore(client).TryAcquireContentAsync("message-1", "fingerprint");
+
+        // The probe used a strong read, observed no overwrite, and deleted the original with its ETag.
+        // The marker write is unconfirmed in this fixture, so only qualification is proven here.
+        admission.Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
+        _ = await client.Received(1).TryDeleteStateAsync("markers",
+            Arg.Is<string>(key => key.Contains(":probe:", StringComparison.Ordinal)), "probe-etag", Arg.Any<StateOptions>(),
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task DaprMarkerStore_RejectsInvalidLeaseMessageIdBeforeTouchingDapr(string? messageId)
+    {
+        DaprClient client = Substitute.For<DaprClient>();
+        DaprEventStoreDomainEventMarkerStore store = CreateDaprStore(client);
+        var lease = new EventStoreDomainEventMarkerLease(messageId!, "fingerprint", Guid.NewGuid());
+
+        _ = await Should.ThrowAsync<ArgumentException>(() => store.MarkFencedDispatchedAsync(lease));
+        _ = await Should.ThrowAsync<ArgumentException>(() => store.MarkFencedCompletedAsync(lease));
+        _ = await Should.ThrowAsync<ArgumentException>(() => store.ReleaseFenceAsync(lease));
+        client.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DaprMarkerStore_RejectsInconsistentStrongReadback(bool missingValue)
+    {
+        DaprClient client = CreateNonRedisProbeClient();
+        var current = EventStoreDomainEventMarkerRecord.Completed(DateTimeOffset.UnixEpoch);
+        SetFencedReadback(client, missingValue ? (null, "unexpected-etag") : (current, string.Empty));
+
+        InvalidOperationException failure = await Should.ThrowAsync<InvalidOperationException>(
+            () => CreateDaprStore(client).TryAcquireContentAsync("message-1", "fingerprint"));
+
+        failure.Message.ShouldContain("inconsistent state evidence");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DaprMarkerStore_UnconfirmedWritePreservesDaprFailure(bool released)
+    {
+        DaprClient client = CreateNonRedisProbeClient();
+        var previous = new EventStoreDomainEventMarkerRecord(EventStoreDomainEventMarkerState.Released, DateTimeOffset.UnixEpoch)
+        {
+            Fingerprint = "fingerprint",
+            Fence = Guid.NewGuid(),
+        };
+        SetFencedReadback(client, released ? (previous, "previous-etag") : (null, string.Empty));
+        var writeFailure = new DaprException("Synthetic state transport failure.");
+        SetFencedWrite(client).Returns(Task.FromException<bool>(writeFailure));
+
+        InvalidOperationException failure = await Should.ThrowAsync<InvalidOperationException>(
+            () => CreateDaprStore(client).TryAcquireContentAsync("message-1", "fingerprint"));
+
+        failure.Message.ShouldContain("could not be confirmed");
+        failure.InnerException.ShouldBeSameAs(writeFailure);
+    }
+
+    [Fact]
+    public async Task DaprMarkerStore_LostReleasedReacquisitionReplyReconcilesFromStrongReadback()
+    {
+        DaprClient client = CreateNonRedisProbeClient();
+        var previous = new EventStoreDomainEventMarkerRecord(EventStoreDomainEventMarkerState.Released, DateTimeOffset.UnixEpoch)
+        {
+            Fingerprint = "fingerprint",
+            Fence = Guid.NewGuid(),
+        };
+        SetFencedReadback(client, (previous, "previous-etag"));
+        SetFencedWrite(client).Returns(call =>
+        {
+            SetFencedReadback(client, (call.ArgAt<EventStoreDomainEventMarkerRecord>(2), "next-etag"));
+            return Task.FromException<bool>(new DaprException("Synthetic lost state transport reply."));
+        });
+
+        EventStoreDomainEventMarkerAdmission admission = await CreateDaprStore(client).TryAcquireContentAsync("message-1", "fingerprint");
+
+        admission.Result.ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        admission.Lease.ShouldNotBeNull().Fence.ShouldNotBe(previous.Fence);
+    }
+
+    [Fact]
+    public async Task DaprMarkerStore_RefusesUnknownFencedState()
+    {
+        DaprClient client = CreateNonRedisProbeClient();
+        SetFencedReadback(client, (new((EventStoreDomainEventMarkerState)99, DateTimeOffset.UnixEpoch)
+        {
+            Fingerprint = "fingerprint",
+            Fence = Guid.NewGuid(),
+        }, "etag"));
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(
+            () => CreateDaprStore(client).TryAcquireContentAsync("message-1", "fingerprint"));
+    }
+
+    [Fact]
+    public async Task DaprMarkerStore_RejectsStaleFencesAndUnconfirmedRelease()
+    {
+        DaprClient client = CreateNonRedisProbeClient();
+        DaprEventStoreDomainEventMarkerStore store = CreateDaprStore(client);
+        var lease = new EventStoreDomainEventMarkerLease("message-1", "fingerprint", Guid.NewGuid());
+        SetFencedReadback(client, (EventStoreDomainEventMarkerRecord.InProgress(DateTimeOffset.UnixEpoch) with
+        {
+            Fingerprint = lease.Fingerprint,
+            Fence = lease.Fence,
+        }, "etag"));
+        SetFencedWrite(client).Returns(false);
+        EventStoreDomainEventMarkerLease stale = lease with { Fence = Guid.NewGuid() };
+        EventStoreDomainEventMarkerLease mismatched = lease with { Fingerprint = "different" };
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedDispatchedAsync(stale));
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedDispatchedAsync(mismatched));
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => store.MarkFencedCompletedAsync(lease));
+        await store.ReleaseFenceAsync(stale);
+        await store.ReleaseFenceAsync(mismatched);
+        _ = await client.DidNotReceive().TrySaveStateAsync("markers",
+            Arg.Is<string>(key => key.EndsWith(":message-1", StringComparison.Ordinal)), Arg.Any<EventStoreDomainEventMarkerRecord>(),
+            Arg.Any<string>(), Arg.Any<StateOptions>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>());
+
+        InvalidOperationException failure = await Should.ThrowAsync<InvalidOperationException>(() => store.ReleaseFenceAsync(lease));
+        failure.Message.ShouldContain("release could not be confirmed");
+        (await store.TryAcquireContentAsync(lease.MessageId, lease.Fingerprint)).Result
+            .ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
     }
 
     [Theory]
@@ -498,6 +813,50 @@ public sealed class EventStoreDomainEventMarkerStoreTests {
             }));
 
     private const string RedisScriptHash = "0123456789abcdef0123456789abcdef01234567";
+
+    private static DaprClient CreateNonRedisProbeClient(string? failed = null)
+    {
+        DaprClient client = Substitute.For<DaprClient>();
+        client.GetMetadataAsync(Arg.Any<CancellationToken>()).Returns(new DaprMetadata(
+            "subscriber", [], new Dictionary<string, string>(StringComparer.Ordinal),
+            [new("markers", "pubsub.redis", "v1", []), new("markers", "state.postgresql", "v1", ["ETAG"])]));
+        EventStoreDomainEventMarkerRecord? original = null;
+        client.TrySaveStateAsync("markers", Arg.Is<string>(key => key.Contains(":probe:", StringComparison.Ordinal)),
+            Arg.Any<EventStoreDomainEventMarkerRecord>(), string.Empty, Arg.Any<StateOptions>(),
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (original is null)
+                {
+                    original = call.ArgAt<EventStoreDomainEventMarkerRecord>(2);
+                    return true;
+                }
+
+                return failed == "overwrite";
+            });
+        client.GetStateAndETagAsync<EventStoreDomainEventMarkerRecord?>("markers",
+            Arg.Is<string>(key => key.Contains(":probe:", StringComparison.Ordinal)), ConsistencyMode.Strong,
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ => (failed == "changed-readback" ? original! with { Fence = Guid.Empty } : original, "probe-etag"));
+        client.TryDeleteStateAsync("markers", Arg.Is<string>(key => key.Contains(":probe:", StringComparison.Ordinal)),
+            "probe-etag", Arg.Any<StateOptions>(), Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>())
+            .Returns(failed != "delete-rejected");
+        return client;
+    }
+
+    private static void SetFencedReadback(DaprClient client, (EventStoreDomainEventMarkerRecord?, string) state)
+    {
+        client.GetStateAndETagAsync<EventStoreDomainEventMarkerRecord?>("markers", Arg.Is<string>(key => key.EndsWith(":message-1", StringComparison.Ordinal)),
+            ConsistencyMode.Strong, Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>()).Returns(state);
+        client.GetStateAndETagAsync<EventStoreDomainEventMarkerRecord?>("markers", MarkerKey,
+            ConsistencyMode.Strong, Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>())
+            .Returns(((EventStoreDomainEventMarkerRecord?, string))(null, string.Empty));
+    }
+
+    private static Task<bool> SetFencedWrite(DaprClient client)
+        => client.TrySaveStateAsync("markers", Arg.Is<string>(key => key.EndsWith(":message-1", StringComparison.Ordinal)),
+            Arg.Any<EventStoreDomainEventMarkerRecord>(), Arg.Any<string>(), Arg.Any<StateOptions>(),
+            Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>());
 
     private static DaprClient CreateRedisFirstWriteClient(Func<string, string> rejectionDetail)
     {

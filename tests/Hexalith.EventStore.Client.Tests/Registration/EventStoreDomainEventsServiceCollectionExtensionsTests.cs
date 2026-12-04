@@ -38,6 +38,33 @@ public sealed class EventStoreDomainEventsServiceCollectionExtensionsTests {
     }
 
     [Fact]
+    public async Task AddEventStoreDomainEvents_UsesConfiguredDevelopmentBoundsAndClock()
+    {
+        var services = new ServiceCollection();
+        TimeProvider clock = Substitute.For<TimeProvider>();
+        clock.TimestampFrequency.Returns(TimeSpan.TicksPerSecond);
+        clock.GetUtcNow().Returns(DateTimeOffset.UnixEpoch);
+        long timestamp = 0;
+        clock.GetTimestamp().Returns(_ => timestamp);
+        _ = services.AddSingleton(clock);
+        _ = services.AddEventStoreDomainEvents(typeof(IEventPayload).Assembly, options =>
+        {
+            options.DevelopmentMarkerCapacity = 1;
+            options.DevelopmentMarkerRetention = TimeSpan.FromSeconds(2);
+        });
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        IEventStoreDomainEventMarkerStore store = provider.GetRequiredService<IEventStoreDomainEventMarkerStore>();
+
+        (await store.TryAcquireAsync("first")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        (await store.TryAcquireAsync("second")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
+        await store.MarkCompletedAsync("first");
+        timestamp = TimeSpan.FromSeconds(2).Ticks - 1;
+        (await store.TryAcquireAsync("first")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Completed);
+        timestamp++;
+        (await store.TryAcquireAsync("first")).ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+    }
+
+    [Fact]
     public void AddDaprEventStoreDomainEventMarkerStore_ReplacesDefaultMarkerStore() {
         var services = new ServiceCollection();
         _ = services.AddLogging();

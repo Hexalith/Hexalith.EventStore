@@ -29,7 +29,7 @@ public class EventStoreDomainEventsOptions {
     /// <summary>The maximum number of development markers, including active and ambiguous attempts.</summary>
     public int DevelopmentMarkerCapacity { get; set; } = 10000;
 
-    /// <summary>The minimum time a completed development marker remains eligible to deduplicate redelivery.</summary>
+    /// <summary>The maximum age of a completed development marker. Capacity pressure can evict it earlier.</summary>
     public TimeSpan DevelopmentMarkerRetention { get; set; } = TimeSpan.FromHours(24);
 
     /// <summary>Gets or sets the failed-delivery budget when a poison sink is bound.</summary>

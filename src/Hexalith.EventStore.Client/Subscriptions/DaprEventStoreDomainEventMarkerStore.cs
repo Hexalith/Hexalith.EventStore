@@ -153,9 +153,11 @@ public sealed class DaprEventStoreDomainEventMarkerStore(
         }
 
         (EventStoreDomainEventMarkerRecord? current, _) = await ReadAsync(key, cancellationToken).ConfigureAwait(false);
-        if (current is null && writeFailure is not null)
+        if (writeFailure is not null && (current is null
+                || (value.State == EventStoreDomainEventMarkerState.InProgress
+                    && current.State == EventStoreDomainEventMarkerState.Released)))
         {
-            throw new InvalidOperationException("The subscription marker write could not be confirmed.");
+            throw new InvalidOperationException("The subscription marker write could not be confirmed.", writeFailure);
         }
 
         return current;
@@ -176,6 +178,7 @@ public sealed class DaprEventStoreDomainEventMarkerStore(
     private async Task<string> GetFencedKeyAsync(EventStoreDomainEventMarkerLease lease, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        ArgumentException.ThrowIfNullOrWhiteSpace(lease.MessageId);
         return await GetQualifiedKeyPrefixAsync(cancellationToken).ConfigureAwait(false) + Uri.EscapeDataString(lease.MessageId);
     }
 
@@ -196,9 +199,11 @@ public sealed class DaprEventStoreDomainEventMarkerStore(
             }
 
             EventStoreDomainEventsOptions value = _options.Value;
+            ArgumentException.ThrowIfNullOrWhiteSpace(value.MarkerStateStoreName, nameof(value.MarkerStateStoreName));
             DaprMetadata metadata = await _daprClient.GetMetadataAsync(cancellationToken).ConfigureAwait(false);
             DaprComponentsMetadata? component = metadata.Components.SingleOrDefault(
-                candidate => candidate.Name == value.MarkerStateStoreName);
+                candidate => candidate.Name == value.MarkerStateStoreName
+                    && candidate.Type.StartsWith("state.", StringComparison.Ordinal));
             if (string.IsNullOrWhiteSpace(metadata.Id) || component is null
                 || !component.Capabilities.Contains("ETAG", StringComparer.Ordinal))
             {
@@ -299,6 +304,11 @@ public sealed class DaprEventStoreDomainEventMarkerStore(
     private static EventStoreDomainEventMarkerAdmission ClassifyContent(
         EventStoreDomainEventMarkerRecord existing, EventStoreDomainEventMarkerLease attempt)
     {
+        if (!Enum.IsDefined(existing.State))
+        {
+            throw new InvalidOperationException("The subscription marker has an unsupported durable state.");
+        }
+
         if (existing.Fingerprint != attempt.Fingerprint || existing.Fence == Guid.Empty)
         {
             return new(EventStoreDomainEventMarkerAcquisitionResult.ContentConflict);
@@ -311,7 +321,9 @@ public sealed class DaprEventStoreDomainEventMarkerStore(
                 attempt with { Fence = existing.Fence }),
             EventStoreDomainEventMarkerState.InProgress when Matches(existing, attempt)
                 => new(EventStoreDomainEventMarkerAcquisitionResult.Acquired, attempt),
-            _ => new(EventStoreDomainEventMarkerAcquisitionResult.InProgress),
+            EventStoreDomainEventMarkerState.InProgress or EventStoreDomainEventMarkerState.Released
+                => new(EventStoreDomainEventMarkerAcquisitionResult.InProgress),
+            _ => throw new InvalidOperationException("The subscription marker has an unsupported durable state."),
         };
     }
 

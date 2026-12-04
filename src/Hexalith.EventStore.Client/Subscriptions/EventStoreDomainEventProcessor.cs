@@ -21,7 +21,7 @@ namespace Hexalith.EventStore.Client.Subscriptions;
 /// hand-wrote (e.g. <c>TenantEventProcessor</c>). Deduplication is delegated to
 /// <see cref="IEventStoreDomainEventMarkerStore"/> and keyed by the EventStore event message ID.
 /// </remarks>
-public class EventStoreDomainEventProcessor {
+public partial class EventStoreDomainEventProcessor {
     private readonly record struct PayloadIdPropertyKey(Type EventType, string PropertyName);
 
     private static readonly MethodInfo s_dispatchMethod = typeof(EventStoreDomainEventProcessor)
@@ -166,6 +166,7 @@ public class EventStoreDomainEventProcessor {
         if (_markerStore.SupportsContentBoundAdmission && lease is null
             && admission.Result is EventStoreDomainEventMarkerAcquisitionResult.Acquired or EventStoreDomainEventMarkerAcquisitionResult.CompletionPending)
         {
+            LogMissingMarkerLease(_logger, envelope.MessageId);
             return EventStoreDomainEventProcessingResult.RetryableInProgress;
         }
 
@@ -187,6 +188,7 @@ public class EventStoreDomainEventProcessor {
                 _logger.LogInformation("Completed previously dispatched event {MessageId} without redispatching handlers.", envelope.MessageId);
                 return EventStoreDomainEventProcessingResult.Duplicate;
             case EventStoreDomainEventMarkerAcquisitionResult.ContentConflict:
+                LogMarkerContentConflict(_logger, envelope.MessageId);
                 return EventStoreDomainEventProcessingResult.RetryableContentConflict;
             default:
                 _logger.LogWarning(
@@ -497,4 +499,12 @@ public class EventStoreDomainEventProcessor {
                 exception.GetType().Name);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Marker admission for event {MessageId} did not return an ownership fence; keeping delivery retryable.")]
+    private static partial void LogMissingMarkerLease(ILogger logger, string messageId);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Marker content does not match event {MessageId}; keeping delivery retryable.")]
+    private static partial void LogMarkerContentConflict(ILogger logger, string messageId);
 }

@@ -175,6 +175,30 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
         sink.ReceivedCalls().ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task BoundDeliveryWithInvalidIdentityIsRefusedBeforeDispatchOrPoisonObservation()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        var logs = new RecordingLoggerProvider();
+        builder.Logging.AddProvider(logs);
+        IEventStoreSubscriberPoisonSink sink = Substitute.For<IEventStoreSubscriberPoisonSink>();
+        var handler = new CountingWidgetHandler();
+        builder.Services.AddSingleton(sink);
+        builder.Services.AddSingleton<IEventStoreDomainEventHandler<WidgetCreated>>(handler);
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly);
+        await using WebApplication app = builder.Build();
+        var options = EventStoreDomainEventsOptions.ForDomain("widgets");
+        EventStoreDomainEventEnvelope envelope = KnownEnvelope(DateTimeOffset.UtcNow) with { SequenceNumber = 0 };
+
+        IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(DeliveryContext(app.Services, options, envelope),
+            envelope, app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
+
+        result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(StatusCodes.Status503ServiceUnavailable);
+        sink.ReceivedCalls().ShouldBeEmpty();
+        handler.Count.ShouldBe(0);
+        logs.RefusalReasons.ShouldBe(["delivery-identity-invalid"]);
+    }
+
     [Theory]
     [InlineData(EventStoreSubscriptionSkipPolicy.UnknownEventType, StatusCodes.Status200OK)]
     [InlineData(EventStoreSubscriptionSkipPolicy.NoHandlers, StatusCodes.Status503ServiceUnavailable)]
@@ -576,16 +600,20 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
     private sealed class RecordingLoggerProvider : ILoggerProvider
     {
         private readonly System.Collections.Concurrent.ConcurrentQueue<int> _eventIds = new();
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _refusalReasons = new();
 
         public IReadOnlyCollection<int> EventIds => [.. _eventIds];
 
-        public ILogger CreateLogger(string categoryName) => new RecordingLogger(_eventIds);
+        public IReadOnlyCollection<string> RefusalReasons => [.. _refusalReasons];
+
+        public ILogger CreateLogger(string categoryName) => new RecordingLogger(_eventIds, _refusalReasons);
 
         public void Dispose()
         {
         }
 
-        private sealed class RecordingLogger(System.Collections.Concurrent.ConcurrentQueue<int> eventIds) : ILogger
+        private sealed class RecordingLogger(System.Collections.Concurrent.ConcurrentQueue<int> eventIds,
+            System.Collections.Concurrent.ConcurrentQueue<string> refusalReasons) : ILogger
         {
             public IDisposable? BeginScope<TState>(TState state)
                 where TState : notnull
@@ -594,7 +622,14 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
             public bool IsEnabled(LogLevel logLevel) => true;
 
             public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-                => eventIds.Enqueue(eventId.Id);
+            {
+                eventIds.Enqueue(eventId.Id);
+                if (eventId.Id == 200401 && state is IReadOnlyList<KeyValuePair<string, object?>> values
+                    && values.FirstOrDefault(value => value.Key == "ReasonCode").Value is string reason)
+                {
+                    refusalReasons.Enqueue(reason);
+                }
+            }
         }
     }
 

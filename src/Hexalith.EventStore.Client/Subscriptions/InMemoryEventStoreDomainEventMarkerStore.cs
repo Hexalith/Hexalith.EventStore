@@ -1,11 +1,12 @@
 namespace Hexalith.EventStore.Client.Subscriptions;
 
 /// <summary>Bounded development-only processing markers for a single subscription.</summary>
+/// <remarks>Completed markers expire or are evicted in completion order under pressure. Active and dispatched markers are not evicted.</remarks>
 public sealed class InMemoryEventStoreDomainEventMarkerStore : IEventStoreDomainEventMarkerStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, EventStoreDomainEventMarkerRecord> _markers = new(StringComparer.Ordinal);
-    private readonly PriorityQueue<string, DateTimeOffset> _completed = new();
+    private readonly Queue<(string Key, long CompletedAt)> _completed = new();
     private readonly int _capacity;
     private readonly TimeSpan _retention;
     private readonly TimeProvider _time;
@@ -89,7 +90,7 @@ public sealed class InMemoryEventStoreDomainEventMarkerStore : IEventStoreDomain
         {
             cancellationToken.ThrowIfCancellationRequested();
             DateTimeOffset now = _time.GetUtcNow();
-            Compact(now);
+            Compact();
             if (_markers.TryGetValue(messageId, out EventStoreDomainEventMarkerRecord? current))
             {
                 if (fingerprint is not null && (current.Fingerprint != fingerprint || current.Fence == Guid.Empty))
@@ -106,7 +107,7 @@ public sealed class InMemoryEventStoreDomainEventMarkerStore : IEventStoreDomain
                 };
             }
 
-            if (_markers.Count >= _capacity)
+            if (!TryMakeRoom())
             {
                 return new(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
             }
@@ -131,8 +132,8 @@ public sealed class InMemoryEventStoreDomainEventMarkerStore : IEventStoreDomain
             DateTimeOffset now = _time.GetUtcNow();
             if (!_markers.TryGetValue(messageId, out EventStoreDomainEventMarkerRecord? current))
             {
-                Compact(now);
-                if (lease is not null || _markers.Count >= _capacity)
+                Compact();
+                if (lease is not null || !TryMakeRoom())
                 {
                     throw new InvalidOperationException("The marker cannot be advanced.");
                 }
@@ -154,7 +155,7 @@ public sealed class InMemoryEventStoreDomainEventMarkerStore : IEventStoreDomain
             _markers[messageId] = current with { State = destination, UpdatedAt = now };
             if (destination == EventStoreDomainEventMarkerState.Completed)
             {
-                _completed.Enqueue(messageId, now);
+                _completed.Enqueue((messageId, _time.GetTimestamp()));
             }
 
             return destination == EventStoreDomainEventMarkerState.Dispatched;
@@ -177,15 +178,28 @@ public sealed class InMemoryEventStoreDomainEventMarkerStore : IEventStoreDomain
         return Task.CompletedTask;
     }
 
-    private void Compact(DateTimeOffset now)
+    private void Compact()
     {
-        while (_completed.TryPeek(out string? key, out DateTimeOffset completedAt) && now - completedAt >= _retention)
+        long now = _time.GetTimestamp();
+        while (_completed.TryPeek(out var oldest) && _time.GetElapsedTime(oldest.CompletedAt, now) >= _retention)
         {
             _ = _completed.Dequeue();
-            _ = _markers.Remove(key);
+            _ = _markers.Remove(oldest.Key);
         }
     }
 
+    private bool TryMakeRoom()
+    {
+        if (_markers.Count < _capacity)
+        {
+            return true;
+        }
+
+        return _completed.TryDequeue(out var oldest) && _markers.Remove(oldest.Key);
+    }
+
     private static bool Owns(EventStoreDomainEventMarkerRecord current, EventStoreDomainEventMarkerLease? lease)
-        => current.Fingerprint == lease?.Fingerprint && current.Fence == (lease?.Fence ?? Guid.Empty);
+        => lease is null
+            ? current.Fingerprint is null && current.Fence == Guid.Empty
+            : current.Fence != Guid.Empty && current.Fence == lease.Fence && current.Fingerprint == lease.Fingerprint;
 }

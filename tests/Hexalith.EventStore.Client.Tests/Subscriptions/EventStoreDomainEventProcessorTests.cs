@@ -993,6 +993,77 @@ public class EventStoreDomainEventProcessorTests {
         handler.Handled.Count.ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData(EventStoreDomainEventMarkerState.InProgress, EventStoreDomainEventProcessingResult.RetryableInProgress)]
+    [InlineData(EventStoreDomainEventMarkerState.Dispatched, EventStoreDomainEventProcessingResult.Duplicate)]
+    [InlineData(EventStoreDomainEventMarkerState.Completed, EventStoreDomainEventProcessingResult.Duplicate)]
+    public async Task ProcessAsync_DispatchNotAllowed_RespectsExistingMarkerEvidence(
+        EventStoreDomainEventMarkerState initial, EventStoreDomainEventProcessingResult expected)
+    {
+        var handler = new CapturingHandler();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) { [typeof(TestEvent).FullName!] = typeof(TestEvent) };
+        var store = new InMemoryEventStoreDomainEventMarkerStore();
+        var logger = new CapturingLogger<EventStoreDomainEventProcessor>();
+        var processor = new EventStoreDomainEventProcessor(provider.GetRequiredService<IServiceScopeFactory>(), registry, store, logger);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+        string fingerprint = EventStorePayloadFingerprint.ComputeDelivery(envelope);
+        EventStoreDomainEventMarkerLease lease = (await store.TryAcquireContentAsync(envelope.MessageId, fingerprint)).Lease.ShouldNotBeNull();
+        if (initial is EventStoreDomainEventMarkerState.Dispatched or EventStoreDomainEventMarkerState.Completed)
+        {
+            (await store.MarkFencedDispatchedAsync(lease)).ShouldBeTrue();
+        }
+
+        if (initial == EventStoreDomainEventMarkerState.Completed)
+        {
+            await store.MarkFencedCompletedAsync(lease);
+        }
+
+        (await processor.ProcessAsync(envelope, dispatchAllowed: false, CancellationToken.None)).ShouldBe(expected);
+        (await store.TryAcquireContentAsync(envelope.MessageId, fingerprint)).Result.ShouldBe(
+            initial == EventStoreDomainEventMarkerState.InProgress
+                ? EventStoreDomainEventMarkerAcquisitionResult.InProgress
+                : EventStoreDomainEventMarkerAcquisitionResult.Completed);
+
+        EventStoreDomainEventEnvelope conflicting = envelope with { Payload = PayloadFor("t1", 99) };
+        (await processor.ProcessAsync(conflicting, dispatchAllowed: false, CancellationToken.None))
+            .ShouldBe(EventStoreDomainEventProcessingResult.RetryableContentConflict);
+        handler.Handled.ShouldBeEmpty();
+        Enumerable.Range(0, logger.StructuredEntries.Count).Count(index => logger.StructuredLevels[index] == LogLevel.Warning
+            && Equals(logger.StructuredEntries[index].GetValueOrDefault("MessageId"), envelope.MessageId)
+            && Equals(logger.StructuredEntries[index].GetValueOrDefault("{OriginalFormat}"),
+                "Marker content does not match event {MessageId}; keeping delivery retryable.")).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(EventStoreDomainEventMarkerAcquisitionResult.Acquired)]
+    [InlineData(EventStoreDomainEventMarkerAcquisitionResult.CompletionPending)]
+    public async Task ProcessAsync_ContentBoundAdmissionWithoutLeaseDoesNotDispatchOrAdvance(EventStoreDomainEventMarkerAcquisitionResult result)
+    {
+        var handler = new CapturingHandler();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) { [typeof(TestEvent).FullName!] = typeof(TestEvent) };
+        IEventStoreDomainEventMarkerStore store = Substitute.For<IEventStoreDomainEventMarkerStore>();
+        store.SupportsContentBoundAdmission.Returns(true);
+        store.TryAcquireContentAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new EventStoreDomainEventMarkerAdmission(result));
+        var logger = new CapturingLogger<EventStoreDomainEventProcessor>();
+        var processor = new EventStoreDomainEventProcessor(provider.GetRequiredService<IServiceScopeFactory>(), registry, store, logger);
+        EventStoreDomainEventEnvelope envelope = Envelope(s_messageId, "t1", PayloadFor("t1", 7));
+
+        (await processor.ProcessAsync(envelope)).ShouldBe(EventStoreDomainEventProcessingResult.RetryableInProgress);
+
+        handler.Handled.ShouldBeEmpty();
+        await store.DidNotReceiveWithAnyArgs().MarkFencedCompletedAsync(default!, default);
+        await store.DidNotReceiveWithAnyArgs().MarkCompletedAsync(default!, default);
+        logger.StructuredLevels.ShouldBe([LogLevel.Warning]);
+        logger.StructuredEntries.ShouldHaveSingleItem().GetValueOrDefault("MessageId").ShouldBe(envelope.MessageId);
+    }
+
     [Fact]
     public async Task ProcessAsync_CompletionFailureAfterHandlerSuccess_ThrowsAndDoesNotReleaseMarker() {
         var handler = new CapturingHandler();

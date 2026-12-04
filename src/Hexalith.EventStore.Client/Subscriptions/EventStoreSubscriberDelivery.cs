@@ -21,7 +21,10 @@ public sealed record EventStoreSubscriberDelivery(string PubSubName, string Topi
     /// <returns>Whether the retained identity is unambiguous.</returns>
     public bool IsValid()
     {
-        if (Envelope is null || Envelope.Payload is null || Envelope.Timestamp == default || Envelope.Domain is null
+        if (string.IsNullOrWhiteSpace(PubSubName) || string.IsNullOrWhiteSpace(TopicName)
+            || string.IsNullOrWhiteSpace(SubscriptionRoute)
+            || (SubscriberAppId is not null && string.IsNullOrWhiteSpace(SubscriberAppId))
+            || Envelope is null || Envelope.Payload is null || Envelope.Timestamp == default || Envelope.Domain is null
             || Id != Envelope.MessageId || Source != $"hexalith-eventstore/{Envelope.TenantId}/{Envelope.Domain}")
         {
             return false;
