@@ -1,0 +1,259 @@
+[[entry]]
+id = 1
+type = "story"
+title = "REST Contract Seam for Command and Query Messages"
+description = "command and query messages to declare their generated REST surface explicitly"
+verify = "static `Domain` and `CommandType` plus instance `AggregateId` remain accessible through compile-time and interface-constrained use"
+covers = ["R2"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-1-rest-contract-seam-for-command-and-query-messages"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.1."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "REST API Generator Discovery and Controller Emission"
+description = "a Roslyn generator to emit typed REST controllers from domain contracts"
+verify = "controllers are emitted for source contracts using the preserved convention fallback and for referenced contracts only when `ApiScope` exactly matches the host tag"
+covers = ["R3"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "2-2-rest-api-generator-discovery-and-controller-emission"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.2."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Sample External API Host Proof"
+description = "the Sample domain to expose generated REST endpoints through a dedicated API host"
+verify = "the domain service, `Sample.Api`, and `Sample.BlazorUI` reference the same compiled `Sample.Contracts` identities"
+covers = ["R4", "R5", "R23"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "2-3-sample-external-api-host-proof"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.3."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Tenants REST Contract Metadata and Routes"
+description = "command and query contracts to declare the external REST surface"
+verify = "HTTP verb, route template, system-tenant source, aggregate/entity binding, and API scope are explicit"
+covers = ["R2", "R6", "R22"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "2-4-tenants-rest-contract-metadata-and-routes"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.4."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Dedicated External Tenants API Host"
+description = "generated Tenants controllers in one dedicated external API host"
+verify = "the generated `TenantsRestController` is its only API controller and delegates only through `IEventStoreGatewayClient`"
+covers = ["R4", "R6", "R16", "R23"]
+after = [2]
+hitl = false
+risk = "low"
+v6_key = "2-5-dedicated-external-tenants-api-host"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.5."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Tenants UI Client-Library Alignment and UX Evidence"
+description = "the interactive UI to consume typed client libraries and display honest evidence states"
+verify = "it uses Tenants/EventStore typed client libraries and exposes no generated or hand-written per-message API controller or endpoint"
+covers = ["R4", "R6", "R13", "R23", "R24"]
+after = [5]
+hitl = false
+risk = "low"
+v6_key = "2-6-tenants-ui-client-library-alignment-and-ux-evidence"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.6."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Pre-Authorization Registration and Provenance Correction"
+description = "configured domain bindings and the live proof harness to reflect the domains actually hosted"
+verify = "`UseHexalithProjectReferences=true` includes the root-declared Tenants resource and the harness waits for that real resource to become healthy"
+covers = ["R1", "R6", "R21", "R25"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-7-pre-authorization-registration-and-provenance-correction"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.7."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Scoped Metadata-Rich Projection Notifications"
+description = "projection-changed notifications to carry bounded metadata and optional group scope"
+verify = "`ProjectionChanged(projectionType, tenantId)`, `JoinGroup`, `LeaveGroup`, topic `{tenantId}.{projectionType}.projection-changed`, and group `{projectionType}:{tenantId}` remain compatible"
+covers = ["R7", "R15", "R18", "R21", "R24", "R25"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-8-scoped-metadata-rich-projection-notifications"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.8."]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Generated Command-Status Location Policy"
+description = "a generated command's `202 Accepted` response to point to a status resource I can actually reach—or to omit the link"
+verify = "`ICommandStatusLocationBuilder` emits `{gatewayStatusBase}/api/v1/commands/status/{escapedStatusKey}` using request-time configuration"
+covers = ["R3", "R10", "R22"]
+after = [2, 3]
+hitl = false
+risk = "low"
+v6_key = "2-9-generated-command-status-location-policy"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.9."]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Outbound DAPR Routing-Header Ownership"
+description = "outbound DAPR service-invocation clients to replace sidecar routing headers through one platform handler"
+verify = "it removes the existing app-id header and sets exactly one configured app ID, removes any existing token header, and sets exactly one configured token only when a token is present"
+covers = ["R4", "R5", "R11", "R12", "R15", "R23"]
+after = [3]
+hitl = false
+risk = "low"
+v6_key = "2-10-outbound-dapr-routing-header-ownership"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.10."]
+
+[[entry]]
+id = 11
+type = "story"
+title = "Query Provenance Consumption in Generated REST and Tenants"
+description = "route provenance preserved and classified safely across generated REST and interactive workflows"
+verify = "it forwards only present, bounded ETag, projection version, lifecycle/freshness, served-at, warning, and paging evidence"
+covers = ["R1", "R3", "R6", "R13", "R19", "R23", "R25"]
+after = ["1.2", 2, 6]
+hitl = false
+risk = "low"
+v6_key = "2-11-query-provenance-consumption-in-generated-rest-and-tenants"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.11."]
+
+[[entry]]
+id = 12
+type = "story"
+title = "Tenants Runtime Identity Adoption and Package-Mode Validation"
+description = "Tenants to adopt an authorized EventStore dependency graph in independently verified source and package modes"
+verify = "it remains inactive and changes no Tenants, EventStore, or Builds dependency identity"
+covers = ["R6", "R8", "R9", "R14", "R20", "R21", "R25"]
+after = [7, "1.20"]
+hitl = false
+risk = "low"
+v6_key = "2-12-tenants-runtime-identity-adoption-and-package-mode-validation"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.12."]
+
+[[entry]]
+id = 13
+type = "story"
+title = "Dapr Notification Distribution Qualification"
+description = "notification distribution to use a qualified Dapr path wherever feasible"
+verify = "negotiation, authenticated group membership, delivery to every relevant replica, scaling, ordering, duplicates, outage, credentials and tenant authorization are supported, gap-evidenced or unresolved"
+covers = ["R7", "R17", "R21", "R24", "R25"]
+after = [8]
+hitl = false
+risk = "low"
+v6_key = "2-13-dapr-notification-distribution-qualification"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.13."]
+
+[[entry]]
+id = 14
+type = "story"
+title = "Canonical Tenant Boundary In Generated Controllers And The Tenants Host"
+description = "every generated controller, the Tenants API host, and the EventStore gateway's and Admin Server's tenant checks to canonicalize and validate tenants through one shared contract before routing"
+verify = "both are normalized to lowercase and checked against the AD-27 grammar through the shared `Contracts` canonicalizer"
+covers = ["R3", "R6", "R16"]
+after = [12, "5.12"]
+hitl = false
+risk = "low"
+v6_key = "2-14-canonical-tenant-boundary-in-generated-and-tenants-hosts"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.14."]
+
+[[entry]]
+id = 15
+type = "story"
+title = "MessageId-Only Command-Status Identity"
+description = "a generated command response to link to status only with a `MessageId` valid under my endpoint's declared contract version"
+verify = "it assigns MessageId grammar v1 or v2 to every affected endpoint and generated contract"
+covers = ["R3"]
+after = ["5.12"]
+hitl = false
+risk = "low"
+v6_key = "2-15-messageid-only-command-status-identity"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.15."]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Bounded SignalR Detail Metadata"
+description = "projection-change detail metadata bounded and never logged above Debug"
+verify = "deliveries at the limit succeed and deliveries beyond it are bounded exactly as the existing contract specifies"
+covers = ["R17"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-16-bounded-signalr-detail-metadata"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.16."]
+
+[[entry]]
+id = 17
+type = "story"
+title = "Generated-Code And Source-Generator Build Quality"
+description = "generated controllers and the source-generator packages to build cleanly under the repository's quality rules"
+verify = "the generated output and the generator packages build with zero warnings"
+covers = ["R22"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-17-generated-code-and-generator-build-quality"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.17."]
+
+[[entry]]
+id = 18
+type = "story"
+title = "Bind Conditional Queries To The Returned Representation"
+description = "Bind Conditional Queries To The Returned Representation"
+verify = "Check the accepted criteria for Story 2.18 in the archived epic."
+covers = ["R1", "R19", "R21"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-18-bind-conditional-queries-to-the-returned-representation"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.18."]
+
+[[entry]]
+id = 19
+type = "story"
+title = "Classify And Redact Query Adapter Failures"
+description = "Classify And Redact Query Adapter Failures"
+verify = "Check the accepted criteria for Story 2.19 in the archived epic."
+covers = ["R1", "R21"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "2-19-classify-and-redact-query-adapter-failures"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.19."]
+
+[[entry]]
+id = 20
+type = "story"
+title = "Retire Gateway Command-Status Correlation Fallback"
+description = "the gateway `GET /api/v1/commands/status/{messageId}` endpoint to resolve status strictly by `MessageId` without falling back to `ICommandCorrelationIndex`"
+verify = "the gateway returns `404 Not Found` and does not fall back to `ICommandCorrelationIndex`"
+covers = ["R3", "R21"]
+after = [15, "3.18"]
+hitl = false
+risk = "low"
+v6_key = "2-20-retire-gateway-command-status-correlation-fallback"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 2.20."]

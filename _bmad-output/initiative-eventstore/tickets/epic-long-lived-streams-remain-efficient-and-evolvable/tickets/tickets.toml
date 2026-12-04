@@ -1,0 +1,142 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Folded Snapshot Frozen Spec"
+description = "folded snapshot behavior frozen in an approved specification before implementation"
+verify = "it identifies every producer, reader, overwrite path, key, record/envelope field, serializer, protection hook, commit boundary, failure path, operator surface, and test seam"
+covers = ["R1", "R4", "R5"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-1-folded-snapshot-frozen-spec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.1."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Folded Snapshot Implementation"
+description = "automatic and manual snapshots to persist bounded folded aggregate state"
+verify = "`_bmad-output/implementation-artifacts/spec-folded-snapshot.md` exists, its accepted version/content identity and named approval are valid, every required design decision is closed, and it explicitly authorizes Story 6.2"
+covers = ["R1", "R4", "R5"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "6-2-folded-snapshot-implementation"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.2."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Projection Delivery Cost And Sequence Guard Spec"
+description = "projection delivery cost and source-sequence behavior frozen in an approved specification"
+verify = "it identifies every stream-head read, event-range read, checkpoint/delivery-state read and write, dispatch mode, handler contract, retry/fallback path, lifecycle transition, persistence boundary, metric, and test seam"
+covers = ["R1", "R4", "R5"]
+after = ["1.18"]
+hitl = false
+risk = "low"
+v6_key = "6-3-projection-delivery-cost-and-sequence-guard-spec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.3."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Projection Cost And Sequence Guard Implementation"
+description = "current projections to short-circuit and lagging projections to process only a safe contiguous tail"
+verify = "`_bmad-output/implementation-artifacts/spec-projection-cost-sequence-guard.md` exists, its accepted version/content identity and named approval are valid, all required decisions are closed, Stories 1.18 and 1.19 remain satisfied, and the artifact explicitly authorizes Story 6.4"
+covers = ["R1", "R2", "R3", "R4", "R5", "R6"]
+after = [3, "1.18"]
+hitl = false
+risk = "low"
+v6_key = "6-4-projection-cost-and-sequence-guard-implementation"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.4."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Event Versioning And Upcasting Spec"
+description = "the focused event-evolution design work reconciled in one approved AD-13 artifact"
+verify = "every writer, reader, publication, migration, identity, cancellation, and compatibility seam has one consistent schema, algorithm, numeric bound, failure outcome, and validation vector"
+covers = ["R1", "R3", "R5", "R7", "R8"]
+after = ["5a"]
+hitl = false
+risk = "low"
+v6_key = "6-5-event-versioning-and-upcasting-spec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.5."]
+
+[[entry]]
+id = "5a"
+type = "story"
+title = "Event Contract, Writer, and Migration Evidence Spec"
+description = "Event Contract, Writer, and Migration Evidence Spec"
+verify = "Check the accepted criteria for Story 6.5a in the archived epic."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-5a-event-contract-writer-and-migration-evidence-spec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.5a."]
+
+[[entry]]
+id = "5b"
+type = "story"
+title = "Verified Read, Replay, and Projection Spec"
+description = "Verified Read, Replay, and Projection Spec"
+verify = "Check the accepted criteria for Story 6.5b in the archived epic."
+covers = ["R1"]
+after = ["5a"]
+hitl = false
+risk = "low"
+v6_key = "6-5b-verified-read-replay-and-projection-spec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.5b."]
+
+[[entry]]
+id = "5c"
+type = "story"
+title = "Publication, Subscription, and Rollout Spec"
+description = "Publication, Subscription, and Rollout Spec"
+verify = "Check the accepted criteria for Story 6.5c in the archived epic."
+covers = ["R1", "R3"]
+after = ["5a"]
+hitl = false
+risk = "low"
+v6_key = "6-5c-publication-subscription-and-rollout-spec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.5c."]
+
+[[entry]]
+id = "5d"
+type = "story"
+title = "Hold Lifecycle, Resume, and Legacy Admission Spec"
+description = "Hold Lifecycle, Resume, and Legacy Admission Spec"
+verify = "Check the accepted criteria for Story 6.5d in the archived epic."
+covers = ["R1", "R3", "R5"]
+after = ["5a"]
+hitl = false
+risk = "low"
+v6_key = "6-5d-hold-lifecycle-resume-and-legacy-admission-spec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.5d."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Event Versioning And Upcasting Implementation"
+description = "to declare an event payload version, register upcasters that convert older stored payloads when they are read, have malformed event identity rejected, and receive the caller's cancellation token in my handlers"
+verify = "its stored envelope is identical to the envelope written before Story 6.6, with no `PayloadVersion`."
+covers = ["R1", "R3", "R5", "R6", "R7"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-6-event-versioning-and-upcasting-implementation"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.6."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "AOT And Trimming Posture Reference"
+description = "the AOT and trimming posture documented and tied to the build"
+verify = "it states that AOT and trimming are not targets while reflection conventions remain load-bearing, and inventories those conventions"
+covers = ["R7"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "6-7-aot-and-trimming-posture-reference"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 6.7."]

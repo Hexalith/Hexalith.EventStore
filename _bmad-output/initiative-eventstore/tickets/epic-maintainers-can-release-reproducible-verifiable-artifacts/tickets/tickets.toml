@@ -1,0 +1,311 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Re-Tier Live-Sidecar Tests from the Release Gate"
+description = "deterministic and live-DAPR tests physically separated into independently executed lanes"
+verify = "it resides under `tests/Hexalith.EventStore.Server.LiveSidecar.Tests`, carries `Category=LiveSidecar`, and binds to its applicable live collection such as `DaprTestContainer` or `Oq8Postgresql`"
+covers = ["R3", "R17", "R21"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-1-re-tier-live-sidecar-tests-from-the-release-gate"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.1."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Harden DAPR ETag Timeout for Integration Conditions"
+description = "the DAPR ETag actor timeout to be overridable per service instance while preserving its production default"
+verify = "the per-instance `ActorProxyOptions.RequestTimeout` is three seconds and existing scoped `IETagService` registration remains compatible"
+covers = ["R4", "R21"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "3-2-harden-dapr-etag-timeout-for-integration-conditions"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.2."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "References-Based Submodule Layout"
+description = "root-declared Hexalith modules, build paths, documentation, and Aspire metadata to use the `references/` convention"
+verify = "all seven Hexalith submodules are declared beneath `references/` and no root-level `Hexalith.*` directory is required"
+covers = ["R5", "R16"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-3-references-based-submodule-layout"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.3."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Aspire Security Resource Naming"
+description = "the Keycloak-backed Aspire resource to use the service-role identity `security`"
+verify = "the Keycloak-backed resource is named by the literal `security`, matching `DefaultResourceName`, while the supported override remains available"
+covers = ["R6", "R16", "R21"]
+after = [3]
+hitl = false
+risk = "low"
+v6_key = "3-4-aspire-security-resource-naming"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.4."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Shared Package Catalog and Source/Package Reference Modes"
+description = "dependency mode selected explicitly and every source-owned NuGet version governed by Hexalith.Builds"
+verify = "available root-declared source is selected, while missing source activates the centrally pinned package fallback"
+covers = ["R7", "R16", "R21"]
+after = [3, "1.20"]
+hitl = false
+risk = "low"
+v6_key = "3-5-shared-package-catalog-and-source-package-reference-modes"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.5."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Manifest-Driven Release Packaging"
+description = "one fail-closed manifest and package-metadata contract to govern EventStore packing and validation"
+verify = "exactly 14 unique `Hexalith.EventStore*` package IDs map to existing, packable projects contained beneath root `src/`, with evaluated `PackageId` equality"
+covers = ["R8", "R16", "R18", "R21"]
+after = [5]
+hitl = false
+risk = "low"
+v6_key = "3-6-manifest-driven-release-packaging"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.6."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Shared Workflow Caller Migration"
+description = "EventStore CI, release, and security workflows to delegate to approved Hexalith.Builds workflows"
+verify = "each is a thin caller of its approved Hexalith.Builds reusable workflow at the governed reference"
+covers = ["R3", "R8", "R9", "R17"]
+after = [1, 6]
+hitl = false
+risk = "low"
+v6_key = "3-7-shared-workflow-caller-migration"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.7."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Workflow Reference and Validation Safety"
+description = "workflow references, caches, source identity, credentials, package validators, and publish ordering to fail safely"
+verify = "each reference uses its approved moving or immutable policy, and the production release caller's workflow revision exactly equals its `builds-execution-sha`"
+covers = ["R8", "R9", "R16", "R17", "R18", "R21"]
+after = [6]
+hitl = false
+risk = "low"
+v6_key = "3-8-workflow-reference-and-validation-safety"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.8."]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Supply-Chain Publishing Backlog"
+description = "unresolved supply-chain publishing work captured as a reviewed backlog product"
+verify = "the standalone backlog contains exactly the evidenced open inventory rather than hiding items in a completed implementation story"
+covers = ["R9", "R18"]
+after = [6]
+hitl = false
+risk = "low"
+v6_key = "3-9-supply-chain-publishing-backlog"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.9."]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Generated API DAPR/Aspire Smoke Preflight"
+description = "a support-safe local preflight for environment, topology, sidecars, endpoints, and persisted state"
+verify = "it performs read-only Docker, Aspire CLI, DAPR CLI/runtime, `daprd`, placement, scheduler, topology, and endpoint probes without starting processes or containers"
+covers = ["R3", "R11", "R13", "R14", "R20", "R21"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "3-10-generated-api-dapr-aspire-smoke-preflight"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.10."]
+
+[[entry]]
+id = 11
+type = "story"
+title = "Validated Central Package Catalog Refresh"
+description = "every central NuGet catalog row audited and updated only through compatibility-proven rollback groups"
+verify = "no catalog-wide refresh is accepted"
+covers = ["R7", "R8", "R9", "R16", "R17", "R21"]
+after = [5]
+hitl = false
+risk = "low"
+v6_key = "3-11-validated-central-package-catalog-refresh"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.11."]
+
+[[entry]]
+id = 12
+type = "story"
+title = "Multi-Platform EventStore Container Publishing Correction"
+description = "the shared release path to publish an exact two-platform OCI index"
+verify = "its single `linux/amd64` manifest and absent `linux/arm64` descriptor fail the exact-index contract deterministically"
+covers = ["R8", "R9", "R16", "R18", "R21", "R22"]
+after = [6, "1.20"]
+hitl = false
+risk = "low"
+v6_key = "3-12-multi-platform-eventstore-container-publishing-correction"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.12."]
+
+[[entry]]
+id = 13
+type = "story"
+title = "v3.94.1 Deployed Runtime Evidence Disposition"
+description = "the immutable v3.94.1 candidate reviewed and disposed through one content-bound evidence envelope"
+verify = "every retained evidence byte, checksum, package identity, workflow fact, raw OCI index/child/config object, and Production runtime observation remains unchanged and content-bound to the existing review subject"
+covers = ["R12", "R16", "R19", "R21"]
+after = ["1.20"]
+hitl = false
+risk = "low"
+v6_key = "3-13-v3-94-1-deployed-runtime-evidence-disposition"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.13."]
+
+[[entry]]
+id = 14
+type = "story"
+title = "Corrective OCI Provenance Release"
+description = "a new semantic release whose package, workflow, OCI graph, and config provenance bind to one exact source SHA"
+verify = "they reproduce the literal `https` URL-label values and absent revision defect"
+covers = ["R8", "R9", "R12", "R16", "R18", "R21", "R22"]
+after = [6]
+hitl = false
+risk = "low"
+v6_key = "3-14-corrective-oci-provenance-release"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.14."]
+
+[[entry]]
+id = 15
+type = "story"
+title = "Corrected Deployed Runtime Parity Closure"
+description = "the Story 3.14 release independently mapped and accepted as one exact deployed-runtime lineage"
+verify = "one exact `ReleaseIdentity` binds repository, semantic version/tag, source SHA, workflow run/attempt and revision, Builds execution SHA, one-use release-authority digest, package-manifest digest, every package ID/version/SHA-256, registry/repository, OCI index/child/config digest chain, provenance labels, and smoke-evidence digest"
+covers = ["R12", "R16", "R18", "R19", "R21"]
+after = ["1.20"]
+hitl = false
+risk = "low"
+v6_key = "3-15-corrected-deployed-runtime-parity-closure"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.15."]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Latest-Compatible Dependency And Root Submodule Refresh"
+description = "the shared NuGet catalog and root-declared submodule revisions refreshed from authoritative upstream evidence"
+verify = "Check the accepted criteria for Story 3.16 in the archived epic."
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-16-latest-compatible-dependency-and-root-submodule-refresh"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.16."]
+
+[[entry]]
+id = 17
+type = "story"
+title = "Dapr Boundary Inventory And Enforcement"
+description = "runtime infrastructure dependencies mapped to Dapr capabilities or explicit exceptions\n\nAccepted v6 criteria:\n**Given** production libraries, hosts, samples and generated-host inputs\n**When** Debug/source and Release/package graphs and supported configuration branches are evaluated\n**Then** direct/transitive package/project integrations, effective/linked/conditional/generated compilation inputs, runtime assets, call sites and credentials/configuration are inventoried with provenance and exact paths\n**And** catalog entries, namespace/name scans or test-folder assumptions alone cannot supply runtime coverage; gaps/stale assets stay unresolved.\n\n**Given** a runtime infrastructure operation\n**When** the inventory row is recorded\n**Then** it binds required guarantees, Dapr API/component/profile, exact versions, qualification evidence/disposition, owner/story and review/removal trigger, including raw provider HTTP and configuration-based integration\n**And** tooling/provisioning/public transport/telemetry are purpose-classified without leaking provider authority into runtime or accessing private actor storage.\n\n**Given** the final inventory and exception schema\n**When** the existing Contracts architecture/packaging guard runs\n**Then** it deterministically rejects prohibited dependencies/call sites/configuration and invalid, stale or overbroad exceptions, requiring exact operation/path, gap evidence/alternatives, owner, architecture decision and review/removal trigger\n**And** no global provider-namespace or test-folder exemption can reach shipped runtime inputs.\n\n**Given** isolated database/broker, transitive/linked/generated-provider, direct-provider HTTP and application-credential fixtures\n**When** the guard runs\n**Then** each prohibited fixture fails, while valid Dapr and narrowly scoped tooling/synthetic accepted-exception cases pass only their intended scope\n**And** moving/packing a test file into runtime or expanding exception paths fails; synthetic fixtures create no production exception.\n\n**Given** supported profiles and provider configuration\n**When** credential/call-site flow is inspected\n**Then** application provider credentials and direct HTTP/SDK fallback are prevented wherever Dapr supplies the operation\n**And** AppHost provisioning and deliberate fault injection remain bounded and cannot leak into shared clients, generated hosts or runtime assets.\n\n**Given** the guard/inventory are published\n**When** conformance and limitations are reported\n**Then** guide/register, evaluated denominator, exact commands/results, representative negatives and unresolved owned 2.13/8.6 work agree\n**And** dynamic/native/reflection/external-package/configuration/egress analysis limits are explicit; static checks cannot establish full network enforcement or whole-runtime conformance while unresolved rows remain.\n\nFolded v6 build record:\n# Story 3.17: Dapr Boundary Inventory And Enforcement\n\nAs a maintainer, I want runtime infrastructure dependencies mapped to Dapr capabilities or explicit exceptions, so new work cannot silently introduce provider coupling.\n\n## Scope And Dependencies\n\nThis backlog specification owns EventStore's module operation/dependency inventory, required Dapr capabilities, consumption of exact Platform qualification results and deterministic guard in the existing Contracts architecture/packaging test lane. Hexalith.Platform supplies concrete profile identities, value-free component/target/principal bindings and infrastructure qualification observations; this story does not provision or qualify a provider through a module-owned infrastructure implementation. It supports PRD §8.4, FR5/FR8/FR32/FR34, NFR12/NFR17 and AD-1/AD-9/AD-11/AD-12. Existing FR/NFR primary owners and readiness failures remain unchanged. It implements no guard, migration, exception approval, package choice, runtime/topology change, or provider provisioning in the current planning slice.\n\nDependencies: the approved boundary policy and current architecture/packaging evaluation lane, including `DependencyModeEvaluationTests.cs`. Story 3.16 dependency refresh must consult the inventory/policy before accepting an infrastructure change. Stories 2.13 and 8.6 supply later qualification decisions; they do not block initial inventory/guard work or create cycles. Carry their unresolved rows with owners and follow-up triggers. Story 1.11's domain guardrails are inputs with documented limits, not whole-platform enforcement.\n\n## Inventory Contract\n\nFor each operation retain a stable row ID, owning runtime/tooling project, exact source and configuration paths, evaluated dependency/call-site provenance, classification, required correctness/security/compatibility/operational guarantees, Dapr API/component candidate, exact runtime/client/component profile, qualification commands/results/artifact identities, disposition, owner/owning story, and review/removal trigger. Record raw provider HTTP and credential/configuration integration even if no provider package appears. For the 4.16/5.6/5.7 handoff, enumerate every actor-hosting app ID, namespace/environment, component, physical target, value-free principal reference and shared reader/default binding, including lawful erasure and raw interfaces reachable from the hosting app. Identify cross-target aliases and unresolved exclusions without retaining secret values; candidate feasibility is not final AD-26 conformance.\n\nClassifications must distinguish shipped runtime, public client transport, telemetry transport, provisioning/orchestration, explicit-purpose test setup/fault injection/physical diagnostics, approved exact-purpose exceptions, and unresolved cases. A component name or central package-catalog row supplies neither runtime-use evidence nor qualification. A reference under `tests/` or a provider namespace cannot create a global exemption.\n\n**Approved 4.16 qualification handoff (owner, 2026-11-01):** Inventory the mandatory actor-state revision, create-once event identity and whole-batch contract across the exact SDK/runtime/component, actor HTTP/gRPC and reachable generic/bulk/transaction aliases, including missing/current ETags, metadata-only writes, TTL and destructive mutations. Include the existing lifecycle-capability transport/HMAC-verifier trust/custody extension, protected revisions and minimal erasure completion state with restore consistency. The owner accepted this bounded scope with “approve and accept”; no capability is delivered by approval and the inspected profile remains unresolved. 3.21 evaluates Platform-qualified runtime/component inputs against EventStore's required capabilities; 4.16 retains actor integration/prevention tests, 5.6/5.7 retain migration and 7.6 retains secret custody. No private actor-key application access, provider exception, private runtime build or new evidence machinery is approved.\n\n## Acceptance Criteria\n\n### AC1 — Evaluated Graph And Compiled Input Coverage\n\n**Given** all production libraries, hosts, samples, package boundaries, and generated-host inputs, **when** inventory runs, **then** it evaluates Debug/source and Release/package intent plus supported feature/configuration branches, recursively follows project and direct/transitive package edges, records resolved assets/TFMs and provenance, and inspects effective `Compile` inputs including linked, conditional, and generated source.\n\n**And** Gateway's linked `src/Hexalith.EventStore/SignalRHub/SignalRServiceCollectionExtensions.cs`, shared/transitive integration packages, generator templates and runnable emitted-host inputs cannot disappear through source-folder assumptions. Restore/evaluation gaps, stale assets, unavailable optional graph branches, reflection/dynamic configuration, and generated inputs not observed are named unresolved limits, not silently conformant exclusions.\n\n### AC2 — Operations, Configuration, And HTTP Bypasses\n\n**Given** an evaluated runtime integration, **when** its source/configuration is classified, **then** the row maps the actual operation and required guarantees to a Dapr API/component or approved exact-path exception; credentials, connection strings, provider endpoint discovery, raw HTTP requests, provider-schema/SQL use, and client factories are inspected alongside package/type names.\n\n**And** generic bindings carrying application-owned SQL/protocols do not override actor state ownership or establish portability. Actor-owned state remains addressed through its actor boundary; no permission to access Dapr private keys/tables/cache or direct database product evidence for 6.6 is introduced.\n\n### AC3 — Deterministic Guard And Accepted-Exception Validation\n\n**Given** the final inventory and exception schema, **when** the existing Contracts architecture/packaging lane runs, **then** a deterministic guard rejects prohibited runtime provider dependencies/call sites/configuration, missing inventory rows in its declared coverage, and invalid/stale/overbroad exceptions with actionable paths and safe reason codes.\n\n**And** accepted exceptions bind operation, missing guarantee, exact-profile gap evidence and alternatives, isolated adapter, owner, exact allowed paths, architecture-owner decision/evidence, and review/removal trigger. Reject duplicates, unknown fields/dispositions, missing decisions/evidence/owners, unrelated scope, and decisions invalidated by their trigger. The accepted register retains the scoped Story 2.13 SignalR Redis and Story 8.6 Azure key-operation decisions, including their exact correction/diagnostic limits; further entries or scope changes require a separate reviewed decision, and neither existing entry authorizes the audited Redis helpers, private actor-key access or the selected Dapr/Kubernetes successor. Unresolved rows cannot be represented as accepted exceptions or full conformance.\n\n### AC4 — Guard Negatives And Non-Leaking Tooling Scope\n\n**Given** representative isolated fixtures, **when** each prohibited integration is introduced, **then** the guard fails for a direct database driver, broker/cloud-provider integration, transitive provider integration, linked source compiled into a shipped project, generated-host provider code, direct-provider HTTP with no SDK reference, and application provider credentials where Dapr supplies the operation.\n\n**Given** valid Dapr usage and narrowly scoped orchestration/test tooling or a separately approved exact-path exception fixture, **when** the same guard runs, **then** it passes only that intended scope. A file moved under `tests/` but compiled/packed into runtime, a provider-namespace allowlist, linked/generated escape, or expanded exception path must fail. Use synthetic exception records for validator unit fixtures; do not add them to the accepted production register.\n\n### AC5 — Credential And Profile Boundary\n\n**Given** supported profiles and runtime options, **when** configuration/credential flow is evaluated, **then** application provider connection strings, endpoints, secrets, token acquisition, and direct client construction are prohibited where a qualified Dapr operation supplies the capability; deployment/component credentials and scopes remain separately governed.\n\n**And** deliberate fault-injection or provisioning identity is purpose/path-bounded and cannot enter application settings, generated hosts, runtime package assets, or shared client factories. Never fall back to provider HTTP/SDK credentials after a Dapr failure. Public HTTP/browser SignalR and diagnostic OTLP remain explicitly classified transports under their authorization/redaction contracts rather than blanket network exemptions.\n\n### AC6 — Published Inventory, Unresolved Work, And Analysis Limits\n\n**Given** the guard and final inventory are published, **when** conformance is assessed, **then** the guide/register, evaluated project/input matrix, operation/evidence rows, deterministic negatives, exact commands/results/tool/source identities, and explicit analysis limits agree.\n\n**And** every unresolved row has an owner/story/trigger, including selected 8.12 and deferred 8.6 qualification; the scoped 2.13 SignalR Redis and 8.6 Azure decisions enter the guard with their existing exact limits and review/removal triggers. Partial analysis can prevent new bypasses while known unresolved work remains, but cannot label the entire runtime conformant. Explain limitations for dynamic/reflection/native dependencies, external package internals, configuration-generated endpoints, runtime egress, and unobserved graph branches; static scans cannot prove complete network enforcement.\n\n## Implementation Tasks\n\n**2026-10-23 evidence policy:** do not write under `evidence/`; record commands, pass/fail counts, commit SHA and CI run link in this story (architecture AD-12).\n\n- [ ] Use `Hexalith.EventStore.slnx`, `tools/release-packages.json`, production/sample `.csproj` files, and `tests/Hexalith.EventStore.Contracts.Tests/Packaging/DependencyModeEvaluationTests.cs` to enumerate/evaluate the closed project/package/generated-host and mode/configuration universe; retain exact graph/input identities and gaps in new `_bmad-output/implementation-artifacts/evidence/story-3-17/evaluated-inputs.json`.\n- [ ] Inspect effective/linked/generated inputs from `src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj`, generator inputs under `src/Hexalith.EventStore.RestApi.Generators/`, host/sample configuration, and each evaluated transitive graph; record provider HTTP/client/credential call-site paths in `docs/concepts/dapr-infrastructure-boundary.md` and new `docs/architecture/dapr-infrastructure-inventory.yaml`.\n- [ ] Refine `docs/concepts/dapr-infrastructure-boundary.md`, `docs/architecture/dapr-infrastructure-inventory.yaml`, and `docs/architecture/dapr-infrastructure-exceptions.yaml` to the final operation/evidence/owner/disposition schema, preserving the scoped 2.13 and 8.6 decisions and their limits, retaining selected 8.12/deferred 8.6 qualification as unresolved, and accepting no new or broader exception without its separate exact-content decision.\n- [ ] After graph inspection, specify and implement the narrow deterministic guard in new `tests/Hexalith.EventStore.Contracts.Tests/Packaging/DaprInfrastructureBoundaryTests.cs`, reusing `DependencyModeEvaluationTests.cs`/the existing lane; record any required separate helper type/file choice in `_bmad-output/implementation-artifacts/evidence/story-3-17/inventory-and-guard-verification.md` before adding it.\n- [ ] In `tests/Hexalith.EventStore.Contracts.Tests/Packaging/DaprInfrastructureBoundaryTests.cs`, enforce the final inventory/exception fields and runtime/tooling/compiled-input scope, reject invalid/stale/overbroad decisions, and emit safe exact-path diagnostics; publish the accepted schema in `docs/architecture/dapr-infrastructure-exceptions.yaml`.\n- [ ] Add isolated negative/positive fixtures under `tests/Hexalith.EventStore.Contracts.Tests/Packaging/Fixtures/` with exact filenames enumerated in the verification packet; use `DaprInfrastructureBoundaryTests.cs` to prove database/broker/transitive/linked/generated/raw-HTTP/credential failures and Dapr/isolated-tooling/synthetic-exception positives, including test-file-to-runtime leakage. Synthetic exceptions never enter the accepted production register.\n- [ ] Retain exact commands/results, unresolved qualification/migration obligations including selected 8.12 and deferred 8.6, plus the scoped 2.13/8.6 dispositions, declared coverage denominator, analysis limits and reviewer disposition in `_bmad-output/implementation-artifacts/evidence/story-3-17/inventory-and-guard-verification.md`; synchronize the guide/register, this story and `sprint-status.yaml` only after the applicable completion gates pass, without claiming whole-runtime conformance while unresolved rows remain.\n\n## Verification Handoff\n\nBuild `tests/Hexalith.EventStore.Contracts.Tests/Hexalith.EventStore.Contracts.Tests.csproj` individually and invoke its built executable; use xUnit v3 `-class`/`-method` filters for focused guard/evaluation work, then run the complete Contracts executable for the changed lane. Record exact evaluated MSBuild commands, property matrix, assets/compiled-input identities, fixture outcomes, and deterministic ordering. No test is implemented or claimed passed by this planning artifact.\n\nThe guard must fail reproducibly on the declared negatives and identify its coverage denominator. If evaluation/restore or a required branch is environment-blocked, record the exact command/result and retain narrower evidence separately without suppressing that branch. Live/profile correctness and security/compatibility remain the owning stories' gates; a passing packaging guard cannot replace them.\n\n## Corrective Scope Authorization — 2026-11-25\n\nOn 2026-11-25 the owner authorized this story's module-owned inventory and guard slice, AC1–AC6, as corrective work under AD-12 and PRD §0 ([sprint change proposal](../../../sprint-change-proposal-2026-11-25.md), edit P-6a, approved at `single-maintainer-attested` level).\n\n- **In scope:** AC1–AC6 as written, including static inventory rows for every reachable actor-state write path. Examples are the `IActorStateManager` paths that AggregateActor coordinates, raw Dapr actor-state HTTP and gRPC calls, generic state API aliases of the actor-state component, delete and TTL paths, and the governed erasure path. These rows are unqualified inputs to Story 4.16 AC2.\n- **Out of scope:** qualification of rows against a concrete Platform component configuration, which Platform owns; live alias exclusion on a Platform profile; marking any append-protection row qualified; and any new or broader exception without its own exact-content decision.\n- **Evidence:** under the 2026-10-23 policy, the commands, pass/fail counts, commit SHA and CI run link go in this spec. Paths under `_bmad-output/implementation-artifacts/evidence/story-3-17/` named in the tasks are recorded here instead. Negative fixtures must fail beside a positive control.\n- **Lifecycle:** the spec and tracker stay `backlog` until implementation starts. Append-protection rows stay unresolved until a qualified capability exists (Story 4.16, owner decision D1 path A)."
+verify = "direct/transitive package/project integrations, effective/linked/conditional/generated compilation inputs, runtime assets, call sites and credentials/configuration are inventoried with provenance and exact paths"
+covers = ["R1", "R2", "R10", "R11", "R19", "R22"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-17-dapr-boundary-inventory-and-enforcement"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.17.", "Original build record: _bmad-output/initiative-eventstore/archive-v6/implementation/3-17-dapr-boundary-inventory-and-enforcement.md."]
+
+[[entry]]
+id = 18
+type = "story"
+title = "Public-Surface Compatibility Baseline And Release Gate"
+description = "every public EventStore surface inventoried and baselined, with the SemVer policy enforced in the release lane\n\nAccepted v6 criteria:\n**Given** the manifest-governed release package set\n**When** the inventory is generated\n**Then** a manifest lists every public surface of each package, with source/binary API and wire baselines\n**And** an omitted package or surface fails.\n\n**Given** a change to a public surface\n**When** the release-lane command bound by this story runs\n**Then** SemVer, deprecation, and removal policy checks pass or fail against the baselines\n**And** an incompatible change passes only with an approved SemVer-major proposal, which does not waive inventory, migration, or evidence.\n\n**Given** representative consumers that reference packages only\n**When** they build and run against the candidate\n**Then** they pass\n**And** approval uses the G-HIGH-RISK Assurance Control at its computed level.\n\n**Given** the public Testing.Integration stream reader, descriptor endpoint/credential bindings and Admin actor lookup result/source semantics change under the Dapr/Platform ownership correction\n**When** compatibility is classified before implementation and then validated against representative package-only consumers\n**Then** exact affected signatures, returned metadata, endpoint meaning, failure behavior, lookup-source values and serialized payloads are inventoried; existing general SemVer/deprecation/removal rules govern every incompatible change\n**And** no provider-dependent compatibility shim, fabricated legacy metadata, silent endpoint reinterpretation, forced package/catalog update or broadened actor-state grant is accepted as migration; unresolved compatibility keeps the affected implementation/release blocked.\n\n**Current reconciliation (2026-11-20):** Story 3.18 remains backlog. Release preparation already runs the assembly API comparison against signed 4.2.0 baselines for all 14 manifest packages, resolving an isolated package-only reference context for each. Extend that lane to cover the remaining source, generated and wire surfaces, representative consumer builds and runtime behavior, migration rules, and exact-candidate assurance required by G-COMPAT."
+verify = "a manifest lists every public surface of each package, with source/binary API and wire baselines"
+covers = ["R19"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-18-public-surface-compatibility-baseline-and-release-gate"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.18."]
+
+[[entry]]
+id = 19
+type = "story"
+title = "Publication Authority Record And Canonical Production Profile"
+description = "release availability and production promotion recorded as authenticated, predecessor-bound records over one canonical production profile"
+verify = "it computes the canonical-byte SHA-256 of that file and requires it as the complete production-profile inventory"
+covers = ["R12"]
+after = ["5.7", 15]
+hitl = false
+risk = "low"
+v6_key = "3-19-publication-authority-record-and-canonical-production-profile"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.19."]
+
+[[entry]]
+id = 20
+type = "story"
+title = "Consumer-Removal Authority Manifest And Validator"
+description = "every consumer and every removal proposal registered and authorized against the promoted runtime\n\nAccepted v6 criteria:\n**Given** the machine-readable consumer-removal manifest generated for the bound source and removal subjects in CI\n**When** CI runs `python3 tools/validate-consumer-removal-authority.py <manifest>` and Story 3.20 records the exact command, source and subject identities, manifest digest, pass/fail counts, result and CI run link in its Verification section\n**Then** the manifest enumerates every root-declared or Phase-4-referenced consumer, whether or not removal is proposed\n**And** each entry binds repository and commit, the canonical production-profile digest, mode matrix, removal-subject digest, PR and CI approval evidence, consumer-owner receipt, decision, issuance, validity, and invalidation.\n\n**Given** a new consumer or removal proposal\n**When** code changes are proposed\n**Then** the consumer or proposal is registered first\n**And** missing, unknown, under-declared, or self-only profile entries fail.\n\n**Given** a consumer with no proposed removal\n**When** `N/A` is recorded\n**Then** the bound consumer diff proves no removal and both the consumer owner and the validator attest it\n**And** a proposal can never be `N/A`.\n\n**Given** Parties, which has an applicable removal proposal\n**When** the manifest is first validated\n**Then** Parties fails until its consumer owner issues a valid `consumer-removal-authorized` receipt\n**And** a consumer may remove local infrastructure only with a valid receipt. The validator otherwise reports truthful FAIL in CI.\n\n**Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md` as the FR36-C4 and FR36-C5 owner required by OR24."
+verify = "the manifest enumerates every root-declared or Phase-4-referenced consumer, whether or not removal is proposed"
+covers = ["R12"]
+after = [19]
+hitl = false
+risk = "low"
+v6_key = "3-20-consumer-removal-authority-manifest-and-validator"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.20."]
+
+[[entry]]
+id = 21
+type = "story"
+title = "Production DAPR Runtime Pin And Durable Broker Qualification"
+description = "qualified durable-broker and Dapr runtime inputs that the shared Platform host rehearses on self-hosted Kubernetes"
+verify = "the exact SDK/runtime/component capability supports mandatory revision comparison, create-once event identity, whole-batch rollback and authorized-erasure enforcement across applicable raw APIs, or is explicitly unresolved and ineligible for that mode"
+covers = ["R10", "R11", "R15", "R22"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-21-production-dapr-runtime-pin-and-durable-broker-qualification"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.21."]
+
+[[entry]]
+id = 22
+type = "story"
+title = "Bounded Qualification Evidence Production And Admission"
+description = "qualification runs to retain bounded summaries and verified external output"
+verify = "Check the accepted criteria for Story 3.22 in the archived epic."
+covers = ["R17", "R18", "R21"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-22-bounded-qualification-evidence-production-and-admission"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.22."]
+
+[[entry]]
+id = 23
+type = "story"
+title = "Retire Bulky Qualification Evidence"
+description = "bulky retained qualification output removed from the current source tree after its consumers are migrated"
+verify = "Check the accepted criteria for Story 3.23 in the archived epic."
+covers = ["R12", "R17", "R18", "R21"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-23-retire-bulky-qualification-evidence"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.23."]
+
+[[entry]]
+id = 24
+type = "story"
+title = "Replace MediatR Pipeline In EventStore Server And Gateway"
+description = "`MediatR` (`15.0.0`, RPL-1.5 / commercial license) removed from `Hexalith.EventStore`, `Hexalith.EventStore.Gateway`, and `Hexalith.EventStore.Server` and replaced with a lightweight EventStore-owned request pipeline\n\nAccepted v6 criteria:\n**Given** `src/Hexalith.EventStore`, `src/Hexalith.EventStore.Gateway`, and `src/Hexalith.EventStore.Server`\n**When** the MediatR replacement is complete\n**Then** `SubmitCommand`, `SubmitQuery`, `SubmitCommandHandler`, `SubmitQueryHandler`, the four pipeline behaviors, and `CommandsController`/`QueriesController`/`ReplayController` use an EventStore-owned typed request/pipeline abstraction\n**And** no `<PackageReference Include=\"MediatR\" />` or `\"LuckyPennySoftware.MediatR.License\"` entry remains in EventStore source or release packages (`tools/release-packages.json`)\n**And** restored `project.assets.json` for all 14 release packages contains zero `MediatR` or `MediatR.Contracts` references.\n\n**Given** existing `Server.Tests`, `Gateway`/`EventStore` pipeline tests, and `Contracts.Tests`\n**When** the Release build and suites execute\n**Then** pipeline ordering, authorization short-circuiting, validation, route-catalog eligibility, and structured logging tests pass with zero warnings and zero regressions\n**And** the removal of `MediatR` interfaces from public `Server` and `Gateway` types is explicitly classified under NFR12 (SemVer-major breaking change) with migration notes for Story 3.18.\n\n**Current reconciliation (2026-11-29):** Backlog. Added by [sprint-change-proposal-2026-11-29-readiness-decisions.md](../../../sprint-change-proposal-2026-11-29-readiness-decisions.md) per owner disposition on PRD §12 `OR30`."
+verify = "`SubmitCommand`, `SubmitQuery`, `SubmitCommandHandler`, `SubmitQueryHandler`, the four pipeline behaviors, and `CommandsController`/`QueriesController`/`ReplayController` use an EventStore-owned typed request/pipeline abstraction"
+covers = ["R18", "R19"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "3-24-replace-mediatr-pipeline-in-eventstore-server-and-gateway"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 3.24."]

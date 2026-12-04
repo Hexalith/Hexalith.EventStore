@@ -1,0 +1,654 @@
+---
+title: 'Story 5.5: Internal And Domain-Service Trust Boundary'
+type: feature
+created: '2026-09-22'
+status: in-progress
+baseline_commit: 253980f9eb63cc5a7d96be7c8676197e78f39d67
+resume_commit: 69b244d9cfb0e5fc077e324fe9c2a9cae7d026dc
+workflow_checkpoint: step-04-review-pending
+route: dispatch
+review_loop_iteration: 1
+context:
+- '{project-root}/_bmad-output/initiative-eventstore/archive-v6/implementation/epic-5-context.md'
+- '{project-root}/_bmad-output/initiative-eventstore/archive-v6/epics.md'
+ticket: 5
+v6_key: 5-5-internal-and-domain-service-trust-boundary
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Problem:** A plaintext DAPR caller header creates a global-administrator principal. Domain routes and projection notifications lack credentials, while Tenants trusts wire administrator flags.
+
+**Approach:** Authenticate the application channel and independently establish the caller or publisher identity; authorize each operation and scope before binding or downstream work. Rebuild administrator context from trusted identity at every protected boundary and preserve the three anonymous probes.
+
+**Decision:** Use `APP_API_TOKEN` to authenticate the DAPR-to-app channel and short-lived workload assertions from the existing trusted JWT issuer for caller, audience, and operation proof. Bind signed publisher provenance to projection tenant/topic. Reuse the shared JWT validation contract; do not introduce a custom signing protocol or certificate platform. Human administrator authority requires separately verified, current delegation or authorization.
+
+## Boundaries & Constraints
+
+**Always:** Deny missing, duplicate, conflicting, expired, wrong-audience, wrong-caller, wrong-operation, and unavailable credentials before protected work. Validate notification tenant/topic consistency. Keep only `/health`, `/alive`, and `/ready` explicitly anonymous and support-safe. Retain authorized internal and delegated-human flows and bounded, safe reason/correlation telemetry.
+
+**Never:** Derive grants from `dapr-caller-app-id`, loopback, ACLs, mTLS alone, or wire admin flags. Commit secrets; weaken public Admin policy or DTOs; claim Stories 5.6–5.8 topology parity; or change Story 5.10 reserved-`system` provisioning.
+
+## I/O & Edge-Case Matrix
+
+| Scenario | Input / State | Expected Output / Behavior | Error Handling |
+| --- | --- | --- | --- |
+| Internal invocation | Valid workload, audience, operation, tenant | Minimal principal; permitted operation executes | Wrong/stale proof denies |
+| Header forgery | App ID or admin flag without proof | No grant or downstream work | Bounded denial |
+| Route override | SDK or pre-mapped `/project` | Same policy on effective endpoint | Weak override fails inventory/startup |
+| Projection callback | Publisher and tenant/topic match | ETag and bounded broadcast | Forgery leaves freshness unchanged |
+
+</frozen-after-approval>
+
+## Code Map
+
+- `src/Hexalith.EventStore/Authentication/DaprInternalAuthenticationHandler.cs`, `DaprInternalAuthenticationOptions.cs`, `Extensions/ServiceCollectionExtensions.cs` — header-only admin mint. Reuse fixed-time channel-token verification from `Operations/Security/DaprAppChannelTokenMiddleware.cs`.
+- `src/Hexalith.EventStore.DomainService/EventStoreDomainServiceExtensions.cs`, `EventStoreDomainEventsEndpointExtensions.cs` — unsecured routes and overrides. `ServiceDefaults/Extensions.cs` marks probes anonymous.
+- `src/Hexalith.EventStore/Controllers/ProjectionNotificationController.cs`, `src/Hexalith.EventStore.Server/Projections/DaprProjectionChangeNotifier.cs` — body-driven ETag/broadcast and topic-producing publisher; bind publisher/topic/tenant first.
+- `src/Hexalith.EventStore.Server/DomainServices/DaprDomainServiceInvoker.cs`, `src/Hexalith.EventStore/Queries/DaprDomainQueryInvoker.cs` — outbound proof; query invoker forwards bearer.
+- `src/Hexalith.EventStore.Server/Commands/SubmitCommandExtensions.cs`, `src/Hexalith.EventStore.Contracts/Queries/QueryEnvelope.cs`, gateway controllers, `references/Hexalith.Tenants/src/Hexalith.Tenants.Server/` — wire flags reach active Tenants decisions; replace their authority with verified context in the owning repositories.
+- `tests/Hexalith.EventStore.DomainService.Tests/EventStoreDomainServiceExtensionsTests.cs`, `tests/Hexalith.EventStore.Server.Tests/Authentication/DaprInternalAuthenticationHandlerTests.cs`, `tests/Hexalith.EventStore.Server.Tests/Integration/ETagActorIntegrationTests.cs` — route, credential, and callback suites currently accept unsecured positives.
+- `src/Hexalith.EventStore.Client/Effects/HttpTrustedEffectSubmitter.cs`, `src/Hexalith.EventStore.DomainService/ReminderCoordinator.cs`, `src/Hexalith.EventStore/Controllers/TrustedEffectsController.cs`, `docs/guides/typed-reminders.md` — domain services submit trusted effects to `api/v1/trusted-effects` through Dapr. They are internal callers too and need their own workload assertion.
+- `references/Hexalith.Tenants/src/Hexalith.Tenants/Bootstrap/TenantBootstrapHostedService.cs`, `src/Hexalith.EventStore.AppHost/Program.cs` (`ConfigureLocalTokenIssuer`) — the global-administrator bootstrap relied on the `tenants` app-id allow-list. Keycloak mode has a delegated admin grant; symmetric mode, which the Tier-3 `AspireContractTestFixture` uses, has none.
+- `src/Hexalith.EventStore/Program.cs`, `tests/Hexalith.EventStore.IntegrationTests/Helpers/DaprInvocationReadinessProbe.cs` — gateway default authorization; the Tier-3 readiness probe invokes `admin/operational-index-metadata`.
+
+## Tasks & Acceptance
+
+**Execution:**
+- [x] `src/Hexalith.EventStore.ServiceDefaults/`, `src/Hexalith.EventStore/Authentication/`, `src/Hexalith.EventStore/Extensions/ServiceCollectionExtensions.cs` — add shared credential validation, startup checks, and operation policy; remove header-only admin mint.
+- [x] `src/Hexalith.EventStore.DomainService/EventStoreDomainServiceExtensions.cs` and `EventStoreDomainEventsEndpointExtensions.cs` — protect every SDK operational, subscription, and effective host-override route; retain only the three anonymous probes.
+- [x] `src/Hexalith.EventStore/Controllers/ProjectionNotificationController.cs` and `src/Hexalith.EventStore.Server/Projections/DaprProjectionChangeNotifier.cs` — bind authenticated publisher, topic, and tenant before freshness or SignalR effects.
+- [x] `src/Hexalith.EventStore.Server/Commands/SubmitCommandExtensions.cs`, `src/Hexalith.EventStore.Contracts/Queries/QueryEnvelope.cs`, `references/Hexalith.Tenants/src/Hexalith.Tenants.Server/Aggregates/TenantAggregate.cs`, `references/Hexalith.Tenants/src/Hexalith.Tenants/Queries/Handlers/TenantQueryHandlerBase.cs` — replace wire-admin authority with verified delegation; retain authorized behavior.
+- [x] `src/Hexalith.EventStore.AppHost/Program.cs` and the three test files in Code Map — wire runtime secrets and prove real-pipeline zero-effect denials, valid flows, and route inventory; extend Tenants tests at their owning paths.
+- [x] `src/Hexalith.EventStore.DomainService/`, `src/Hexalith.EventStore.Client/Effects/HttpTrustedEffectSubmitter.cs`, AppHost and realm — a domain service's trusted-effect submission carries its own assertion (caller = its Dapr app id, audience `eventstore`, operation `eventstore:trusted-effect`) from the shared issuer. Provision a workload credential for each submitting domain service, allow-list it in EventStore `Authentication:DaprInternal:AllowedCallers`, and update `typed-reminders.md`.
+- [x] `src/Hexalith.EventStore.ServiceDefaults/Authentication/` issuer and realm — in authority mode, request and cache one token per (audience, operation) through authority scopes (Keycloak optional client scopes). Check the returned `aud` and `eventstore:operation` before attaching it, and grant no audience or operation by default.
+- [x] `references/Hexalith.Tenants/src/Hexalith.Tenants/Bootstrap/TenantBootstrapHostedService.cs` and AppHost — bootstrap the global administrator with a delegated human credential in both AppHost modes (symmetric: a locally signed, short-lived token for `Tenants:BootstrapGlobalAdminUserId`), and document the production bootstrap credential.
+- [x] Hardening, each verified in the real pipeline:
+  - The gateway default policy authenticates only `JwtBearer`.
+  - The inventory requires the sidecar-channel policy on `dapr/subscribe`, subscription and actor routes, and counts a fallback only if it denies anonymous.
+  - An administrator-verifier failure returns a bounded 503 with reason and correlation, with no raw exception text.
+  - EventStore fails startup in authority mode without `Authentication:WorkloadIssuer` client credentials.
+  - A discovered token endpoint is cached only after validation.
+  - `DaprInvocationReadinessProbe` targets an anonymous probe route or presents a valid assertion.
+- [x] Tests:
+  - The principal is rebuilt minimal for assertions carrying `sub`, `global_admin`, roles and tenant claims.
+  - A real publisher→receiver round trip runs for both notifier overloads.
+  - Pub/sub notifier tests pass an issuer.
+  - `DaprAppChannelToken.Verify` returns `Unconfigured` outside Development.
+  - Publish-mode workload-client wiring is asserted (secret parameter), and so is the `sample` JWT contract.
+  - Two verifiers, one allowing and one denying, remove the flag.
+  - `ProjectionChangedNotification.ToString` redacts the provenance.
+  - A Keycloak-shaped token works: multi-value `aud`, operations as an array.
+- [x] Docs — external IdP constraints: token lifetime within the receiver's `MaximumLifetimeSeconds`, service-account-only workload clients, one audience scope per domain service. Symmetric mode lets every key holder mint any assertion and is Development/break-glass only. Administrator authority comes from the global-administrators read model and so is eventually consistent. Domain modules keep the Dapr app-health path on an anonymous probe.
+
+**Acceptance Criteria:**
+- Given forged headers or admin flags, when a protected route runs, then no grants or downstream effects occur.
+- Given valid scoped workload or human delegation, when an allowed route runs, then only its authorized operation/tenant executes with attribution.
+- Given all domain-service routes and overrides, when metadata is enumerated, then non-probes require credentials and only three probes are anonymous.
+- Given absent, wrong, stale, duplicate, or topic-mismatched callback proof, when delivered, then ETag and SignalR do not run.
+- Given verifier failure, when a protected request arrives, then bounded denial and safe reason/correlation telemetry result.
+- Given real-host and integration suites and Release build, when run, then required gates pass without weakening Admin or probes.
+- Given a domain service submits a trusted effect with its own valid assertion, when it is received, then only that workload is admitted for `eventstore:trusted-effect`; without the assertion, 401 and no admission.
+- Given authority mode, when EventStore invokes domain service X for operation O, then the attached assertion names audience X and grants O, and no broader token is sent.
+- Given either AppHost mode, when Tenants bootstraps the configured global administrator, then a delegated human credential succeeds and that administrator's authority verifies from the read model.
+
+### Review Findings
+
+Post-build code review, 2026-11-01. The review covers the implementation commits only: EventStore `c4d5455a3`, excluding bookkeeping files, and Tenants `81144734`. It runs in four chunks. Every finding was checked against HEAD `2ad9bfba0`; findings already fixed by later commits are rejected. File:line anchors point at HEAD.
+
+#### Group A — shared ServiceDefaults credential layer (issuer, evaluator, channel token, JwtBearer events, telemetry) and issuer/authority tests
+
+- [x] [Review][Patch] Authority-mode metadata outage is misreported as a 401 `signature-invalid` instead of a 503 `verifier-unavailable` [src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadJwtBearerEvents.cs:24]
+  - `ConfigurationManager<OpenIdConnectConfiguration>` derives from `BaseConfigurationManager`, so JwtBearer hands it to Wilson. Wilson 8.23 logs IDX10261 ("Proceeding with token validation") and validates with no signing keys. The result is a `SecurityTokenSignatureKeyNotFoundException`, which `ClassifyFailure` maps to `signature-invalid`.
+  - `WorkloadAssertionValidator` prefetches the configuration and returns `VerifierUnavailable`, so the two paths disagree.
+  - The fix: prefetch `context.Options.ConfigurationManager` in `MessageReceived` and fail with `VerifierUnavailable` when that throws.
+  - The 503 test passes only because its fixture is low-fidelity. `UnavailableConfigurationManager` (`tests/Hexalith.EventStore.DomainService.Tests/DomainServiceTrustBoundaryTests.cs:1024`) implements only `IConfigurationManager<>` and so takes JwtBearer's fallback branch. Make it a `BaseConfigurationManager`.
+- [x] [Review][Patch] Trusted-effect submitters start healthy in authority mode without workload client credentials, then every submission fails with 401 at runtime [src/Hexalith.EventStore.DomainService/EventStoreTrustedEffectSubmissionExtensions.cs:35]
+  - This is the same failure class P-5 fixed for EventStore.
+  - Fix: call `RequireEventStoreWorkloadIssuerClientCredentials()` from `AddEventStoreTrustedEffectWorkloadAssertion`.
+- [x] [Review][Patch] Two `AuthorityContract_FailsClosed` cases, `missing-secret` and `insecure-endpoint`, pass by construction [tests/Hexalith.EventStore.Server.Tests/Authentication/JwtWorkloadAssertionIssuerTests.cs:395]
+  - The baseline endpoint returns the opaque `authority-token`, which `GetTokenScopeFailure` always rejects.
+  - So deleting the `HasClientCredentials` guard or the HTTPS endpoint guard leaves the test green.
+  - Fix: use `ScopedWorkloadTokenEndpoint` as the baseline and assert `Calls == 0` for both cases.
+- [x] [Review][Patch] The evaluator's future-`iat` guard (`assertion-not-yet-valid`) has no test [src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadAssertionEvaluator.cs:47]
+  - Without the guard, a future `iat` slips past the `exp - iat` lifetime bound.
+  - Add a row with `nbf <= now` and `iat = now+1h` to `DomainServiceTrustBoundaryTests.InvalidCredential_IsDeniedBeforeDomainWork` and to the `DaprInternalAuthenticationHandlerTests` denial theory.
+- [x] [Review][Patch] The receiver's `MaximumLifetimeSeconds` cap (1–900) and the `verifier-unconfigured` denial have no test [src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadAuthenticationOptions.cs:60]
+  - Test that 3600 fails startup in Production.
+  - Test that in Development, 3600 makes a valid assertion get 401 `verifier-unconfigured`.
+- [x] [Review][Patch] Correlation-ID bounding in denial logs is never tested with a bad header [src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadAuthenticationTelemetry.cs:73]
+  - Send an oversized `X-Correlation-ID`, or one containing `,`/`=`. Assert that the trace id is logged instead.
+- [x] [Review][Patch] The symmetric issuer's lifetime clamp has no test [src/Hexalith.EventStore.ServiceDefaults/Authentication/JwtWorkloadAssertionIssuer.cs:176]
+  - The existing assertion passes with the default 120 s.
+  - Make it a theory over `LifetimeSeconds` 3600 → 300 and 0 → 1.
+- [x] [Review][Patch] The blank-scope-prefix startup rule has no test row [src/Hexalith.EventStore.ServiceDefaults/Authentication/ValidateWorkloadAssertionIssuerOptions.cs:36]
+  - Add `authority-blank-audience-prefix` and `authority-blank-operation-prefix` rows, each expected to fail.
+- [x] [Review][Patch] Several fail-closed evaluator branches have no test: `caller-ambiguous`, `binding-ambiguous`, `operation-missing` and `algorithm-invalid` [src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadAssertionEvaluator.cs:65]
+  - Add rows to the existing denial theory.
+- [x] [Review][Patch] The rebuilt workload principal still carries the legacy `dapr_caller_app_id` claim [src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadAssertionEvaluator.cs:111]
+  - Nothing in `src` or Tenants reads it, and KEEP 1 says the principal holds nothing else.
+  - Remove the claim and the `LegacyCallerClaimType` constant.
+- [x] [Review][Patch] A configured `APP_API_TOKEN` with leading or trailing whitespace never matches [src/Hexalith.EventStore.ServiceDefaults/Authentication/DaprAppChannelToken.cs:70]
+  - Kestrel trims optional whitespace from header values, but the expected value is compared untrimmed.
+  - Compare against the trimmed configured value.
+- [x] [Review][Patch] `EventStoreHost_InAuthorityModeWithoutWorkloadClient_FailsStartup` depends on the environment [tests/Hexalith.EventStore.Server.Tests/Authentication/ProductionAuthorityAuthenticationTests.cs:67]
+  - It uses `Remove` instead of a `null` override, so an ambient `Authentication__WorkloadIssuer__*` value leaks through.
+  - It also accepts any `Exception`.
+  - Override with `null` and assert an `OptionsValidationException` in the exception chain.
+- [x] [Review][Patch] `ScopedWorkloadTokenEndpoint` hides unknown-operation scopes [tests/Hexalith.EventStore.Server.Tests/TestUtilities/ScopedWorkloadTokenEndpoint.cs:148]
+  - `KnownOperations.Single(...)` throws inside the handler, and the issuer swallows that as `token-endpoint-unavailable`, so a test expecting `null` passes for the wrong reason.
+  - Return 400 for an unknown scope.
+- [x] [Review][Patch] The principal remark says workload principals "never carry tenant … claims", but signed `eventstore:bound-tenant` bindings are copied onto them [src/Hexalith.EventStore.ServiceDefaults/Authentication/EventStoreWorkloadAuthenticationDefaults.cs:15]
+  - Reword the remark: no tenant grants (`eventstore:tenant`); only signed resource bindings.
+- [x] [Review][Patch] The `MaximumAssertionLength` doc says "UTF-8 characters", but the code compares UTF-16 `string.Length` and uses the value as `MaximumTokenSizeInBytes` [src/Hexalith.EventStore.ServiceDefaults/Authentication/EventStoreWorkloadAuthenticationDefaults.cs:78]
+
+**Rejected (Group A):**
+
+- AA-3, `azp` not checked by the authority issuer: low. A mismatch fails closed at the receiver (`caller-not-allowed` or `caller-conflict`), and the fix adds a guard.
+- AA-4 / EC-7, the client-credentials requirement can be inert: low. Its only caller (`Server/Configuration/ServiceCollectionExtensions.cs:137-145`) registers the contract first, and the one-line fix could override an explicit configuration binding.
+- AA-5, raw request path in denial logs: low. Kestrel caps the request line, ASP.NET request logging records paths anyway, and a single actor id is not a tenant inventory.
+- AA-6, `TryAddSingleton(TimeProvider.System)`: false. This is the standard library idiom; a host override with `AddSingleton`/`Replace` still wins, and the OQ8 frozen-clock host overrides it.
+- AA-7, every 403 is labelled `operation-not-granted`: low and cosmetic. The fix needs new reason codes.
+- AA-8, the gateway tests check only status codes: false. Zero-effect and telemetry proofs live in `DaprInternalAuthenticationHandlerTests` and `DomainServiceTrustBoundaryTests`.
+- BH-1 / EC-4, the issuer does not check authority-token lifetime, `iat`, `azp` or `iss`: low. The lifetime constraint is documented (P-16), receivers fail closed with `assertion-stale`, and the fix adds a guard.
+- BH-2 / EC-1, an `ArgumentException` from metadata/JWKS escapes `IssueAsync`: carried rejection (EC-7, R2-EC-2). The failure propagates as an invocation failure, which is retried.
+- BH-3 / EC-2, a single `_gate` with no backoff: carried rejection (R2-BH-7). The claim that the cache is never invalidated on reload is false at HEAD, because the cache key hashes the issuer configuration.
+- BH-4 / EC-3 / EC-5, the issuer does not validate whitespace operations or blank bindings: false. Callers pass only constants. In symmetric mode the key holder can mint anything anyway. In authority mode such a request is rejected as `token-operation-mismatch`. A blank binding fails closed as `binding-ambiguous`.
+- BH-5, `jti` is never checked: carried rejection (BH-4, EC-23, R2-BH-3).
+- BH-6, the sidecar channel cannot tell peer invocation from delivery: already deferred as D-2, now owned by Stories 5.7 and 5.14.
+- BH-7, Development without `APP_API_TOKEN` is anonymous: false at HEAD. `69ea5ce32` requires the channel token in every environment.
+- BH-9 / EC-6, symmetric-mode issuer options are not validated: low. This is Development only, logged as 5511 `workload-unconfigured`, and the fix adds validation rules.
+- BH-10, no shared receiver startup validation: low. `EventStoreDomainServiceSecurityStartupValidator` covers domain services, Story 5.14's host validator exists at HEAD, and the fix would add a new component.
+- BH-11 / EC-8 / EC-9 / EC-11, registration helpers ignore conflicting calls: low or false. No in-repo caller registers conflicting schemes, and a missing sidecar scheme fails loudly.
+- BH-12, denial logs can be flooded and correlation IDs forged: low. Correlation values are limited to `[A-Za-z0-9-]{1,128}`, and flooding is a generic rate-limit concern.
+- BH-13, no denial metric: not required by the spec.
+- BH-14, wrong reason labels and missing `WWW-Authenticate`: false. The `_` arm handles only `Valid`, the channel handler never returns `NoResult`, and no internal caller consumes `WWW-Authenticate`.
+- BH-15 remainder (concurrency, the 64 KiB cap, issuer `token-expired`, RS256 wrong audience, clock independence): low. These need new test harnesses, and clock independence is covered by the OQ8 live gate.
+- BH-16 partial, unlocked list getters: low. No read runs concurrently with a write.
+- BH-18, a user token can pass as a workload assertion: carried. P-16 documents service-account-only workload clients.
+- EC-10, null or blank operation names: false. That fails loudly, and callers pass only constants.
+- EC-12, `Authentication:Schemes:<scheme>` ordering: low. It fails closed (`verifier-unconfigured`) and needs undocumented configuration.
+- EC-13, bearer options are stale after a configuration reload: low. This is standard ASP.NET Core JwtBearer behavior.
+- EC-15, `iat` beyond year 9999: carried rejection (R1 EC-14). It needs a trusted signature.
+- EC-16, pub/sub redelivery past the assertion lifetime: carried rejection (BH-3, R2-BH-4). The default transport is now `Direct`.
+
+#### Group B — DomainService SDK (route catalog, inventory, startup validator, administrator assertions, trusted-effect handler), Client, Testing.Integration, and their tests
+
+- [x] [Review][Defer] The Tier-3 projection-fault probe has been unauthenticated since this story [tests/Hexalith.EventStore.IntegrationTests/ContractTests/ProjectionMalformedResponseE2ETests.cs:35] — deferred: owner decision 2026-11-01, folded into the existing Aspire-in-CI follow-up. Tier-3 is not gated in CI. Recorded in `deferred-work.md`.
+  - `ProjectionMalformedResponseE2ETests` sends `POST /project` straight to `sample` with no `dapr-api-token` and no workload assertion. It now gets 401 and fails at its first assertion whenever Tier-3 runs.
+  - The R1/R2 triage logs never recorded this failure.
+- [x] [Review][Patch] Domains with no administrator verifier log Warning 5521 `SecurityEvent=WireAdminAssertionRemoved` on every legitimate global-admin request [src/Hexalith.EventStore.DomainService/DomainServiceAdministratorAssertions.cs:111]
+  - The gateway adds `actor:globalAdmin` / `IsGlobalAdmin` for every human global administrator, whatever the target domain (`CommandsController.cs:263`, `QueriesController.cs:332`).
+  - Only Tenants registers a verifier, so Sample, Parties and other domains raise a false security event on every request, which buries real forgery signals.
+  - Fix: log at Warning only when a registered verifier refuses; with no verifier, strip the flag at Debug.
+- [x] [Review][Patch] The sample fails startup whenever `EventStore:SampleFaults:MalformedProjectResponse=true` [samples/Hexalith.EventStore.Sample/Program.cs:44]
+  - `GET /faults/project-hit-count` has no explicit policy. Its comment relies on a fallback policy that no longer exists: at HEAD the inventory requires an explicit policy on every non-probe endpoint.
+  - That flag is exactly what `AspireProjectionFaultTestFixture` sets.
+  - Fix: add `.RequireAuthorization(EventStoreDomainServicePolicies.AnyWorkload)`, as the comment intends.
+- [x] [Review][Patch] The inventory classifies sidecar routes before checking the catalog [src/Hexalith.EventStore.DomainService/EventStoreDomainServiceEndpointInventory.cs:55]
+  - A canonical route that also carries `ITopicMetadata` passes with only the sidecar-channel policy, and any mesh peer can satisfy that policy (D-2).
+  - Fix: run the catalog check first.
+- [x] [Review][Patch] A stale `InternalsVisibleTo Include="Hexalith.EventStore.Testing.Integration"` remains [src/Hexalith.EventStore.DomainService/Hexalith.EventStore.DomainService.csproj:25]
+  - Since `06c967cf9`, the harness uses no DomainService internals. Remove the grant.
+- [x] [Review][Patch] Development credential warning 5531 logs only `{FailureCount}` [src/Hexalith.EventStore.DomainService/EventStoreDomainServiceSecurityStartupValidator.cs:85]
+  - Log the failure messages instead. They are secret-free; the non-Development exception text already includes them.
+- [x] [Review][Patch] `SubmitterClient_WithoutIssuableAssertion_SendsNoCredential` cannot detect a credential leak [tests/Hexalith.EventStore.DomainService.Tests/DomainServiceTrustedEffectAssertionHandlerTests.cs]
+  - It sends no forwarded `Authorization` and no caller-supplied assertion, so a handler that forwarded either on the issuer-unavailable path would still pass.
+  - Add both headers, as the happy-path test does, and assert that the 5542 warning is logged.
+- [x] [Review][Patch] Only the channel-token branch of the startup validator is tested [src/Hexalith.EventStore.DomainService/EventStoreDomainServiceSecurityStartupValidator.cs:59]
+  - Add a theory next to `ProductionWithoutChannelToken_FailsStartup` with three cases:
+    - Production with an invalid `Authentication:JwtBearer` throws and names the section.
+    - Production with `Authentication:Workload:MaximumLifetimeSeconds=0` throws.
+    - Development without `APP_API_TOKEN` starts, logs 5531, and protected routes still return 401.
+- [x] [Review][Patch] A verifier timeout that maps to the bounded 503 has no test [src/Hexalith.EventStore.DomainService/DomainServiceAdministratorAssertions.cs:123]
+  - Add a variant to the P-4 test where the verifier throws `TaskCanceledException` while the request token is not cancelled. Expect 503 with `administrator-verifier-unavailable`, the correlation id, and no domain work.
+- [x] [Review][Patch] Sidecar-channel admission is only checked as "not 401" [tests/Hexalith.EventStore.DomainService.Tests/DomainServiceTrustBoundaryTests.cs:548]
+  - A 403 on every sidecar delivery would still pass. No tokened `GET /dapr/subscribe` is sent, and no real-pipeline request reaches SDK actor routes.
+  - Fix:
+    - Assert `ShouldNotBeOneOf(Unauthorized, Forbidden)`.
+    - Add a tokened discovery request that expects 200.
+    - Add a tokened and an untokened `/dapr/config` request.
+- [x] [Review][Patch] The 5521 forged-admin log line is never asserted [tests/Hexalith.EventStore.DomainService.Tests/DomainServiceTrustBoundaryTests.cs:175]
+  - Pass `CapturingLoggerProvider` into `WireAdministratorFlag_IsHonoredOnlyAfterCurrentVerification` and `QueryAdministratorHint_IsClearedUnlessVerified`.
+  - Assert one line for `deny` and none for `allow`. Set the `none` expectation according to the 5521 log-level patch above.
+- Note for the Group A legacy-claim patch: `WorkloadPrincipal_IsRebuiltMinimal` asserts that `LegacyCallerClaimType` is present, so that test must change along with the code.
+
+**Rejected (Group B):**
+
+- BH-1 / AA-7 / EC-10, the public `RebuildAsync` throws an `internal` exception: low. At HEAD nothing outside the assembly calls it, and making the exception public would be an API decision for a consumer that does not exist. The stale IVT grant is handled as a patch above.
+- EC-11, version drift between the Testing.Integration and DomainService packages: false at HEAD. Testing.Integration uses no DomainService internals.
+- BH-4 / EC-12, registering the public endpoint source disables security: false. No host registers it, and if the policies were missing the request would fail loudly with a 500.
+- BH-7, the trusted-effect handler's casing, constructor checks and docs: low or false. The route is a constant. A path mismatch fails closed with a 401 at the gateway, and constructor misuse fails loudly.
+- BH-8, the 503 is not passed on as retryable through the gateway query invoker: low. That is gateway mapping, and the fix is more than a direct correction.
+- BH-9 remainder: low or false. The gateway strips non-canonical `actor:globalAdmin` values and re-adds only `true`. Case-variant duplicate keys are still gated by the verifier. A regression on the non-admin path would be loud.
+- BH-11, no `BREAKING CHANGE` marker: not actionable. The commit is published, and the upgrade docs already call this a breaking step.
+- AA-1, operational routes are proven only by status codes: low. The authorization middleware short-circuits before the endpoint runs, `/process` carries the zero-work spy, and the allowed-path status is not a boundary property.
+- AA-3, the inventory counts the fallback as protection: false at HEAD (`8348bc491`).
+- AA-4 / EC-2 / EC-14, the catalog check applies only to POST: false at HEAD (`19bc28a29`). The no-capture part of EC-14 is a carried rejection (R2-EC-10).
+- AA-6, the public `ProcessAsync` / `ExecuteAsync` skip the rebuild: low. No production caller bypasses the endpoints, query dispatch rebuilds through `ExecuteWithAdministratorVerificationAsync`, and changing public dispatch semantics is ambiguous.
+- AA-8, 5521 logs raw `Domain` / `MessageType` / `CorrelationId`: low. The caller is an authenticated EventStore workload, and the gateway validates those fields.
+- AA-9, the shipped harness enforces no credentials: false at HEAD. Descriptor-driven fixtures replaced the harness (`06c967cf9`).
+- EC-1, no captured route builder means no inventory: carried rejection (R2-EC-10).
+- EC-4, an explicit policy that admits anonymous: carried rejection (R2-BH-8).
+- EC-5, binding and job callbacks are not classified as sidecar routes: carried rejection (R2-EC-9).
+- EC-6, peer service invocation through the sidecar: carried as D-2.
+- EC-7 / EC-15, Development `NotRequired` admits anyone: false at HEAD (`69ea5ce32`).
+- EC-8, daprd actor `/healthz` probe: carried rejection (R1 EC-15, false).
+- EC-9, resolving a verifier throws: low. That is a loud misconfiguration failure.
+- EC-13, the trusted-effect extension used without domain-service security: carried rejection (R2-EC-14).
+
+#### Group C — gateway host, Server, Contracts (projection provenance, notification controller, outbound assertion handler, invokers, wire flags), and their tests
+
+HEAD moved to `7776e64fd` during this group because of concurrent maintenance commits. None of them touches a Story 5.5 file, so the anchors still hold.
+
+Applied 2026-11-01. Release build with 0 warnings. Server.Tests classes `ETagActorIntegrationTests`, `ProjectionChangeNotifierOptionsTests`, `DomainServiceWorkloadAssertionHandlerTests` and `DaprProjectionChangeNotifierTests`: 94/94 passed. A mutation check (503 mapped to 403; configured allow-list ignored) made the new verifier-unavailable and allow-list tests fail as expected. The full Server.Tests suite was not run.
+
+- [x] [Review][Patch] A configured `AllowedPublishers` list is never tested [src/Hexalith.EventStore.Server/Configuration/ProjectionChangeNotifierOptions.cs:69]
+  - Every ETag scenario uses the empty-list default, so a regression that ignores the configured list, or drops the trim and blank filter, stays green.
+  - Add a theory covering a configured list, a padded list, and a blank-only list (which fails closed). Optionally add a `sample`-publisher scenario in which an `eventstore`-signed provenance gets 403.
+- [x] [Review][Patch] The rule rejecting an empty `ProvenanceAudience` has no test [src/Hexalith.EventStore.Server/Configuration/ValidateProjectionChangeNotifierOptions.cs:54]
+  - Add `""` and `"   "` rows that are expected to fail.
+- [x] [Review][Patch] Callback denials never assert their telemetry, and the controller's 503 `verifier-unavailable` branch is untested [src/Hexalith.EventStore/Controllers/ProjectionNotificationController.cs:66]
+  - The ETag denial theory checks the status code, that the body is not echoed, and that freshness is unchanged, but not the `RecordDenial` reason or correlation line.
+  - Changing 503 to 403 would leave every test green.
+- [x] [Review][Patch] The `Provenance` doc comment says binding happens only "when the issuer can bind resource claims" [src/Hexalith.EventStore.Contracts/Projections/ProjectionChangedNotification.cs:24]
+  - That contradicts the 2026-10-07 owner decision that all three bindings are mandatory and unbound provenance is denied.
+- [x] [Review][Patch] The pub/sub startup refusal always blames "an OIDC authority" [src/Hexalith.EventStore.Server/Configuration/ValidateProjectionChangeNotifierOptions.cs:38]
+  - It also fires when no issuer is registered and for symmetric signing in Production. Reword it to cover every case.
+- [x] [Review][Patch] Warning 5541 ("sent without a workload assertion") logs the operation but not the target app id [src/Hexalith.EventStore.Server/DomainServices/DomainServiceWorkloadAssertionHandler.cs:84]
+  - During an issuer outage that makes the failing service hard to identify. Add the audience (app id) to the message.
+
+**Rejected (Group C):**
+
+- VG-O-1 / BH-11, invoke methods missing from the catalog get no assertion and no warning: carried rejection (VG-O2, R2-VG-O2).
+- VG-O-2 / BH-6 / EC-7, the `eventstore` identity, `ProvenanceAudience`, `DaprInternal` audience and `AllowedPublishers` are never cross-checked: carried rejection (BH-13, R2-BH-5). This fails closed, and only on non-production pub/sub.
+- AA-1, a body with two `"provenance"` keys keeps the last one: low. The admitted request is exactly what that valid provenance authorizes and grants nothing beyond it. The fix needs a global JSON option or custom body parsing.
+- AA-4 / BH-13 / BH-14, gateway "no authority" tests pass by construction, and the principal docs drift: low.
+  - The minimal principal is proven on the shared evaluator (`WorkloadPrincipal_IsRebuiltMinimal`).
+  - Bearer forwarding is structurally impossible, since the query invoker has no `HttpContext` access.
+  - The drift in the claim docs is covered by the Group A legacy-claim and `bound-tenant` remark patches.
+- BH-1, permanent denials are redelivered by Dapr: carried rejection (BH-3, R2-BH-4; DROP semantics).
+- BH-2 / EC-4, provenance expires before redelivery: carried rejection (BH-3, R2-BH-4, Group A EC-16).
+- BH-3 / EC-5, `GroupScope`, `Metadata` and `EntityId` are unsigned, and there is no replay cache: carried rejection (BH-4, R2-BH-3).
+- BH-4, the topic binding is recomputed from the body: carried rejection (R2-EC-17).
+- BH-5 remainder, the subscription stays registered under Direct, and mixed-version messages arrive at cutover: low. This is transient during a rolling upgrade, and the DROP-semantics rejection carries.
+- BH-7 / EC-6, a blank-only `AllowedPublishers` list returns 403: carried rejection (BH-13; fails closed). The missing test is covered by the first patch above.
+- BH-8 / EC-1, the outbound handler matches only the path shape and ignores the host: low. No EventStore client sends a Dapr invoke path to a non-sidecar host, and replaying the assertion would also need the receiver's channel token.
+- BH-9 / EC-2, namespaced app ids: carried rejection (EC-5, R2-EC-5).
+- BH-10 remainder, no issuer health check or metric: low. That would add a component, and the P-5 startup check covers missing configuration.
+- BH-12 / EC-3, the notifier returns normally when provenance is null: low. Pub/sub is symmetric-only, non-production and validated at startup. A runtime null is logged as 5551, and throwing would change the auto-notify contract.
+- BH-15, `TrustedEffectPolicy` duplicates the policy-name format: false. `ProductionAuthorityAuthenticationTests` posts a valid assertion to `/api/v1/trusted-effects` and expects 400; a mismatched name would return 500 and fail that test.
+- BH-16, leftovers of the deleted handler (`AuthenticationSchemeOptions` base class, test file name): low and cosmetic. Both option types bind the same section.
+- EC-8, readiness is healthy while non-Development pub/sub deliveries get 401: carried rejection (R2-BH-12).
+- EC-9, an assertion plus a human bearer passes plain `[Authorize]` as the human: false. The human is authorized by their own valid bearer, the assertion grants nothing on human routes, and workload-policy routes deny the conflict.
+
+#### Group D — AppHost, Aspire, realm, Tier-3/OQ8 harness, docs, and the Tenants commit `81144734`
+
+Tenants findings were checked against Tenants HEAD `6bc2134d`.
+
+Applied 2026-11-01: the four doc corrections in `security-model.md`, `configuration-reference.md`, `trusted-effects.md` and `upgrade-path.md`, plus the AppHost test. AppHost.Tests `AppHostTrustBoundaryModelTests`: 5/5 passed after a Release build with 0 warnings. A mutation check (secret guard disabled at `HexalithEventStoreTrustedEffectExtensions.cs:90`) made the new assertion fail as expected.
+
+- [x] [Review][Patch] The docs say "every service invocation" carries or needs a workload assertion [docs/guides/security-model.md:348]
+  - Also stated in `docs/guides/upgrade-path.md:52`.
+  - Delegated-human invocations correctly send a bearer only: Admin.Server, the Admin UI, `sample-api`, `tenants-api` and the Tenants bootstrap. An operator who follows the text and adds assertions to those clients gets `credential-conflict` 401s.
+  - Reword to "every internal workload call".
+- [x] [Review][Patch] The Development app-channel-token text has been stale since `69ea5ce32` [docs/guides/security-model.md:342]
+  - That commit made the token required in every environment: an unconfigured token now denies, and readiness ignores the environment.
+  - The docs still say "the header may be absent only when no token is configured" and "required outside `Development`". Same wording in `configuration-reference.md:702`, `trusted-effects.md:28` and `upgrade-path.md:51`.
+  - Domain-service startup still fails only outside Development, so keep that sentence.
+- [x] [Review][Patch] The docs contradict themselves on assertion lifetime [docs/guides/security-model.md:348]
+  - Line 348 says "at most 300 seconds". Line 363 says "default 300, configurable up to 900".
+  - State the configurable receiver cap once, and say that lowering it below the issuer's 120 s or Keycloak's 300 s denies every assertion.
+- [x] [Review][Patch] The minimal-principal paragraph says "never tenant … claims" [docs/guides/security-model.md:350]
+  - Signed `eventstore:bound-tenant` bindings are copied onto the principal. Reword it together with the Group A `EventStoreWorkloadAuthenticationDefaults.cs:15` remark patch.
+- [x] [Review][Patch] The secret check on the parameter-id overload of `WithEventStoreWorkloadClientCredentials` has no test [src/Hexalith.EventStore.Aspire/HexalithEventStoreTrustedEffectExtensions.cs:92]
+  - Only the string-id overload's throw is asserted. Add `Should.Throw<ArgumentException>` for a non-secret parameter with the parameter-id overload.
+- [x] [Review][Defer] Publish mode and the deploy runbook give domain services no `APP_API_TOKEN` and no workload-client wiring [src/Hexalith.EventStore.AppHost/Program.cs:421] — deferred to Stories 5.6–5.8 (backlog). This spec forbids claiming topology parity. Recorded in `deferred-work.md`.
+- [x] [Review][Defer] The deployment and troubleshooting guides do not cover the domain-service channel token and JWT contract, the EventStore workload client, or the new 5501/5511/5541/5551/2005/2006 events [docs/guides/troubleshooting.md] — deferred to Story 5.9 (backlog). Recorded in `deferred-work.md`.
+- [x] [Review][Defer] The Keycloak workload-token exchange against the shipped realm has never been tested [src/Hexalith.EventStore.AppHost/KeycloakRealms/hexalith-realm.json] — deferred: needs the Aspire/Keycloak CI lane. Recorded in `deferred-work.md`.
+- [x] [Review][Defer] The Tenants Development bootstrap token has never been sent through the real gateway; it is checked only against test-written validation parameters [references/Hexalith.Tenants/tests/Hexalith.Tenants.Server.Tests/Bootstrap/TenantBootstrapHostedServiceTests.cs] — deferred with the live Keycloak item to the Aspire-in-CI follow-up. Recorded in `deferred-work.md`.
+- [x] [Review][Defer] The Tenants bootstrap and host-route security tests run in no blocking CI lane, beyond the classes D-3 names [references/Hexalith.Tenants/tests] — deferred: widens D-3 (same blocker). Recorded in `deferred-work.md`.
+
+**Rejected (Group D):**
+
+- BH-4 / VG-2, the Tenants AppHost did not adopt the workload client or channel tokens: false at Tenants HEAD. `Program.cs` now wires `WithEventStoreWorkloadClientCredentials`.
+- BH-7, the server did not bind the bootstrap target to the acting user: false at Tenants HEAD (`bd81ec6e`).
+- BH-5 / EC-4, the realm hard-codes audience scopes for `sample` and `tenants` only: low. This is the local development realm, the runtime 5511 event names the missing scope, and generating scopes is more than a direct correction.
+- BH-6 / EC-5 / EC-6, trusted-effect submitter provisioning is half automated: low. The local topology has no submitter, the index-based allow-list entries come only from this API, and the fix would add realm generation.
+- BH-8 / EC-7, ROPC and the hard-coded Keycloak token path: carried as D-5. The missing HTTPS check is fixed at Tenants HEAD.
+- BH-9, one failed token request skips the bootstrap until restart: low. At Tenants HEAD this is deliberate and documented ("a restart makes one new attempt").
+- BH-10 / EC-9 / AA-7, the readiness probe uses `/alive`: carried rejection (R2-BH-12). P-2 sanctions an anonymous probe.
+- BH-11 / AA-6, Tenants has no 403 test for a wrong-operation `/project` call or the subscribe channel: low. The startup inventory already refuses a host override that lacks its catalog or sidecar policy.
+- BH-12 / EC-10, the "No visible tenants" guard was inverted: carried as D-4 and P-18.
+- BH-13 / AA-4: merged into the lifetime patch above.
+- BH-14, the upgrade checklist's ordering and length: low and editorial. The stale "Outside `Development`" wording is covered by the channel-token patch.
+- BH-15, EventStore still sends a call it knows will be denied: low. It fails closed, and this is the established design (R1 BH-12).
+- BH-16, no breaking-change marker, and the `TenantBootstrapHostedService` constructor changed: not actionable, because the commits are published.
+- EC-2, calling `WithGeneratedEventStoreAppChannelToken` twice: carried rejection (R1 EC-16).
+- EC-8, the Tenants Development bootstrap token's audience: low. It is Development only, the AppHost gives both hosts `HexalithEventStoreSecurityOptions.DefaultAudience` (`Program.cs:595`), and a mismatch fails visibly as a bootstrap failure.
+- EC-11, a submitter client without the opt-in assertion handler goes undetected: low. This is a documented upgrade step, and detecting it would require inspecting HttpClient registrations.
+
+## Implementation Notes
+
+Review loop 1 re-derivation (2026-10-07). The loop-0 derivation was restored from its out-of-tree backup as the KEEP baseline, then amended for BS-A/BS-B/BS-C and P-1…P-18.
+
+- **BS-C (authority issuer):** `JwtWorkloadAssertionIssuer` requests one client-credentials token per (audience, operation) with scopes `eventstore-audience.<audience>` and `eventstore-operation.<operation with ':' → '.'>` (`WorkloadAssertionIssuerOptions.AudienceScopePrefix`/`OperationScopePrefix`), caches per pair, and attaches/caches a token only when `aud` is exactly the requested audience and `eventstore:operation` exactly the requested operation (`GetTokenScopeFailure`). The realm `eventstore` client has no mappers, `defaultClientScopes: []`, and the seven audience/operation scopes as optional client scopes; the realm sets `attributes.CreateDefaultClientScopes=true` because declaring `clientScopes` otherwise suppresses Keycloak's built-in scopes (Keycloak 26.6 `RealmManager.importRealm` creates them before clients are imported).
+- **BS-A (trusted-effect submitters):** `DomainServiceTrustedEffectAssertionHandler` + `IHttpClientBuilder.AddEventStoreTrustedEffectWorkloadAssertion()` (DomainService) attach the domain service's own assertion (`azp` = `Authentication:WorkloadIssuer:Workload`, defaulting to `EventStore:DomainService:AppId`; audience `eventstore`; operation `eventstore:trusted-effect`) to `HttpTrustedEffectSubmitter.Route` only. `AddEventStoreDomainServiceSecurity` registers the issuer. Provisioning is the reusable Aspire API `WithEventStoreTrustedEffectSubmitter(appId)` (EventStore `AllowedCallers`) and `WithEventStoreWorkloadClientCredentials(...)`; the local AppHost topology has no trusted-effect submitter, so it allow-lists nobody.
+- **BS-B (bootstrap):** `TenantBootstrapCredentialProvider` (Tenants) uses the administrator's own ROPC token in authority mode (sent only when `sub` equals `Tenants:BootstrapGlobalAdminUserId`) or, in Development only, a 120 s HS256 token for that user signed with the shared `Authentication:JwtBearer` key. Without a credential the command is not sent (event 2006). Production credential documented in `security-model.md#global-administrator-bootstrap-credential` and Tenants `production-auth-readiness.md`.
+- **Hardening:** gateway default policy = JwtBearer only (P-1); readiness probe → `POST /v1.0/invoke/sample/method/alive` (P-2); inventory requires `EventStoreSidecarChannel` on `dapr/subscribe`, `ITopicMetadata` routes, `/dapr/config`, `/healthz`, `/actors/*`, and counts a fallback only with `DenyAnonymousAuthorizationRequirement` (P-3/P-7); verifier failure → empty 503 + reason `administrator-verifier-unavailable` + correlation (P-4); `RequireEventStoreWorkloadIssuerClientCredentials` (ValidateOnStart) on EventStore (P-5); discovered token endpoint cached only after validation (P-6).
+- **Verification evidence (2026-10-07):** Release solution build 0 warnings/0 errors. DomainService.Tests 492/492; AppHost.Tests 145/145; QueryRouting.Tests 14/14; Contracts.Tests 2264 (2 skipped, 0 failed); Server.Tests 3906 with 1 failure = the pre-existing `SecretsProtectionTests` hit on `evidence/6-1-p1r-remediation/source-candidate.diff:2590` (re-run with the new untracked files intent-added in a temporary `GIT_INDEX_FILE`: no new hit). IntegrationTests `DaprInvocationReadinessProbeTests` 12/12. Tenants (`-p:UseHexalithProjectReferences=true`, Debug): Server.Tests 825/825; IntegrationTests `CommandApiRuntimeIntegrationTests` + `DomainServiceEndpointsTests` pass except the pre-existing `Commands_endpoint_rejects_client_supplied_globalAdmin_extension_metadata`.
+- **Coordinator review fixes (2026-10-07):** OQ8 fixture gives every node and its own daprd a per-node `APP_API_TOKEN` and the sample node the symmetric JwtBearer contract plus `EventStore__DomainService__AppId`; the shipped harness `/process` rebuilds administrator context (`InternalsVisibleTo` Testing.Integration, 503 on verifier failure) and `TenantsDaprTestFixture` registers `TenantsGlobalAdministratorVerifier` over a read model seeded with `test-user`; the issuer accepts numeric-string `expires_in` and has refresh/exp-clamp tests on `FakeTimeProvider`; `security-model.md` corrected (403 `operation-not-granted`, gateway `/dapr/subscribe` and actor routes not yet channel-protected, symmetric key also forges human tokens). Workload-assertion issuance, caching, and evaluation use the dedicated `WorkloadSecurityClock` (default `TimeProvider.System`, never the host's `TimeProvider`), so a host business clock such as OQ8's frozen file clock no longer expires every assertion.
+- **Not run / residual risk:** no Tier-3 (Aspire + Dapr) run and no live Keycloak token exchange, so the realm scope design, the Keycloak-mode bootstrap, and the `/alive` readiness probe are proven by model/unit/TestServer tests only. Tenants `AspireTopologyTests`/`TenantsUiRouteSmokeTests` fail in this environment because the Tenants AppHost gives `eventstore`/`eventstore-admin` no `Authentication:JwtBearer` contract (Story 5.3 guard), which this story did not touch.
+
+## Spec Change Log
+
+- **2026-10-07 — owner decision (step-03 matrix audit, projection-callback row):** client-credentials tokens from an OIDC authority cannot carry per-notification tenant/topic bindings, and the first implementation admitted unbound provenance (`CrossProcessPath_UnboundAuthorizedPublisher_RegeneratesOnlyTheNotifiedScope`), contradicting the frozen binding decision. The single Keycloak workload token also reached every domain service, so any domain service could replay it for any tenant. Owner chose **mandatory binding + Direct transport**: the receiver denies unbound or partially bound provenance; the authority-mode issuer refuses bound requests; `Transport` defaults to `Direct` and `PubSub` is refused at startup without a binding issuer. Frozen intent unchanged. Known cost: no pub/sub redelivery for freshness in authority mode; multi-replica broadcast relies on the SignalR backplane.
+
+- **2026-10-07 — review loop 1 → bad_spec loopback (code reverted to baseline; loop-0 derivation backed up out of tree).**
+  - *Triggering findings:*
+    - **BS-A (high)** — the documented `HttpTrustedEffectSubmitter` typed-reminder path sends no workload assertion, so every trusted-effect submission now gets 401.
+    - **BS-B (high)** — the global-administrator bootstrap lost its authorized path once the `tenants` app-id allow-list went. Symmetric mode, which the Tier-3 contract fixture uses, gets 401, and the production delegated credential is undocumented.
+    - **BS-C (medium)** — the authority-mode issuer returned one cached token carrying every audience and every operation, ignoring the requested audience and operation.
+  - *Amended:* Code Map (trusted-effect submitter, Tenants bootstrap, gateway default policy, Tier-3 probe), new Execution tasks and ACs, Design Notes, and Verification.
+  - *Known-bad states avoided:*
+    - A domain service that cannot prove itself to the gateway.
+    - A Tenants bootstrap that only works through an app-id grant.
+    - One multi-audience, all-operation authority token shared across domain services.
+    - Accepting unbound projection provenance (see the 2026-10-07 owner decision above).
+  - *Patch-level findings folded into the new tasks:* P-1 to P-18 in the Review Triage Log.
+  - *Defers pending loop exit:* D-1 to D-4.
+  - **KEEP**, which worked and must survive re-derivation:
+    1. **Shared ServiceDefaults/Authentication layer.**
+       - `DaprAppChannelToken` does a constant-time check with statuses Valid, NotRequired (Development only), Unconfigured, Missing, Duplicate and Invalid.
+       - The workload scheme is a named JwtBearer per receiver, configured through `JwtBearerAuthenticationContract` with the receiver's own audience.
+       - JwtBearer events deny before validation for: a bad channel token, a duplicate or oversize assertion header, an `Authorization` header alongside an assertion, a caller outside the allow-list, and a `dapr-caller-app-id` that conflicts (used only to deny).
+       - An assertion must satisfy `exp - iat <= 300 s`.
+       - The principal is rebuilt minimal: `workload:<caller>`, `eventstore:workload`, operations and bindings, nothing else.
+       - Denials use bounded `WorkloadAuthenticationReasons` codes and EventId 5501 with a correlation ID; verifier-unavailable maps to 503.
+    2. **DomainService.**
+       - Route catalog `EventStoreDomainServiceRoutes` maps each route to an operation and a policy.
+       - Uses `RequireEventStoreDomainServicePolicy`, an any-workload fallback, and the sidecar-channel policy on subscribe, subscription and actor routes (stripping the framework's anonymous metadata).
+       - The anonymous `/` root is removed; only `/health`, `/alive` and `/ready` stay anonymous.
+       - An `IHostedLifecycleService` startup inventory fails on weak overrides or extra anonymous endpoints, and outside Development on a missing channel token, JWT contract or audience.
+       - `DomainServiceAdministratorAssertions` keeps the wire admin flag only when every registered `IDomainServiceAdministratorVerifier` confirms. In Tenants, `TenantsGlobalAdministratorVerifier` checks the global-administrators read model, and the query handlers ignore the wire flag.
+    3. **Outbound.**
+       - An `IHttpMessageHandlerBuilderFilter` adds `DomainServiceWorkloadAssertionHandler` to every factory client; all EventStore domain-service invokers use `IHttpClientFactory`.
+       - The handler strips `Authorization` and any inbound assertion.
+       - `DaprDomainQueryInvoker` no longer forwards the bearer.
+    4. **Gateway.**
+       - `DaprInternalAuthenticationHandler` is deleted, and `DaprInternal` becomes the workload scheme (audience `eventstore`).
+       - The policy scheme selects it only when the assertion header is present.
+       - Trusted effects require `eventstore:trusted-effect`, and the workload comes from the rebuilt claim.
+    5. **Projection provenance (owner decision).**
+       - All three bindings are mandatory (`binding-missing` / `binding-mismatch`).
+       - `IWorkloadAssertionIssuer.CanBindResources`; the authority-mode issuer refuses bound requests.
+       - `Transport` defaults to `Direct`, and `PubSub` is refused at startup without a binding issuer.
+       - `Provenance` is redacted in `PrintMembers`.
+       - The realm client grants neither `projection:notify` nor the `eventstore` audience.
+    6. **AppHost.**
+       - A per-run `APP_API_TOKEN` is shared between each app and its own sidecar via `HexalithEventStoreAppChannelExtensions`. This is verified: CommunityToolkit copies the sidecar's `EnvironmentCallbackAnnotation`s onto the `daprd` executable.
+       - The `tenants` allow-list is removed.
+       - The Keycloak `eventstore` client is confidential, with a secret placeholder and a lifetime of 300 s or less.
+       - Domain services get the shared JWT contract.
+    7. **Tests that proved valuable.**
+       - TestServer real-pipeline suites: `DomainServiceTrustBoundaryTests`, `DaprInternalAuthenticationHandlerTests` (via `WebApplicationFactory`), the ETag callback denial theory including unbound and partially bound provenance, and the route-inventory tests.
+       - AppHost model tests and issuer tests.
+       - Avoid literal secrets in tests; the secret scan flags them.
+    8. **Verification approach.**
+       - Run built test assemblies directly.
+       - Build Tenants tests with `-p:UseHexalithProjectReferences=true`.
+       - Pre-existing, unrelated failures: the `SecretsProtectionTests` hit on `evidence/6-1-p1r-remediation/source-candidate.diff:2590`, and Tenants `Commands_endpoint_rejects_client_supplied_globalAdmin_extension_metadata` (source `CommandsController` strips the key since `b51978dd`).
+
+## Review Triage Log
+
+Review loop 1 (2026-10-07). Layers: Blind Hunter (BH), Verification Gap (VG), Edge Case Hunter (EC). Routes: bad_spec → loopback; patch and defer entries are moot this loop. Patches are folded into the new tasks, and defers are appended to `deferred-work.md` when the loop exits.
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| BH-1 | medium | BS-C bad_spec | `JwtWorkloadAssertionIssuer.AcquireClientCredentialsAsync` caches one token and ignores `request.Audience` and `request.Operation`. `AuthorityContract_UsesCachedClientCredentialsToken` proves the same token goes to `sample` and `tenants`. Cross-service replay is blocked only by the `dapr-caller-app-id` conflict check. |
+| BH-2 | low | P-17 patch (docs) | The AppHost hands the same HS256 key to EventStore and the domain services; any holder can mint any assertion. Development/break-glass only, but undocumented. |
+| BH-3 | low | rejected | Expired or denied provenance is retried by Dapr. Pub/sub is now refused in production, so this affects non-production symmetric mode only, and the fix (DROP semantics) is more than a direct correction. |
+| BH-4 | low | rejected | `GroupScope`/`Metadata` are unbound and there is no `jti` replay cache. Replay stays within the same tenant and projection for at most 300 s, in non-production pub/sub only, and the fix adds complexity. The topic binding duplicates the tenant and projection bindings, which is harmless. |
+| BH-5 | low | P-1 patch | A workload principal passes plain `[Authorize]` on the gateway. Every current controller still checks `sub`, tenant or admin claims (Commands, Queries, Streams, CommandStatus, Replay, Admin filters), so this is defense in depth. Fix: `JwtBearer`-only default policy. |
+| BH-6 | high | D-1 defer | `src/Hexalith.EventStore/Program.cs:47-48` maps `MapSubscribeHandler`/`MapActorsHandlers` without authorization. This predates the story and is not in its diff. The readiness sub-claim is low. |
+| BH-7 | medium | D-2 defer | The sidecar-channel policy cannot tell pub/sub delivery from peer service invocation, because the receiving sidecar adds the token to every call. Domain-event and subscription routes were fully anonymous before this story, so the exposure is pre-existing and only partly mitigated. |
+| BH-8 | medium | P-16 patch (docs) | `WorkloadAssertionEvaluator` rejects `exp - iat > MaximumLifetimeSeconds` (at most 900), which Entra-style IdPs cannot issue. The service-account-only and per-domain-service audience requirements are undocumented. |
+| BH-9 | medium | BS-B bad_spec | The AppHost now gives `tenants` the local administrator password for the ROPC bootstrap, and no production bootstrap credential is documented. Same root cause as EC-18. |
+| BH-10 | low | P-8 patch | `DaprProjectionChangeNotifierSignalRTests...PubSubTransport_DoesNotCallBroadcaster` builds the notifier without an issuer, so it takes the early return and passes vacuously. |
+| BH-11 | low | P-18 patch (docs) | `TenantsGlobalAdministratorVerifier` reads an eventually consistent read model while the docs say "current". |
+| BH-12 | low | rejected | An identity-provider outage appears as `assertion-missing` 401. `DaprDomainServiceInvoker` turns it into an `HttpRequestException`, which follows the same retry path as other infrastructure failures. |
+| BH-13 | low | rejected | No cross-check between `ProvenanceAudience` and the `DaprInternal` audience, and a blank-only publisher list yields an empty set. Both fail closed, affect non-production pub/sub only, and the fix is a guard. |
+| BH-14 | false | rejected | CommunityToolkit `DaprDistributedApplicationLifecycleHook.cs:223` copies the sidecar's `EnvironmentCallbackAnnotation`s onto the `daprd` executable, so `APP_API_TOKEN` reaches `daprd`. |
+| BH-15 | low | P-15 patch | Array-valued operations are tested (the `Assertion`/`RsaAssertion` helpers). A multi-value `aud` (Keycloak-shaped) token is not. |
+| VG-1 | gap | P-9 patch | No test feeds an assertion carrying `sub`, `global_admin`, roles or tenant claims and checks that the rebuilt principal has none of them. |
+| VG-2 | high | BS-A bad_spec | `HttpTrustedEffectSubmitter` (the documented `typed-reminders.md:248-251` setup) sends no `X-Hexalith-Workload-Assertion`. The gateway routes it to JwtBearer, so every submission gets 401. |
+| VG-3 | gap | P-10 patch | No test publishes through the real `DaprProjectionChangeNotifier` (both overloads) and delivers the result to `/projections/changed`. |
+| VG-4 | low | P-8 patch | Duplicate of BH-10. |
+| VG-5 | gap | P-11 patch | Deny-on-unconfigured outside Development (`DaprAppChannelToken.Verify` returning `Unconfigured`) lost its only request-level test. |
+| VG-6 | gap | P-12 patch | Publish-mode `external-eventstore-workload-client-*` wiring, the parameter's secret flag, and the `sample` JWT contract are not asserted. |
+| VG-7 | gap | P-13 patch | The "every verifier must confirm" rule is untested; all tests register one verifier or none. |
+| VG-8 | medium | D-3 defer | The Tenants source-mode tests run in no CI lane. The fix edits `.github/workflows/ci.yml`, an OQ8 worktree-hashed gate input, so it needs coordination. |
+| VG-9 | gap | P-14 patch | The `ProjectionChangedNotification.PrintMembers` redaction is untested. |
+| VG-O1 | high | P-2 patch | `DaprInvocationReadinessProbe` posts to `/v1.0/invoke/sample/method/admin/operational-index-metadata` without an assertion, gets 401 indefinitely, and blocks every Tier-3 fixture. |
+| VG-O2 | low | rejected | Custom `DomainServiceRegistration.MethodName` routes outside the catalog get no assertion. No configuration in the repo uses one, and the fix adds mapping complexity. |
+| EC-1 | medium | D-2 defer | Duplicate of BH-7. |
+| EC-2 | medium | P-3 patch | A host that pre-maps `MapSubscribeHandler` or actor handlers without the sidecar-channel policy falls through to the any-workload fallback: subscription discovery gets 401 and the inventory stays silent. Tenants did exactly this before the diff. |
+| EC-3 | low | rejected | Duplicate of BH-3. |
+| EC-4 | low | rejected | The audience falls back to `DAPR_APP_ID`, then `ApplicationName` (`EventStoreDomainServiceExtensions.cs:510-511`). That pre-existing identity fallback works when the app id is configured, and the fix is a guard. |
+| EC-5 | low | rejected | Namespaced app ids and path-prefixed Dapr endpoints. No configuration uses them, and the fix adds parsing. |
+| EC-6 | medium | BS-C bad_spec | Duplicate root cause of BH-1: a receiver missing from the authority token's audiences gets 401 with no startup signal. |
+| EC-7 | low | rejected | Metadata-discovery exceptions outside the catch filter would propagate as invocation failures, which are retried. Even if real, this is low. |
+| EC-8 | low | rejected | A missing `expires_in` with a token lifetime under 60 s. Keycloak always returns `expires_in`. |
+| EC-9 | low | P-6 patch | `_discoveredTokenEndpoint` is assigned before the scheme check, so an invalid endpoint stays cached until restart. Fix: move the assignment after validation. |
+| EC-10 | low | P-1 patch | Duplicate of BH-5. |
+| EC-11 | low | rejected | Duplicate of BH-13. |
+| EC-12 | medium | P-5 patch | In authority mode without `WorkloadIssuer` client credentials, EventStore starts healthy, and every domain-service call then gets 401 at runtime, signalled only by log 5511. |
+| EC-13 | low | P-7 patch | `hasFallbackPolicy` is true for any fallback, including one that does not deny anonymous. |
+| EC-14 | low | rejected | An `iat` above the maximum date throws, but reaching it needs a trusted signature. |
+| EC-15 | false | rejected | Domain modules wire the Dapr app-health check to `/alive` (anonymous; `HexalithEventStoreDomainModuleExtensions.cs:14`). Current Dapr's actor runtime does not probe `/healthz`; its `healthEndpoint` field is unused. |
+| EC-16 | low | rejected | A duplicate parameter fails loudly when the model is built; nothing calls the extension twice. |
+| EC-17 | low | P-8 patch | Duplicate of BH-10. |
+| EC-18 | high | BS-B bad_spec | In symmetric mode `TenantBootstrapHostedService` acquires no token, so the request falls to JwtBearer and gets 401. The admin read model stays empty, and the Tier-3 `AspireContractTestFixture` pins `EnableKeycloak=false`. |
+| EC-19 | maybe-false (medium if true) | D-4 defer | Removing the wire-claim path could bring back "No visible tenants" if the global-administrators projection is empty or lagging. To settle: confirm in a Tier-3 run that the projection is populated after `BootstrapGlobalAdmin`. |
+| EC-20 | high | BS-B bad_spec | Same root cause as EC-18: verified human administrators lose authority when bootstrap cannot populate the read model. |
+| EC-21 | medium | BS-C bad_spec | Duplicate of BH-1. |
+| EC-22 | medium | P-4 patch | An administrator-verifier exception escapes as an unhandled 500 with no bounded reason or correlation telemetry (AC: "verifier failure → bounded denial"). |
+| EC-23 | low | rejected | Same root cause as BH-4 (no replay cache). AC "duplicate proof" is met for duplicated credentials. |
+
+Review loop 2 (2026-10-07, on the loop-1 re-derivation). This round's diff excludes the spec and other sessions' files. There are no bad_spec or intent_gap entries, so patches and defers are processed normally.
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| R2-BH-1 | high | carried D-1 defer, plus P2-5 doc patch | Carried from BH-6: `src/Hexalith.EventStore/Program.cs:47-48` is still unprotected and predates this story. New, low: `security-model.md` says the gateway checks the channel token on actor callbacks and `/dapr/subscribe`, but only `/projections/changed` is protected. |
+| R2-BH-2 | medium | carried D-2 defer | Same claim as BH-7: the sidecar-channel policy cannot tell peer service invocation from a sidecar delivery. |
+| R2-BH-3 | low | carried rejected | Same claim as BH-4: `GroupScope`/`Metadata` are unbound and there is no `jti` replay cache. |
+| R2-BH-4 | low | carried rejected | Same claim as BH-3: denials are retried by Dapr, and a stale dead-letter replay is denied. Pub/sub is non-production only. |
+| R2-BH-5 | low | carried rejected | Same claim as BH-13: `ProvenanceAudience` is not cross-checked. |
+| R2-BH-6 | low | rejected | Receivers accept a token naming several audiences or operations if it includes theirs. The authority grants no audience or operation by default, the issuer attaches only exactly-scoped tokens, and a compromised client could request each scope separately anyway. A strict single-audience check would risk rejecting valid IdP-shaped tokens. |
+| R2-BH-7 | low | rejected | One `_gate` serializes cache misses across (audience, operation) pairs. Misses happen about once per pair per ~270 s, and the fix (per-pair gates and failure backoff) adds complexity for a rare slow-IdP case. |
+| R2-BH-8 | low | rejected | The inventory treats explicit authorization metadata on non-catalog routes as compliant, by design. Tenants hosting the gateway controllers (`Program.cs:152` `AddApplicationPart`) predates this story, and the unregistered trusted-effect policy there was already an unregistered-scheme error before it. |
+| R2-BH-9 | medium | D-5 defer | `TenantBootstrapCredentialProvider` keeps the original bootstrap's hard-coded Keycloak path (`/protocol/openid-connect/token`), ROPC, and lack of an HTTPS check. That logic predates this story; it was moved here from `TryAcquireAccessTokenAsync`. Non-Keycloak authorities cannot bootstrap. |
+| R2-BH-10 | low | P2-5 patch (docs) | The symmetric key also signs human JwtBearer tokens, so a holder can impersonate human global administrators. The docs only say "any assertion". |
+| R2-BH-11 | false | rejected | Keycloak reads the `CreateDefaultClientScopes` realm attribute on import (`RealmManager.isCreateDefaultClientScopes`), confirmed by the VG layer from Keycloak source. |
+| R2-BH-12 | low | rejected | The `/alive` readiness probe does not exercise the authenticated path, and the gateway's channel readiness depends on `AllowedCallers`. Tier-3 tests cover the authenticated path, and the only gateway sidecar-channel route is unused under the default `Direct` transport. |
+| R2-BH-13 | low | rejected | Cosmetic: test file name and brace style, a gateway-principal assertion that duplicates the domain-side test on the same evaluator, and paragraph length. |
+| R2-VG-1 | medium | P2-2 patch | `DaprDomainServiceTestFixtureBase.MapProcessEndpoint` (`src/Hexalith.EventStore.Testing.Integration/DaprDomainServiceTestFixtureBase.cs:355-361`) calls `DomainServiceRequestRouter.ProcessAsync` directly. The shipped harness therefore honors forged `actor:globalAdmin` flags that the SDK host strips. |
+| R2-VG-2 | gap | P2-3 patch | No issuer test advances time past `RefreshAfter` or covers the `exp`-versus-`expires_in` clamp; everything uses `TimeProvider.System`. |
+| R2-VG-3 | low | D-6 defer | A configured `AllowedPublishers` list is never exercised. No in-repo publisher other than EventStore exists. |
+| R2-VG-O1 | high | P2-1 patch | `Oq8PostgresqlFixture.cs:841-871` starts the sample in `Testing` with no `APP_API_TOKEN` and no JWT contract. Its startup validator then throws, so `integration.yml`'s OQ8 production-matrix test fails. |
+| R2-VG-O2 | low | carried rejected | Same claim as VG-O2: non-catalog method names. |
+| R2-EC-1 | low | P2-4 patch | `GetLifetime` calls `TryGetInt32` on a string-valued `expires_in` (some IdPs, such as Entra v1, send strings). It throws `InvalidOperationException`, which is caught, and every token is discarded. |
+| R2-EC-2 | low | carried rejected | Same claim as EC-7: discovery exceptions outside the catch filter. |
+| R2-EC-3 | low | rejected | Duplicate of R2-BH-7. |
+| R2-EC-4 | low | carried rejected | Same as VG-O2. |
+| R2-EC-5 | low | carried rejected | Same as EC-5: namespaced app ids. |
+| R2-EC-6 | low | carried rejected | Same as BH-4. |
+| R2-EC-7 | low | carried rejected | Same as BH-3. |
+| R2-EC-8 | low | carried rejected | Same as BH-13. |
+| R2-EC-9 | low | rejected | Dapr input-binding and job callback routes are not classified as sidecar-originated. No in-repo host maps them, and the fix needs a configurable route list. |
+| R2-EC-10 | low | rejected | A host that registers `AddEventStoreDomainService` without `UseEventStoreDomainService` skips the inventory. Unsupported composition. |
+| R2-EC-11 | low | rejected | Another anonymous handler on a probe path is exempt from the inventory. No host maps one, and the fix adds endpoint classification. |
+| R2-EC-12 | low | P2-5 patch (docs) | `security-model.md` lists a missing operation among the 401 cases, but `WorkloadJwtBearerEvents.Forbidden` returns 403 `operation-not-granted`. |
+| R2-EC-13 | low | rejected | Duplicate of R2-BH-12 (readiness). |
+| R2-EC-14 | low | rejected | `AddEventStoreTrustedEffectWorkloadAssertion` without `AddEventStoreDomainService` leaves `Workload` unset. Undocumented composition; the documented setup pairs them. |
+| R2-EC-15 | medium | D-5 defer | Duplicate of R2-BH-9 (hard-coded Keycloak token path). |
+| R2-EC-16 | low | carried rejected | Same claim as EC-23: no replay cache. |
+| R2-EC-17 | low | carried rejected | Same claim as BH-4: the topic binding is recomputed from the body. |
+| R2-V-1 | high | P2-6 patch | Found by post-patch verification, not by a review layer. The OQ8 live test (`integration.yml` gate) fails: the sample denies every EventStore assertion as `assertion-expired`. The OQ8 hosting startup injects a frozen file-backed `TimeProvider`. `JwtWorkloadAssertionIssuer` stamps `iat`/`exp` (and decides cache refresh) from the host `TimeProvider`, and the receiver's evaluator checks `iat` against it too, while JwtBearer lifetime validation uses wall time. Security-token timing is coupled to a business clock. |
+
+## Design Notes
+
+Intent gap resolved: use the existing trusted JWT issuer. Irreversibles: none. Footprint: shared auth API, hosts, transports, tests, and Tenants. `APP_API_TOKEN` proves only the sidecar channel.
+
+Every internal caller is a workload with its own assertion. That includes EventStore calling domain services, and domain services submitting trusted effects to EventStore.
+- **Symmetric mode:** the shared Development key signs each assertion with the exact audience, operation and bindings.
+- **Authority mode:** each (audience, operation) gets its own client-credentials token, selected by scopes. Tokens are never broadened.
+- **Projection provenance:** follows the 2026-10-07 owner decision.
+- **Human global-administrator bootstrap:** a delegated human credential in every mode; never an app-id grant.
+
+## Verification
+
+**Commands:**
+`dotnet test` hangs in this repository. Build first, then run each test assembly directly: `dotnet tests/<Project>/bin/Release/net10.0/<Project>.dll [-class <FullName>]`.
+- `dotnet test tests/Hexalith.EventStore.DomainService.Tests/Hexalith.EventStore.DomainService.Tests.csproj --configuration Release` — expected: route/pipeline gates pass.
+- `dotnet test tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj --configuration Release` — expected: credential/callback/wire tests pass.
+- `dotnet build Hexalith.EventStore.slnx --configuration Release` — expected: succeeds without warnings.
+- AppHost.Tests (`AppHostTrustBoundaryModelTests`, `AppHostAuthenticationModelTests`, `AspireSecurityResourceNamingTests`) and QueryRouting.Tests — expected: pass.
+- Tenants, from `references/Hexalith.Tenants`: `dotnet build tests/<Project>/<Project>.csproj -c Debug -p:UseHexalithProjectReferences=true`, then run Tenants.Server.Tests and the IntegrationTests classes `CommandApiRuntimeIntegrationTests` and `DomainServiceEndpointsTests`. Expected: pass, apart from the pre-existing reserved-extension test listed in the Spec Change Log.
+
+
+### Resumed implementation verification — 2026-11-13
+
+Starting revision: `69b244d9cfb0e5fc077e324fe9c2a9cae7d026dc`. The original
+`baseline_commit` is preserved. All 25 pending Group A/B patches are implemented;
+Groups C/D remain unchanged. No submodule content was changed.
+
+- `aspire start`, `aspire wait security --timeout 30`, and `aspire describe`, each
+  targeting `src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj`
+  with `--non-interactive`: healthy baseline, including Keycloak. `aspire stop`
+  against the same target completed before builds.
+- `dotnet build Hexalith.EventStore.slnx --configuration Release -m:1`: passed,
+  zero warnings/errors. Current test assemblies target `net11.0`.
+- Debug source-reference builds use `-p:UseHexalithProjectReferences=true -m:1`.
+  Run each built test assembly directly with `dotnet <assembly>`, using single-dash
+  `-class` filters for focused classes. DomainService full suite: 1,402 passed,
+  one existing live-sidecar skip; final boundary classes: 115/115 in both Debug
+  and Release. Server focused authentication/issuer/callback/outbound classes:
+  201/201 in both configurations. Release AppHost security model classes: 17/17;
+  QueryRouting: 15/15; ServiceDefaults: 157/157; SignalR: 64/64.
+- Full Server suite: 8,075 passed, 25 skipped, one fixture checksum failure.
+  That failure reproduced at the starting revision before compatibility code ran.
+  A fresh isolated restore of the same pinned `Hexalith.Tenants.Contracts` 7.0.0
+  from the configured nuget.org feed matched the pinned SHA-256
+  `e21f5ac7b5f332f1921f70a249ab2032b9978d56ffdd6641a0a4b94d04850bdc`;
+  the shared-cache and original test-output archive instead hashed to
+  `81a33bb7562507004d4dfb8da2365cdea1fb874ff53798787bff110c0d9573ef`.
+  Materializing the clean fixture through the existing
+  `CopyPublishedTenantQuerySelectorFixture` target made all 3 fixture-class tests
+  pass. No tracked pin or shared cache was changed. A normal rebuild can copy
+  the stale shared-cache fixture again; use an isolated same-version restore.
+- Actual Sample startup with `EventStore:SampleFaults:MalformedProjectResponse=true`:
+  `/alive` returned 200, anonymous `/faults/project-hit-count` returned 401.
+- Tenants source-reference Server build: zero warnings/errors; full suite:
+  1,875/1,875. Ordinary integration command, from `references/Hexalith.Tenants`,
+  `dotnet build tests/Hexalith.Tenants.IntegrationTests/Hexalith.Tenants.IntegrationTests.csproj -c Debug -p:UseHexalithProjectReferences=true -m:1`,
+  remains blocked before tests by CS0618 in generated
+  `Hexalith.Tenants.UI.Composition.CreateTenantCommand.CommandForm.g.razor.cs(550,68)`:
+  `'EditContext.Validate()' is obsolete: 'Validate is obsolete. Use ValidateAsync instead.'`
+  The gate was preserved. An isolated project importing the owning build/package
+  configuration and linking the original backend tests and their 26-file source
+  closure built without warnings/errors; `CommandApiRuntimeIntegrationTests`
+  and `DomainServiceEndpointsTests` passed 200/200. No warning suppression,
+  dependency updates, or Tenants edits were used.
+
+Matrix audit against passing Release suites:
+
+| Approved matrix row | Executed coverage |
+| --- | --- |
+| Internal invocation | `ValidWorkloadAssertion_ProcessesTheCommand`, `WorkloadPrincipal_IsRebuiltMinimal`, issuer scoped-token tests |
+| Header forgery | DomainService and gateway invalid-credential theories; administrator rebuild and verifier-timeout tests assert zero domain work |
+| Route override | `HostOverrides_MustCarryTheSdkPolicy`, `TopicMarkedCanonicalOverride_StillRequiresTheCatalogOperationPolicy`, inventory/startup tests |
+| Projection callback | `CrossProcessPath_UnprovenCallback_LeavesFreshnessUnchanged`, verifier-unavailable case, both real-publisher round trips |
+
+The Keycloak AppHost baseline establishes resource health, not a new live
+workload-scope exchange or topology-parity qualification. Previously recorded
+deferrals remain in force.
+
+
+### Saved checkpoint — 2026-11-13
+
+Stopped at the user's explicit request. Implementation and matrix verification
+are complete; independent Step 4 review has **not started**. Keep story and
+sprint status `in-progress` until the remaining workflow is completed.
+
+Resume at the rendered `step-04-review.md` under
+`_bmad/render/bmad-build/eventstore-5ec6a32020fe/70d85eb25b5f587c9387/`.
+Use the current files and the preserved original baseline; do not reimplement
+completed tasks. This run started at
+`69b244d9cfb0e5fc077e324fe9c2a9cae7d026dc` and changed 17 implementation/test
+files plus this spec. No commits, staging, pushes, or submodule edits were made.
+
+The full original-baseline diff was saved at
+`/tmp/bmad-5-5-diff-audit-8dy9lob8/baseline-to-working-tree.diff`
+(238,302,404 bytes; SHA-256
+`2eac6e8943ebcf67dac336eee022b9c72efc486a934e11a0fd974d25a94bbfa7`).
+It includes months of unrelated history. The separate current-run diff is
+`/tmp/bmad-5-5-diff-audit-8dy9lob8/current-run.diff`. These snapshots precede this
+checkpoint and must be regenerated before review. Use `--submodule=short` when
+creating the full diff; the default submodule history rendering encounters an
+unavailable historical submodule object. Do not fetch or initialize nested
+submodules to render it.
+
+Detailed commands and results remain at `/tmp/story-5-5-validation-report.md`;
+the durable summary and matrix mapping are immediately above. The temporary
+focused Tenants runner is
+`/tmp/story-5-5-tenants-focused-vjujk3cc/Hexalith.Tenants.IntegrationTests.csproj`,
+with its original-source closure in `source-manifest.txt`. Preserve the ordinary
+Tenants integration CS0618 blocker and the shared-cache fixture caveat when
+reporting verification. No reviewer agents or owned AppHost processes remain
+running.
+
+
+## Migrated epic acceptance criteria
+
+**Given** the DAPR internal authentication handler receives `dapr-caller-app-id`, forwarded identity headers, or another caller assertion
+**When** no valid DAPR app API token, signed workload credential, mutually authenticated application identity, or approved equivalent independently proves the caller
+**Then** the handler does not authenticate the request, create a system principal, or mint global-administrator, tenant, domain, or permission claims
+**And** an allowlisted plaintext app ID, loopback address, DAPR port, proxy header, ACL success, or network location alone never satisfies the application-layer check.
+
+**Given** a valid internal credential is presented
+**When** its app identity, audience, expiry, signature/token, configured caller allowlist, and requested operation are evaluated
+**Then** the resulting principal contains only server-derived workload identity and least-required scopes for that caller
+**And** wrong app, wrong audience, expired, replayed where prohibited, duplicated, caller-injected, absent, or misconfigured credentials fail before domain, actor, query, state, or administrator work.
+
+**Given** the Domain-Service SDK maps `/process`, `/replay-state`, `/query`, `/project`, `/project/v2`, reconciliation/rebuild descendants, and `/admin/operational-index-metadata`
+**When** a request reaches any canonical or SDK-owned operational endpoint
+**Then** one shared application-credential policy is required before model binding reaches domain execution or catalog disclosure
+**And** SDK route-inventory tests fail if a future internal endpoint omits the policy or a host override replaces an SDK route with a weaker endpoint.
+
+**Given** credential enforcement or a fallback/default-deny convention is enabled on a domain-service host
+**When** anonymous callers reach `/health`, `/alive`, `/ready`, the root/status route if retained, and every protected route
+**Then** only the three probes are explicitly anonymous and support-safe; the root is removed, protected, or returns no operational detail under an explicit contract
+**And** the credential requirement is never weakened to make DAPR app-health or orchestration probes reachable.
+
+**Given** a command, query, domain-service, or other wire envelope includes `IsGlobalAdmin`, `actor:globalAdmin`, `global_admin`, administrator-role, tenant-override, or equivalent caller-supplied assertions
+**When** authorization context is created or propagated
+**Then** wire assertions are ignored, removed, or treated as untrusted data and cannot grant access
+**And** authorization truth is rebuilt from the currently authenticated gateway/workload principal and re-evaluated at protected boundaries without changing the stable public contract more broadly than required.
+
+**Given** the projection-changed pub/sub endpoint receives a callback
+**When** sidecar/pub-sub application identity and notification tenant/topic scope are validated
+**Then** only an approved authenticated publisher for the matching tenant/topic may regenerate ETags or broadcast a bounded notification
+**And** forged, external, mismatched, absent-credential, duplicated-identity, or unauthorized callbacks produce no actor call, freshness change, SignalR broadcast, resource-existence disclosure, or payload echo.
+
+**Given** credential verification infrastructure is unavailable, malformed, stale, or ambiguously configured
+**When** a protected internal request arrives
+**Then** the boundary fails closed with bounded challenge/forbidden/unavailable semantics appropriate to the caller contract
+**And** logs and traces retain correlation and reason classification without tokens, raw claims, protected payloads, secret values, or tenant inventories.
+
+**Given** Story 5.5 completion is requested
+**When** forged-header, valid-credential, wrong-caller, wrong-audience, expiry, duplicate-header, route-inventory, wire-admin-flag, projection-callback, probe, and infrastructure-failure suites run against representative real host pipelines
+**Then** zero downstream execution and unchanged durable/freshness state are proved for every denial, while valid internal flows still work
+**And** DomainService, EventStore Host, SignalR, Admin, integration, and Release gates pass without relying only on HTTP status codes or mock authentication calls.

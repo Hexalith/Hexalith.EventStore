@@ -1,0 +1,272 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Canonical Domain-Service SDK Host"
+description = "a canonical EventStore domain-service SDK host"
+verify = "service defaults, EventStore activation, and domain assembly discovery are registered"
+covers = ["R1", "R2", "R3"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "1-1-canonical-domain-service-sdk-host"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.1."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Domain Query Routing and Response Provenance"
+description = "domain query handlers discovered and invoked with trustworthy response provenance"
+verify = "handlers are discovered and registered by domain and query type"
+covers = ["R4", "R12", "R16", "R20"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-2-domain-query-routing-and-response-provenance"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.2."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Persisted Read-Model Store and Write Policy"
+description = "a platform-owned persisted read-model store and write policy"
+verify = "the DAPR adapter preserves keys, values, ETags, cancellation, and first-write concurrency"
+covers = ["R5", "R12", "R15", "R20"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-3-persisted-read-model-store-and-write-policy"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.3."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Deterministic Read-Model Testing Fake"
+description = "an in-memory read-model fake with production-equivalent observable semantics"
+verify = "first-write and ETag behavior match the production store contract"
+covers = ["R5", "R12", "R20"]
+after = [3]
+hitl = false
+risk = "low"
+v6_key = "1-4-deterministic-read-model-testing-fake"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.4."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Protected Query Cursor Codec"
+description = "a reusable protected query cursor codec"
+verify = "the bounded payload round-trips without revealing its protected internals"
+covers = ["R6", "R13", "R20"]
+after = [2, 3]
+hitl = false
+risk = "low"
+v6_key = "1-5-protected-query-cursor-codec"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.5."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Projection and Domain Event Consumer Seams"
+description = "platform seams for projection dispatch and domain-event consumption"
+verify = "projection requests are dispatched to the matching handler"
+covers = ["R7", "R14"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-6-projection-and-domain-event-consumer-seams"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.6."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Domain Module Hosting Observability"
+description = "domain modules to use shared Aspire, telemetry, and health-check conventions"
+verify = "the domain receives the expected DAPR sidecar, service invocation, and intentionally selected state-store or pub/sub references"
+covers = ["R8"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-7-domain-module-hosting-observability"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.7."]
+
+[[entry]]
+id = 8
+type = "story"
+title = "Sample Domain-Centric Adoption"
+description = "the Sample domain to be the minimal domain-centric reference"
+verify = "it contains domain behavior, contracts, and intentional demonstration code only"
+covers = ["R9", "R18"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-8-sample-domain-centric-adoption"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.8."]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Tenants Query and Read-Model Adoption"
+description = "Tenants queries and read models to consume EventStore platform seams"
+verify = "RBAC, audit, cursor scope, paging, ETag, conflicts, and persisted lifecycle behavior remain equivalent"
+covers = ["R4", "R5", "R6", "R9", "R12", "R13", "R16", "R20"]
+after = [2]
+hitl = false
+risk = "low"
+v6_key = "1-9-tenants-query-and-read-model-adoption"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.9."]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Tenants Projection and Event-Consumer Adoption"
+description = "projections and domain-event consumers to use EventStore platform dispatch and delivery seams"
+verify = "domain-specific projection logic, tenant isolation, RBAC, audit, detail/index state, and freshness timestamps remain intact"
+covers = ["R7", "R9", "R12", "R13", "R14", "R20"]
+after = [3]
+hitl = false
+risk = "low"
+v6_key = "1-10-tenants-projection-and-event-consumer-adoption"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.10."]
+
+[[entry]]
+id = 11
+type = "story"
+title = "Domain-Module Adoption Guardrails"
+description = "enforceable domain-module architecture guardrails"
+verify = "the guardrail fails and names the EventStore platform seam that must replace it"
+covers = ["R1", "R9", "R10", "R18"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-11-domain-module-adoption-guardrails"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.11."]
+
+[[entry]]
+id = 12
+type = "story"
+title = "DomainService Packaging and Governance"
+description = "the domain-service SDK, service defaults, documentation, and release inventory governed together"
+verify = "`Hexalith.EventStore.DomainService` and `Hexalith.EventStore.ServiceDefaults` have unique expected package IDs and project paths and evaluate as packable in Release package mode"
+covers = ["R10"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-12-domainservice-packaging-and-governance"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.12."]
+
+[[entry]]
+id = 13
+type = "story"
+title = "Projection and Query SDK Owner Parity Proof"
+description = "reviewed proof that the projection and query SDK can replace a non-trivial domain's local mechanics"
+verify = "it records the exact EventStore commit and cites the source and tests for projection handlers, query handlers, read-model storage, write policy, cursor scope, and registration APIs"
+covers = ["R4", "R5", "R6", "R7", "R9", "R16", "R20"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "1-13-projection-and-query-sdk-owner-parity-proof"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.13."]
+
+[[entry]]
+id = 14
+type = "story"
+title = "Read-Model and Projection Checkpoint Erasure"
+description = "coordinated erasure of aggregate-owned read models and projection checkpoints"
+verify = "the value becomes absent, an already-absent value completes idempotently, and a stale ETag leaves the newer value intact with a conflict outcome"
+covers = ["R5", "R12", "R13", "R20"]
+after = [3]
+hitl = false
+risk = "low"
+v6_key = "1-14-read-model-and-projection-checkpoint-erasure"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.14."]
+
+[[entry]]
+id = 15
+type = "story"
+title = "Coordinated Read-Model Batch Writes"
+description = "coordinated detail and index writes"
+verify = "every ordered write or delete preserves key, value or deletion intent, type, concurrency input, and canonical bytes"
+covers = ["R5", "R7", "R12", "R15", "R20"]
+after = [3]
+hitl = false
+risk = "low"
+v6_key = "1-15-coordinated-read-model-batch-writes"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.15."]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Complete Projection Freshness Lifecycle"
+description = "a complete, provenance-safe projection lifecycle contract"
+verify = "stable values `Unknown = 0`, `Current`, `Stale`, `Rebuilding`, `Degraded`, `Unavailable`, and `LocalOnly` round-trip by exact canonical name"
+covers = ["R4", "R12", "R16", "R19"]
+after = [2]
+hitl = false
+risk = "low"
+v6_key = "1-16-complete-projection-freshness-lifecycle"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.16."]
+
+[[entry]]
+id = 17
+type = "story"
+title = "Asynchronous Multi-Projection Dispatch"
+description = "asynchronous named projection handlers with one-to-many dispatch"
+verify = "`IAsyncDomainProjectionHandler` is asynchronous and cancellation-aware, receives the stable dispatch identity, and may await read-model stores, write policy, or coordinated batches"
+covers = ["R7", "R12", "R15", "R17", "R20"]
+after = [6]
+hitl = false
+risk = "low"
+v6_key = "1-17-asynchronous-multi-projection-dispatch"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.17."]
+
+[[entry]]
+id = 18
+type = "story"
+title = "Projection-Handler Delivery Idempotency"
+description = "projection delivery to be duplicate-safe and order-safe through the real handler path"
+verify = "delivery state is scoped by tenant, domain, aggregate, and projection type, duplicate identity uses the persisted EventStore `MessageId`, and sequences must be positive, strictly increasing, and contiguous within that aggregate stream"
+covers = ["R7", "R12", "R14", "R15", "R20"]
+after = [14]
+hitl = false
+risk = "low"
+v6_key = "1-18-projection-handler-delivery-idempotency"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.18."]
+
+[[entry]]
+id = 19
+type = "story"
+title = "Correct Paged Rebuild and Replay Equivalence"
+description = "paged projection rebuilds to be replay-equivalent"
+verify = "it declares full-replay or incremental semantics, a full-replay handler receives the complete required prefix, and an incremental handler receives prior staged state plus a contiguous page"
+covers = ["R7", "R11", "R12", "R15", "R16", "R20"]
+after = [14]
+hitl = false
+risk = "low"
+v6_key = "1-19-correct-paged-rebuild-and-replay-equivalence"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.19."]
+
+[[entry]]
+id = 20
+type = "story"
+title = "Owner-Approved Parity Closure and Runtime Pin"
+description = "a reviewed parity-closure packet tied to exact source and package identities"
+verify = "Story 1.2 and Stories 1.14–1.19 are complete and reviewed, Story 1.16 has its exact-runtime follow-up approval, and every compatibility decision and accepted limitation is recorded"
+covers = ["R12", "R17", "R20"]
+after = [2, 14]
+hitl = false
+risk = "low"
+v6_key = "1-20-owner-approved-parity-closure-and-runtime-pin"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.20."]
+
+[[entry]]
+id = 21
+type = "story"
+title = "Frozen Story 1.20 Evidence Integrity Repair"
+description = "the three SDK-token-sweep drifts repaired under explicit predecessor authority"
+verify = "each exact pre-sweep Git blob is pinned for the affected files"
+covers = ["R12", "R20"]
+after = [20]
+hitl = false
+risk = "low"
+v6_key = "1-21-frozen-story-1-20-evidence-integrity-repair"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 1.21."]

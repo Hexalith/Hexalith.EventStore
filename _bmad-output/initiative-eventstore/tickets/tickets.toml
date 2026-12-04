@@ -1,0 +1,62 @@
+[[epic]]
+id = 1
+slug = "epic-domain-authors-can-ship-domain-centric-services"
+title = "Domain Authors Can Ship Domain-Centric Services"
+description = "Domain authors can build complete EventStore-backed services without recreating hosting, query, projection, persistence, cursor, telemetry, health, or Aspire infrastructure; existing consuming modules may remove equivalent local projection/query infrastructure only after owner-approved source/package parity."
+covers = ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R33", "R36", "R39", "R43", "R44", "R45", "R49", "R51", "R52", "R53"]
+
+[[epic]]
+id = 2
+slug = "epic-api-and-ui-developers-get-safe-integration-surfaces"
+title = "API and UI Developers Get Safe Integration Surfaces"
+description = "Developers can expose typed external REST APIs and build interactive clients through supported gateway contracts while preserving metadata, scoping, and projection truth."
+covers = ["R4", "R11", "R12", "R13", "R14", "R15", "R16", "R21", "R22", "R26", "R30", "R31", "R34", "R36", "R38", "R39", "R42", "R43", "R45", "R46", "R49", "R50", "R51", "R52", "R53"]
+
+[[epic]]
+id = 3
+slug = "epic-maintainers-can-release-reproducible-verifiable-artifacts"
+title = "Maintainers Can Release Reproducible, Verifiable Artifacts"
+description = "Maintainers can build, test, package, publish, and verify EventStore independently of local checkout state, reject invalid candidates without granting authority, and prove exact package and deployed-runtime lineage for a conforming release."
+covers = ["R5", "R8", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R32", "R34", "R36", "R38", "R39", "R43", "R46", "R47", "R48", "R49", "R52", "R53", "R54"]
+
+[[epic]]
+id = 4
+slug = "epic-operators-can-trust-command-and-event-integrity"
+title = "Operators Can Trust Command and Event Integrity"
+description = "Operators can rely on stable event identity, durable idempotency admission, deterministic replay, crash recovery, and evidence-driven append behavior under concurrency and failure."
+covers = ["R15", "R24", "R25", "R26", "R27", "R28", "R29", "R43", "R44", "R45", "R53"]
+
+[[epic]]
+id = 5
+slug = "epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries"
+title = "Tenants and Administrators Are Protected by Fail-Closed Boundaries"
+description = "Tenants and administrators receive consistent fail-closed authentication, authorization, tenant isolation, internal endpoint protection, and runtime topology enforcement."
+covers = ["R12", "R15", "R26", "R30", "R31", "R32", "R34", "R38", "R39", "R40", "R41", "R44", "R49", "R53", "R54"]
+
+[[epic]]
+id = 6
+slug = "epic-long-lived-streams-remain-efficient-and-evolvable"
+title = "Long-Lived Streams Remain Efficient and Evolvable"
+description = "Platform users can operate long-lived streams with bounded snapshot and projection cost, sequence-safe projection updates, event schema versioning/upcasting, validated event metadata, and cancellation-aware processing seams."
+covers = ["R33", "R43", "R44", "R45", "R49", "R53", "R55", "R56"]
+
+[[epic]]
+id = 7
+slug = "epic-operators-can-diagnose-recover-and-administer-honestly"
+title = "Operators Can Diagnose, Recover, and Administer Honestly"
+description = "Operators can inspect delivery and projection evidence, recover poison events, use an accessible consolidated Admin UI, retrieve production secrets safely, and distinguish implemented, unavailable, accepted, and confirmed operations."
+covers = ["R13", "R15", "R34", "R35", "R38", "R39", "R41", "R42", "R43", "R44", "R47", "R48", "R49", "R51", "R52", "R53", "R54"]
+
+[[epic]]
+id = 8
+slug = "epic-domains-can-opt-into-portable-payload-protection-post-mvp"
+title = "Domains Can Opt Into Portable Payload Protection - Post-MVP"
+description = "Domain modules can opt into an EventStore-owned, provider-neutral payload-protection engine with stable formats, production backend proof, compatibility, release provenance, and rollback evidence."
+covers = ["R37", "R38", "R39", "R40", "R41", "R44", "R46", "R48", "R49", "R53", "R54", "R56"]
+
+[[epic]]
+id = 9
+slug = "epic-phase-4-gate-decisions-are-machine-enforced-and-approved-at-a-declared-assurance-level"
+title = "Phase 4 Gate Decisions Are Machine-Enforced And Approved At A Declared Assurance Level *(Retired by supersession 2026-11-29)*"
+description = "*Historical summary:* Gate evaluators can prove which failed gate a corrective change is authorized to fix, and that every high-risk gate result was validated in sealed CI and approved at the Assurance Control level the owner-role registry requires, with that level labelled on every result. Stories 9.1–9.2 were added by `sprint-change-proposal-2026-09-26.md`; Stories 9.3–9.5 by `sprint-change-proposal-2026-10-07.md`. Per [sprint-change-proposal-2026-11-29.md](sprint-change-proposal-2026-11-29.md), Story 9.1 (retired 2026-10-23) and Stories 9.2–9.5 (retired 2026-11-29) are closed `done` by supersession in favor of standard GitHub PR + required green CI checks + explicit maintainer PR approval/merge."
+covers = []

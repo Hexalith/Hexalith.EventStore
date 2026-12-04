@@ -1,0 +1,207 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Event Identity And Duplicate Result Fidelity"
+description = "persisted event identity and duplicate command results to be stable and complete"
+verify = "one contiguous range is reserved through the DAPR-backed global-position actor, every event receives a unique non-zero position, and aggregate-local sequence values remain gapless and unchanged"
+covers = ["R2", "R8", "R9"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "4-1-event-identity-and-duplicate-result-fidelity"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.1."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Resume And Idempotency Integrity"
+description = "command pipeline resume and idempotency checks to match the exact command being processed"
+verify = "normalized `MessageId`, `CausationId`, and `CommandType` must all match ordinally before any persisted stage resumes"
+covers = ["R4", "R9", "R11"]
+after = [1, 4]
+hitl = false
+risk = "low"
+v6_key = "4-2-resume-and-idempotency-integrity"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.2."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Deterministic Replay Dispatch And Serialization"
+description = "event replay and projection dispatch to resolve event types deterministically"
+verify = "one shared resolver registers each supported event type by exact full name and compatible short name while rejecting duplicate candidate ownership deterministically"
+covers = ["R5", "R8"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "4-3-deterministic-replay-dispatch-and-serialization"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.3."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Committed Event Publication Recovery"
+description = "the system to recover events committed but not published"
+verify = "a minimal deduplicated message/correlation entry in one fixed-name unpublished-publication index becomes durable in the same batch without another round trip"
+covers = ["R6", "R9", "R11"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "4-4-committed-event-publication-recovery"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.4."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Append Durability Race Evidence"
+description = "real DAPR conflict behavior proven before changing append fencing"
+verify = "both writer identities, gate timing, raw response, allocator attempts, exceptions, intermediate durable store reads, final events, and metadata sequence are captured without relying on HTTP status alone"
+covers = ["R7", "R9", "R11"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "4-5-append-durability-race-evidence"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.5."]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Global Position Sharding Spec Renegotiation"
+description = "the global-position allocation strategy renegotiated and specified before sharding"
+verify = "the required human renegotiation path records the exact old clauses being retained, amended, or superseded and produces a content-bound approved successor specification"
+covers = ["R3", "R8", "R9"]
+after = [1]
+hitl = false
+risk = "low"
+v6_key = "4-6-global-position-sharding-spec-renegotiation"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.6."]
+
+[[entry]]
+id = 7
+type = "story"
+title = "Tenants Query Provenance Follow-Up"
+description = "Tenants producer-side freshness aliases removed or explicitly classified as non-projection-backed"
+verify = "every place that aliases `ProjectionVersion` or lifecycle freshness from ETag, timestamp, or another non-persisted surrogate is recorded with route provenance and consumer impact"
+covers = ["R1", "R10", "R11"]
+after = ["1.2", "2.11"]
+hitl = false
+risk = "low"
+v6_key = "4-7-tenants-query-provenance-follow-up"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.7."]
+
+[[entry]]
+id = 9
+type = "story"
+title = "Trusted Admission Contract And Protected Identity"
+description = "admission identity derived only from trusted canonical intent and an opaque caller key"
+verify = "exactly one registered server-trusted adapter supplies a versioned canonical-intent descriptor and fixed retention class from eagerly validated immutable metadata"
+covers = ["R4", "R9", "R11"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "4-9-trusted-admission-contract-and-protected-identity"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.9."]
+
+[[entry]]
+id = 10
+type = "story"
+title = "Digest Directory Rotation And Key Retirement"
+description = "one versioned digest directory to govern key rotation and retirement"
+verify = "exactly one active writer version and an ordered set of retained reader versions are validated through an injectable generation-bound key ring"
+covers = ["R4", "R9", "R11"]
+after = [9]
+hitl = false
+risk = "low"
+v6_key = "4-10-digest-directory-rotation-and-key-retirement"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.10."]
+
+[[entry]]
+id = 11
+type = "story"
+title = "Admission State Machine And Current-Fence Enforcement"
+description = "one durable admission state machine and one current fence"
+verify = "actor-serialized durable state atomically reserves one stable execution identity and a positive monotonic current fence"
+covers = ["R4", "R9", "R11"]
+after = [10]
+hitl = false
+risk = "low"
+v6_key = "4-11-admission-state-machine-and-current-fence-enforcement"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.11."]
+
+[[entry]]
+id = 12
+type = "story"
+title = "Expiry Compaction And Tombstone Retention"
+description = "expired admissions compacted to durable non-executable evidence"
+verify = "non-commit mutation replay expires at exactly 86,400 seconds, commit replay expires at `DateTimeOffset.AddYears(7)` including leap-day behavior, and retention starts only at finalization"
+covers = ["R4", "R9", "R11"]
+after = [11]
+hitl = false
+risk = "low"
+v6_key = "4-12-expiry-compaction-and-tombstone-retention"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.12."]
+
+[[entry]]
+id = 13
+type = "story"
+title = "Legacy Admission Migration And Fail-Closed Reconciliation"
+description = "legacy admission state migrated only when one authority is provable"
+verify = "an immutable manifest binds tenant, supported scan/schema/key versions, every known source aggregate identity, protected aliases, exact logical-result evidence, ambiguity, and migration phase"
+covers = ["R4", "R9", "R11"]
+after = [12]
+hitl = false
+risk = "low"
+v6_key = "4-13-legacy-admission-migration-and-fail-closed-reconciliation"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.13."]
+
+[[entry]]
+id = 14
+type = "story"
+title = "OQ8 Multi-Host Production Evidence"
+description = "durable admission proven across independent EventStore hosts"
+verify = "two EventStore nodes and their DAPR sidecars run as independent OS processes, the actual Sample boundary is exercised, both share the tracked PostgreSQL actor state component and resiliency policy, and process/runtime/artifact identities are captured"
+covers = ["R4", "R9", "R11"]
+after = [9]
+hitl = false
+risk = "low"
+v6_key = "4-14-oq8-multi-host-production-evidence"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.14."]
+
+[[entry]]
+id = 15
+type = "story"
+title = "OQ8 Platform Closure And Handoff"
+description = "one reviewed OQ8 platform closure packet"
+verify = "every OQ8-1 through OQ8-8 invariant maps to the exact child story, design version/digest, command/test count, production/deterministic observation, limitation, evidence path, and SHA-256 digest"
+covers = ["R4", "R9", "R11"]
+after = [14, 9]
+hitl = false
+risk = "low"
+v6_key = "4-15-oq8-platform-closure-and-handoff"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.15."]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Append Write-Once Conformance Through Atomic Conflict Protection"
+description = "conflicting event writes and stale actor-state batches to be rejected atomically through the owning Dapr actor boundary"
+verify = "Check the accepted criteria for Story 4.16 in the archived epic."
+covers = ["R9"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "4-16-append-write-once-conformance-through-enforced-envelope"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.16."]
+
+[[entry]]
+id = 17
+type = "story"
+title = "OQ8 Governing-Design Authority Import"
+description = "the OQ8 governing design reproducible inside EventStore"
+verify = "it verifies the exact retained design and license bytes plus the explicit copying-permission basis without Folders, network access or submodule initialization."
+covers = ["R4", "R9", "R11"]
+after = []
+hitl = false
+risk = "low"
+v6_key = "4-17-oq8-governing-design-authority-import"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 4.17."]

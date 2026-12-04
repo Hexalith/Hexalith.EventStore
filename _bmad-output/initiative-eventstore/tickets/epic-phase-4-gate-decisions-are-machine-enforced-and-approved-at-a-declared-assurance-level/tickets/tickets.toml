@@ -1,0 +1,64 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Corrective-Work Authorization Record And Validator"
+description = "every gate-closing corrective change bound to a content-addressed authorization record"
+verify = "it validates every field PRD §0 enumerates, including `corrective-work-only: true` with every readiness, release, deployment, production, migration, and removal flag `false`"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "9-1-corrective-work-authorization-record-and-validator"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 9.1."]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Phase 4 High-Risk Gate Matrix And Assurance Control"
+description = "each mandatory gate classified and every high-risk gate result bound to sealed CI validation plus approval at the Assurance Control level the owner-role registry requires"
+verify = "the matrix enumerates exactly the 17 gates PRD G-HIGH-RISK lists, each `high-risk` or a reason-coded `standard-control`"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "9-2-phase-4-high-risk-gate-matrix-and-assurance-control"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 9.2."]
+
+[[entry]]
+id = 3
+type = "story"
+title = "Planning Baseline Manifest And Drift Guard"
+description = "one content-bound manifest of the planning baseline and guards that compare requirements, ownership, statuses, and lifecycle values across it"
+verify = "it binds the SHA-256 of `prd.md`, `architecture.md`, the detailed DESIGN and EXPERIENCE documents, `ux.md`, `epics.md`, `sprint-status.yaml`, every story record it names, the relevant evidence digests, and the corrective scope and approval provenance in each owning spec under AD-12 and PRD §0"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "9-3-planning-baseline-manifest-and-drift-guard"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 9.3."]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Stable Clause Ledger And All-Clauses Validator"
+description = "PRD §7.1's stable clauses mirrored in `epics.md` with one primary slice and an evidence identity each, checked by an all-clauses-required validator"
+verify = "`epics.md` contains a Stable Clause Ledger listing every clause ID with exactly one primary slice and an evidence-identity field that reads `pending` until passing evidence exists"
+covers = []
+after = []
+hitl = false
+risk = "low"
+v6_key = "9-4-stable-clause-ledger-and-all-clauses-validator"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 9.4."]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Phase 4 MVP Coverage Manifest And Validator"
+description = "one manifest that enumerates every Phase 4 MVP requirement, clause, and metric denominator with its owner, lifecycle, evidence, and blocking gate"
+verify = "the manifest enumerates FR1-FR36, NFR1-NFR18, every stable §7.1 clause, and the `interactive_ui_hosts`, `nfr1_surfaces`, and `high_tier_evidence_cases` inventories"
+covers = []
+after = [4]
+hitl = false
+risk = "low"
+v6_key = "9-5-phase-4-mvp-coverage-manifest-and-validator"
+notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 9.5."]
