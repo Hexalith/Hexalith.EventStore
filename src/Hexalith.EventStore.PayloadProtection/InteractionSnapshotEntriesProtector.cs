@@ -67,6 +67,7 @@ internal sealed class InteractionSnapshotEntriesProtector(IInteractionOccurrence
             for (int index = 0; index < resolved.Count; index++)
             {
                 var binding = resolved[index]; var entry = carrier.Entries[index];
+                if (entry.KeyReference != binding.KeyReference) { return Unreadable(metadata); }
                 var lost = await bindings.ResolveErasedStoredAsync(owner, InteractionSnapshotEntries.EntryOccurrence(parent, entry.Path),
                     JsonSerializer.SerializeToUtf8Bytes(entry.Protected, InteractionSnapshotJsonContext.Default.ProtectedSnapshotPayloadV2), entry.KeyReference, token).ConfigureAwait(false);
                 if (lost is not null)
@@ -77,7 +78,7 @@ internal sealed class InteractionSnapshotEntriesProtector(IInteractionOccurrence
                 }
                 if (await bindings.IsCustodyPermanentlyLostAsync(owner, token).ConfigureAwait(false)) { return Unreadable(metadata); }
                 var original = await registry.LookupAsync(binding.Identity, token).ConfigureAwait(false);
-                if (entry.KeyReference != binding.KeyReference || original.Status != InteractionOccurrenceReservationStatus.Sealed
+                if (original.Status != InteractionOccurrenceReservationStatus.Sealed
                     || original.Record is not { WriterState: InteractionOccurrenceWriterState.Active, Sealed: { } sealedValue } retained
                     || retained.Request.Identity != binding.Identity || retained.KeyReference != binding.KeyReference || retained.WriterProofId != binding.OperationId
                     || sealedValue.KeyReference != binding.KeyReference || sealedValue.SerializationFormat != "json+pdenc-v2"

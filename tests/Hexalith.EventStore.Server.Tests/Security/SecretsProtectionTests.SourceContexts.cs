@@ -145,8 +145,13 @@ public sealed partial class SecretsProtectionTests
             // must be exactly one runtime value. Arbitrary dictionaries/f-string
             // literal operands cannot inherit this structured endpoint recognition.
             if (dictionary.Groups["name"].Value != "self.broker_secret") return false;
-            Match endpoint = Regex.Match(line, @"\A[\t ]*self\.broker_secret = \{(?:""connectionString"": f""amqps://qualification:\{(?<password>[A-Za-z_][A-Za-z0-9_.]*)\}@127\.0\.0\.1:\{(?<port>[A-Za-z_][A-Za-z0-9_.]*)\}/%2F""|""brokers"": f""127\.0\.0\.1:\{(?<port>[A-Za-z_][A-Za-z0-9_.]*)\}"")\}[\t ]*\z", RegexOptions.CultureInvariant);
+            Match endpoint = Regex.Match(
+                line,
+                @"\A[\t ]*self\.broker_secret = \{(?:""connectionString"": f""amqps://qualification:\{(?<password>[A-Za-z_][A-Za-z0-9_.]*)\}@127\.0\.0\.1:\{(?<port>[A-Za-z_][A-Za-z0-9_.]*)\}/%2F"""
+                    + @"|""brokers"": f""127\.0\.0\.1:\{(?<port>[A-Za-z_][A-Za-z0-9_.]*)\}(?:,127\.0\.0\.1:\{(?<secondPort>[A-Za-z_][A-Za-z0-9_.]*)\})?"")\}[\t ]*\z",
+                RegexOptions.CultureInvariant);
             return endpoint.Success && IsPythonRuntimeReference(endpoint.Groups["port"].Value)
+                && (!endpoint.Groups["secondPort"].Success || IsPythonRuntimeReference(endpoint.Groups["secondPort"].Value))
                 && (!endpoint.Groups["password"].Success || IsPythonRuntimeReference(endpoint.Groups["password"].Value));
         }
         return false;

@@ -168,10 +168,11 @@ public sealed class InteractionPayloadProtectionService : IEventPayloadProtectio
             if (outcome.IsReadable) { return new(outcome); }
             InteractionProtectionBinding? binding = outcome.UnreadableReason == UnreadableProtectedDataReason.KeyInvalidatedOrDeleted
                 ? await AuthenticateStoredAsync(identity, occurrenceContext, payloadBytes, serializationFormat, metadata, cancellationToken).ConfigureAwait(false) : null;
-            if (binding is null && serializationFormat == "json+pdenc-v2" && metadata is { Scheme: "hexalith-pdenc-v2", KeyAlias: { } reference })
-            { binding = await _bindings.ResolveErasedStoredAsync(identity, occurrenceContext, payloadBytes, reference, cancellationToken).ConfigureAwait(false); }
-            if (binding is null || !await _bindings.IsIrreversiblyErasedAsync(binding, cancellationToken).ConfigureAwait(false)) { return new(outcome); }
-            if (ReadTarget(payloadBytes) != binding.Identity.Target) { return new(outcome); }
+            binding ??= await _bindings.ResolveErasedStoredAsync(identity, occurrenceContext, payloadBytes, exactReference, cancellationToken).ConfigureAwait(false);
+            if (binding is null || binding.KeyReference != exactReference || ReadTarget(payloadBytes) is not { } target
+                || !MatchesOccurrence(binding, identity, occurrenceContext, target)
+                || !await _bindings.IsIrreversiblyErasedAsync(binding, cancellationToken).ConfigureAwait(false))
+            { return new(outcome); }
             using BoundedJsonDocument document = BoundedJsonDocument.Inspect(payloadBytes, cancellationToken);
             BoundedJsonNode node = document.Resolve(ContentPath, cancellationToken: cancellationToken);
             byte[] erased = document.Rewrite([new JsonReplacement(node.Start, node.Length, "{\"State\":\"Erased\"}"u8.ToArray())], cancellationToken);
@@ -317,7 +318,11 @@ public sealed class InteractionPayloadProtectionService : IEventPayloadProtectio
             if (binding is null && await _bindings.IsCustodyPermanentlyLostAsync(identity, cancellationToken).ConfigureAwait(false))
             { return SnapshotUnprotectionOutcome.Unreadable(UnreadableProtectedDataReason.ProviderUnavailable, metadata); }
             if (binding is not null)
-            { skeleton = await _bindings.ReadErasedSnapshotSkeletonAsync(binding, sealedBytes, cancellationToken).ConfigureAwait(false); }
+            {
+                if (binding.KeyReference != reference || !MatchesOccurrence(binding, identity, occurrenceContext, null))
+                { return SnapshotUnprotectionOutcome.Unreadable(UnreadableProtectedDataReason.BytesMetadataMismatch, metadata); }
+                skeleton = await _bindings.ReadErasedSnapshotSkeletonAsync(binding, sealedBytes, cancellationToken).ConfigureAwait(false);
+            }
             else
             {
                 var opened = await TryUnprotectSnapshotAsync(identity, state, metadata, stateTypeInfo, occurrenceContext, cancellationToken).ConfigureAwait(false);
@@ -383,14 +388,18 @@ public sealed class InteractionPayloadProtectionService : IEventPayloadProtectio
         ProtectionTarget? target, bool writing, CancellationToken token)
     {
         InteractionProtectionBinding? binding = await _bindings.ResolveAsync(owner, occurrence, target, writing, token).ConfigureAwait(false);
-        if (binding?.Identity is null || binding.Identity.Owner != owner || binding.Identity.Target.TenantId != owner.TenantId
-            || target is not null && binding.Identity.Target != target || binding.Identity.Sequence != occurrence.RecordSequence
-            || binding.Identity.Kind != occurrence.PayloadKind || binding.Identity.PayloadTypeId != occurrence.PayloadTypeId
-            || !CanonicalUlid.IsValid(binding.KeyReference) || !CanonicalUlid.IsValid(binding.OperationId)
-            || binding.ReservationAttemptOrdinal < 1 || string.IsNullOrWhiteSpace(binding.DigestKeyVersion))
+        if (binding is null || !MatchesOccurrence(binding, owner, occurrence, target))
         { throw new InvalidOperationException("ProtectionAuthorityUnavailable"); }
         return binding;
     }
+
+    private static bool MatchesOccurrence(InteractionProtectionBinding binding, AggregateIdentity owner,
+        PayloadProtectionOccurrenceContext occurrence, ProtectionTarget? target)
+        => binding.Identity is { Target: { } boundTarget } identity && identity.Owner == owner && boundTarget.TenantId == owner.TenantId
+            && (target is null || boundTarget == target) && identity.Sequence == occurrence.RecordSequence
+            && identity.Kind == occurrence.PayloadKind && identity.PayloadTypeId == occurrence.PayloadTypeId
+            && CanonicalUlid.IsValid(binding.KeyReference) && CanonicalUlid.IsValid(binding.OperationId)
+            && binding.ReservationAttemptOrdinal >= 1 && !string.IsNullOrWhiteSpace(binding.DigestKeyVersion);
 
     private static bool IsActive(InteractionOccurrenceReservationResult result, InteractionProtectionBinding binding,
         EventStorePayloadProtectionMetadata? metadata)

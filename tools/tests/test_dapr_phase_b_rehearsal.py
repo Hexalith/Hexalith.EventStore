@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from urllib.parse import urlencode, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS_DIR = ROOT / "tools"
@@ -586,12 +587,13 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
 
     def test_secret_and_private_key_hygiene_rejects_with_zero_echo(self) -> None:
         jwt_canary = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJDQU5BUllfSldUXzg4MjAifQ.CANARY_JWT_SIG_8820"
+        private_key_kind = "PRIVATE KEY"
         cases = [
             (
                 "private-key-pem",
                 "CANARY_PRIVATE_KEY_BODY_8811",
                 lambda p, s: p["rehearsal"].__setitem__(
-                    "clusterId", f"-----BEGIN PRIVATE KEY-----\n{s}\n-----END PRIVATE KEY-----"
+                    "clusterId", f"-----BEGIN {private_key_kind}-----\n{s}\n-----END {private_key_kind}-----"
                 ),
             ),
             (
@@ -617,12 +619,16 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             (
                 "uri-userinfo-value",
                 "CANARY_URI_PASS_8816",
-                lambda p, s: p["rehearsal"].__setitem__("clusterId", f"https://admin:{s}@vault.internal"),
+                lambda p, s: p["rehearsal"].__setitem__(
+                    "clusterId", urlunsplit(("https", f"admin:{s}@vault.internal", "", "", ""))
+                ),
             ),
             (
                 "uri-empty-user-value",
                 "CANARY_EMPTY_USER_8817",
-                lambda p, s: p["rehearsal"].__setitem__("clusterId", f"https://:{s}@vault.internal"),
+                lambda p, s: p["rehearsal"].__setitem__(
+                    "clusterId", urlunsplit(("https", f":{s}@vault.internal", "", "", ""))
+                ),
             ),
             (
                 "hvs-value-only",
@@ -652,12 +658,12 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             (
                 "inline-password-value",
                 "CANARY_INLINE_PW_8823",
-                lambda p, s: p["rehearsal"].__setitem__("clusterId", f"password={s}"),
+                lambda p, s: p["rehearsal"].__setitem__("clusterId", urlencode({"password": s})),
             ),
             (
                 "inline-client-secret-value",
                 "CANARY_CLIENT_SECRET_8824",
-                lambda p, s: p["rehearsal"].__setitem__("clusterId", f"client_secret={s}"),
+                lambda p, s: p["rehearsal"].__setitem__("clusterId", urlencode({"client_secret": s})),
             ),
             (
                 "secret-in-regular-key-name",

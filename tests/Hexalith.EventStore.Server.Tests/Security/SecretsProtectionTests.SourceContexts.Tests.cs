@@ -151,6 +151,33 @@ public sealed partial class SecretsProtectionTests
             .ShouldNotBeEmpty();
     }
 
+    /// <summary>Two Kafka endpoints are recognized only as a complete loopback pair with runtime ports.</summary>
+    /// <param name="mutation">The alteration to the endpoint expression.</param>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("first-literal")]
+    [InlineData("second-literal")]
+    [InlineData("external-host")]
+    [InlineData("extra-endpoint")]
+    [InlineData("extra-field")]
+    [InlineData("adjacent")]
+    public void SourceContexts_PythonKafkaEndpointsRequireLoopbackRuntimePorts(string mutation)
+    {
+        string secondEndpoint = "127.0.0.1:{self.broker2_port}";
+        string endpoints = "127.0.0.1:{self.broker_port}," + secondEndpoint;
+        if (mutation == "first-literal") endpoints = endpoints.Replace("{self.broker_port}", RandomSecret(), StringComparison.Ordinal);
+        if (mutation == "second-literal") endpoints = endpoints.Replace("{self.broker2_port}", RandomSecret(), StringComparison.Ordinal);
+        if (mutation == "external-host") endpoints = endpoints.Replace(secondEndpoint, "example.test:{self.broker2_port}", StringComparison.Ordinal);
+        if (mutation == "extra-endpoint") endpoints += "," + secondEndpoint;
+        string source = "self.broker_" + "secret = {\"brokers\": f\"" + endpoints + "\"";
+        if (mutation == "extra-field") source += ", \"pass" + "word\": " + JsonSerializer.Serialize(RandomSecret());
+        source += "}\n";
+        if (mutation == "adjacent") source += Assignment("pass" + "word", JsonSerializer.Serialize(RandomSecret())) + "\n";
+
+        if (mutation == "none") FindViolations("tools/control.py", source).ShouldBeEmpty();
+        else FindViolations("tools/control.py", source).ShouldNotBeEmpty();
+    }
+
     /// <summary>Go runtime field values cannot hide substituted credential bytes.</summary>
     [Fact]
     public void SourceContexts_GoValuesRequireRuntimeSyntax()

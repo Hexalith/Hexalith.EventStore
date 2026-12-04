@@ -15,6 +15,25 @@ SPEC.loader.exec_module(v)
 
 
 class ExtProtectionPolicyTests(unittest.TestCase):
+    def commitment(self, when='2026-12-03'):
+        return {
+            'Owner': 'EventStore Maintainer', 'Repository': 'Hexalith.EventStore',
+            'RequiredArtifact': 'Scoped component fixture',
+            'AcceptedStatus': '`Committed`', 'TargetVersionOrCommit': '`' + 'a' * 40 + '`',
+            'TargetIntegrationDate': '`' + when + '`',
+            'RequiredEvidenceLevel': 'Levels 4 and 5', 'ConsumingStories': '`RQ-1`',
+            'CompatibilityContractAndVerificationCommand': 'Contract. ProtectionProfileSha256=' + 'b' * 64
+                + ' ProtectionPlatformTargetCommit=' + 'c' * 40 + ' Command: `python3 ../eventstore/tools/verify-ext-protection-1.py'
+                + ' --mode Live --profile /evidence/profile.json --evidence-root /evidence/attempts`',
+        }
+
+    def parse_commitment(self, fields, tail=''):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'register.md'
+            path.write_text('### EXT-PROTECTION-1 — Engine\n' + '\n'.join(f'| `{k}` | {v} |' for k, v in fields.items()) + '\n' + tail,
+                            encoding='utf-8')
+            return v.accepted_record(path)
+
     def test_plan_covers_owner_requirements_without_running_it(self):
         plan = v.read_json(v.PLAN_FILE)
         self.assertEqual(41, len(plan['cases']))
@@ -24,24 +43,89 @@ class ExtProtectionPolicyTests(unittest.TestCase):
 
     def test_register_accepts_future_or_past_dates_without_a_literal_date_gate(self):
         for when in ('2026-11-02', '2031-01-01', '2020-01-01'):
-            with tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / 'register.md'
-                path.write_text('### EXT-PROTECTION-1 — Engine\n' + '\n'.join([
-                    '| `AcceptedStatus` | `Committed` |', '| `TargetVersionOrCommit` | `' + 'a' * 40 + '` |',
-                    '| `TargetIntegrationDate` | `' + when + '` |',
-                    '| `CompatibilityContractAndVerificationCommand` | ProtectionProfileSha256=' + 'b' * 64 + ' ProtectionPlatformTargetCommit=' + 'c' * 40 + ' |']))
-                self.assertEqual(when, v.accepted_record(path)['TargetIntegrationDate'])
-                self.assertEqual('c' * 40, v.accepted_record(path)['platformTargetCommit'])
+            record = self.parse_commitment(self.commitment(when))
+            self.assertEqual(when, record['TargetIntegrationDate'])
+            self.assertEqual('c' * 40, record['platformTargetCommit'])
 
     def test_missing_platform_target_cannot_qualify_an_eventstore_only_record(self):
+        fields = self.commitment()
+        key = 'CompatibilityContractAndVerificationCommand'
+        fields[key] = fields[key].replace('ProtectionPlatformTargetCommit=' + 'c' * 40, '')
+        with self.assertRaisesRegex(v.Blocked, 'ACCEPTED_PLATFORM_TARGET_MISSING'):
+            self.parse_commitment(fields)
+
+    def test_incomplete_ambiguous_or_noncanonical_commitment_is_blocked(self):
+        complete = self.commitment()
+        for field in complete.keys() - {'AcceptedStatus'}:
+            with self.subTest(field=field), self.assertRaisesRegex(v.Blocked, 'INCOMPLETE_ACCEPTED_RECORD'):
+                self.parse_commitment({**complete, field: '`TBD`'})
+        with self.assertRaisesRegex(v.Blocked, 'AMBIGUOUS_COMMITMENT_FIELD'):
+            self.parse_commitment(complete, '| `AcceptedStatus` | `Uncommitted` |\n')
+        with self.assertRaisesRegex(v.Blocked, 'AMBIGUOUS_ACCEPTED_RECORD'):
+            self.parse_commitment(complete, '### EXT-PROTECTION-1')
+        with self.assertRaisesRegex(v.Blocked, 'ACCEPTED_DATE_MISSING'):
+            self.parse_commitment(self.commitment('20261203'))
+        key = 'CompatibilityContractAndVerificationCommand'
+        with self.assertRaisesRegex(v.Blocked, 'ACCEPTED_PROFILE_PIN_MISSING'):
+            self.parse_commitment({**complete, key: complete[key] + ' ProtectionProfileSha256=' + 'd' * 64})
+        with self.assertRaisesRegex(v.Blocked, 'ACCEPTED_OWNER_COMMAND_MISSING'):
+            self.parse_commitment({**complete, key: complete[key].split(' Command:')[0]})
+
+    def test_inactive_register_examples_cannot_authorize_qualification(self):
+        body = '### EXT-PROTECTION-1 — Engine\n' + '\n'.join(f'| `{k}` | {value} |' for k, value in self.commitment().items())
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'register.md'
-            path.write_text('### EXT-PROTECTION-1 — Engine\n' + '\n'.join([
-                '| `AcceptedStatus` | `Committed` |', '| `TargetVersionOrCommit` | `' + 'a' * 40 + '` |',
-                '| `TargetIntegrationDate` | `2026-11-02` |',
-                '| `CompatibilityContractAndVerificationCommand` | ProtectionProfileSha256=' + 'b' * 64 + ' |']))
-            with self.assertRaisesRegex(v.Blocked, 'ACCEPTED_PLATFORM_TARGET_MISSING'):
-                v.accepted_record(path)
+            for start, end in (('```markdown', '```'), ('<!--', '-->'), ('~~~md', '~~~')):
+                with self.subTest(start=start), self.assertRaisesRegex(v.Blocked, 'RECORD_MISSING'):
+                    path.write_text(f'{start}\n{body}\n{end}\n', encoding='utf-8')
+                    v.accepted_record(path)
+
+    def test_live_invocation_requires_exact_accepted_path_and_argument_shape(self):
+        record = self.parse_commitment(self.commitment())
+        profile, evidence, recovery = map(Path, ('/evidence/profile.json', '/evidence/attempts', '/evidence/attempts/old/original-operations'))
+        live = ['--mode', 'Live', '--profile', str(profile), '--evidence-root', str(evidence)]
+        v.require_owner_command(record, live, profile, evidence, None)
+        v.require_owner_command(record, [*live, '--recover-journal', str(recovery)], profile, evidence, recovery)
+        for changed in ([*live, '--mode', 'Live'], [*live[:4], '--evidence-root', '/evidence/other'], list(reversed(live))):
+            with self.subTest(changed=changed), self.assertRaisesRegex(v.Blocked, 'ACCEPTED_OWNER_COMMAND_MISMATCH'):
+                v.require_owner_command(record, changed, profile, evidence, None)
+        for changed in ('TBD', record['ownerCommand'] + ' && different-command'):
+            with self.subTest(command=changed), self.assertRaisesRegex(v.Blocked, 'ACCEPTED_OWNER_COMMAND_MISMATCH'):
+                v.require_owner_command({**record, 'ownerCommand': changed}, live, profile, evidence, None)
+
+    def test_profile_and_plan_are_parsed_from_the_same_bytes_that_are_hashed(self):
+        rejected_profile = b'{"schema":"wrong"}'
+        plan = b'{"cases":[]}'
+        with patch.object(Path, 'read_bytes', side_effect=[rejected_profile, b'{}']) as read:
+            with self.assertRaisesRegex(v.Blocked, 'PROFILE_BINDING_MISMATCH'):
+                v.validate_profile('/unused/profile.json', {'profileSha256': v.digest(rejected_profile)}, v.digest(plan))
+            read.assert_called_once()
+        with patch.object(Path, 'read_bytes', side_effect=[plan, b'{}']) as read:
+            self.assertEqual(({'cases': []}, v.digest(plan)), v.qualification_plan())
+            read.assert_called_once()
+
+    def test_installation_must_report_the_exact_loaded_engine_before_enrollment(self):
+        profile = {'targetCommit': 'a' * 40, 'engineBinary': {'sha256': 'b' * 64}}
+        match = {'agentsRuntimeEnabled': False, 'storeIdentity': 'store', 'deploymentIdentity': 'deployment',
+                 'engineSourceRevision': 'a' * 40, 'engineBinarySha256': 'b' * 64}
+        self.assertEqual({'storeIdentity': 'store', 'deploymentIdentity': 'deployment'}, v.installed_identity(match, profile))
+        for changed in ({'engineBinarySha256': 'c' * 64}, {'engineSourceRevision': 'd' * 40}, {'engineSourceRevision': None}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(v.Failed, 'INSTALLED_ENGINE_IDENTITY_MISMATCH'):
+                v.installed_identity({**match, **changed}, profile)
+
+    def test_recovery_captures_originals_once_and_rejects_normal_request_digest_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Path(directory)
+            expected = {'operationId': 'one', 'role': 'executor', 'action': 'DestroyDekManifest', 'bindingDigest': 'binding'}
+            path = journal / 'one.request.json'
+            v.durable(path, expected)
+            with patch.object(v, 'read_json', wraps=v.read_json) as read:
+                captures = v.capture_recovery_originals(journal, 'binding')
+                read.assert_called_once_with(path)
+            path.write_bytes(v.canonical({**expected, 'originalRequestSha256': 'a' * 64}))
+            self.assertEqual([expected], captures)
+            with self.assertRaisesRegex(v.Blocked, 'ORIGINAL_OPERATION_JOURNAL_INVALID'):
+                v.capture_recovery_originals(journal, 'binding')
 
     def test_uncommitted_and_unpinned_records_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:

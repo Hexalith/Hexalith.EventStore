@@ -103,6 +103,31 @@ public sealed class InteractionMixedSnapshotProtectionTests
         fixture.OwnedBuffers.All(bytes => bytes.All(value => value == 0)).ShouldBeTrue();
     }
 
+    /// <summary>An erased entry with an altered reference is not equivalent to its exact committed carrier.</summary>
+    [Fact]
+    public async Task MixedSnapshotRejectsAlteredErasedEntryReferenceBeforeErasureCheck()
+    {
+        var fixture = new InteractionMixedSnapshotFixture();
+        var token = TestContext.Current.CancellationToken;
+        var write = await fixture.Service.ProtectSnapshotAsync(fixture.Owner, fixture.Source, fixture.StateType, fixture.Occurrence, token);
+        await fixture.Service.CompletePayloadProtectionAsync(write.CompletionContext!, PayloadProtectionPersistenceOutcome.Persisted, token);
+        var carrier = write.ProtectionResult.State.ShouldBeOfType<ProtectedSnapshotEntriesV2>();
+        var erased = fixture.Bindings[1];
+        var wrongEntry = carrier.Entries[1] with { KeyReference = carrier.Entries[0].KeyReference };
+        wrongEntry.KeyReference.ShouldNotBe(erased.KeyReference);
+        var altered = carrier with { Entries = [carrier.Entries[0], wrongEntry] };
+        fixture.Authority.ResolveErasedStoredAsync(fixture.Owner, InteractionSnapshotEntries.EntryOccurrence(fixture.Occurrence, wrongEntry.Path),
+            Arg.Any<byte[]>(), wrongEntry.KeyReference, token).Returns(erased);
+        fixture.Authority.IsIrreversiblyErasedAsync(erased, token).Returns(true);
+
+        var replay = await fixture.Service.TryReplaySnapshotAsync(fixture.Owner, altered, write.ProtectionResult.Metadata,
+            fixture.StateType, fixture.Occurrence, token);
+
+        replay.IsUnreadable.ShouldBeTrue();
+        replay.State.ShouldBeNull();
+        await fixture.Authority.DidNotReceive().IsIrreversiblyErasedAsync(erased, Arg.Any<CancellationToken>());
+    }
+
     /// <summary>Unrelated Target/Value domain members inside an authenticated protected value remain compatible.</summary>
     [Theory]
     [InlineData("{\"Target\":\"queue-a\",\"Value\":5}")]

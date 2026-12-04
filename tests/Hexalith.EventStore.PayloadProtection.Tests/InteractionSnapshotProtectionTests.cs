@@ -295,6 +295,38 @@ public sealed class InteractionSnapshotProtectionTests
         opened.IsUnreadable.ShouldBeTrue(); opened.State.ShouldBeNull(); fixture.Occurrences.Record.Sealed.PayloadBytes.ShouldBe(original);
     }
 
+    /// <summary>Another occurrence or key reference cannot select a retained replay skeleton.</summary>
+    [Theory]
+    [InlineData("tenant")]
+    [InlineData("sequence")]
+    [InlineData("reference")]
+    public async Task WholeSnapshotRejectsSubstitutedErasureBindingBeforeSkeletonRead(string changed)
+    {
+        var fixture = Create();
+        var binding = fixture.Binding;
+        var identity = binding.Identity;
+        var token = TestContext.Current.CancellationToken;
+        var write = await fixture.Service.ProtectSnapshotAsync(identity.Owner, State("{\"ProtectedContent\":ENVELOPE}"),
+            StateType, Occurrence(binding), token);
+        var wrong = changed switch
+        {
+            "tenant" => binding with { Identity = identity with { Owner = new AggregateIdentity("tenant-b", identity.Owner.Domain, identity.Owner.AggregateId),
+                Target = identity.Target with { TenantId = "tenant-b" } } },
+            "sequence" => binding with { Identity = identity with { Sequence = identity.Sequence + 1 } },
+            _ => binding with { KeyReference = "01ARZ3NDEKTSV4RRFFQ69G5FAW" },
+        };
+        fixture.Bindings.ResolveErasedStoredAsync(identity.Owner, Occurrence(binding), Arg.Any<byte[]>(), binding.KeyReference, token).Returns(wrong);
+        fixture.Bindings.IsIrreversiblyErasedAsync(wrong, token).Returns(true);
+
+        var replay = await fixture.Service.TryReplaySnapshotAsync(identity.Owner, write.ProtectionResult.State, write.ProtectionResult.Metadata,
+            StateType, Occurrence(binding), token);
+
+        replay.IsUnreadable.ShouldBeTrue();
+        replay.UnreadableReason.ShouldBe(UnreadableProtectedDataReason.BytesMetadataMismatch);
+        await fixture.Bindings.DidNotReceive().ReadErasedSnapshotSkeletonAsync(Arg.Any<InteractionProtectionBinding>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await fixture.Bindings.DidNotReceive().IsIrreversiblyErasedAsync(Arg.Any<InteractionProtectionBinding>(), Arg.Any<CancellationToken>());
+    }
+
     private static string Expand(string template) => template.Replace("ENVELOPE", Envelope, StringComparison.Ordinal).Replace("TARGET", Target, StringComparison.Ordinal);
     private static JsonElement State(string template) => JsonSerializer.Deserialize<JsonElement>(Expand(template));
     private static PayloadProtectionOccurrenceContext Occurrence(InteractionProtectionBinding binding)

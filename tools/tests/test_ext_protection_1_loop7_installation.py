@@ -88,6 +88,12 @@ class PairedCheckoutPreflightTests(unittest.TestCase):
                     subprocess.run(['git', '-C', str(root), 'update-ref', 'refs/remotes/origin/main', heads[selected]], check=True)
             with self.assertRaisesRegex(v.Blocked, 'DISTINCT_PLATFORM_CHECKOUT_REQUIRED'):
                 v.paired_checkout_preflight(roots[0], record, {**profile, 'platformRoot': str(roots[0])})
+            nested = roots[0] / 'nested'
+            nested.mkdir()
+            with self.assertRaisesRegex(v.Blocked, 'EXACT_OWNER_REPOSITORY_ROOT_REQUIRED'):
+                v.paired_checkout_preflight(roots[0], record, {
+                    **profile, 'platformRoot': str(nested), 'platformTargetCommit': heads[0],
+                })
 
 
 class ShippedRoleClosureTests(unittest.TestCase):

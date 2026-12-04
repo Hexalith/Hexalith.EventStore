@@ -17,8 +17,10 @@ import re
 import secrets
 import hmac
 import atexit
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -34,6 +36,11 @@ MAX_EXACT_INTEGER = 9007199254740991
 MAX_NATIVE_LONG = 9223372036854775807
 MAX_OBSERVATION_BYTES = 16 * 1024 * 1024
 OBSERVATION_VERIFICATION_SECONDS = 30
+COMMITMENT_FIELDS = frozenset({
+    'Owner', 'Repository', 'RequiredArtifact', 'TargetVersionOrCommit', 'TargetIntegrationDate',
+    'CompatibilityContractAndVerificationCommand', 'RequiredEvidenceLevel', 'AcceptedStatus', 'ConsumingStories',
+})
+OWNER_ENTRY_POINT = ('python3', '../eventstore/tools/verify-ext-protection-1.py')
 
 
 class Blocked(Exception):
@@ -92,39 +99,84 @@ def durable(path, value):
         os.close(fd)
 
 
+def visible_register_lines(source):
+    """Skip commented and fenced examples when reading the register table."""
+    source = re.sub(r'<!--.*?(?:-->|\Z)', '', source, flags=re.S)
+    fence = None
+    for line in source.splitlines():
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = marker[1]
+        else:
+            yield line
+
+
 def accepted_record(register):
-    source = Path(register).read_text()
-    section = re.search(r'^### EXT-PROTECTION-1 .*?(?=^### |^## |\Z)', source, re.M | re.S)
-    if not section:
+    source = '\n'.join(visible_register_lines(Path(register).read_text(encoding='utf-8')))
+    sections = re.findall(r'^### EXT-PROTECTION-1(?:[ \t][^\n]*)?(?:\n|\Z)(.*?)(?=^### |^## |\Z)', source, re.M | re.S)
+    if not sections:
         raise Blocked('RECORD_MISSING')
+    if len(sections) != 1:
+        raise Blocked('AMBIGUOUS_ACCEPTED_RECORD')
     fields = {}
-    for line in section.group().splitlines():
+    for line in sections[0].splitlines():
         match = re.match(r'^\| `([^`]+)` \| (.*) \|$', line)
         if match:
-            fields[match[1]] = match[2].strip('`')
+            name, value = match.groups()
+            if name in fields:
+                raise Blocked('AMBIGUOUS_COMMITMENT_FIELD')
+            value = value.strip()
+            fields[name] = value[1:-1] if value.startswith('`') and value.endswith('`') and value.count('`') == 2 else value
     if fields.get('AcceptedStatus') not in ('Committed', 'Available'):
         raise Blocked('DependencyNotAvailable:EXT-PROTECTION-1')
+    if any(not fields.get(name) or fields[name].upper() == 'TBD' for name in COMMITMENT_FIELDS):
+        raise Blocked('INCOMPLETE_ACCEPTED_RECORD')
     if not re.fullmatch(r'[0-9a-f]{40}', fields.get('TargetVersionOrCommit', '')):
         raise Blocked('IMMUTABLE_TARGET_MISSING')
     try:
-        date.fromisoformat(fields['TargetIntegrationDate'])
-    except (KeyError, ValueError):
+        accepted_date = fields['TargetIntegrationDate']
+        if date.fromisoformat(accepted_date).isoformat() != accepted_date:
+            raise ValueError()
+    except ValueError:
         raise Blocked('ACCEPTED_DATE_MISSING') from None
     # An accepted hash lives inside the existing compatibility field, not a tenth schema row.
-    pin = re.search(r'ProtectionProfileSha256=([0-9a-f]{64})(?![0-9a-f])', fields.get('CompatibilityContractAndVerificationCommand', ''))
-    if not pin:
-        raise Blocked('ACCEPTED_PROFILE_PIN_MISSING')
-    fields['profileSha256'] = pin[1]
-    platform_pin = re.search(r'ProtectionPlatformTargetCommit=([0-9a-f]{40})(?![0-9a-f])', fields.get('CompatibilityContractAndVerificationCommand', ''))
-    if not platform_pin:
-        raise Blocked('ACCEPTED_PLATFORM_TARGET_MISSING')
-    fields['platformTargetCommit'] = platform_pin[1]
+    compatibility = fields['CompatibilityContractAndVerificationCommand']
+    for key, label, size, error in (
+        ('profileSha256', 'ProtectionProfileSha256=', 64, 'ACCEPTED_PROFILE_PIN_MISSING'),
+        ('platformTargetCommit', 'ProtectionPlatformTargetCommit=', 40, 'ACCEPTED_PLATFORM_TARGET_MISSING'),
+    ):
+        pin = re.search(rf'(?<!\w){label}([0-9a-f]{{{size}}})(?![\w-])', compatibility)
+        if compatibility.count(label) != 1 or pin is None:
+            raise Blocked(error)
+        fields[key] = pin[1]
+    command = re.search(r'(?<!\w)Command: `([^`\r\n]+)`', compatibility)
+    if compatibility.count('Command:') != 1 or command is None:
+        raise Blocked('ACCEPTED_OWNER_COMMAND_MISSING')
+    fields['ownerCommand'] = command[1]
     return fields
+
+
+def require_owner_command(record, argv, profile, evidence_root, recover):
+    """Bind the sole installed qualification invocation; recovery cannot qualify."""
+    live = ['--mode', 'Live', '--profile', str(profile), '--evidence-root', str(evidence_root)]
+    expected_args = live if recover is None else [*live, '--recover-journal', str(recover)]
+    if record['ownerCommand'] != shlex.join([*OWNER_ENTRY_POINT, *live]) or list(argv) != expected_args:
+        raise Blocked('ACCEPTED_OWNER_COMMAND_MISMATCH')
+
+
+def qualification_plan():
+    raw = PLAN_FILE.read_bytes()
+    return strict_json(raw), digest(raw)
 
 
 def exact_checkout(root, expected):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.DEVNULL, text=True).strip()
+    if Path(git('rev-parse', '--show-toplevel')).resolve() != Path(root).resolve():
+        raise Blocked('EXACT_OWNER_REPOSITORY_ROOT_REQUIRED')
     if git('rev-parse', 'HEAD') != expected or git('status', '--porcelain', '--untracked-files=all'):
         raise Blocked('EXACT_CLEAN_OWNER_CHECKOUT_REQUIRED')
     if subprocess.run(['git', '-C', str(root), 'merge-base', '--is-ancestor', expected, 'origin/main'],
@@ -169,7 +221,7 @@ def validate_profile(path, record, plan_sha):
     raw = Path(path).read_bytes()
     if digest(raw) != record['profileSha256']:
         raise Blocked('PROFILE_HASH_MISMATCH')
-    profile = read_json(path)
+    profile = strict_json(raw)
     if set(profile) != {'schema', 'targetCommit', 'platformTargetCommit', 'platformRoot', 'roleProgramContract', 'planSha256', 'tenantReferences', 'roles', 'engineBinary', 'capabilityTrust'} \
             or profile['schema'] != 'ext-protection-1-profile/v3' \
             or profile['targetCommit'] != record['TargetVersionOrCommit'] or profile['planSha256'] != plan_sha \
@@ -2252,6 +2304,32 @@ def require_executed_operation_producer(original, expected, binding, attempt_nam
             and original['Producer'] == selected_producer, 'OPERATION_PRODUCER_ORIGINAL_SUBSTITUTED')
 
 
+def installed_identity(inspection, profile):
+    require(inspection['agentsRuntimeEnabled'] is False and inspection['storeIdentity'] and inspection['deploymentIdentity'],
+            'INSTALLATION_SCOPE_INVALID')
+    require(inspection.get('engineSourceRevision') == profile['targetCommit']
+            and inspection.get('engineBinarySha256') == profile['engineBinary']['sha256'], 'INSTALLED_ENGINE_IDENTITY_MISMATCH')
+    return {'storeIdentity': inspection['storeIdentity'], 'deploymentIdentity': inspection['deploymentIdentity']}
+
+
+def capture_recovery_originals(journal, binding):
+    originals = []
+    for path in sorted([*journal.glob('*.request.json'), *journal.glob('*.seal-identity.json')]):
+        original = read_json(path)
+        sealed = path.name.endswith('.seal-identity.json')
+        suffix = '.seal-identity.json' if sealed else '.request.json'
+        if (not isinstance(original, dict) or original.get('operationId') != path.name[:-len(suffix)]
+                or original.get('bindingDigest') != binding or original.get('role') not in ROLE_NAMES
+                or sealed != ('originalRequestSha256' in original)
+                or sealed and (not HEX.fullmatch(original.get('originalRequestSha256') or '')
+                               or not str(original.get('action')).startswith('Seal') or 'canaryBase64' in original)):
+            raise Blocked('ORIGINAL_OPERATION_JOURNAL_INVALID')
+        originals.append(original)
+    if not originals:
+        raise Blocked('ORIGINAL_OPERATION_JOURNAL_EMPTY')
+    return originals
+
+
 def execute(profile, record, plan, attempt, recover=None):
     binding = digest({'target': profile['targetCommit'], 'platformTarget': profile['platformTargetCommit'],
                       'roleProgramContract': profile['roleProgramContract'], 'profile': record['profileSha256'], 'plan': profile['planSha256'],
@@ -2267,20 +2345,18 @@ def execute(profile, record, plan, attempt, recover=None):
         old_binding = read_json(Path(recover).parent / 'binding.json')
         if old_binding['bindingDigest'] != binding:
             raise Blocked('RECOVERY_BINDING_CHANGED')
-        originals = sorted([*Path(recover).glob('*.request.json'), *Path(recover).glob('*.seal-identity.json')])
-        if not originals:
-            raise Blocked('ORIGINAL_OPERATION_JOURNAL_EMPTY')
+        originals = capture_recovery_originals(Path(recover), binding)
         inventory_request = {'operationId': uuid.uuid4().hex, 'action': 'LookupAttemptOperations', 'bindingDigest': binding,
                              'originalAttemptId': Path(recover).parent.name}
         inventory_proof = roles['enrollment'].request(inventory_request)
         inventory = response(inventory_proof)
-        expected = [{'operationId': read_json(p)['operationId'], 'requestSha256': read_json(p).get('originalRequestSha256', digest(read_json(p)))} for p in originals]
+        expected = [{'operationId': original['operationId'], 'requestSha256': original.get('originalRequestSha256', digest(original))}
+                    for original in originals]
         require(inventory.get('originalAttemptId') == Path(recover).parent.name and
                 sorted(inventory.get('operationIdentities', []), key=lambda i: i['operationId']) == sorted(expected, key=lambda i: i['operationId']),
                 'ORIGINAL_OPERATION_JOURNAL_INCOMPLETE')
         durable(attempt / 'original-attempt-inventory.json', inventory_proof)
-        for original_file in originals:
-            original = read_json(original_file)
+        for original in originals:
             lookup_original(roles[original['role']], original, journal)
         return
     required = sorted({s for c in plan['cases'] for s in c['steps']})
@@ -2289,8 +2365,7 @@ def execute(profile, record, plan, attempt, recover=None):
         request = {'operationId': uuid.uuid4().hex, 'action': 'InspectInstallation', 'bindingDigest': binding, 'requiredOperations': required}
         proof = roles[name].request(request)
         value = response(proof)
-        require(value['agentsRuntimeEnabled'] is False and value['storeIdentity'] and value['deploymentIdentity'], 'INSTALLATION_SCOPE_INVALID')
-        installations[name] = {'storeIdentity': value['storeIdentity'], 'deploymentIdentity': value['deploymentIdentity']}
+        installations[name] = installed_identity(value, profile)
         if name == 'executor':
             require(set(required) <= set(value['supportedOperations']), 'INSTALLED_DRIVER_INCOMPLETE')
         if name == 'observer':
@@ -2355,15 +2430,16 @@ def execute(profile, record, plan, attempt, recover=None):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('Source', 'Live'), default='Source')
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--evidence-root', type=Path)
     parser.add_argument('--recover-journal', type=Path)
     args = parser.parse_args(argv)
-    plan = read_json(PLAN_FILE)
     if args.mode == 'Source':
-        print(json.dumps({'mode': 'Source', 'cases': len(plan['cases']), 'planSha256': digest(PLAN_FILE.read_bytes()), 'liveExecuted': False}))
+        plan, plan_sha = qualification_plan()
+        print(json.dumps({'mode': 'Source', 'cases': len(plan['cases']), 'planSha256': plan_sha, 'liveExecuted': False}))
         return 0
     if args.profile is None or args.evidence_root is None or not args.profile.is_absolute() or not args.evidence_root.is_absolute():
         parser.error('Live requires absolute --profile and --evidence-root references')
@@ -2371,8 +2447,10 @@ def main(argv=None):
     attempt.mkdir(parents=True, exist_ok=False)
     try:
         record = accepted_record(Path.cwd() / '_bmad-output/planning-artifacts/external-dependency-register.md')
+        require_owner_command(record, argv, args.profile, args.evidence_root, args.recover_journal)
         exact_checkout(ROOT, record['TargetVersionOrCommit'])
-        profile = validate_profile(args.profile, record, digest(PLAN_FILE.read_bytes()))
+        plan, plan_sha = qualification_plan()
+        profile = validate_profile(args.profile, record, plan_sha)
         paired_checkout_preflight(ROOT, record, profile)
         execute(profile, record, plan, attempt, args.recover_journal)
         status, code = ('RECOVERED', 'EXACT_ORIGINAL_RECOVERED') if args.recover_journal else ('PASS', 'OWNER_COMPONENT_CONTRACT_PASSED')
