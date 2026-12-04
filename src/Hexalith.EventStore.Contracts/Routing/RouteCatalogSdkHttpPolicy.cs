@@ -12,6 +12,14 @@ public static class RouteCatalogSdkHttpPolicy
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(verbs);
         ArgumentNullException.ThrowIfNull(policies);
+        if (owner == "Hexalith.EventStore.Operations.Endpoints.DeadLetterOperationsEndpointExtensions"
+            && method.Trim('/') == "internal/dead-letters/subscriber-delivery")
+        {
+            // This witness exists only on the configured isolated Development receiver.
+            return verbs.SequenceEqual(["POST"], StringComparer.Ordinal)
+                && policies.SequenceEqual(["EventStoreSidecarChannel"], StringComparer.Ordinal);
+        }
+
         (string? operation, string verb) = (owner, method.Trim('/')) switch
         {
             ("Hexalith.EventStore.Controllers.CommandsController", "api/v1/commands/workload" or "api/v1/commands/bound/workload")

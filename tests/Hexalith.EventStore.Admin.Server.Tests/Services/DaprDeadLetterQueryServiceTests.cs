@@ -52,7 +52,7 @@ public sealed class DaprDeadLetterQueryServiceTests {
 
         result.TotalCount.ShouldBe(2);
         Uri uri = handler.LastRequest.ShouldNotBeNull().RequestUri.ShouldNotBeNull();
-        uri.AbsolutePath.ShouldBe("/internal/dead-letters");
+        uri.AbsolutePath.ShouldBe("/internal/dead-letters/list");
         uri.Query.ShouldContain("tenantId=tenant-a");
         uri.Query.ShouldContain("count=1");
         uri.Query.ShouldContain("continuationToken=0");
@@ -60,7 +60,7 @@ public sealed class DaprDeadLetterQueryServiceTests {
         _ = daprClient.Received(1).CreateInvokeMethodRequest(
             HttpMethod.Get,
             "eventstore-operations",
-            "internal/dead-letters",
+            "internal/dead-letters/list",
             Arg.Any<IReadOnlyCollection<KeyValuePair<string, string>>>());
     }
 

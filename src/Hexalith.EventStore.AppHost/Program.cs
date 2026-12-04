@@ -445,6 +445,7 @@ bool testSubscriberEnabled = bool.TryParse(builder.Configuration["EnablePubSubTe
 string testSubscriberTopic = builder.Configuration["EVENTSTORE_TEST_SUBSCRIBER_TOPIC"]?.Trim() ?? "tenant-a.counter.events";
 string testSubscriberAuthSecret = builder.Configuration["EVENTSTORE_TEST_SUBSCRIBER_AUTH_SECRET"]?.Trim() ?? Guid.NewGuid().ToString("N");
 if (testSubscriberEnabled && builder.Environment.IsDevelopment()) {
+    var testSubscriberChannel = builder.AddParameter("test-subscriber-app-channel", () => testSubscriberAuthSecret, secret: true);
     var subscriberProofState = builder.AddDaprComponent("subscriber-proof-state", "state.redis",
         new DaprComponentOptions { LocalPath = ResolveDaprConfigPath("statestore-subscriber-proof.yaml") });
     IResourceBuilder<ProjectResource> testSubscriber = builder.AddProject<Projects.Hexalith_EventStore_TestSubscriber>("eventstore-test-subscriber")
@@ -459,8 +460,8 @@ if (testSubscriberEnabled && builder.Environment.IsDevelopment()) {
         .WaitFor(eventStore);
 
     _ = testSubscriber
-        .WithEnvironment("EVENTSTORE_TEST_SUBSCRIBER_TOPIC", testSubscriberTopic)
-        .WithEnvironment("EVENTSTORE_TEST_SUBSCRIBER_AUTH_SECRET", testSubscriberAuthSecret);
+        .WithEventStoreAppChannelToken(testSubscriberChannel)
+        .WithEnvironment("EVENTSTORE_TEST_SUBSCRIBER_TOPIC", testSubscriberTopic);
 }
 
 await builder.Build().RunAsync().ConfigureAwait(false);

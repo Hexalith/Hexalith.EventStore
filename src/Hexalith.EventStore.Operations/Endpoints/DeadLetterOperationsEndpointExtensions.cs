@@ -53,23 +53,32 @@ internal static class DeadLetterOperationsEndpointExtensions
             }).RequireEventStoreChannel();
         if (options.IsolatedSubscriberRecovery && endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment())
         {
-            _ = endpoints.MapPost(InternalRoute + "/subscriber-delivery", ObserveSubscriberDeliveryAsync)
+            Delegate observe = ObserveSubscriberDeliveryAsync;
+            var endpoint = endpoints.MapPost(InternalRoute + "/subscriber-delivery", observe)
                 .RequireEventStoreChannel();
+            endpoint.Finally(builder => builder.Metadata.Add(
+                new DevelopmentOperationsHttpWitness(builder.RequestDelegate, observe.Method, "subscriber-delivery")));
         }
 
         MapOperator(InternalRoute + "/count", "GET", (Delegate)CountAsync, "count");
-        MapOperator(InternalRoute, "GET", (Delegate)ListAsync, "list");
+        MapOperator(InternalRoute + "/list", "GET", (Delegate)ListAsync, "list");
+        // A Dapr literal parent ACL masks the child action grants, even for a
+        // different verb. Keep the existing HTTP path compatible without cataloging it.
+        MapOperator(InternalRoute, "GET", (Delegate)ListAsync, "list", observe: false);
         MapOperator(InternalRoute + "/retry", "POST", (Delegate)RetryAsync, "retry");
         MapOperator(InternalRoute + "/skip", "POST", (Delegate)SkipAsync, "skip");
         MapOperator(InternalRoute + "/archive", "POST", (Delegate)ArchiveAsync, "archive");
         return endpoints;
 
-        void MapOperator(string path, string verb, Delegate handler, string operation)
+        void MapOperator(string path, string verb, Delegate handler, string operation, bool observe = true)
         {
             var endpoint = endpoints.MapMethods(path, [verb], handler)
                 .RequireAuthorization(OperationsHttpSecurityExtensions.PolicyPrefix + operation,
                     EventStoreHttpHostSecurityExtensions.HumanPolicy);
-            endpoint.Finally(builder => builder.Metadata.Add(new DevelopmentOperationsHttpWitness(builder.RequestDelegate, handler.Method, operation)));
+            if (observe)
+            {
+                endpoint.Finally(builder => builder.Metadata.Add(new DevelopmentOperationsHttpWitness(builder.RequestDelegate, handler.Method, operation)));
+            }
         }
     }
 

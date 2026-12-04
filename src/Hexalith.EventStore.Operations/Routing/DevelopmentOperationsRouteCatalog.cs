@@ -1,4 +1,7 @@
+using Hexalith.EventStore.Operations.Configuration;
 using Hexalith.EventStore.ServiceDefaults.Routing;
+
+using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.Operations.Routing;
 
@@ -19,8 +22,10 @@ internal static class DevelopmentOperationsRouteCatalog
             await fence.WaitForCaptureAsync(token).ConfigureAwait(false);
             var surface = fence.Observe();
             string owner = typeof(Endpoints.DeadLetterOperationsEndpointExtensions).FullName!;
+            int expectedEndpoints = provider.GetRequiredService<IOptions<EventStoreOperationsOptions>>()
+                .Value.IsolatedSubscriberRecovery ? 6 : 5;
             if (surface.FenceVersion != FiniteRouteCatalogReceiver.TechnicalVersion
-                || surface.Endpoints.Count(endpoint => endpoint.Http?.Owner == owner) != 5
+                || surface.Endpoints.Count(endpoint => endpoint.Http?.Owner == owner) != expectedEndpoints
                 || surface.Endpoints.Any(endpoint => endpoint.Http is { } http && http.Owner != owner))
                 throw new InvalidOperationException("The complete actual SDK Operations endpoint inventory is required.");
             if (configuration["DAPR_APP_ID"] is { Length: > 0 } sidecar && sidecar != appId)

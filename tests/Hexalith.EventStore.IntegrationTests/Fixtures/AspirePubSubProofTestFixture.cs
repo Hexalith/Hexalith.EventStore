@@ -3,6 +3,7 @@ using global::Aspire.Hosting.ApplicationModel;
 using global::Aspire.Hosting.Testing;
 
 using Hexalith.EventStore.AppHost;
+using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.IntegrationTests.Helpers;
 using Hexalith.EventStore.IntegrationTests.Security;
 
@@ -14,11 +15,13 @@ using StackExchange.Redis;
 namespace Hexalith.EventStore.IntegrationTests.Fixtures;
 
 public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
-    private const string AuthHeaderName = "X-Test-Auth";
-    private const string RedisEndpoint = "localhost:6379";
+    internal const string LiveTopic = "tenant-a.counter.events";
+    internal const string SubscriberRoute = "/events/tenant-a-counter-events";
+    private const string AuthHeaderName = "dapr-api-token";
     private static readonly TimeSpan s_sampleInvocationReadinessTimeout = TimeSpan.FromSeconds(90);
 
-    private readonly ProjectionDeliveryWriterProtocolTestLease _writerProtocolLease = new();
+    private readonly PrivateAuthenticationInfrastructure _infrastructure = new();
+    private ProjectionDeliveryWriterProtocolTestLease? _writerProtocolLease;
 
     private DistributedApplication? _app;
     private IDistributedApplicationTestingBuilder? _builder;
@@ -38,6 +41,9 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
     public Uri EventStoreSidecarEndpoint => (_app ?? throw new InvalidOperationException("Test infrastructure was not initialized."))
         .GetEndpoint("eventstore-dapr-cli", "http");
 
+    internal Uri OperationsSidecarEndpoint => (_app ?? throw new InvalidOperationException("Test infrastructure was not initialized."))
+        .GetEndpoint(PrivateAuthenticationInfrastructure.ProofOperations + "-dapr-cli", "http");
+
     public IDatabase RedisDatabase => (_redis ?? throw new InvalidOperationException(
         "Redis multiplexer not initialized. Ensure InitializeAsync has completed.")).GetDatabase();
 
@@ -52,24 +58,29 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
     public async Task RestartSubscriberAsync(CancellationToken cancellationToken)
     {
         const string subscriber = "eventstore-test-subscriber";
+        await SetResourceRunningAsync(subscriber, running: false, cancellationToken).ConfigureAwait(false);
+        await SetResourceRunningAsync(subscriber, running: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task SetOperationsRunningAsync(bool running, CancellationToken cancellationToken)
+        => SetResourceRunningAsync(PrivateAuthenticationInfrastructure.ProofOperations, running, cancellationToken);
+
+    internal RouteCatalogGenerationReadback ReadCommittedCatalog() => _infrastructure.ReadCommittedGateway();
+
+    private async Task SetResourceRunningAsync(string resourceName, bool running, CancellationToken cancellationToken)
+    {
         DistributedApplication app = _app ?? throw new InvalidOperationException("Test infrastructure was not initialized.");
-        ExecuteCommandResult stopped = await app.ResourceCommands
-            .ExecuteCommandAsync(subscriber, KnownResourceCommands.StopCommand, cancellationToken).ConfigureAwait(false);
-        if (!stopped.Success)
+        ExecuteCommandResult result = await app.ResourceCommands.ExecuteCommandAsync(resourceName,
+            running ? KnownResourceCommands.StartCommand : KnownResourceCommands.StopCommand, cancellationToken).ConfigureAwait(false);
+        if (!result.Success)
         {
-            throw new InvalidOperationException("The test subscriber could not be stopped.");
+            throw new InvalidOperationException($"The private {resourceName} resource lifecycle command failed.");
         }
 
-        _ = await app.ResourceNotifications.WaitForResourceAsync(subscriber, KnownResourceStates.TerminalStates, cancellationToken)
-            .ConfigureAwait(false);
-        ExecuteCommandResult started = await app.ResourceCommands
-            .ExecuteCommandAsync(subscriber, KnownResourceCommands.StartCommand, cancellationToken).ConfigureAwait(false);
-        if (!started.Success)
-        {
-            throw new InvalidOperationException("The test subscriber could not be restarted.");
-        }
-
-        _ = await app.ResourceNotifications.WaitForResourceHealthyAsync(subscriber, cancellationToken).ConfigureAwait(false);
+        if (running)
+            _ = await app.ResourceNotifications.WaitForResourceHealthyAsync(resourceName, cancellationToken).ConfigureAwait(false);
+        else
+            _ = await app.ResourceNotifications.WaitForResourceAsync(resourceName, KnownResourceStates.TerminalStates, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask InitializeAsync() {
@@ -81,12 +92,14 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
         SnapshotAndSet("DOTNET_ENVIRONMENT", "Development");
         SnapshotAndSet("EventStore__Actors__AggregateActorTypeName", AggregateActorTypeName);
         SnapshotAndSet("EnablePubSubTestSubscriber", "true");
+        SnapshotAndSet("EVENTSTORE_TEST_SUBSCRIBER_TOPIC", LiveTopic);
         SnapshotAndSet("EVENTSTORE_TEST_SUBSCRIBER_AUTH_SECRET", SubscriberAuthSecret);
         SnapshotAndSet("EventStore__Publisher__TestPublishFaultFilePath", FaultFilePath);
         SnapshotAndSet("EventStore__Publisher__TestPublishFaultCorrelationIdPrefix", null);
         SnapshotAndSet("EventStore__Drain__InitialDrainDelay", "00:00:01");
         SnapshotAndSet("EventStore__Drain__DrainPeriod", "00:00:01");
         SnapshotAndSet("EventStore__Drain__MaxDrainPeriod", "00:00:05");
+        SnapshotAndSet("EventStore__Drain__MaxDrainAttempts", "50");
 
         // Clear any leftover fault file from a previous crashed run before launching the AppHost
         // so EventStore does not see a ghost fault on first publish.
@@ -94,10 +107,13 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
 
         try {
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            await _infrastructure.StartAsync(cts.Token).ConfigureAwait(false);
+            _writerProtocolLease = new ProjectionDeliveryWriterProtocolTestLease(_infrastructure.RedisEndpoint);
 
             _builder = await DistributedApplicationTestingBuilder
                 .CreateAsync<Projects.Hexalith_EventStore_AppHost>()
                 .ConfigureAwait(false);
+            _infrastructure.Configure(_builder, includePubSubSubscriber: true);
 
             _ = _builder.Services.AddLogging(logging => {
                 _ = logging.SetMinimumLevel(LogLevel.Debug);
@@ -114,7 +130,7 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
             _app = await _builder.BuildAsync().ConfigureAwait(false);
             await _app.StartAsync(cts.Token).ConfigureAwait(false);
 
-            _eventStoreClient = _app.CreateHttpClient("eventstore");
+            _eventStoreClient = _infrastructure.CreateClient(_app.GetEndpoint("eventstore", "https"));
             _eventStoreClient.Timeout = TimeSpan.FromSeconds(60);
             string sourceCommit = await ProjectionDeliveryWriterProtocolTestLease
                 .ReadExactSourceCommitAsync(cts.Token)
@@ -144,35 +160,46 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
                 .WaitAsync(TimeSpan.FromMinutes(3), cts.Token)
                 .ConfigureAwait(false);
 
+            _ = await _app.ResourceNotifications
+                .WaitForResourceHealthyAsync(PrivateAuthenticationInfrastructure.ProofOperations, cts.Token)
+                .ConfigureAwait(false);
+
             // Resource health alone does not prove the Dapr invocation boundary is usable; the
             // fixed `sample` app-id can still resolve to a torn-down instance from a previous
             // collection. Probe the exact boundary before any test issues a command.
-            await DaprInvocationReadinessProbe.WaitForSampleInvocationAsync(
-                    _app.GetEndpoint("eventstore-dapr-cli", "http"),
-                    expectedReady: true,
-                    s_sampleInvocationReadinessTimeout,
-                    cts.Token)
-                .ConfigureAwait(false);
+            using var sidecar = new HttpClient { BaseAddress = EventStoreSidecarEndpoint };
+            await DaprInvocationReadinessProbe.WaitAsync(
+                expectedReady: true,
+                probeAsync: token => sidecar.GetAsync("/v1.0/invoke/sample/method/health", token),
+                s_sampleInvocationReadinessTimeout,
+                TimeSpan.FromMilliseconds(250),
+                cts.Token).ConfigureAwait(false);
 
             _subscriberClient = _app.CreateHttpClient("eventstore-test-subscriber");
             _subscriberClient.Timeout = TimeSpan.FromSeconds(60);
             _ = _subscriberClient.DefaultRequestHeaders.TryAddWithoutValidation(AuthHeaderName, SubscriberAuthSecret);
 
-            // Connect to the Redis backing the DAPR state store / pub/sub. `dapr init` runs Redis on
-            // localhost:6379 (see HexalithEventStoreExtensions); Aspire does not manage this resource.
+            // Read only from this run's own Redis, never the developer's ambient Dapr store.
             _redis = await ConnectionMultiplexer.ConnectAsync(new ConfigurationOptions {
-                EndPoints = { RedisEndpoint },
+                EndPoints = { _infrastructure.RedisEndpoint },
                 ConnectTimeout = 5_000,
                 SyncTimeout = 5_000,
                 AbortOnConnectFail = false,
                 AllowAdmin = false,
             }).ConfigureAwait(false);
         }
-        catch {
+        catch (Exception initializationException) {
             // xUnit does not invoke DisposeAsync when InitializeAsync throws, so restore the env-var
             // block here to keep this fixture's mutations from polluting downstream test collections.
-            await SafeShutdownAsync().ConfigureAwait(false);
-            RestoreEnvironmentSnapshot();
+            try {
+                await SafeShutdownAsync().ConfigureAwait(false);
+            }
+            catch (Exception cleanupException) {
+                throw new AggregateException(initializationException, cleanupException);
+            }
+            finally {
+                RestoreEnvironmentSnapshot();
+            }
             throw;
         }
     }
@@ -189,7 +216,9 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
     private async Task SafeShutdownAsync() {
         Exception? markerRestorationException = null;
         try {
-            await _writerProtocolLease.RestoreAsync().ConfigureAwait(false);
+            if (_writerProtocolLease is not null) {
+                await _writerProtocolLease.RestoreAsync().ConfigureAwait(false);
+            }
         }
         catch (Exception ex) {
             markerRestorationException = ex;
@@ -235,6 +264,8 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
 
             _builder = null;
         }
+
+        await _infrastructure.DisposeAsync().ConfigureAwait(false);
 
         if (markerRestorationException is not null) {
             throw new InvalidOperationException(

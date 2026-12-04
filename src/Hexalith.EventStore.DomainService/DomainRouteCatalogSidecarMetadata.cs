@@ -10,7 +10,8 @@ using Microsoft.AspNetCore.Routing;
 namespace Hexalith.EventStore.DomainService;
 
 /// <summary>Private witness created only by the actual SDK subscription mapper.</summary>
-internal sealed class DomainRouteCatalogSidecarMetadata(RequestDelegate? actualRequest, string path, string pubsub, string topic, bool declarative, EventStoreSubscriptionSkipPolicy acknowledgedSkips)
+internal sealed class DomainRouteCatalogSidecarMetadata(RequestDelegate? actualRequest, string path, string pubsub, string topic,
+    bool declarative, EventStoreSubscriptionSkipPolicy acknowledgedSkips, string? developmentReplayAppId = null)
 {
     internal const string Operation = "sdk-sidecar:domain-events";
 
@@ -35,6 +36,7 @@ internal sealed class DomainRouteCatalogSidecarMetadata(RequestDelegate? actualR
             TechnicalHttpActionObservation.AssemblyIdentity(assembly)[^64..], pubsub, topic)
         {
             AcknowledgedSkips = acknowledgedSkips,
+            DevelopmentReplayAppId = developmentReplayAppId,
         };
     }
 

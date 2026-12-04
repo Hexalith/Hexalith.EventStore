@@ -124,6 +124,8 @@ public sealed partial class HttpHostSecurityTests
     [InlineData("/internal/dead-letters", false)]
     [InlineData("/internal/dead-letters?tenantId=tenant-a&tenantId=tenant-a", false)]
     [InlineData("/internal/dead-letters?tenantId=tenant-a", true)]
+    [InlineData("/internal/dead-letters/list?tenantId=tenant-a", true)]
+    [InlineData("/internal/dead-letters/list?tenantId=tenant-b", false)]
     public async Task ListRequiresOneExplicitAuthorizedTenant(string path, bool allowed)
     {
         IDeadLetterDrainActor actor = Substitute.For<IDeadLetterDrainActor>();

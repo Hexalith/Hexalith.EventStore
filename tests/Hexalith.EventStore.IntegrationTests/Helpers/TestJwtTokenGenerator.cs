@@ -29,14 +29,19 @@ public static class TestJwtTokenGenerator {
         string? issuer = null,
         string? audience = null,
         string? role = null,
-        string algorithm = SecurityAlgorithms.HmacSha256Signature) {
+        string algorithm = SecurityAlgorithms.HmacSha256Signature,
+        string? surface = null,
+        bool useCanonicalGrants = false) {
         var claims = new List<Claim>
         {
             new("sub", subject),
         };
 
         if (tenants is not null) {
-            claims.Add(new Claim("tenants", JsonSerializer.Serialize(tenants)));
+            if (useCanonicalGrants)
+                claims.AddRange(tenants.Select(tenant => new Claim("eventstore:tenant", tenant)));
+            else
+                claims.Add(new Claim("tenants", JsonSerializer.Serialize(tenants)));
         }
 
         if (tenantId is not null) {
@@ -48,11 +53,18 @@ public static class TestJwtTokenGenerator {
         }
 
         if (permissions is not null) {
-            claims.Add(new Claim("permissions", JsonSerializer.Serialize(permissions)));
+            if (useCanonicalGrants)
+                claims.AddRange(permissions.Select(permission => new Claim("eventstore:permission", permission)));
+            else
+                claims.Add(new Claim("permissions", JsonSerializer.Serialize(permissions)));
         }
 
         if (role is not null) {
             claims.Add(new Claim("role", role));
+        }
+
+        if (surface is not null) {
+            claims.Add(new Claim("eventstore:surface", surface));
         }
 
         DateTime expiresAt = expires ?? DateTime.UtcNow.AddHours(1);

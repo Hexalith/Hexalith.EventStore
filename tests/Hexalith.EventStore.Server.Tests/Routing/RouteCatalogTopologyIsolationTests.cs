@@ -62,6 +62,32 @@ public class RouteCatalogTopologyIsolationTests
     }
 
     [Theory]
+    [InlineData("events/widget", "POST", true, null)]
+    [InlineData("events/widget", "GET", true, "unqualified-subscriber-replay-grant")]
+    [InlineData("events/widget/*", "POST", true, "unqualified-subscriber-replay-grant")]
+    [InlineData("events/widget", "POST", false, "unqualified-subscriber-replay-grant")]
+    public void SubscriberReplayRequiresItsExactObservedCallerMethodAndVerb(
+        string method, string verb, bool expectedCaller, string? refusal)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        const string operation = "sdk-sidecar:domain-events";
+        const string callback = "events/widget";
+        string caller = fixture.Hosts[0].AppId;
+        var subscription = new RouteCatalogSidecarTransport("owner", RouteCatalogTestFixture.Hash("owner"), "pubsub", "widgets.events")
+        {
+            DevelopmentReplayAppId = expectedCaller ? caller : null,
+        };
+        var auxiliary = new RouteCatalogAuxiliaryOperation("sample", callback, operation, "widgets") { Sidecar = subscription };
+        var receiver = new RouteCatalogReceiverSurface(FiniteRouteCatalogReceiver.Version,
+            [new("/" + callback, ["POST"], operation, ["channel-policy"], false, false, true) { Sidecar = subscription }]);
+        void Validate() => RouteCatalogTopologyValidator.ValidateDevelopment(fixture.Observations[0].TopologyDocuments[0],
+            Acl(caller, method, verb), SchemaThree(fixture.Envelope), fixture.Hosts, "sample", [auxiliary], receiver);
+
+        if (refusal is null) Validate();
+        else Should.Throw<RouteCatalogValidationException>(Validate).Diagnostics.Single().Code.ShouldBe(refusal);
+    }
+
+    [Theory]
     [InlineData("process", "valid", null)]
     [InlineData("process/*", "valid", null)]
     [InlineData("process", "missing-fence", "missing-effective-finite-receiver-fence")]

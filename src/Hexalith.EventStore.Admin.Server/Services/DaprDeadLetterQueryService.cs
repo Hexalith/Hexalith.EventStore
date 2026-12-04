@@ -90,7 +90,7 @@ public sealed class DaprDeadLetterQueryService : IDeadLetterQueryService {
             query.Add(new("continuationToken", continuationToken));
         }
 
-        return await InvokeGetAsync<PagedResult<DeadLetterEntry>>(InternalRoute, query, ct).ConfigureAwait(false);
+        return await InvokeGetAsync<PagedResult<DeadLetterEntry>>(InternalRoute + "/list", query, ct).ConfigureAwait(false);
     }
 
     private async Task<T> InvokeGetAsync<T>(

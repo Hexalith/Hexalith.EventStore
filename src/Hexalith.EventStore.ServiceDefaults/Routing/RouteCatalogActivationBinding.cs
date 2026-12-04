@@ -38,6 +38,8 @@ public static class RouteCatalogActivationBinding
                 || a.Sidecar is { } sidecar && (envelope.SchemaVersion != 3 || !Digest(sidecar.CodeDigest)
                     || string.IsNullOrWhiteSpace(sidecar.Owner) || string.IsNullOrWhiteSpace(sidecar.PubSubName)
                     || string.IsNullOrWhiteSpace(sidecar.TopicName) || a.Operation != "sdk-sidecar:domain-events"
+                    || sidecar.DevelopmentReplayAppId is { } replayAppId && (envelope.Profile != "Development"
+                        || !activation.RequiredHosts.Any(host => host.AppId == replayAppId) || replayAppId == a.AppId)
                     || a.Method.IndexOfAny(['*', '{', '}']) >= 0)
                 || a.DaprCallback is { } callback && (envelope.SchemaVersion != 3 || a.Http is not null || a.NativeActor is not null
                     || callback.Kind is not ("subscribe" or "projection-notification")

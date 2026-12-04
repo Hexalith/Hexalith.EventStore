@@ -52,6 +52,7 @@ public sealed class RouteCatalogBindingReuseTests(ITestOutputHelper output)
     [InlineData("domain-auxiliary")]
     [InlineData("sidecar")]
     [InlineData("sidecar-skips")]
+    [InlineData("sidecar-replay")]
     [InlineData("cap-app")]
     [InlineData("cap-domain")]
     [InlineData("cap-version")]
@@ -113,15 +114,18 @@ public sealed class RouteCatalogBindingReuseTests(ITestOutputHelper output)
         string defaultJson = JsonSerializer.Serialize(defaultTransport, JsonSerializerOptions.Web);
         using JsonDocument document = JsonDocument.Parse(defaultJson);
         document.RootElement.TryGetProperty("acknowledgedSkips", out _).ShouldBeFalse();
+        document.RootElement.TryGetProperty("developmentReplayAppId", out _).ShouldBeFalse();
         JsonSerializer.Deserialize<RouteCatalogSidecarTransport>(defaultJson, JsonSerializerOptions.Web).ShouldBe(defaultTransport);
 
         RouteCatalogSidecarTransport explicitTransport = defaultTransport with
         {
             AcknowledgedSkips = EventStoreSubscriptionSkipPolicy.UnknownEventType | EventStoreSubscriptionSkipPolicy.NoHandlers,
+            DevelopmentReplayAppId = "eventstore-operations",
         };
         string explicitJson = JsonSerializer.Serialize(explicitTransport, JsonSerializerOptions.Web);
         using JsonDocument explicitDocument = JsonDocument.Parse(explicitJson);
         explicitDocument.RootElement.GetProperty("acknowledgedSkips").GetInt32().ShouldBe((int)explicitTransport.AcknowledgedSkips);
+        explicitDocument.RootElement.GetProperty("developmentReplayAppId").GetString().ShouldBe(explicitTransport.DevelopmentReplayAppId);
         JsonSerializer.Deserialize<RouteCatalogSidecarTransport>(explicitJson, JsonSerializerOptions.Web).ShouldBe(explicitTransport);
     }
 
@@ -363,6 +367,8 @@ public sealed class RouteCatalogBindingReuseTests(ITestOutputHelper output)
             case "sidecar": auxiliary[4] = auxiliary[4] with { Sidecar = auxiliary[4].Sidecar! with { TopicName = "changed-topic" } }; break;
             case "sidecar-skips": auxiliary[4] = auxiliary[4] with
                 { Sidecar = auxiliary[4].Sidecar! with { AcknowledgedSkips = EventStoreSubscriptionSkipPolicy.UnknownEventType } }; break;
+            case "sidecar-replay": auxiliary[4] = auxiliary[4] with
+                { Sidecar = auxiliary[4].Sidecar! with { DevelopmentReplayAppId = hosts.First(host => host.AppId != auxiliary[4].AppId).AppId } }; break;
             case "cap-app": capabilities[0] = capabilities[0] with { AppId = "changed-app" }; break;
             case "cap-domain": capabilities[0] = capabilities[0] with { Domain = "changed-domain" }; break;
             case "cap-version": capabilities[0] = capabilities[0] with { ContractVersion = "V77" }; break;

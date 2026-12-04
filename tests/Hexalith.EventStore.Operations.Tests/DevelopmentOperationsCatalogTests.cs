@@ -17,15 +17,18 @@ namespace Hexalith.EventStore.Operations.Tests;
 public sealed class DevelopmentOperationsCatalogTests
 {
     [Fact]
-    public void ExactlyFiveExistingOperatorEndpointsHaveClosedCodeWitnesses()
+    public void FiveNonShadowingOperatorEndpointsHaveClosedCodeWitnesses()
     {
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         { builder.UseEnvironment("Development"); OperationsTestCredentials.Configure(builder); });
         using var client = factory.CreateClient();
         var actual = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
             .Where(endpoint => endpoint.RoutePattern.RawText?.StartsWith("/internal/dead-letters", StringComparison.Ordinal) == true).ToArray();
-        actual.Length.ShouldBe(5);
-        foreach (var endpoint in actual)
+        actual.Length.ShouldBe(6);
+        var legacyList = actual.Single(endpoint => endpoint.RoutePattern.RawText == "/internal/dead-letters");
+        DevelopmentTechnicalHttpTransport.Observe(legacyList).ShouldBeNull();
+        legacyList.Metadata.GetOrderedMetadata<IAuthorizeData>().ShouldNotBeEmpty();
+        foreach (var endpoint in actual.Where(endpoint => !ReferenceEquals(endpoint, legacyList)))
         {
             var owner = DevelopmentTechnicalHttpTransport.Observe(endpoint).ShouldNotBeNull();
             owner.Owner.ShouldBe("Hexalith.EventStore.Operations.Endpoints.DeadLetterOperationsEndpointExtensions");
@@ -33,7 +36,7 @@ public sealed class DevelopmentOperationsCatalogTests
             DevelopmentTechnicalHttpTransport.GrantReaches("/internal/dead-letters/**", endpoint.RoutePattern.RawText!).ShouldBeTrue();
             RouteCatalogDaprGrant.Allows("/internal/dead-letters/**", endpoint.RoutePattern.RawText!).ShouldBeTrue();
             RouteCatalogDaprGrant.Allows("/internal/dead-letters/**", "/internal/dead-letters-other/count").ShouldBeFalse();
-            owner.Verbs.ShouldBe(endpoint.RoutePattern.RawText is "/internal/dead-letters" or "/internal/dead-letters/count" ? "GET" : "POST");
+            owner.Verbs.ShouldBe(endpoint.RoutePattern.RawText is "/internal/dead-letters/list" or "/internal/dead-letters/count" ? "GET" : "POST");
             var foreign = new RouteEndpoint(static _ => Task.CompletedTask, endpoint.RoutePattern, endpoint.Order, endpoint.Metadata, endpoint.DisplayName);
             DevelopmentTechnicalHttpTransport.Observe(foreign).ShouldBeNull();
             var renamed = new RouteEndpoint(endpoint.RequestDelegate!, RoutePatternFactory.Parse("/internal/dead-letters/foreign"),

@@ -1,5 +1,6 @@
 using Hexalith.EventStore.Client.Registration;
 
+using Dapr.Actors.Client;
 using Dapr.Actors.Runtime;
 
 using Hexalith.EventStore.Operations.Actors;
@@ -40,7 +41,13 @@ _ = builder.Services
     .Bind(builder.Configuration.GetSection(EventStoreOperationsOptions.SectionName))
     .ValidateOnStart();
 builder.Services.AddActors(actorOptions =>
-    actorOptions.Actors.RegisterActor<DeadLetterDrainActor>(DeadLetterDrainActor.ActorTypeName));
+{
+    actorOptions.UseJsonSerialization = true;
+    actorOptions.Actors.RegisterActor<DeadLetterDrainActor>(DeadLetterDrainActor.ActorTypeName);
+});
+// Operations records are JSON contracts. The default typed proxy uses DataContract
+// serialization and cannot carry the actor's positional records and read-only lists.
+builder.Services.AddSingleton<IActorProxyFactory>(_ => new ActorProxyFactory(new ActorProxyOptions { UseJsonSerialization = true }));
 builder.Services.AddHostedService<DeadLetterBacklogReconciler>();
 
 WebApplication app = builder.Build();

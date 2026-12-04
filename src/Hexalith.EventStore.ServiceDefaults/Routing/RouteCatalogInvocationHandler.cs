@@ -236,6 +236,10 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
                     && lease.Snapshot.AuxiliaryOperations.Any(auxiliary => auxiliary.NativeActor is null && auxiliary.DaprCallback is null && auxiliary.Sidecar is null
                         && auxiliary.AppId == appId && auxiliary.Http is not null
                         && DevelopmentTechnicalHttpTransport.Matches(auxiliary, rawMethod, request.Method.Method)))
+                && !(lease.Snapshot.Envelope.Profile == "Development" && lease.Snapshot.LocalAppId is { } replayCaller
+                    && request.Method == HttpMethod.Post && rawMethod == method
+                    && lease.Snapshot.AuxiliaryOperations.Any(auxiliary => auxiliary.AppId == appId && auxiliary.Method == method
+                        && auxiliary.Operation == "sdk-sidecar:domain-events" && auxiliary.Sidecar?.DevelopmentReplayAppId == replayCaller))
                 && !TechnicalHttpCatalogBinding.Matches(lease.Snapshot.TechnicalHttpReceivers, appId, method, request.Method.Method, lease.Snapshot.LocalAppId))
                 throw new RouteCatalogUnavailableException("The Dapr invocation target is outside the committed catalog and auxiliary inventory.");
             request.Headers.Remove(RootHeader);

@@ -229,6 +229,14 @@ public sealed class FiniteRouteCatalogReceiver
                             && operation.Method == sidecarEndpoint.RoutePattern.RawText!.Trim('/')
                             && operation.Operation == "sdk-sidecar:domain-events" && operation.Sidecar == observedSidecar))
                         throw new RouteCatalogUnavailableException("The actual SDK subscription code, component and topic are not committed.");
+                    var callers = context.Request.Headers[EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName];
+                    if (callers.Count != 0 && (callers.Count != 1 || callers[0] != observedSidecar.DevelopmentReplayAppId
+                        || !RouteCatalogPeerBinding.Matches(context.Request.Headers, snapshot)))
+                    {
+                        await sidecarLease.DisposeAsync().ConfigureAwait(false);
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return;
+                    }
                 }
                 catch (RouteCatalogUnavailableException)
                 {

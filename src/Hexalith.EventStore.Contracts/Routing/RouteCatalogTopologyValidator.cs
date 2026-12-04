@@ -112,6 +112,11 @@ public static class RouteCatalogTopologyValidator
                     string method = grant.GetProperty("name").GetString()!.TrimStart('/');
                     string canonical = method.EndsWith("/*", StringComparison.Ordinal) ? method[..^2] : method;
                     string[] verbs = [.. grant.GetProperty("httpVerb").EnumerateArray().Select(v => v.GetString()!)];
+                    if ((auxiliary ?? []).Any(operation => operation.AppId == localAppId && operation.Method == canonical
+                        && operation.Sidecar is { } subscription
+                        && (subscription.DevelopmentReplayAppId != caller || canonical != method
+                            || !verbs.SequenceEqual(["POST"], StringComparer.Ordinal))))
+                        throw Failure("unqualified-subscriber-replay-grant");
                     if (envelope.SchemaVersion == 3 && method is "ready" or "health" or "alive")
                     {
                         if (verbs.Length != 1 || verbs[0] != "GET" || receiver is null || !receiver.Endpoints.Any(endpoint =>

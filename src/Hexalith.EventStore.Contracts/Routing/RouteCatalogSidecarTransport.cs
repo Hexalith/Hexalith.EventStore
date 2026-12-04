@@ -8,4 +8,8 @@ public sealed record RouteCatalogSidecarTransport(string Owner, string CodeDiges
     /// <summary>Gets the explicit subscriber skip policy declared by both the receiver and committed catalog.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public EventStoreSubscriptionSkipPolicy AcknowledgedSkips { get; init; }
+
+    /// <summary>Gets the one Operations caller allowed to invoke this subscription for isolated Development replay.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DevelopmentReplayAppId { get; init; }
 }

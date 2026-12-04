@@ -9,6 +9,7 @@ using Hexalith.EventStore.Client.Subscriptions;
 using Hexalith.EventStore.Contracts.Authorization;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.DomainService.Tests.Fixtures;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.AspNetCore.Builder;
@@ -327,6 +328,32 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
     }
 
     [Fact]
+    public async Task ConflictingContentCannotReserveThePoisonIdentityOfAnAdmittedDelivery()
+    {
+        await using WebApplication app = BuildDevelopment(EventStoreSubscriberPoisonOutcome.Retryable,
+            EventStoreSubscriberPoisonOutcome.Retained, out IEventStoreSubscriberPoisonSink sink, out CountingWidgetHandler handler);
+        EventStoreDomainEventsOptions options = EventStoreDomainEventsOptions.ForDomain("widgets");
+        options.MaximumDeliveryAttempts = 1;
+        EventStoreDomainEventEnvelope original = KnownEnvelope(DateTimeOffset.UtcNow);
+        EventStoreDomainEventEnvelope conflict = original with { AggregateId = "widget-other" };
+        var processor = app.Services.GetRequiredService<EventStoreDomainEventProcessor>();
+
+        (await DeliverAsync(original)).ShouldBe(StatusCodes.Status200OK);
+        (await DeliverAsync(conflict)).ShouldBe(StatusCodes.Status503ServiceUnavailable);
+        (await DeliverAsync(original)).ShouldBe(StatusCodes.Status200OK);
+        handler.Count.ShouldBe(1);
+        _ = await sink.DidNotReceive().ObserveAsync(Arg.Any<EventStoreSubscriberDelivery>(),
+            Arg.Is<EventStoreSubscriberFailure>(failure => failure != null), Arg.Any<CancellationToken>());
+
+        async Task<int?> DeliverAsync(EventStoreDomainEventEnvelope envelope)
+        {
+            IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(
+                DeliveryContext(app.Services, options, envelope), envelope, processor, options, CancellationToken.None);
+            return result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode;
+        }
+    }
+
+    [Fact]
     public async Task DeliveryCarriesTheSubscriptionRouteWithOneLeadingSlash()
     {
         await using WebApplication app = BuildDevelopment(
@@ -363,6 +390,36 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
         result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(StatusCodes.Status200OK);
         context.Response.Headers[DevelopmentSubscriberPoisonSink.OutcomeHeader].ToString().ShouldBe("handled");
         handler.Count.ShouldBe(1);
+        dapr.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("unrelated-workload")]
+    public async Task ReplayClaimWithoutTheExactOperationsCallerIsRefused(string? caller)
+    {
+        DaprClient dapr = Substitute.For<DaprClient>();
+        var handler = new CountingWidgetHandler();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Services.AddSingleton<IEventStoreSubscriberPoisonSink>(
+            new DevelopmentSubscriberPoisonSink(dapr, Substitute.For<IHttpClientFactory>(), "eventstore-operations"));
+        builder.Services.AddSingleton<IEventStoreDomainEventHandler<WidgetCreated>>(handler);
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly);
+        await using WebApplication app = builder.Build();
+        EventStoreDomainEventsOptions options = EventStoreDomainEventsOptions.ForDomain("widgets");
+        EventStoreDomainEventEnvelope envelope = KnownEnvelope(DateTimeOffset.UtcNow);
+        DefaultHttpContext context = ReplayContext(app.Services, options, envelope);
+        if (caller is null)
+            _ = context.Request.Headers.Remove(EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName);
+        else
+            context.Request.Headers[EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName] = caller;
+
+        IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(context, envelope,
+            app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
+
+        result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        context.Response.Headers.ContainsKey(DevelopmentSubscriberPoisonSink.OutcomeHeader).ShouldBeFalse();
+        handler.Count.ShouldBe(0);
         dapr.ReceivedCalls().ShouldBeEmpty();
     }
 

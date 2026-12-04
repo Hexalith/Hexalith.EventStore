@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <PackageReference Include="Dapr.Client" />
+    <ProjectReference Include="..\..\samples\Hexalith.EventStore.Sample\Hexalith.EventStore.Sample.csproj" />
+    <ProjectReference Include="..\..\src\Hexalith.EventStore.DomainService\Hexalith.EventStore.DomainService.csproj" />
   </ItemGroup>
 
 </Project>

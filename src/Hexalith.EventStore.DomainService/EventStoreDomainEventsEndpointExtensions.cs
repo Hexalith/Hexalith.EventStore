@@ -77,7 +77,10 @@ public static class EventStoreDomainEventsEndpointExtensions {
         string pubsub = options.PubSubName;
         string topic = options.TopicName;
         bool declarative = endpoints.ServiceProvider.GetService<IConfiguration>()?.GetValue<bool>("Dapr:DeclarativeSubscriptions") == true;
-        endpoint.Finally(builder => builder.Metadata.Add(new DomainRouteCatalogSidecarMetadata(builder.RequestDelegate, path, pubsub, topic, declarative, options.AcknowledgedSkips)));
+        string? developmentReplayAppId = (endpoints.ServiceProvider.GetService<IEventStoreSubscriberPoisonSink>()
+            as DevelopmentSubscriberPoisonSink)?.OperationsAppId;
+        endpoint.Finally(builder => builder.Metadata.Add(new DomainRouteCatalogSidecarMetadata(
+            builder.RequestDelegate, path, pubsub, topic, declarative, options.AcknowledgedSkips, developmentReplayAppId)));
 
         if (!declarative)
         {
@@ -106,6 +109,11 @@ public static class EventStoreDomainEventsEndpointExtensions {
         bool replay = development && id is not null && sink is DevelopmentSubscriberPoisonSink developmentSink
             && Header(context, EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName) == developmentSink.OperationsAppId
             && Header(context, DevelopmentSubscriberPoisonSink.ReplayHeader) == id;
+        if (!replay && context.Request.Headers.ContainsKey(DevelopmentSubscriberPoisonSink.ReplayHeader))
+        {
+            EventStoreDomainEventsDeliveryLog.Refused(logger, "subscriber-replay-unbound");
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
         bool metadataPresent = context.Request.Headers.Keys.Any(key => key.StartsWith("cloudevent.", StringComparison.OrdinalIgnoreCase));
         EventStoreSubscriberDelivery? delivery = null;
         if (metadataPresent || !development || sink is not null)
@@ -183,10 +191,16 @@ public static class EventStoreDomainEventsEndpointExtensions {
                 return Results.Ok();
             }
 
+            // A conflicting delivery must not take over the Operations identity of an already
+            // admitted envelope. Keep it retryable rather than poisoning exact redelivery.
+            if (result == EventStoreDomainEventProcessingResult.RetryableContentConflict)
+            {
+                return MapProcessingResult(result);
+            }
+
             // Another attempt may own the marker, so expiry never relabels a concurrent or conflicting attempt.
             (EventStoreSubscriberFailureReason reason, bool retryable) = expired
-                && result is not (EventStoreDomainEventProcessingResult.RetryableInProgress
-                    or EventStoreDomainEventProcessingResult.RetryableContentConflict)
+                && result is not EventStoreDomainEventProcessingResult.RetryableInProgress
                 ? (EventStoreSubscriberFailureReason.DeliveryAgeExceeded, false) : result switch
             {
                 EventStoreDomainEventProcessingResult.SkippedUnknownEventType => (EventStoreSubscriberFailureReason.UnknownEventType, false),
@@ -195,7 +209,6 @@ public static class EventStoreDomainEventsEndpointExtensions {
                 EventStoreDomainEventProcessingResult.FailedInvalidPayload => (EventStoreSubscriberFailureReason.InvalidPayload, false),
                 EventStoreDomainEventProcessingResult.DeliveryAgeExceeded => (EventStoreSubscriberFailureReason.DeliveryAgeExceeded, false),
                 EventStoreDomainEventProcessingResult.RetryableCapabilityMismatch => (EventStoreSubscriberFailureReason.CapabilityUnavailable, true),
-                EventStoreDomainEventProcessingResult.RetryableContentConflict => (EventStoreSubscriberFailureReason.ContentConflict, true),
                 _ => (EventStoreSubscriberFailureReason.MarkerPending, true),
             };
             return await RecordFailureAsync(sink, delivery, options, reason, retryable, replay, logger, cancellationToken).ConfigureAwait(false);

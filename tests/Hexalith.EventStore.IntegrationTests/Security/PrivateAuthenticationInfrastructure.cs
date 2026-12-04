@@ -6,6 +6,8 @@ using System.Text.Json;
 using Hexalith.EventStore.Aspire;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.Contracts.Routing;
+using Hexalith.EventStore.IntegrationTests.Fixtures;
+using Hexalith.EventStore.IntegrationTests.Helpers;
 
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
@@ -18,6 +20,12 @@ namespace Hexalith.EventStore.IntegrationTests.Security;
 /// <summary>Owns the data and actor routing services for one authentication topology.</summary>
 internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
 {
+    private const string ProofSubscriber = "eventstore-test-subscriber";
+    internal const string ProofOperations = "eventstore-operations";
+    internal const string ProofDeadLetterTopic = "deadletter.tenant-a.counter.events";
+    internal const string ProofObserverRoute = "/internal/dead-letters/subscriber-delivery";
+    internal const string ProofOperatorRoute = "/internal/dead-letters";
+    private const string ProofAttempts = "2";
     private readonly OwnedAuthenticationContainer _redis;
     private DevelopmentRouteCatalogTransport? _transport;
     private string? _transportCustody;
@@ -81,31 +89,56 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
     }
 
     /// <summary>Replaces only fixture-model infrastructure; retained component ACLs and authentication remain authoritative.</summary>
-    internal void Configure(IDistributedApplicationTestingBuilder builder)
+    internal void Configure(IDistributedApplicationTestingBuilder builder, bool includePubSubSubscriber = false)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Private authentication transport requires Linux.");
         DevelopmentRouteCatalogTransport transport = _transport ?? throw new InvalidOperationException("Private transport has not started.");
         // This dedicated authentication cohort exercises gateway + Counter with the real Keycloak IdP.
         // Other fixed adapter lanes continue to cover Admin, UI and the complete AppHost model.
-        foreach (ProjectResource ancillary in builder.Resources.OfType<ProjectResource>().Where(project => project.Name is not ("eventstore" or "sample")).ToArray())
+        foreach (ProjectResource ancillary in builder.Resources.OfType<ProjectResource>().Where(project => project.Name is not ("eventstore" or "sample")
+            && (!includePubSubSubscriber || project.Name != ProofSubscriber)).ToArray())
             builder.Resources.Remove(ancillary);
-        builder.CreateResourceBuilder<ContainerResource>("security").WithContainerRuntimeArgs(
-            "--label", "hexalith.eventstore.authentication-test-owner=" + _redis.Owner);
-        ConfigurePrivateRealm(builder.Resources.OfType<ContainerResource>().Single(resource => resource.Name == "security"));
+        if (builder.Resources.OfType<ContainerResource>().SingleOrDefault(resource => resource.Name == "security") is { } security)
+        {
+            builder.CreateResourceBuilder(security).WithContainerRuntimeArgs(
+                "--label", "hexalith.eventstore.authentication-test-owner=" + _redis.Owner);
+            ConfigurePrivateRealm(security);
+        }
+        if (includePubSubSubscriber)
+        {
+            AddProofOperations(builder);
+        }
         var replacements = new Dictionary<IDaprComponentResource, IDaprComponentResource>();
+        string components = _directory.CreateSubdirectory("components").FullName;
         foreach (IDaprComponentResource component in builder.Resources.OfType<IDaprComponentResource>().ToArray())
         {
-            string source = Path.Combine(builder.AppHostDirectory, "DaprComponents", component.Name + ".yaml");
+            string sourceName = component.Name == "subscriber-proof-state" ? "statestore-subscriber-proof" : component.Name;
+            string source = Path.Combine(builder.AppHostDirectory, "DaprComponents", sourceName + ".yaml");
             string content = File.ReadAllText(source);
             content = Regex.Replace(content, @"(?m)(^[ \t]*- name: redisHost\r?\n[ \t]*value: )[^\r\n]*", "$1\"" + RedisEndpoint + "\"");
             content = Regex.Replace(content, @"(?m)(^[ \t]*- name: redisPassword\r?\n[ \t]*value: )[^\r\n]*", "$1\"\"");
-            string path = Path.Combine(_directory.FullName, component.Name + ".yaml");
+            if (includePubSubSubscriber)
+            {
+                if (component.Name is "statestore" or "pubsub")
+                    content += $"\n  - {ProofOperations}\n";
+                if (component.Name == "pubsub")
+                {
+                    content = Regex.Replace(content, @"(?m)(- name: publishingScopes\r?\n[ \t]*value: ""[^""]*)""",
+                        $"$1;{ProofOperations}=\"");
+                    content = Regex.Replace(content, @"(?m)(- name: subscriptionScopes\r?\n[ \t]*value: ""[^""]*)""",
+                        $"$1;{ProofOperations}={ProofDeadLetterTopic}\"");
+                }
+            }
+            string path = Path.Combine(components, component.Name + ".yaml");
             File.WriteAllText(path, content);
             builder.Resources.Remove(component);
             IDaprComponentResource replacement = builder.AddDaprComponent(component.Name, component.Type,
                 new DaprComponentOptions { LocalPath = path }).Resource;
             replacements.Add(component, replacement);
         }
+        string subscriberResources = _directory.CreateSubdirectory("subscriber-resources").FullName;
+        if (includePubSubSubscriber)
+            File.Copy(Path.Combine(builder.AppHostDirectory, "DaprComponents", "resiliency.yaml"), Path.Combine(subscriberResources, "resiliency.yaml"));
         var certificatePassword = builder.AddParameter("private-auth-https-" + Guid.NewGuid().ToString("N"), () => _certificate.Password, secret: true);
         int eventstorePort = OwnedAuthenticationContainer.CandidatePort();
         foreach (ProjectResource project in builder.Resources.OfType<ProjectResource>().ToArray())
@@ -134,8 +167,9 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
                         sidecar.Annotations[sidecar.Annotations.IndexOf(wait)] = new WaitAnnotation(replacement, wait.WaitType, wait.ExitCode) { WaitBehavior = wait.WaitBehavior };
                 }
                 DaprSidecarOptionsAnnotation options = sidecar.Annotations.OfType<DaprSidecarOptionsAnnotation>().Single();
-                string configuration = File.ReadAllText(options.Options.Config
-                    ?? throw new InvalidOperationException("Private authentication requires a receiver policy."));
+                string configuration = options.Options.Config is { } receiverPolicy ? File.ReadAllText(receiverPolicy)
+                    : project.Name is ProofSubscriber or ProofOperations ? ProofSubscriberPolicy
+                    : throw new InvalidOperationException("Private authentication requires a receiver policy.");
                 configuration = Regex.Replace(configuration, @"(?m)(^[ \t]*defaultAction:[ \t]*)allow\b", "${1}deny");
                 // mDNS resolves fixed application IDs outside this topology. Keep discovery
                 // in the same owned scratch boundary as state and control-plane trust.
@@ -154,12 +188,61 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
                     PlacementHostAddress = transport.PlacementAddress,
                     SchedulerHostAddress = transport.SchedulerAddress,
                     LogLevel = "warn",
+                    ResourcesPaths = project.Name == ProofSubscriber ? [subscriberResources] : options.Options.ResourcesPaths,
                 });
             }
             builder.CreateResourceBuilder(project).WithEventStoreDevelopmentRouteCatalogTransport(transport);
         }
-        ComposeCatalog(builder);
+        ComposeCatalog(builder, Path.Combine(components, "statestore.yaml"), includePubSubSubscriber);
     }
+
+    private static void AddProofOperations(IDistributedApplicationTestingBuilder builder)
+    {
+        var signingKey = builder.AddParameter("proof-operations-signing-key", () => TestJwtTokenGenerator.SigningKey, secret: true);
+        var subscriber = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>()
+            .Single(project => project.Name == ProofSubscriber));
+        _ = subscriber.WithHttpHealthCheck("/ready")
+            .WithEnvironment("EventStore__SubscriberDelivery__DevelopmentOperationsAppId", ProofOperations)
+            .WithEnvironment("EventStore__SubscriberDelivery__MaximumDeliveryAttempts", ProofAttempts)
+            .WithEnvironment("EventStore__SubscriberDelivery__MaximumDeliveryAge", "00:10:00")
+            .WithEnvironment("Authentication__JwtBearer__Issuer", TestJwtTokenGenerator.Issuer)
+            .WithEnvironment("Authentication__JwtBearer__Audience", TestJwtTokenGenerator.Audience)
+            .WithEnvironment("Authentication__JwtBearer__SigningKey", signingKey);
+
+        var state = builder.CreateResourceBuilder(builder.Resources.OfType<IDaprComponentResource>().Single(component => component.Name == "statestore"));
+        var pubsub = builder.CreateResourceBuilder(builder.Resources.OfType<IDaprComponentResource>().Single(component => component.Name == "pubsub"));
+        string projectPath = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "..", "Hexalith.EventStore.Operations",
+            "Hexalith.EventStore.Operations.csproj"));
+        _ = builder.AddProject(ProofOperations, projectPath)
+            .WithHttpEndpoint(name: "http")
+            .WithHttpHealthCheck("/ready")
+            .WithDaprSidecar(sidecar => sidecar.WithOptions(new DaprSidecarOptions { AppId = ProofOperations })
+                .WithReference(state).WithReference(pubsub))
+            .WithEnvironment("EventStore__RouteCatalog__DevelopmentBootstrap__Role", "operations-receiver")
+            .WithEnvironment("EventStoreOperations__IsolatedSubscriberRecovery", "true")
+            .WithEnvironment("EventStoreOperations__TopicName", ProofDeadLetterTopic)
+            .WithEnvironment("EventStoreOperations__LiveTopicName", AspirePubSubProofTestFixture.LiveTopic)
+            .WithEnvironment("EventStoreOperations__CaptureRoute", "/dead-letters/proof-broker")
+            .WithEnvironment("EventStoreOperations__AdminCallerAppId", "eventstore")
+            .WithEnvironment("EventStoreOperations__ReplayAppId", ProofSubscriber)
+            .WithEnvironment("EventStoreOperations__ReplayMethodName", AspirePubSubProofTestFixture.SubscriberRoute.TrimStart('/'))
+            .WithEnvironment("EventStoreOperations__MaximumDeliveryAttempts", ProofAttempts)
+            .WithEnvironment("EventStoreOperations__ReplayReminderPeriodSeconds", "2")
+            .WithEnvironment("Authentication__JwtBearer__Issuer", TestJwtTokenGenerator.Issuer)
+            .WithEnvironment("Authentication__JwtBearer__Audience", TestJwtTokenGenerator.Audience)
+            .WithEnvironment("Authentication__JwtBearer__SigningKey", signingKey);
+    }
+
+    private const string ProofSubscriberPolicy = """
+        apiVersion: dapr.io/v1alpha1
+        kind: Configuration
+        metadata:
+          name: subscriber-proof-isolated
+        spec:
+          accessControl:
+            defaultAction: deny
+            trustDomain: public
+        """;
 
     private static void ConfigurePrivateRealm(ContainerResource keycloak)
     {
@@ -223,7 +306,7 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
             },
         };
 
-    private void ComposeCatalog(IDistributedApplicationTestingBuilder builder)
+    private void ComposeCatalog(IDistributedApplicationTestingBuilder builder, string stateStorePath, bool includePubSubSubscriber)
     {
         var gateway = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>().Single(project => project.Name == "eventstore"));
         var sample = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>().Single(project => project.Name == "sample"));
@@ -233,11 +316,31 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
         DevelopmentRouteCatalogInvocation[] calls = EventStoreDomainServiceRoutes.Operational
             .Select(route => new DevelopmentRouteCatalogInvocation(gateway, route.Route, ["POST"]))
             .Append(new DevelopmentRouteCatalogInvocation(gateway, "/health", ["GET"])).ToArray();
+        var receivers = new List<DevelopmentRouteCatalogReceiver> { new(gateway, []) { TechnicalHttp = true }, new(sample, calls) };
+        if (includePubSubSubscriber)
+        {
+            var subscriber = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>()
+                .Single(project => project.Name == ProofSubscriber));
+            var operations = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>()
+                .Single(project => project.Name == ProofOperations));
+            receivers.Add(new(subscriber, [new(operations, AspirePubSubProofTestFixture.SubscriberRoute, ["POST"])]));
+            receivers.Add(new(operations,
+                [new(subscriber, ProofObserverRoute, ["POST"]), new(gateway, ProofOperatorRoute + "/list", ["GET"]),
+                    new(gateway, ProofOperatorRoute + "/count", ["GET"]), new(gateway, ProofOperatorRoute + "/retry", ["POST"]),
+                    new(gateway, ProofOperatorRoute + "/skip", ["POST"]), new(gateway, ProofOperatorRoute + "/archive", ["POST"])]));
+        }
         _catalog = builder.AddEventStoreDevelopmentRouteCatalog(gateway,
             [new(sample, typeof(Hexalith.EventStore.Sample.Counter.SampleCatalog).Assembly,
                 typeof(Hexalith.EventStore.Sample.Counter.CounterAggregate).Assembly)],
-            [new(gateway, []) { TechnicalHttp = true }, new(sample, calls)],
-            Path.Combine(_directory.FullName, "statestore.yaml"), options);
+            receivers,
+            stateStorePath, options);
+        if (includePubSubSubscriber)
+        {
+            var subscriber = receivers.Single(receiver => receiver.Project.Resource.Name == ProofSubscriber).Project;
+            var channelToken = builder.CreateResourceBuilder(builder.Resources.OfType<ParameterResource>()
+                .Single(resource => resource.Name == "test-subscriber-app-channel"));
+            _ = subscriber.WithEventStoreAppChannelToken(channelToken);
+        }
     }
 
     /// <inheritdoc/>
