@@ -131,8 +131,12 @@ public class DaprProjectionChangeNotifierTests {
         _ = actorProxyFactory.DidNotReceiveWithAnyArgs().CreateActorProxy<IETagActor>(default!, default!);
     }
 
-    [Fact]
-    public async Task NotifyProjectionChangedAsync_DetailDirectTransport_InvokesActorAndBroadcaster() {
+    /// <summary>Both Direct overloads use the same canonical tenant for the actor and broadcast.</summary>
+    /// <param name="hasDetail">Whether to use scoped detail.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NotifyProjectionChangedAsync_DirectTransport_CanonicalizesTenantForActorAndBroadcast(bool hasDetail) {
         DaprClient daprClient = Substitute.For<DaprClient>();
         IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
         IETagActor actor = Substitute.For<IETagActor>();
@@ -143,22 +147,62 @@ public class DaprProjectionChangeNotifierTests {
         var sut = new DaprProjectionChangeNotifier(daprClient, actorProxyFactory, broadcaster, options, logger, Issuer());
         var detail = new ProjectionChangedDetail(
             "order-list",
-            "acme",
+            "AcME",
             "order-123",
             new Dictionary<string, string>(StringComparer.Ordinal));
 
         _ = actorProxyFactory.CreateActorProxy<IETagActor>(Arg.Any<ActorId>(), Arg.Is(ETagActor.ETagActorTypeName))
             .Returns(actor);
 
-        await sut.NotifyProjectionChangedAsync(detail).ConfigureAwait(true);
+        if (hasDetail) {
+            await sut.NotifyProjectionChangedAsync(detail).ConfigureAwait(true);
+            await broadcaster.Received(1).BroadcastChangedAsync(
+                Arg.Is<ProjectionChangedDetail>(d =>
+                    d.ProjectionType == "order-list"
+                    && d.TenantId == "acme"
+                    && d.GroupScope == "order-123"),
+                Arg.Any<CancellationToken>()).ConfigureAwait(true);
+        }
+        else {
+            await sut.NotifyProjectionChangedAsync(detail.ProjectionType, detail.TenantId).ConfigureAwait(true);
+            await broadcaster.Received(1).BroadcastChangedAsync("order-list", "acme", Arg.Any<CancellationToken>()).ConfigureAwait(true);
+        }
 
+        _ = actorProxyFactory.Received(1).CreateActorProxy<IETagActor>(new ActorId("order-list:acme"), ETagActor.ETagActorTypeName);
         _ = await actor.Received(1).RegenerateAsync().ConfigureAwait(true);
-        await broadcaster.Received(1).BroadcastChangedAsync(
-            Arg.Is<ProjectionChangedDetail>(d =>
-                d.ProjectionType == "order-list"
-                && d.TenantId == "acme"
-                && d.GroupScope == "order-123"),
-            Arg.Any<CancellationToken>()).ConfigureAwait(true);
+    }
+
+    /// <summary>Neither overload can emit a notification or touch resources for a non-tenant.</summary>
+    /// <param name="transport">The selected transport.</param>
+    /// <param name="tenantId">An invalid or reserved tenant identifier.</param>
+    [Theory]
+    [InlineData(ProjectionChangeTransport.Direct, "sYsTeM")]
+    [InlineData(ProjectionChangeTransport.PubSub, "sYsTeM")]
+    [InlineData(ProjectionChangeTransport.Direct, " acme")]
+    [InlineData(ProjectionChangeTransport.PubSub, " acme")]
+    public async Task NotifyProjectionChangedAsync_NonTenantIsRejectedBeforeEffects(ProjectionChangeTransport transport, string tenantId) {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
+        IProjectionChangedBroadcaster broadcaster = Substitute.For<IProjectionChangedBroadcaster>();
+        IWorkloadAssertionIssuer issuer = Issuer();
+        var sut = new DaprProjectionChangeNotifier(
+            daprClient,
+            actorProxyFactory,
+            broadcaster,
+            Options.Create(new ProjectionChangeNotifierOptions { Transport = transport }),
+            Substitute.For<ILogger<DaprProjectionChangeNotifier>>(),
+            issuer);
+
+        _ = await Should.ThrowAsync<ArgumentException>(() =>
+            sut.NotifyProjectionChangedAsync("order-list", tenantId)).ConfigureAwait(true);
+        _ = await Should.ThrowAsync<ArgumentException>(() => sut.NotifyProjectionChangedAsync(
+            new ProjectionChangedDetail("order-list", tenantId, null, new Dictionary<string, string>(StringComparer.Ordinal))))
+            .ConfigureAwait(true);
+
+        daprClient.ReceivedCalls().ShouldBeEmpty();
+        actorProxyFactory.ReceivedCalls().ShouldBeEmpty();
+        broadcaster.ReceivedCalls().ShouldBeEmpty();
+        issuer.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]

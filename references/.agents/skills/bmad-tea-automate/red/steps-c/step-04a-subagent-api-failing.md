@@ -198,8 +198,7 @@ When generating Pact consumer contract tests in the ATDD red phase, provider scr
  */
 // Red scaffold: awaiting implementation. Activate this criterion and confirm RED before coding.
 test.skip('[P0] AC-1 should generate consumer contract for user registration', async () => {
-  const registrationCode = `Aa1!${crypto.randomUUID()}`;
-  const registration = { email: 'newuser@example.com', password: registrationCode };
+  const registration = { email: 'newuser@example.com', password: '<example-password>' };
   await provider
     .given('no users exist')
     .uponReceiving('a request to register a new user')
@@ -207,7 +206,10 @@ test.skip('[P0] AC-1 should generate consumer contract for user registration', a
       method: 'POST',
       path: '/api/v2/users/register',
       headers: { 'Content-Type': 'application/json' },
-      body: registration,
+      body: {
+        email: registration.email,
+        password: MatchersV3.fromProviderState('${registrationPassword}', registration.password),
+      },
     })
     .willRespondWith({
       status: 201,
@@ -224,6 +226,11 @@ test.skip('[P0] AC-1 should generate consumer contract for user registration', a
     });
 });
 ```
+
+In the provider verifier, have the matching state handler reset the test users
+and return a fresh, policy-valid test password in the `registrationPassword`
+field. Pact substitutes this value during provider verification. The pact itself retains
+only the stable mock example. See [Pact's provider-state matchers](https://docs.pact.io/implementation_guides/javascript/docs/matching#provider-state-injected-values).
 
 **Why test.skip():**
 

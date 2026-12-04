@@ -682,7 +682,8 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
     /// Story 5.5 (P-10): a real publisher → receiver round trip for both notifier overloads. The real
     /// <see cref="DaprProjectionChangeNotifier"/> signs provenance with the host's own trusted issuer, the exact
     /// published notification is delivered to <c>/projections/changed</c>, and only then do ETag regeneration and the
-    /// bounded broadcast run. Replaying the same provenance for another tenant changes nothing.
+    /// bounded broadcast run. Mixed-case publisher input uses the canonical tenant throughout.
+    /// Replaying the same provenance for another tenant changes nothing.
     /// </summary>
     /// <param name="detail">Whether the detail overload publishes the notification.</param>
     [Theory]
@@ -714,16 +715,17 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
             await publisher.NotifyProjectionChangedAsync(
                 new ProjectionChangedDetail(
                     "order-list",
-                    "acme",
+                    "AcME",
                     "order-123",
                     new Dictionary<string, string>(StringComparer.Ordinal) { ["freshness"] = "changed" }),
                 TestContext.Current.CancellationToken).ConfigureAwait(true);
         }
         else {
-            await publisher.NotifyProjectionChangedAsync("order-list", "acme", "order-123", TestContext.Current.CancellationToken).ConfigureAwait(true);
+            await publisher.NotifyProjectionChangedAsync("order-list", "AcME", "order-123", TestContext.Current.CancellationToken).ConfigureAwait(true);
         }
 
         published.ShouldNotBeNull();
+        published.TenantId.ShouldBe("acme");
         published.Provenance.ShouldNotBeNullOrWhiteSpace();
         publishedTopic.ShouldBe("acme.order-list.projection-changed");
         string initialETag = await _factory.FakeETagActor.RegenerateAsync().ConfigureAwait(true);

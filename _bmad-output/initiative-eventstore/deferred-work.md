@@ -7182,3 +7182,35 @@ status: open
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
   summary: Put authority discovery, signing-key retrieval, and queue waits inside one issuance deadline.
   evidence: Q-5 fixes the response-body deadline on the token POST. The base metadata requests retain per-HTTP-request timeouts and the gate waits depend on caller cancellation instead of an overall budget.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Require authenticated actor binding before restoring a domain-service command's administrator context.
+  evidence: QS-1. For unenrolled domains, `/process` can rebuild administrator context after a current-membership check without proving that the request is bound to the named actor. Complete-source admission is optional there. Verify the trusted actor before the membership lookup while preserving authenticated delegated commands.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Enforce a workload assertion's signed tenant binding on domain replay.
+  evidence: QS-2. The operation policy preserves authenticated resource bindings, but replay applies catalog tenant eligibility without comparing the signed tenant binding to the canonical request tenant. Prove matching signed scope is accepted and mismatched scope is denied before reconstruction.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Supply the provider verification credential in the BMad Pact CI example.
+  evidence: QH-1. Both copies of the example enforce an environment-provided test credential that their own Verify pacts step does not supply or generate.
+  status: done 2026-12-04
+  resolution: Both examples scope the configured test-provider credential to the verifier step and distinguish it from the broker token.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Keep BMad Pact examples deterministic without embedding operational credentials.
+  evidence: QH-2. Both BMad copies persist newly generated values in exact request bodies or header matcher examples, so sorting interactions cannot make repeated pact generation stable.
+  status: done 2026-12-04
+  resolution: Both copies use stable mock examples with runtime provider injection. The local Pact smoke test produced byte-identical contracts and verified live against runtime inputs.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Reject PubSub at startup when the authority cannot issue the required projection provenance.
+  evidence: QH-3. Startup accepts a generic resource-binding capability, but the built-in authority profile rejects a projection notification's binding shape. Prove startup refusal for unsupported configurations and end-to-end delivery for any supported binding profile.
+  status: done 2026-12-04
+  resolution: Startup validation distinguishes projection provenance from the issuer's domain binding support. The Development publisher still round-trips both overloads through the gateway.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Apply the shared tenant canonicalizer to both projection notifier overloads.
+  evidence: QH-4. The notifier rejects canonicalizable mixed-case tenants and permits the reserved partition through its topic and Direct actor paths. Verify one canonical topic, actor and group, and no effect for invalid or reserved tenants.
+  status: done 2026-12-04
+  resolution: Both notifier overloads use the shared public tenant canonicalizer before any transport effects. Direct and PubSub tests cover canonical routing and zero effects on denied input.

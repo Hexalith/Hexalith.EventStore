@@ -530,6 +530,39 @@ The independent lens reviewed the local follow-up diff against `5c32fa56abe00b65
 | QF-6 | medium | defer | R8. The patch carries the token POST timeout through its response body. The base discovery and signing-key requests use their own HTTP timeout, and cache/metadata gate waits use caller cancellation. They do not share one issuer-owned budget. |
 | QF-7 | low | rejected | R5. The legacy read-model bootstrap line predates the follow-up. The later native authority check is independent of projection evidence and the guide now describes that behavior. The stale wording caused no code deviation in this patch and is not used as evidence for runtime authorization. |
 
+### Quick review of the local secret-scan follow-up
+
+Both findings were confirmed in the pre-PR base `5c32fa56abe00b6508b7a44e19c50eb025e9b1e5`. They are follow-up work for the trust boundary, not regressions in the local tooling patch or acceptance evidence for the story.
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QS-1 | high | defer | R5/R8. For unenrolled `/process` domains, complete command-source proof is optional. `DomainServiceAdministratorAssertions` restores administrator context based on the request actor and a verifier's membership answer without independently binding that actor to the request. The Tenants command verifier checks current membership, not actor-to-request provenance. This is separate from the query finding QF-1. |
+| QS-2 | medium | defer | R8/R9. The workload evaluator preserves signed tenant bindings. `/replay-state` authorizes the operation and checks receiver catalog scope, but does not check whether a supplied signed tenant binding matches the reconstruction request. Operation-only callers and tenant-bound callers are currently evaluated the same way on that route. |
+
+### Quick review of the hosted follow-up — 2026-12-04
+
+The independent lens inspected the original baseline diff and isolated the
+follow-up against `5c32fa56abe00b6508b7a44e19c50eb025e9b1e5`. The two
+projection findings predate the reviewed follow-up. The two Pact findings
+are regressions in BMad skill material, not runtime changes. None is
+acceptance evidence for this story.
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QH-1 | medium | defer | The Pact provider example in both copies of `contract-testing.md` requires `TEST_ACCESS_TOKEN`, but its CI example never supplies or generates it. The correction belongs in the BMad skill material. |
+| QH-2 | medium | defer | Both BMad copies serialize fresh UUIDs into Pact request bodies or matcher examples. Repeated generation on one revision changes the Pact artifact even when the interactions are sorted. |
+| QH-3 | medium | defer | R5/R8/R9. The startup validator accepts the generic resource-binding capability, but the built-in authority issuer requires a domain binding that the projection notifier does not send. The configured host starts and skips every notification. The same guard and request shape exist at the pre-PR base. |
+| QH-4 | medium | defer | R9. The gateway callback canonicalization in Q-4 does not change the separate publisher. Both publisher overloads still use lowercase-only topic validation on the raw tenant and Direct transport does not reject the reserved partition. The publisher logic is unchanged from the pre-PR base. |
+| QH-5a | medium | carried QF-1 defer | The legacy unbound query can still reach the SDK administrator verifier. |
+| QH-5b | high | carried QS-1 defer | The command path still lacks mandatory actor binding before administrator verification in unenrolled domains. |
+| QH-6 | medium | carried QF-2 defer | A parameterized endpoint can still fall outside the canonical operation classification. |
+| QH-7a | medium | carried QF-3 defer | The callback formatter can still collapse duplicate properties before provenance is checked. |
+| QH-7b | medium | carried QF-4 defer | The callback can still emit formatter details before publisher verification. |
+| QH-8 | medium | carried QF-5 defer | Identical repeated signed caller values are still collapsed before the single-value check. |
+| QH-9 | medium | carried QF-6 defer | The token response deadline still does not cover the whole issuance operation. |
+| QH-10 | medium | carried QS-2 defer | Domain replay still does not compare a signed tenant binding before reconstruction. |
+| QH-11 | medium | verification gate | The follow-up now has hosted runs, but it does not yet have a green required gate. See the hosted verification checkpoint below. |
+
 ## Design Notes
 
 Intent gap resolved: use the existing trusted JWT issuer. Irreversibles: none. Footprint: shared auth API, hosts, transports, tests, and Tenants. `APP_API_TOKEN` proves only the sidecar channel.
@@ -720,6 +753,94 @@ run-with-temp dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/
 The [build-and-test job on the merge SHA](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47415447482/job/145329811078)
 subsequently failed. The local fix has no hosted CI result yet. Story status
 remains `in-review` pending green required checks on the fix revision.
+
+### Current review checkpoint — 2026-12-04
+
+Local verification checked `1388633e2eb1f459ea6478bcd6311fbdc5aba09f` using the existing Release assemblies. Runtime, test and build inputs did not change between the merge SHA and this tooling follow-up. Both commands exited 0:
+
+```bash
+run-with-temp dotnet tests/Hexalith.EventStore.DomainService.Tests/bin/Release/net11.0/Hexalith.EventStore.DomainService.Tests.dll \
+  -class Hexalith.EventStore.DomainService.Tests.DomainServiceTrustBoundaryTests \
+  -class Hexalith.EventStore.DomainService.Tests.DomainServiceTrustedEffectAssertionHandlerTests
+# 127 passed, 0 failed, 0 skipped
+
+run-with-temp dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.Tests.dll \
+  -class Hexalith.EventStore.Server.Tests.Authentication.DaprInternalAuthenticationHandlerTests \
+  -class Hexalith.EventStore.Server.Tests.Authentication.JwtWorkloadAssertionIssuerTests \
+  -class Hexalith.EventStore.Server.Tests.Authentication.ProductionAuthorityAuthenticationTests \
+  -class Hexalith.EventStore.Server.Tests.Integration.ETagActorIntegrationTests \
+  -class Hexalith.EventStore.Server.Tests.Validation.ProjectionChangedNotificationValidatorTests \
+  -class Hexalith.EventStore.Server.Tests.Security.SecretsProtectionTests
+# 493 passed, 0 failed, 0 skipped
+```
+
+The [blocking CI run](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47415447482) on merge revision `42c78b728fe6aa76d49e21b530e7f95e99c8e858` reported 8,968 passed, one failed and 25 not executed in the Server.Tests artifact. The sole recorded failure was `TrackedReusableContent_DoesNotContainUsableSecrets`. [Live-sidecar](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47415446408/job/145329805999) and [Tenants source mode](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47415447482/job/145329810594) passed on that merge SHA.
+
+`gh run list -R Hexalith/Hexalith.EventStore --commit 1388633e2eb1f459ea6478bcd6311fbdc5aba09f --json databaseId,status,conclusion,url,workflowName` returned no runs. The follow-up is still local and the new review findings remain open. The story stays `in-review`.
+
+### Hosted follow-up verification — 2026-12-04
+
+The same `gh run list` command now finds hosted runs on
+`1388633e2eb1f459ea6478bcd6311fbdc5aba09f`. `gh run view <run-id> -R Hexalith/Hexalith.EventStore --json jobs` verified that
+[Tenants source mode](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47439046882/job/145411628290)
+passed, while required
+[build-and-test](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47439046882/job/145411629079)
+and [live-sidecar](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47439046503/job/145411632118)
+were still running. The
+[Phase 4 gate risk matrix](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47439046429)
+and [Payload Protection](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47439046350)
+workflows failed. Neither is listed as a required main-branch check by
+`gh api repos/Hexalith/Hexalith.EventStore/rules/branches/main`.
+
+The two focused commands at the preceding checkpoint were rerun with the
+existing Release assemblies: 127 DomainService and 493 Server tests passed,
+with zero failures or skips. After the review notes were written, this
+standalone tracked-content scan also passed 1/1:
+
+```bash
+run-with-temp dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.Tests.dll \
+  -method Hexalith.EventStore.Server.Tests.Security.SecretsProtectionTests.TrackedReusableContent_DoesNotContainUsableSecrets
+```
+
+The quick review added four deferred items and carried forward the prior
+findings without duplicating them in the ledger. Runtime and test code were
+unchanged. Keep the plan and ticket `in-review` pending the required hosted
+verification and review disposition. No commit was created.
+
+### QH-1 through QH-4 fixes — 2026-12-04
+
+The four new findings are fixed in the working tree based on
+`1388633e2eb1f459ea6478bcd6311fbdc5aba09f`. The built-in JWT issuer's
+projection-specific startup check leaves its domain binding support unchanged.
+Both notifier overloads validate and canonicalize the public tenant before
+publication, ETag regeneration, or broadcast. The two BMad copies now inject
+the provider credential in CI and keep runtime values out of the Pact fixture.
+
+The repository-pinned Debug build used source references and wrote artifacts
+beneath the tracked-file test view in `run-with-temp`. It passed with zero
+warnings and errors. The test executable ran against that view using the
+owning repository's read-only index for the tracked-content scan:
+
+```bash
+dotnet build tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj \
+  -c Debug -m:1 --artifacts-path "$repo_view/artifacts" -p:UseHexalithProjectReferences=true
+env GIT_DIR="$git_dir" GIT_WORK_TREE="$repo_view" \
+  dotnet "$repo_view/artifacts/bin/Hexalith.EventStore.Server.Tests/debug/Hexalith.EventStore.Server.Tests.dll" \
+  -class Hexalith.EventStore.Server.Tests.Configuration.ProjectionChangeNotifierOptionsTests \
+  -class Hexalith.EventStore.Server.Tests.Projections.DaprProjectionChangeNotifierTests \
+  -class Hexalith.EventStore.Server.Tests.Projections.DaprProjectionChangeNotifierSignalRTests \
+  -class Hexalith.EventStore.Server.Tests.Projections.DaprProjectionChangeNotifierLeaseTests \
+  -class Hexalith.EventStore.Server.Tests.Integration.ETagActorIntegrationTests \
+  -class Hexalith.EventStore.Server.Tests.Authentication.JwtWorkloadAssertionIssuerTests \
+  -class Hexalith.EventStore.Server.Tests.Security.SecretsProtectionTests
+# 462 passed, 0 failed, 0 skipped
+```
+
+An isolated Pact JS 17.1.4 smoke job extracted the values from the examples,
+compared the two BMad copies, generated byte-identical contracts on two runs,
+and verified the contract against a loopback test provider using runtime
+credentials and provider-state input. The story remains `in-review`. The
+working-tree fixes have no commit or hosted checks.
 
 ## Migrated epic acceptance criteria
 

@@ -59,18 +59,13 @@ public sealed partial class JwtWorkloadAssertionIssuer(
 
     /// <inheritdoc />
     /// <remarks>Binding requires admitted symmetric Development signing or explicit enrolled authority-profile support.</remarks>
-    public bool CanBindResources
-    {
-        get
-        {
-            JwtBearerAuthenticationOptions contract = contractOptions.Get(EventStoreWorkloadAuthenticationDefaults.JwtContractOptionsName);
-            WorkloadAssertionIssuerOptions issuer = issuerOptions.CurrentValue;
-            return !string.IsNullOrWhiteSpace(issuer.Workload)
-                && (!string.IsNullOrWhiteSpace(contract.SigningKey)
-                    || issuer.EnableResourceBindingRequests && issuer.HasClientCredentials())
-                && JwtBearerAuthenticationContract.Validate(contract, environment, EventStoreWorkloadAuthenticationDefaults.JwtContractSection).Succeeded;
-        }
-    }
+    public bool CanBindResources => CanBindResourcesCore(allowAuthority: true);
+
+    /// <summary>
+    /// Gets whether the issuer can bind projection provenance to tenant, projection type, and topic.
+    /// The authority profile requires a domain binding, which projection notifications do not have.
+    /// </summary>
+    internal bool CanBindProjectionNotifications => CanBindResourcesCore(allowAuthority: false);
 
     /// <summary>
     /// Gets the support-safe reason a client-credentials token cannot be attached for one audience and operation, or
@@ -163,6 +158,16 @@ public sealed partial class JwtWorkloadAssertionIssuer(
     {
         _gate.Dispose();
         _metadataGate.Dispose();
+    }
+
+    private bool CanBindResourcesCore(bool allowAuthority)
+    {
+        JwtBearerAuthenticationOptions contract = contractOptions.Get(EventStoreWorkloadAuthenticationDefaults.JwtContractOptionsName);
+        WorkloadAssertionIssuerOptions issuer = issuerOptions.CurrentValue;
+        return !string.IsNullOrWhiteSpace(issuer.Workload)
+            && (!string.IsNullOrWhiteSpace(contract.SigningKey)
+                || allowAuthority && issuer.EnableResourceBindingRequests && issuer.HasClientCredentials())
+            && JwtBearerAuthenticationContract.Validate(contract, environment, EventStoreWorkloadAuthenticationDefaults.JwtContractSection).Succeeded;
     }
 
     private string? Sign(JwtBearerAuthenticationOptions contract, WorkloadAssertionIssuerOptions issuer, WorkloadAssertionRequest request)
