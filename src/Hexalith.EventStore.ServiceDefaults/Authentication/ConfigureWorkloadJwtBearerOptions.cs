@@ -76,6 +76,7 @@ public sealed class ConfigureWorkloadJwtBearerOptions(
         JwtBearerAuthenticationContract.Configure(options, contract);
         options.TokenValidationParameters.ValidAudience = null;
         options.TokenValidationParameters.ValidAudiences = [workload.Audience!.Trim()];
+        options.TokenValidationParameters.IgnoreTrailingSlashWhenValidatingAudience = false;
         options.TokenValidationParameters.PropertyBag = new Dictionary<string, object> { [ConfiguredMarkerKey] = true };
     }
 

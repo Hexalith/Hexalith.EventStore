@@ -63,7 +63,7 @@ public partial class ProjectionNotificationController(
             return BadRequest();
         }
 
-        string? provenanceDenial = await provenanceVerifier.VerifyAsync(notification, cancellationToken).ConfigureAwait(false);
+        (string tenant, string? provenanceDenial) = await provenanceVerifier.VerifyTenantAsync(notification, cancellationToken).ConfigureAwait(false);
         if (provenanceDenial is not null) {
             int statusCode = provenanceDenial == WorkloadAuthenticationReasons.VerifierUnavailable
                 ? StatusCodes.Status503ServiceUnavailable
@@ -72,9 +72,9 @@ public partial class ProjectionNotificationController(
             return StatusCode(statusCode);
         }
 
-        string actorId = $"{notification.ProjectionType}:{notification.TenantId}";
+        string actorId = $"{notification.ProjectionType}:{tenant}";
 
-        Log.NotificationReceived(logger, notification.ProjectionType, notification.TenantId, notification.EntityId);
+        Log.NotificationReceived(logger, notification.ProjectionType, tenant, notification.EntityId);
 
         try {
             IETagActor proxy = actorProxyFactory.CreateActorProxy<IETagActor>(
@@ -92,7 +92,7 @@ public partial class ProjectionNotificationController(
                 if (HasDetail(notification)) {
                     var detail = new ProjectionChangedDetail(
                         notification.ProjectionType,
-                        notification.TenantId,
+                        tenant,
                         string.IsNullOrWhiteSpace(notification.GroupScope) ? null : notification.GroupScope,
                         notification.Metadata ?? EmptyMetadata);
 
@@ -101,12 +101,12 @@ public partial class ProjectionNotificationController(
                 }
                 else {
                     await broadcaster.BroadcastChangedAsync(
-                        notification.ProjectionType, notification.TenantId, cancellationToken)
+                        notification.ProjectionType, tenant, cancellationToken)
                         .ConfigureAwait(false);
                 }
             }
             catch (Exception ex) {
-                Log.BroadcastFailed(logger, notification.ProjectionType, notification.TenantId, ex.GetType().Name);
+                Log.BroadcastFailed(logger, notification.ProjectionType, tenant, ex.GetType().Name);
             }
 
             return Ok();

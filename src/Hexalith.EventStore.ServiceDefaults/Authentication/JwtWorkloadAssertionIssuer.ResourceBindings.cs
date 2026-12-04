@@ -17,15 +17,16 @@ public sealed partial class JwtWorkloadAssertionIssuer
             string? endpoint = await ResolveTokenEndpointAsync(contract, issuer, cancellationToken).ConfigureAwait(false);
             if (endpoint is null) return null;
             HttpClient client = httpClientFactory.CreateClient(HttpClientName);
+            using var requestDeadline = CreateTokenRequestDeadline(client, cancellationToken);
             using var form = new FormUrlEncodedContent(new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["grant_type"] = "client_credentials", ["client_id"] = issuer.ClientId!, ["client_secret"] = issuer.ClientSecret!,
                 ["scope"] = issuer.BuildScope(request.Audience, request.Operation), ["authorization_details"] = encoded,
             });
             using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint)) { Content = form };
-            using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, requestDeadline.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) { LogTokenRequestFailed(logger, (int)response.StatusCode); return null; }
-            using JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, cancellationToken).ConfigureAwait(false);
+            using JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, requestDeadline.Token).ConfigureAwait(false);
             if (!document.RootElement.TryGetProperty("access_token", out JsonElement accessToken) || accessToken.ValueKind != JsonValueKind.String
                 || string.IsNullOrWhiteSpace(accessToken.GetString())) return null;
             string token = accessToken.GetString()!;
@@ -59,7 +60,7 @@ public sealed partial class JwtWorkloadAssertionIssuer
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or IOException or InvalidDataException or InvalidOperationException
-            or TaskCanceledException or ArgumentException or SecurityTokenException)
+            or OperationCanceledException or ArgumentException or SecurityTokenException)
         {
             LogIssuerUnavailable(logger, "bound-authority-unavailable");
             return null;

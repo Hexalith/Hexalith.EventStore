@@ -58,9 +58,11 @@ public class ProjectionChangedNotificationValidatorTests {
         validator.Validate(new ProjectionChangedNotification("order-list", "acme", Metadata: entryOversize)).IsValid.ShouldBeFalse();
     }
 
-    [Fact]
-    public void ValidNotification_Passes() {
-        var notification = new ProjectionChangedNotification("order-list", "acme");
+    [Theory]
+    [InlineData("acme")]
+    [InlineData("AcMe")]
+    public void ValidNotification_Passes(string tenant) {
+        var notification = new ProjectionChangedNotification("order-list", tenant);
 
         FluentValidation.Results.ValidationResult result = _validator.Validate(notification);
 
@@ -130,7 +132,7 @@ public class ProjectionChangedNotificationValidatorTests {
     }
 
     [Theory]
-    [InlineData("ACME")]       // Uppercase
+    [InlineData("SyStEm")]     // Reserved regardless of case
     [InlineData("-acme")]      // Leading hyphen
     [InlineData("acme-")]      // Trailing hyphen
     [InlineData("Acme Corp")]  // Space + uppercase

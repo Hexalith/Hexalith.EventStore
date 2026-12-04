@@ -85,6 +85,7 @@ public sealed partial class DomainServiceTrustBoundaryTests
         var query = new QueryEnvelope("tenant-a", "widget", "widget-1", "authority-probe", "{}"u8.ToArray(), "authority-correlation", "actor-1", isGlobalAdmin: true)
         { OriginalActorId = "actor-1", CallerAuthority = new("authenticated-caller", ["ProjectUser"], ["read_metadata"]) };
         int calls = 0;
+        int administratorChecks = 0;
         IDomainQueryHandler handler = Substitute.For<IDomainQueryHandler>();
         handler.Domain.Returns("widget"); handler.QueryType.Returns("authority-probe");
         IHttpContextAccessor? accessor = null;
@@ -101,7 +102,15 @@ public sealed partial class DomainServiceTrustBoundaryTests
             accessor.HttpContext!.User.IsInRole("ProjectUser").ShouldBeFalse();
             return QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { allowed = true }));
         });
-        await using WebApplication app = await StartAsync(configureServices: services => services.AddSingleton(handler));
+        await using WebApplication app = await StartAsync(configureServices: services =>
+        {
+            services.AddSingleton(handler);
+            services.AddSingleton<IDomainServiceAdministratorVerifier>(new DelegateVerifier(_ =>
+            {
+                administratorChecks++;
+                return false;
+            }));
+        });
         accessor = app.Services.GetRequiredService<IHttpContextAccessor>();
         Dictionary<string, object> bindings = QueryCallerAuthorityBinding.Bind(query).ToDictionary(pair => pair.Key, pair => (object)pair.Value);
         if (mutation == "duplicate-binding") bindings[QueryCallerAuthorityBinding.DigestClaim] = new[] { bindings[QueryCallerAuthorityBinding.DigestClaim], bindings[QueryCallerAuthorityBinding.DigestClaim] };
@@ -128,5 +137,6 @@ public sealed partial class DomainServiceTrustBoundaryTests
             if (!result.Success) result.ErrorMessage.ShouldBe("safe-denial");
         }
         calls.ShouldBe(mutation == "valid" ? 1 : 0);
+        administratorChecks.ShouldBe(mutation == "valid" ? 1 : 0);
     }
 }

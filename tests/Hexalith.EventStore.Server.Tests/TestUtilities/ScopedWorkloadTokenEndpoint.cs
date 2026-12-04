@@ -45,6 +45,9 @@ internal sealed class ScopedWorkloadTokenEndpoint(string shape = "exact") : Http
     /// <summary>Gets the <c>expires_in</c> value of the token response: a number, a string, or anything else.</summary>
     public object ExpiresIn { get; init; } = 300;
 
+    /// <summary>Gets optional streaming content for the first successful response.</summary>
+    public HttpContent? FirstResponseContent { get; init; }
+
     /// <summary>Gets the requested scope parameters, in request order.</summary>
     public IReadOnlyList<string> Scopes => _scopes;
 
@@ -136,8 +139,10 @@ internal sealed class ScopedWorkloadTokenEndpoint(string shape = "exact") : Http
                 static pair => pair.Length > 1 ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : string.Empty,
                 StringComparer.Ordinal);
         string scope = form.GetValueOrDefault("scope") ?? string.Empty;
+        bool first;
         lock (_scopes)
         {
+            first = _scopes.Count == 0;
             _scopes.Add(scope);
             _bodies.Add(body);
             _uris.Add(request.RequestUri!);
@@ -156,6 +161,11 @@ internal sealed class ScopedWorkloadTokenEndpoint(string shape = "exact") : Http
                 Content = new StringContent("{\"error\":\"invalid_scope\"}", Encoding.UTF8, "application/json"),
             };
         }
+        if (first && FirstResponseContent is not null)
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = FirstResponseContent };
+        }
+
         string minted = shape switch
         {
             "extra-audience" => UnsignedToken([audience, audience == "tenants" ? "sample" : "tenants"], operation),

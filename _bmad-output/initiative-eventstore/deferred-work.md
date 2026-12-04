@@ -7156,3 +7156,29 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-20-retire-gateway-command-status-correlation-fallback.md`
   summary: Correct the status key examples in the deployment and disaster recovery guides and distinguish physical Dapr key prefixes from the logical key.
   evidence: The deployment progression, Docker Compose, and disaster recovery guides contain stale correlation-based key patterns. `CommandStatusConstants.BuildKey` was message-primary at the Story 2.20 baseline.
+
+## Deferred from the resumed Story 5.5 quick review
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Require authenticated actor binding before the SDK considers a legacy query's administrator hint.
+  evidence: The base dispatcher passed unbound query actor data to independently registered administrator verifiers. Tenants strips the hint separately. The follow-up moves supplied-binding validation before verifier invocation but leaves the legacy unbound lane intact.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Apply canonical domain-service guards to the effective selected request path.
+  evidence: Startup and late endpoint checks at base resolve only the raw route template. A selected parameterized endpoint falls into the noncanonical policy bucket even when serving a canonical path.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Reject duplicate tenant or provenance fields before binding the projection callback DTO.
+  evidence: The base gateway's MVC JSON binding can resolve duplicate fields before the callback verifier runs. Canonicalization and provenance verification have no access to the original multiplicity.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Return support-safe projection callback model-binding errors before publisher authentication.
+  evidence: The unchanged public MVC error factory can include caller-controlled formatter error paths from callback body keys before provenance verification.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Enforce physical cardinality of the signed workload caller identity.
+  evidence: The unchanged receiver evaluator deduplicates caller claims before checking count, unlike the bound issuer's claim-count check.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Put authority discovery, signing-key retrieval, and queue waits inside one issuance deadline.
+  evidence: Q-5 fixes the response-body deadline on the token POST. The base metadata requests retain per-HTTP-request timeouts and the gate waits depend on caller cancellation instead of an overall budget.

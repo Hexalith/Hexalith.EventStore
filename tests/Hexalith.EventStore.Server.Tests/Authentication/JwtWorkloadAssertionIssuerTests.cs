@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -270,6 +271,32 @@ public sealed class JwtWorkloadAssertionIssuerTests
         authority.TokenRequests.ShouldBe(2);
     }
 
+    /// <summary>Authority timeouts cover streaming token bodies and do not leave the issuance gate locked.</summary>
+    [Fact]
+    public async Task AuthorityResponseDeadlineCoversBodyAndReleasesIssuanceGate()
+    {
+        var body = new Pipe();
+        using var content = new StreamContent(body.Reader.AsStream());
+        var authority = new ScopedWorkloadTokenEndpoint { FirstResponseContent = content };
+        await using ServiceProvider services = Build(Environments.Production, AuthorityWithClient(),
+            "eventstore", authority, authorityTimeout: TimeSpan.FromSeconds(1));
+        IWorkloadAssertionIssuer issuer = services.GetRequiredService<IWorkloadAssertionIssuer>();
+        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        watchdog.CancelAfter(TimeSpan.FromSeconds(10));
+
+        try
+        {
+            (await issuer.IssueAsync(new("sample", EventStoreWorkloadOperations.DomainServiceProcess), watchdog.Token)).ShouldBeNull();
+            string? subsequent = await issuer.IssueAsync(new("tenants", EventStoreWorkloadOperations.DomainServiceQuery), watchdog.Token);
+            AssertExactlyScoped(subsequent, "tenants", EventStoreWorkloadOperations.DomainServiceQuery);
+            authority.Calls.ShouldBe(2);
+        }
+        finally
+        {
+            await body.Writer.CompleteAsync();
+        }
+    }
+
     /// <summary>Validated discovery is reused during a five-minute trust snapshot and refreshed after that bounded interval.</summary>
     [Fact]
     public async Task AuthorityDiscoveryRefreshesAfterBoundedTrustSnapshot()
@@ -484,7 +511,8 @@ public sealed class JwtWorkloadAssertionIssuerTests
         Dictionary<string, string?> settings,
         string workload,
         HttpMessageHandler? tokenEndpoint = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        TimeSpan? authorityTimeout = null)
     {
         var services = new ServiceCollection();
         _ = services.AddLogging();
@@ -502,6 +530,7 @@ public sealed class JwtWorkloadAssertionIssuerTests
         if (tokenEndpoint is not null)
         {
             _ = services.AddHttpClient(JwtWorkloadAssertionIssuer.HttpClientName)
+                .ConfigureHttpClient(client => client.Timeout = authorityTimeout ?? client.Timeout)
                 .ConfigurePrimaryHttpMessageHandler(() => tokenEndpoint);
         }
 
