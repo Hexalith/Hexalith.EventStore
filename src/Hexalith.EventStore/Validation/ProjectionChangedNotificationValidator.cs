@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 
 using FluentValidation;
 
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Projections;
 using Hexalith.EventStore.Server.Configuration;
 
@@ -29,8 +30,7 @@ public partial class ProjectionChangedNotificationValidator : AbstractValidator<
         _ = RuleFor(x => x.TenantId)
             .NotNull().WithMessage("TenantId is required")
             .NotEmpty().WithMessage("TenantId cannot be empty")
-            .MaximumLength(MaxLength).WithMessage($"TenantId cannot exceed {MaxLength} characters")
-            .Matches(_kebabCaseRegex).WithMessage("TenantId must be kebab-case (lowercase alphanumeric and hyphens)")
+            .Must(static tenant => TenantCanonicalizer.TryCanonicalize(tenant, out _)).WithMessage("TenantId must identify a valid non-reserved tenant")
             .When(x => !string.IsNullOrEmpty(x.TenantId), ApplyConditionTo.CurrentValidator);
 
         When(x => x.GroupScope is not null, () => {

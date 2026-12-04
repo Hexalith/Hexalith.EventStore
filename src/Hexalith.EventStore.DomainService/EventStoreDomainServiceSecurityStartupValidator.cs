@@ -21,6 +21,7 @@ namespace Hexalith.EventStore.DomainService;
 internal sealed partial class EventStoreDomainServiceSecurityStartupValidator(
     EventStoreDomainServiceEndpointSource endpointSource,
     IOptions<AuthorizationOptions> authorizationOptions,
+    IAuthorizationPolicyProvider policyProvider,
     IOptionsMonitor<WorkloadAuthenticationOptions> workloadOptions,
     IOptionsMonitor<JwtBearerAuthenticationOptions> contractOptions,
     IConfiguration configuration,
@@ -28,7 +29,7 @@ internal sealed partial class EventStoreDomainServiceSecurityStartupValidator(
     ILogger<EventStoreDomainServiceSecurityStartupValidator> logger) : IHostedLifecycleService
 {
     /// <inheritdoc />
-    public Task StartingAsync(CancellationToken cancellationToken)
+    public async Task StartingAsync(CancellationToken cancellationToken)
     {
         IEndpointRouteBuilder? endpoints = endpointSource.Endpoints;
         if (endpoints is not null)
@@ -38,10 +39,15 @@ internal sealed partial class EventStoreDomainServiceSecurityStartupValidator(
             foreach (RouteEndpoint endpoint in inventory.OfType<RouteEndpoint>())
             {
                 var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>();
-                if (EventStoreDomainServiceRoutes.TryGet(endpoint.RoutePattern.RawText, out _)
-                    && (methods is null || methods.HttpMethods.Count == 0 || methods.HttpMethods.Contains("POST", StringComparer.OrdinalIgnoreCase))
-                    && endpoint.Metadata.GetMetadata<DomainRouteCatalogGuardMetadata>() is null)
-                    violations.Add($"{endpoint.RoutePattern.RawText}: canonical POST overrides must install the receiver catalog guard via RequireEventStoreDomainServicePolicy().");
+                if (EventStoreDomainServiceRoutes.TryGet(endpoint.RoutePattern.RawText, out EventStoreDomainServiceRoute? route))
+                {
+                    if ((methods is null || methods.HttpMethods.Count == 0 || methods.HttpMethods.Contains("POST", StringComparer.OrdinalIgnoreCase))
+                        && endpoint.Metadata.GetMetadata<DomainRouteCatalogGuardMetadata>() is null)
+                        violations.Add($"{endpoint.RoutePattern.RawText}: canonical POST overrides must install the receiver catalog guard via RequireEventStoreDomainServicePolicy().");
+
+                    if (!await EventStoreDomainServiceEndpointInventory.HasCanonicalOperationPolicyAsync(route!, policyProvider).ConfigureAwait(false))
+                        violations.Add($"{route!.Route}: the resolved policy must require the cataloged workload operation.");
+                }
             }
             if (violations.Count > 0)
             {
@@ -73,7 +79,7 @@ internal sealed partial class EventStoreDomainServiceSecurityStartupValidator(
 
         if (failures.Count == 0)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         if (!environment.IsDevelopment())
@@ -83,7 +89,6 @@ internal sealed partial class EventStoreDomainServiceSecurityStartupValidator(
         }
 
         LogDevelopmentCredentialGap(logger, string.Join(" ", failures));
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc />

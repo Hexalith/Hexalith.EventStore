@@ -92,17 +92,19 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
         _factory.FakeETagActor.RegenerateCount.ShouldBe(1);
     }
 
-    [Fact]
+    [Theory]
+    [InlineData("acme")]
+    [InlineData("AcMe")]
     [Trait("Category", "Integration")]
     [Trait("Tier", "2")]
-    public async Task CrossProcessPath_WithDetail_RegeneratesBeforeDetailBroadcast() {
+    public async Task CrossProcessPath_WithDetail_RegeneratesBeforeDetailBroadcast(string tenant) {
         // Arrange
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal) {
             ["freshness"] = "changed",
         };
         var notification = new ProjectionChangedNotification(
             "order-list",
-            "acme",
+            tenant,
             GroupScope: "order-123",
             Metadata: metadata);
         _factory.Broadcaster
@@ -111,11 +113,13 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
 
         // Act
         HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification)).ConfigureAwait(true);
+            "/projections/changed", notification with { Provenance = ValidProvenance("order-list", "acme") }).ConfigureAwait(true);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         _factory.FakeETagActor.RegenerateCount.ShouldBe(1);
+        _ = _factory.MockProxyFactory.Received(1).CreateActorProxy<IETagActor>(
+            Arg.Is<ActorId>(id => id.GetId() == "order-list:acme"), ETagActor.ETagActorTypeName);
         await _factory.Broadcaster.Received(1).BroadcastChangedAsync(
             Arg.Is<ProjectionChangedDetail>(d =>
                 d.ProjectionType == "order-list"
@@ -516,6 +520,7 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
     [InlineData("unauthorized-publisher", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.CallerNotAllowed)]
     [InlineData("wrong-operation", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.OperationNotGranted)]
     [InlineData("wrong-audience", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.AudienceInvalid)]
+    [InlineData("audience-with-trailing-slash", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.AudienceInvalid)]
     [InlineData("topic-mismatch", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMismatch)]
     [InlineData("tenant-mismatch", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMismatch)]
     [InlineData("projection-mismatch", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMismatch)]
@@ -547,6 +552,8 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
                 ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.TrustedEffect], bindings: bindings),
             "wrong-audience" => WorkloadAssertionTestTokens.Create(
                 "sample", Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: bindings),
+            "audience-with-trailing-slash" => WorkloadAssertionTestTokens.Create(
+                ProvenanceAudience + "/", Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: bindings),
             "topic-mismatch" => WorkloadAssertionTestTokens.Create(
                 ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify],
                 bindings: new Dictionary<string, string>(bindings, StringComparer.Ordinal) {
@@ -618,6 +625,20 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
 
         await AssertFreshnessUnchangedAsync(initialETag, baseline).ConfigureAwait(true);
         AssertSingleBoundedDenial(scenario, expectedReason, provenance);
+    }
+
+    [Fact]
+    public async Task CrossProcessPath_ReservedTenant_LeavesFreshnessUnchanged() {
+        string initialETag = await _factory.FakeETagActor.RegenerateAsync();
+        int baseline = _factory.FakeETagActor.RegenerateCount;
+        var notification = new ProjectionChangedNotification("order-list", "system") {
+            Provenance = ValidProvenance("order-list", "system"),
+        };
+        using HttpResponseMessage response = await _client.PostAsJsonAsync("/projections/changed", notification);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync()).ShouldNotContain(notification.Provenance!);
+        await AssertFreshnessUnchangedAsync(initialETag, baseline);
     }
 
     /// <summary>

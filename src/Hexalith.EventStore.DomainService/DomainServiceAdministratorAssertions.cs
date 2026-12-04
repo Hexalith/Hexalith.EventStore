@@ -1,4 +1,5 @@
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
@@ -66,7 +67,7 @@ public static partial class DomainServiceAdministratorAssertions
         }
         else if (asserted)
         {
-            LogAssertionRemoved(GetLogger(serviceProvider), hasVerifier ? LogLevel.Warning : LogLevel.Debug, command.Domain, command.CommandType, command.CorrelationId);
+            RecordAssertionRemoved(serviceProvider, hasVerifier, command.CorrelationId);
         }
 
         return request with { Command = command with { Extensions = rebuilt.Count > 0 ? rebuilt : null } };
@@ -100,7 +101,7 @@ public static partial class DomainServiceAdministratorAssertions
             return query;
         }
 
-        LogAssertionRemoved(GetLogger(serviceProvider), hasVerifier ? LogLevel.Warning : LogLevel.Debug, query.Domain, query.QueryType, query.CorrelationId);
+        RecordAssertionRemoved(serviceProvider, hasVerifier, query.CorrelationId);
         return query with { IsGlobalAdmin = false };
     }
 
@@ -160,8 +161,17 @@ public static partial class DomainServiceAdministratorAssertions
         => serviceProvider.GetService<ILoggerFactory>()?.CreateLogger(typeof(DomainServiceAdministratorAssertions))
             ?? NullLogger.Instance;
 
+    private static void RecordAssertionRemoved(IServiceProvider serviceProvider, bool hasVerifier, string correlationId)
+    {
+        HttpContext? context = serviceProvider.GetService<IHttpContextAccessor>()?.HttpContext;
+        string safeCorrelation = CorrelationIdGrammar.IsValid(correlationId)
+            ? correlationId
+            : context is not null ? WorkloadAuthenticationTelemetry.GetCorrelationId(context) : string.Empty;
+        LogAssertionRemoved(GetLogger(serviceProvider), hasVerifier ? LogLevel.Warning : LogLevel.Debug, safeCorrelation);
+    }
+
     [LoggerMessage(
         EventId = 5521,
-        Message = "Unverified administrator assertion removed at the domain-service boundary: SecurityEvent=WireAdminAssertionRemoved, Domain={Domain}, MessageType={MessageType}, CorrelationId={CorrelationId}")]
-    private static partial void LogAssertionRemoved(ILogger logger, LogLevel level, string domain, string messageType, string correlationId);
+        Message = "Unverified administrator assertion removed at the domain-service boundary: SecurityEvent=WireAdminAssertionRemoved, CorrelationId={CorrelationId}")]
+    private static partial void LogAssertionRemoved(ILogger logger, LogLevel level, string correlationId);
 }

@@ -348,14 +348,23 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
                     [EventStoreWorkloadAuthenticationDefaults.ProjectionTypeBindingClaimType] = "counter",
                     [EventStoreWorkloadAuthenticationDefaults.TopicBindingClaimType] = "tenant-a.counter.projection-changed",
                 }), TestContext.Current.CancellationToken)).ShouldNotBeNull();
-            foreach (string failure in new[] { "missing-channel", "invalid-channel", "missing-provenance", "wrong-tenant", "wrong-projection" })
+            foreach (string failure in new[] { "missing-channel", "invalid-channel", "duplicate-channel", "missing-provenance", "wrong-tenant", "wrong-projection" })
             {
                 var notification = new ProjectionChangedNotification(failure == "wrong-projection" ? "greeting" : "counter", failure == "wrong-tenant" ? "tenant-b" : "tenant-a")
                     { Provenance = failure == "missing-provenance" ? null : provenance };
+                string targetId = $"{notification.ProjectionType}:{notification.TenantId}";
+                var target = proxyFactory.CreateActorProxy<IETagActor>(new ActorId(targetId), ETagActor.ETagActorTypeName);
+                string? before = await target.GetCurrentETagAsync();
                 using var invalid = new HttpRequestMessage(HttpMethod.Post, "/projections/changed") { Content = JsonContent.Create(notification) };
                 if (failure != "missing-channel") invalid.Headers.Add("dapr-api-token", failure == "invalid-channel" ? "invalid" : appToken);
+                if (failure == "duplicate-channel") invalid.Headers.Add("dapr-api-token", appToken);
                 using var denied = await direct.SendAsync(invalid, TestContext.Current.CancellationToken);
                 denied.StatusCode.ShouldBe(failure.EndsWith("channel", StringComparison.Ordinal) ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden);
+                using var deactivateTarget = new HttpRequestMessage(HttpMethod.Delete, $"/actors/ETagActor/{targetId}");
+                deactivateTarget.Headers.Add("dapr-api-token", appToken);
+                using var deactivated = await direct.SendAsync(deactivateTarget, TestContext.Current.CancellationToken);
+                deactivated.StatusCode.ShouldBe(HttpStatusCode.OK);
+                (await target.GetCurrentETagAsync()).ShouldBe(before);
                 (await etag.GetCurrentETagAsync()).ShouldBeNull();
             }
             // Observe actual sidecar subscriptions before one real SDK signed publication.

@@ -128,11 +128,14 @@ public static class EventStoreDomainServiceSecurityExtensions
         {
             if (context.GetEndpoint() is RouteEndpoint endpoint)
             {
-                bool canonicalPostWithoutGuard = EventStoreDomainServiceRoutes.TryGet(endpoint.RoutePattern.RawText, out _)
+                bool canonical = EventStoreDomainServiceRoutes.TryGet(endpoint.RoutePattern.RawText, out EventStoreDomainServiceRoute? route);
+                bool canonicalPostWithoutGuard = canonical
                     && (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>() is not { } methods
                         || methods.HttpMethods.Count == 0 || methods.HttpMethods.Contains(HttpMethods.Post, StringComparer.OrdinalIgnoreCase))
                     && endpoint.Metadata.GetMetadata<DomainRouteCatalogGuardMetadata>() is null;
-                if (canonicalPostWithoutGuard || EventStoreDomainServiceEndpointInventory.Validate([endpoint], fallbackPolicy: null).Count > 0)
+                if (canonicalPostWithoutGuard || EventStoreDomainServiceEndpointInventory.Validate([endpoint], fallbackPolicy: null).Count > 0
+                    || (canonical && !await EventStoreDomainServiceEndpointInventory.HasCanonicalOperationPolicyAsync(
+                        route!, context.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>()).ConfigureAwait(false)))
                 {
                     Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogRefusalDiagnostics.Report(
                         context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("Hexalith.EventStore.DomainService.Security"),

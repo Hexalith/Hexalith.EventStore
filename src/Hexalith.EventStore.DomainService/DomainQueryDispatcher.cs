@@ -27,32 +27,35 @@ public static class DomainQueryDispatcher {
         IServiceProvider serviceProvider,
         QueryEnvelope query,
         CancellationToken cancellationToken = default)
-        => await ExecuteCoreAsync(serviceProvider, query, query, cancellationToken).ConfigureAwait(false);
+        => await ExecuteCoreAsync(serviceProvider, query, verifyAdministrator: false, cancellationToken).ConfigureAwait(false);
 
+    /// <summary>Verifies the caller binding before refreshing administrator authority and dispatching.</summary>
     internal static async Task<QueryResult> ExecuteWithAdministratorVerificationAsync(
         IServiceProvider serviceProvider, QueryEnvelope originalQuery, CancellationToken cancellationToken)
-    {
-        QueryEnvelope rebuilt = await DomainServiceAdministratorAssertions.RebuildAsync(serviceProvider, originalQuery, cancellationToken).ConfigureAwait(false);
-        return await ExecuteCoreAsync(serviceProvider, rebuilt, originalQuery, cancellationToken).ConfigureAwait(false);
-    }
+        => await ExecuteCoreAsync(serviceProvider, originalQuery, verifyAdministrator: true, cancellationToken).ConfigureAwait(false);
 
-    private static async Task<QueryResult> ExecuteCoreAsync(
-        IServiceProvider serviceProvider, QueryEnvelope query, QueryEnvelope originalQuery, CancellationToken cancellationToken)
+    private static async Task<QueryResult> ExecuteCoreAsync(IServiceProvider serviceProvider, QueryEnvelope originalQuery, bool verifyAdministrator, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(serviceProvider);
-        ArgumentNullException.ThrowIfNull(query);
+        ArgumentNullException.ThrowIfNull(originalQuery);
         cancellationToken.ThrowIfCancellationRequested();
 
         HttpContext? http = serviceProvider.GetService<IHttpContextAccessor>()?.HttpContext;
-        if (query.CallerAuthority is not null || http?.User.HasClaim(static claim => claim.Type == QueryCallerAuthorityBinding.DigestClaim) == true)
+        bool requiresBinding = originalQuery.CallerAuthority is not null
+            || http?.User.HasClaim(static claim => claim.Type == QueryCallerAuthorityBinding.DigestClaim) == true;
+        if (requiresBinding)
         {
             string gateway = serviceProvider.GetService<IConfiguration>()?["Authentication:QueryAuthority:GatewayWorkloadId"] ?? "eventstore";
             if (http is null || !QueryCallerAuthorityBinding.Verify(originalQuery, http.User, gateway)) return QueryResult.Failure("safe-denial");
-            VerifiedQueryCaller.Set(http, query, originalQuery);
         }
 
         try
         {
+            QueryEnvelope query = verifyAdministrator
+                ? await DomainServiceAdministratorAssertions.RebuildAsync(serviceProvider, originalQuery, cancellationToken).ConfigureAwait(false)
+                : originalQuery;
+            if (requiresBinding) VerifiedQueryCaller.Set(http!, query, originalQuery);
+
             IDomainQueryHandler[] handlers = [.. serviceProvider
                 .GetServices<IDomainQueryHandler>()
                 .Where(h =>

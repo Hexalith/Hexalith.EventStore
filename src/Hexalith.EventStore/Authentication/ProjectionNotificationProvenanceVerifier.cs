@@ -1,4 +1,5 @@
 using Hexalith.EventStore.Client.Conventions;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Projections;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
@@ -13,7 +14,7 @@ namespace Hexalith.EventStore.Authentication;
 /// <remarks>
 /// The provenance must be a valid workload assertion for this host's <c>DaprInternal</c> audience, issued to an
 /// allowed publisher, granting <see cref="EventStoreWorkloadOperations.ProjectionNotify"/>, and short-lived. It must
-/// also carry tenant, projection-type, and topic bindings that match the notification exactly. An unbound provenance,
+/// also carry canonical tenant, projection-type, and topic bindings that match the notification. An unbound provenance,
 /// such as an authority's client-credentials token, is denied because it could be replayed for any tenant or topic.
 /// The topic is derived from the notification's own tenant and projection type, so a body cannot claim a different
 /// topic's provenance.
@@ -29,8 +30,18 @@ public sealed class ProjectionNotificationProvenanceVerifier(
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>The reason code, or <see langword="null"/>.</returns>
     public async Task<string?> VerifyAsync(ProjectionChangedNotification notification, CancellationToken cancellationToken)
+        => (await VerifyTenantAsync(notification, cancellationToken).ConfigureAwait(false)).Denial;
+
+    /// <summary>Returns the verified canonical tenant and bounded denial reason for routing the callback.</summary>
+    internal async Task<(string Tenant, string? Denial)> VerifyTenantAsync(
+        ProjectionChangedNotification notification, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(notification);
+        if (!TenantCanonicalizer.TryCanonicalize(notification.TenantId, out string tenant))
+        {
+            return (string.Empty, WorkloadAuthenticationReasons.BindingMismatch);
+        }
+
         WorkloadAssertionEvaluation evaluation = await validator.ValidateAsync(
             DaprInternalAuthenticationOptions.SchemeName,
             notification.Provenance,
@@ -39,23 +50,24 @@ public sealed class ProjectionNotificationProvenanceVerifier(
             cancellationToken).ConfigureAwait(false);
         if (!evaluation.Succeeded)
         {
-            return evaluation.ReasonCode;
+            return (string.Empty, evaluation.ReasonCode);
         }
 
         string topic;
         try
         {
-            topic = NamingConventionEngine.GetProjectionChangedTopic(notification.ProjectionType, notification.TenantId);
+            topic = NamingConventionEngine.GetProjectionChangedTopic(notification.ProjectionType, tenant);
         }
         catch (ArgumentException)
         {
             // A publisher derives the topic the same way, so an identity that cannot form a topic was never published.
-            return WorkloadAuthenticationReasons.BindingMismatch;
+            return (string.Empty, WorkloadAuthenticationReasons.BindingMismatch);
         }
 
-        return CheckBinding(evaluation, EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType, notification.TenantId)
+        string? denial = CheckBinding(evaluation, EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType, tenant)
             ?? CheckBinding(evaluation, EventStoreWorkloadAuthenticationDefaults.ProjectionTypeBindingClaimType, notification.ProjectionType)
             ?? CheckBinding(evaluation, EventStoreWorkloadAuthenticationDefaults.TopicBindingClaimType, topic);
+        return (denial is null ? tenant : string.Empty, denial);
     }
 
     private static string? CheckBinding(WorkloadAssertionEvaluation evaluation, string claimType, string expected)

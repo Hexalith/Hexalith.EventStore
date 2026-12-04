@@ -21,6 +21,7 @@ using Hexalith.EventStore.DomainService.Tests.Fixtures;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -147,6 +148,7 @@ public sealed partial class DomainServiceTrustBoundaryTests
     [InlineData("duplicate-channel-token", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.ChannelTokenDuplicate)]
     [InlineData("wrong-operation", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.OperationNotGranted)]
     [InlineData("wrong-audience", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.AudienceInvalid)]
+    [InlineData("audience-with-trailing-slash", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.AudienceInvalid)]
     [InlineData("wrong-caller", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.CallerNotAllowed)]
     [InlineData("conflicting-caller", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.CallerConflict)]
     [InlineData("expired", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.AssertionExpired)]
@@ -170,6 +172,7 @@ public sealed partial class DomainServiceTrustBoundaryTests
             "no-credentials" or "forged-caller-header" => null,
             "wrong-operation" => Assertion([EventStoreWorkloadOperations.DomainServiceQuery]),
             "wrong-audience" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], audience: "tenants"),
+            "audience-with-trailing-slash" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], audience: AppId + "/"),
             "wrong-caller" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], caller: "sample-api"),
             "expired" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], issuedAt: DateTime.UtcNow.AddMinutes(-10)),
             "future-issued" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], issuedAt: DateTime.UtcNow.AddHours(1), notBefore: DateTime.UtcNow.AddMinutes(-1)),
@@ -233,11 +236,13 @@ public sealed partial class DomainServiceTrustBoundaryTests
     /// </summary>
     /// <param name="verifier">The verifier behavior: none, allow, deny, or throw.</param>
     /// <param name="expectedFlag">Whether the processor must observe the flag.</param>
+    /// <param name="invalidCorrelation">Whether to send an out-of-contract wire correlation.</param>
     [Theory]
-    [InlineData("none", false)]
-    [InlineData("allow", true)]
-    [InlineData("deny", false)]
-    public async Task WireAdministratorFlag_IsHonoredOnlyAfterCurrentVerification(string verifier, bool expectedFlag)
+    [InlineData("none", false, false)]
+    [InlineData("allow", true, false)]
+    [InlineData("deny", false, false)]
+    [InlineData("deny", false, true)]
+    public async Task WireAdministratorFlag_IsHonoredOnlyAfterCurrentVerification(string verifier, bool expectedFlag, bool invalidCorrelation)
     {
         var processor = new CapturingWidgetProcessor();
         var verifierCalls = new ConcurrentQueue<DomainServiceAdministratorClaim>();
@@ -259,7 +264,8 @@ public sealed partial class DomainServiceTrustBoundaryTests
         using HttpRequestMessage request = ProcessRequest(
             Assertion([EventStoreWorkloadOperations.DomainServiceProcess]),
             adminFlag: true,
-            adminFlagKey: "Actor:GlobalAdmin");
+            adminFlagKey: "Actor:GlobalAdmin",
+            correlationId: invalidCorrelation ? new string('x', 129) : "corr-1");
 
         using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
 
@@ -277,7 +283,8 @@ public sealed partial class DomainServiceTrustBoundaryTests
             var removed = removals.ShouldHaveSingleItem();
             removed.Level.ShouldBe(verifier == "none" ? LogLevel.Debug : LogLevel.Warning);
             removed.Message.ShouldContain("SecurityEvent=WireAdminAssertionRemoved");
-            removed.Message.ShouldContain("CorrelationId=corr-1");
+            removed.Message.ShouldContain(invalidCorrelation ? "CorrelationId=story-5-5-domain" : "CorrelationId=corr-1");
+            removed.Message.ShouldNotContain(new string('x', 129));
         }
         if (verifier != "none")
         {
@@ -928,6 +935,18 @@ public sealed partial class DomainServiceTrustBoundaryTests
         hits.ShouldBe(1);
     }
 
+    /// <summary>A catalog policy's name cannot stand in for its operation requirement.</summary>
+    [Fact]
+    public async Task StartupRejectsCanonicalPolicyMissingItsOperationRequirement()
+    {
+        InvalidOperationException failure = await Should.ThrowAsync<InvalidOperationException>(() => StartAsync(
+            configureServices: services => services.PostConfigure<AuthorizationOptions>(options =>
+                options.AddPolicy(EventStoreDomainServicePolicies.Project,
+                    EventStoreWorkloadAuthenticationExtensions.CreateAnyWorkloadPolicy(EventStoreWorkloadAuthenticationDefaults.WorkloadScheme)))));
+        failure.Message.ShouldContain("/project");
+        failure.Message.ShouldContain("resolved policy must require the cataloged workload operation");
+    }
+
     /// <summary>Legacy public-endpoint markers cannot create anonymous exceptions on conforming SDK hosts.</summary>
     [Fact]
     public async Task ExplicitPublicEndpoint_FailsClosedAtStartup()
@@ -1230,7 +1249,8 @@ public sealed partial class DomainServiceTrustBoundaryTests
         string? assertion,
         IReadOnlyList<string>? channelTokens = null,
         bool adminFlag = false,
-        string adminFlagKey = "actor:globalAdmin")
+        string adminFlagKey = "actor:globalAdmin",
+        string correlationId = "corr-1")
     {
         Dictionary<string, string> extensions = new(StringComparer.Ordinal) { ["keep"] = "me" };
         if (adminFlag)
@@ -1246,7 +1266,7 @@ public sealed partial class DomainServiceTrustBoundaryTests
                 AggregateId: "widget-1",
                 CommandType: nameof(CreateWidget),
                 Payload: JsonSerializer.SerializeToUtf8Bytes(new CreateWidget()),
-                CorrelationId: "corr-1",
+                CorrelationId: correlationId,
                 CausationId: null,
                 UserId: "acting-user",
                 Extensions: extensions),

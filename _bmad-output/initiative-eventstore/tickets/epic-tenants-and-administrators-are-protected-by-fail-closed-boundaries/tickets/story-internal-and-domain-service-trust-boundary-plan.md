@@ -2,10 +2,13 @@
 title: 'Story 5.5: Internal And Domain-Service Trust Boundary'
 type: feature
 created: '2026-09-22'
-status: in-progress
+status: in-review
 baseline_commit: 253980f9eb63cc5a7d96be7c8676197e78f39d67
 resume_commit: 69b244d9cfb0e5fc077e324fe9c2a9cae7d026dc
-workflow_checkpoint: step-04-review-pending
+workflow_checkpoint: step-04-blocking-baseline-gate
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 route: dispatch
 review_loop_iteration: 1
 context:
@@ -498,6 +501,35 @@ Review loop 2 (2026-10-07, on the loop-1 re-derivation). This round's diff exclu
 | R2-EC-17 | low | carried rejected | Same claim as BH-4: the topic binding is recomputed from the body. |
 | R2-V-1 | high | P2-6 patch | Found by post-patch verification, not by a review layer. The OQ8 live test (`integration.yml` gate) fails: the sample denies every EventStore assertion as `assertion-expired`. The OQ8 hosting startup injects a frozen file-backed `TimeProvider`. `JwtWorkloadAssertionIssuer` stamps `iat`/`exp` (and decides cache refresh) from the host `TimeProvider`, and the receiver's evaluator checks `iat` against it too, while JwtBearer lifetime validation uses wall time. Security-token timing is coupled to a business clock. |
 
+### Independent quick review — 2026-12-04
+
+The review compared the Story 5.5 implementation, its saved follow-up, and their current EventStore and Tenants source paths. The original implementation and later accepted changes were retained.
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| Q-1 | medium | patch | The canonical domain-route inventory required the policy name but not its resolved scheme or workload-operation requirement. Startup and late endpoint checks now verify the resolved definition. |
+| Q-2 | medium | patch | Workload JWT validation inherited IdentityModel's trailing-slash audience equivalence. JWT middleware and body-provenance validation now use exact audience spelling. |
+| Q-3 | medium | patch | The SDK's query administrator rebuild ran before caller-binding verification. Denial now precedes administrator verification, while valid queries retain the original signed envelope and the rebuilt dispatch envelope. |
+| Q-4 | medium | patch | The callback used the raw tenant for binding, actor identity and SignalR. It now resolves the shared canonical tenant and rejects the reserved partition before effects. |
+| Q-5 | medium | patch | The token endpoint's headers-only completion ceased applying the client timeout before body consumption. A linked deadline now covers the body and lets queued issuance resume after refusal. |
+| Q-6 | low | patch | Event 5521 could log an unbounded wire correlation for an administrator hint. The event now uses the shared diagnostic grammar and request fallback without recording wire domain or message-type fields. |
+| Q-7 | medium | patch | The security guide conflated projected bootstrap evidence with Tenants runtime authority. It now describes native stream membership and final observation. |
+| Q-8 | medium | patch | The live callback test checked the original ETag actor even when the rejected body named a different actor. It now reads the actual target again after deactivation, including duplicate channel credentials. |
+
+### Resumed quick review
+
+The independent lens reviewed the local follow-up diff against `5c32fa56abe00b6508b7a44e19c50eb025e9b1e5`. The current patches do not introduce the following gaps. Deferred entries remain open and are not acceptance evidence.
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QF-1 | medium | defer | R5/R8. The base dispatcher already invoked the SDK administrator verifier for unbound queries. The patch checks a supplied binding before invoking the verifier but does not require one for a legacy query carrying an admin hint. Tenants independently strips the query hint, so the residual concern is other SDK verifier consumers. |
+| QF-2 | medium | defer | R5/R8. At base, both the startup inventory and request guard classified canonical routes by raw route pattern. The patch verifies the resolved policy for routes so classified. It does not cover a selected parameterized endpoint handling the same canonical request path. |
+| QF-3 | medium | defer | R8/R9. The base MVC formatter binds the callback DTO before provenance verification and does not opt into rejecting duplicate properties. Case normalization and exact binding in the patch do not recover multiplicity lost at deserialization. |
+| QF-4 | medium | defer | R5/R8. The base MVC error factory copies formatter error paths and messages into public problem details before callback publisher verification. The patch does not change model binding or the response factory. |
+| QF-5 | medium | defer | R5/R8. The unchanged assertion evaluator collapses identical signed caller claims before its single-caller check. The separate bound-token issuer already checks actual claim count. |
+| QF-6 | medium | defer | R8. The patch carries the token POST timeout through its response body. The base discovery and signing-key requests use their own HTTP timeout, and cache/metadata gate waits use caller cancellation. They do not share one issuer-owned budget. |
+| QF-7 | low | rejected | R5. The legacy read-model bootstrap line predates the follow-up. The later native authority check is independent of projection evidence and the guide now describes that behavior. The stale wording caused no code deviation in this patch and is not used as evidence for runtime authorization. |
+
 ## Design Notes
 
 Intent gap resolved: use the existing trusted JWT issuer. Irreversibles: none. Footprint: shared auth API, hosts, transports, tests, and Tenants. `APP_API_TOKEN` proves only the sidecar channel.
@@ -610,6 +642,51 @@ Tenants integration CS0618 blocker and the shared-cache fixture caveat when
 reporting verification. No reviewer agents or owned AppHost processes remain
 running.
 
+
+### Independent review verification — 2026-12-04
+
+Base commit: `5c32fa56abe00b6508b7a44e19c50eb025e9b1e5`. The review patches are local and uncommitted. The required hosted [build-and-test job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47400106433/job/145276128514) failed on the base commit at its blocking-tests step. The [Tenants source-mode job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47400106433/job/145276128900) and [live-sidecar job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47400106120/job/145276290320) passed on that commit. None is evidence for an uncommitted patch. Required CI on the review changes and maintainer PR approval remain pending.
+
+- `dotnet build Hexalith.EventStore.slnx --configuration Release -m:1` passed after the final patches, with zero warnings and errors.
+- Direct xUnit execution used `dotnet tests/<Project>/bin/Release/net11.0/<Project>.dll`. DomainService's full pre-patch run passed 1,631 with 9 skips. The post-patch `-class Hexalith.EventStore.DomainService.Tests.DomainServiceTrustBoundaryTests -class Hexalith.EventStore.DomainService.Tests.DomainServiceTrustedEffectAssertionHandlerTests` selection passed 127/127, including wrong audience, replaced policy, zero-work query denial and safe correlation checks.
+- AppHost's three security-model classes in the verification plan passed 18/18. The exploratory whole AppHost run is not evidence because a rebuild overlapped its assembly-identity snapshot tests. ServiceDefaults passed 160/160, SignalR 69/69, QueryRouting 17/17, Admin Server 868 passed with 13 skips, Admin Server Host 70/70, and test-fixture integration 72/72. EventStore integration readiness and serialization classes passed 13/13.
+- On the real AppHost topology, `-class Hexalith.EventStore.IntegrationTests.ContractTests.KeycloakAuthenticationTests` passed 9/9 with the review patches. This run checked events persisted in separate tenant partitions and checked that a denied cross-tenant submission left no event.
+- From `references/Hexalith.Tenants`, `dotnet build tests/<Project>/<Project>.csproj -c Debug -p:UseHexalithProjectReferences=true -m:1` succeeded for Server.Tests and IntegrationTests. Running their `bin/Debug/net11.0` assemblies directly yielded 1,971/1,971 for Server and 205/205 for the `CommandApiRuntimeIntegrationTests` and `DomainServiceEndpointsTests` classes. The IntegrationTests build reported five existing Aspire obsolescence warnings, not the previously recorded CS0618 error.
+- The tracked-content secret scanner failed on the current checkout and again when run with `-method Hexalith.EventStore.Server.Tests.Security.SecretsProtectionTests.TrackedReusableContent_DoesNotContainUsableSecrets` against a temporary archive of the exact base commit. Both scans reported existing checked-in BMad tooling paths. No scanner rule was suppressed or changed.
+- The final gateway selection ran `DaprInternalAuthenticationHandlerTests`, `JwtWorkloadAssertionIssuerTests`, `ProductionAuthorityAuthenticationTests`, `ETagActorIntegrationTests` and `ProjectionChangedNotificationValidatorTests` using their fully qualified `-class` filters. All 177 passed, including the corrected mixed-case model validation, reserved-tenant refusal, and bounded issuer body deadline.
+- The full Server run before the last validator fix finished with 8,964 passed, 25 skipped and 4 failures. The validator failure was fixed and rerun in the final gateway selection. The two ABI fixture-path failures came from overlapping the isolated fixture check: the broad run read its scratch cache path after cleanup. After verifying the published archive checksum, `dotnet msbuild tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj -t:CopyPublishedTenantQuerySelectorFixture -p:Configuration=Release -p:NuGetPackageRoot=<isolated-feed-root>` followed by `-class Hexalith.EventStore.Server.Tests.Routing.PublishedTenantQuerySelectorAbiTests` passed 3/3 within that isolated job. The normal generated fixture path was restored and the shared package cache was unchanged. The base-commit secret scanner failure still blocks the broad gate.
+- The native Dapr selection used `EVENTSTORE_DAPR_RUNTIME_PROFILE=original` with the repository-pinned `EVENTSTORE_ROUTE_CATALOG_DAPRD` and `EVENTSTORE_ROUTE_CATALOG_DAPR_CLI`, and isolated placement and scheduler ports via `EVENTSTORE_TEST_PLACEMENT_PORT` and `EVENTSTORE_TEST_SCHEDULER_PORT`. `dotnet tests/Hexalith.EventStore.Server.LiveSidecar.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.LiveSidecar.Tests.dll -preEnumerateTheories -id 816ee8b3d9447d1ab608ec22fea70581cca0bd147ab279938d8785c5a853e8a6` passed 1/1. This case checks all six callback denials against the actual target actor after deactivation and observes a valid notification persist its ETag. Default-port attempts timed out on the first actor read before exercising the boundary. The owned control plane and Redis were stopped.
+
+The approved matrix is covered by passing domain-service, gateway and live-sidecar tests. The known topology and deployment deferrals are unchanged. Keep this plan in review until the blocking test gate is green on the patch commit and a maintainer approves the PR.
+
+### Resumed review verification
+
+The independent lens reviewed the uncommitted follow-up against
+`5c32fa56abe00b6508b7a44e19c50eb025e9b1e5`. No runtime or test sources changed on
+this pass. The focused suites were rerun against the existing post-patch Release
+assemblies. The blocking scanner failed on both the working tree and the exact
+base archive, reporting the same 62 lines in tracked BMad tooling. No scanner
+rules changed. The plan stays `in-review`, with no commit or hosted checks
+created on this pass.
+
+```bash
+run-with-temp dotnet tests/Hexalith.EventStore.DomainService.Tests/bin/Release/net11.0/Hexalith.EventStore.DomainService.Tests.dll \
+  -class Hexalith.EventStore.DomainService.Tests.DomainServiceTrustBoundaryTests \
+  -class Hexalith.EventStore.DomainService.Tests.DomainServiceTrustedEffectAssertionHandlerTests
+# 127 passed, 0 failed, 0 skipped
+
+run-with-temp dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.Tests.dll \
+  -class Hexalith.EventStore.Server.Tests.Authentication.DaprInternalAuthenticationHandlerTests \
+  -class Hexalith.EventStore.Server.Tests.Authentication.JwtWorkloadAssertionIssuerTests \
+  -class Hexalith.EventStore.Server.Tests.Authentication.ProductionAuthorityAuthenticationTests \
+  -class Hexalith.EventStore.Server.Tests.Integration.ETagActorIntegrationTests \
+  -class Hexalith.EventStore.Server.Tests.Validation.ProjectionChangedNotificationValidatorTests
+# 177 passed, 0 failed, 0 skipped
+
+run-with-temp dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.Tests.dll \
+  -method Hexalith.EventStore.Server.Tests.Security.SecretsProtectionTests.TrackedReusableContent_DoesNotContainUsableSecrets
+# 1 failed, exit 1. Same result in an isolated git archive with a base-only index.
+```
 
 ## Migrated epic acceptance criteria
 

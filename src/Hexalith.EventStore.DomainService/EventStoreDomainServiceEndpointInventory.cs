@@ -112,6 +112,22 @@ public static class EventStoreDomainServiceEndpointInventory
     public static bool DeniesAnonymous(AuthorizationPolicy? policy)
         => policy?.Requirements.Any(static requirement => requirement is DenyAnonymousAuthorizationRequirement) == true;
 
+    /// <summary>Checks the resolved policy, since registration under a catalog name does not prove its requirements.</summary>
+    internal static async Task<bool> HasCanonicalOperationPolicyAsync(
+        EventStoreDomainServiceRoute route, IAuthorizationPolicyProvider policies)
+    {
+        AuthorizationPolicy? policy = await policies.GetPolicyAsync(route.Policy).ConfigureAwait(false);
+        return policy is not null
+            && DeniesAnonymous(policy)
+            && policy.AuthenticationSchemes.Count == 1
+            && policy.AuthenticationSchemes[0] == ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.WorkloadScheme
+            && policy.Requirements.OfType<ClaimsAuthorizationRequirement>().Any(static requirement =>
+                requirement.ClaimType == ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)
+            && policy.Requirements.OfType<ClaimsAuthorizationRequirement>().Any(requirement =>
+                requirement.ClaimType == ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.OperationClaimType
+                && requirement.AllowedValues?.SequenceEqual([route.Operation], StringComparer.Ordinal) == true);
+    }
+
     /// <summary>
     /// Gets whether an endpoint receives deliveries the Dapr sidecar itself originates: subscription discovery, pub/sub
     /// subscriptions, and actor runtime calls.

@@ -252,15 +252,16 @@ public sealed partial class JwtWorkloadAssertionIssuer(
                 ["scope"] = issuer.BuildScope(audience, operation),
             });
             HttpClient client = httpClientFactory.CreateClient(HttpClientName);
+            using var requestDeadline = CreateTokenRequestDeadline(client, cancellationToken);
             using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint)) { Content = form };
-            using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, requestDeadline.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 LogTokenRequestFailed(logger, (int)response.StatusCode);
                 return null;
             }
 
-            using (JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, cancellationToken).ConfigureAwait(false))
+            using (JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, requestDeadline.Token).ConfigureAwait(false))
             {
                 if (!document.RootElement.TryGetProperty("access_token", out JsonElement tokenElement)
                     || tokenElement.ValueKind != JsonValueKind.String
@@ -297,7 +298,7 @@ public sealed partial class JwtWorkloadAssertionIssuer(
         {
             throw;
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or IOException or InvalidDataException or InvalidOperationException or TaskCanceledException)
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException)
         {
             LogIssuerUnavailable(logger, "token-endpoint-unavailable");
             return null;
@@ -413,6 +414,14 @@ public sealed partial class JwtWorkloadAssertionIssuer(
             contract.Authority, contract.Issuer, contract.RequireHttpsMetadata, contract.AllowedAlgorithms,
             issuer.ClientId, issuer.ClientSecret, issuer.TokenEndpoint, issuer.AudienceScopePrefix, issuer.OperationScopePrefix,
         }))));
+
+    private static CancellationTokenSource CreateTokenRequestDeadline(HttpClient client, CancellationToken cancellationToken)
+    {
+        // ResponseHeadersRead ends HttpClient's own deadline at the headers. Keep a finite budget through body consumption.
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(client.Timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromSeconds(100) : client.Timeout);
+        return deadline;
+    }
 
     private static async Task<JsonDocument> ReadBoundedTokenResponseAsync(HttpContent content, CancellationToken cancellationToken)
     {
