@@ -2,7 +2,7 @@
 title: 'Story 7.1 Delivery Contract and Poison Handling'
 type: 'feature'
 created: '2026-11-26'
-status: 'in-review'
+status: 'in-progress'
 story_key: '7-1-delivery-contract-and-poison-handling'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -62,6 +62,42 @@ context:
 - Given two aggregates with matching correlation and sequence and distinct persisted IDs, when both CloudEvents and one repeat reach the subscriber, then received IDs match persisted IDs and exactly two effects persist.
 - Given duplicate, late, gapped or conflicting delivery, when the production handler/dispatcher runs, then persisted effects, stream head, counts and checkpoints obey their scoped single-delivery baseline.
 - Given the fault and authorization matrix, when the exact broker and state profile run, then persisted readback proves acknowledgement, recovery and tenant isolation with no loss or duplicated effect.
+
+### Review Findings
+
+_Review pass 2 — Group 1: Client Subscriptions & Contracts (2026-12-04; `5bb02b913..HEAD`, 24 files)._
+
+- [ ] [Review][Patch] Evict oldest `Completed` entries FIFO on capacity pressure in `InMemoryEventStoreDomainEventMarkerStore` (keeping `InProgress`/`Dispatched` protected and retrying only when active/ambiguous entries fill capacity; align XML doc, guides, and tests) [src/Hexalith.EventStore.Client/Subscriptions/InMemoryEventStoreDomainEventMarkerStore.cs:109-112,180-187]
+- [ ] [Review][Patch] Filter Dapr metadata component lookup to `state.*` and validate `MarkerStateStoreName` before querying metadata [src/Hexalith.EventStore.Client/Subscriptions/DaprEventStoreDomainEventMarkerStore.cs:198-210]
+- [ ] [Review][Patch] Do not swallow `DaprException` in `WriteAndReadAsync` when re-acquiring a `Released` marker (misclassifying storage write errors as `InProgress`) and preserve `writeFailure` as inner exception [src/Hexalith.EventStore.Client/Subscriptions/DaprEventStoreDomainEventMarkerStore.cs:79-81,141-162,314]
+- [ ] [Review][Patch] Fail closed with `InvalidOperationException` on unknown/corrupted durable marker enum states in `ClassifyContent` (matching `TryAcquireAsync`) [src/Hexalith.EventStore.Client/Subscriptions/DaprEventStoreDomainEventMarkerStore.cs:307-315]
+- [ ] [Review][Patch] Require `current.Fence != Guid.Empty` for fenced ownership checks in `InMemoryEventStoreDomainEventMarkerStore.Owns` so an empty-fence lease cannot mutate or release a legacy unfenced marker [src/Hexalith.EventStore.Client/Subscriptions/InMemoryEventStoreDomainEventMarkerStore.cs:189-190]
+- [ ] [Review][Patch] Validate non-whitespace `PubSubName`, `TopicName`, `SubscriptionRoute`, and non-blank `SubscriberAppId` (when supplied) in `EventStoreSubscriberDelivery.IsValid()` [src/Hexalith.EventStore.Client/Subscriptions/EventStoreSubscriberDelivery.cs:22-41]
+- [ ] [Review][Patch] Hash `VerifiedEffectiveEvent` byte-array properties in `EventStorePayloadFingerprint.ComputeDelivery` instead of serializing raw payloads into JSON [src/Hexalith.EventStore.Client/Subscriptions/EventStorePayloadFingerprint.cs:61]
+- [ ] [Review][Patch] Validate `lease.MessageId` with `ArgumentException.ThrowIfNullOrWhiteSpace` in `DaprEventStoreDomainEventMarkerStore.GetFencedKeyAsync` [src/Hexalith.EventStore.Client/Subscriptions/DaprEventStoreDomainEventMarkerStore.cs:176-180]
+- [ ] [Review][Patch] Distinguish `null` `Payload` from `Array.Empty<byte>()` in `EventStorePayloadFingerprint.ComputeDelivery` (`envelope.Payload is { } payload ? Compute(payload) : null`) [src/Hexalith.EventStore.Client/Subscriptions/EventStorePayloadFingerprint.cs:46]
+- [ ] [Review][Patch] Log support-safe warnings on `ContentConflict` and null-lease content-bound admissions in `EventStoreDomainEventProcessor.ProcessAsync` [src/Hexalith.EventStore.Client/Subscriptions/EventStoreDomainEventProcessor.cs:166-170,189-190]
+- [ ] [Review][Patch] Add unit tests covering `EventStoreSubscriberDelivery.IsValid()` rejection branches (mismatched `Id`/`Source`, null `Domain`/`Payload`, default `Timestamp`, invalid subscription identity, blank scope fields) and endpoint `delivery-identity-invalid` refusal [tests/Hexalith.EventStore.Client.Tests/Subscriptions/EventStoreSubscriberDeliveryTests.cs:1]
+- [ ] [Review][Patch] Add unit tests for `EventStorePayloadFingerprint.ComputeDelivery` covering non-payload envelope field tampering, canonical normalization (UTC timestamp, default versions, `ReadableExtensions` ordering), `null` vs empty `Payload`, and `VerifiedEffectiveEvent` digest hashing [tests/Hexalith.EventStore.Client.Tests/Subscriptions/EventStorePayloadFingerprintTests.cs:1]
+- [ ] [Review][Patch] Add processor tests for fenced content-bound `CompletionPending` recovery via `MarkFencedCompletedAsync`, null-lease rejection, and `dispatchAllowed: false` against existing marker states [tests/Hexalith.EventStore.Client.Tests/Subscriptions/EventStoreDomainEventProcessorTests.cs:1384]
+- [ ] [Review][Patch] Add `DaprEventStoreDomainEventMarkerStore` qualification tests covering missing `ETAG` capability, missing component, non-state component name collision, blank `metadata.Id`, `overwrote == true`, `readback != original`, failed probe delete, and non-Redis `false` first-write qualification [tests/Hexalith.EventStore.Client.Tests/Subscriptions/EventStoreDomainEventMarkerStoreTests.cs:166]
+- [ ] [Review][Patch] Add fenced transition rejection and failure-guard tests for both marker stores (stale/mismatched lease, `InProgress -> Completed`, empty-fence lease vs legacy marker, Dapr `ReadAsync` inconsistent `(value, etag)`, `WriteAndReadAsync` `DaprException` on `null` and `Released`, unknown durable state in `ClassifyContent`, and unconfirmed `ReleaseFenceAsync`) [tests/Hexalith.EventStore.Client.Tests/Subscriptions/EventStoreDomainEventMarkerStoreTests.cs:63]
+- [ ] [Review][Patch] Add boundary-validation tests for `InMemoryEventStoreDomainEventMarkerStore` (`null` options, `DevelopmentMarkerCapacity` `<= 0` / `1` / `1_000_000` / `> 1_000_000`, `DevelopmentMarkerRetention` `<= 0` / `365d` / `> 365d`) [tests/Hexalith.EventStore.Client.Tests/Subscriptions/EventStoreDomainEventMarkerStoreTests.cs:63]
+- [ ] [Review][Patch] Add DI registration test verifying `AddEventStoreDomainEvents` wires `DevelopmentMarkerCapacity`, `DevelopmentMarkerRetention`, and `TimeProvider` into the resolved `IEventStoreDomainEventMarkerStore` [tests/Hexalith.EventStore.Client.Tests/Registration/EventStoreDomainEventsServiceCollectionExtensionsTests.cs:28]
+- [ ] [Review][Patch] Add `RouteCatalogSidecarTransport.AcknowledgedSkips` JSON round-trip / default-omission test and a `"sidecar-skips"` mutation case verifying `RouteCatalogActivationBinding.ComputeDigest` binds `AcknowledgedSkips` [tests/Hexalith.EventStore.Server.Tests/Routing/RouteCatalogBindingReuseTests.cs:299]
+
+#### Rejected
+
+- **Hardcoded Dapr 1.19.1 Redis Lua line numbers (`user_script:14`) in `IsRedisFirstWriteRejection`** — `false`: intentional pinned-version fail-closed probe already accepted in Review Pass 1 (`BH-16b`) and explicitly pinned by `DaprMarkerStore_RefusesANearMissRedisRejection`.
+- **No `try/finally` cleanup for probe key on failed `VerifyCreateIfAbsentAsync`** — `low` (rejected): probe writes with `ttlInSeconds = 120`, only triggers on unqualified/broken stores, and adding cleanup conflicts with `DidNotReceiveWithAnyArgs().TryDeleteStateAsync` in `DaprMarkerStore_RefusesANearMissRedisRejection`.
+- **Sub-millisecond `DateTimeOffset` truncation breaking `readback != original` in `VerifyCreateIfAbsentAsync`** — `false`: Dapr serializes `EventStoreDomainEventMarkerRecord` via `System.Text.Json` as an opaque JSON value preserving 7-digit fractional ticks verbatim.
+- **`DaprEventStoreDomainEventMarkerStore` does not implement `IDisposable` for `_qualificationGate`** — `low` (rejected): registered as a singleton whose `SemaphoreSlim.AvailableWaitHandle` is never accessed (zero OS handles allocated); implementing `IDisposable` expands published public API surface.
+- **`InMemoryEventStoreDomainEventMarkerStore.ReleaseAsync` removes the entry instead of retaining a `Released` fingerprint** — `low` (rejected): spec Implementation Notes explicitly scope released-fingerprint retention to durable markers; keeping released rows in the bounded in-memory store requires a new eviction/capacity policy rather than a direct correction.
+- **`EventStoreDomainEventProcessor.ProcessAsync` swallows `ReleaseFenceAsync` exceptions on pre-dispatch exits** — `low` (rejected): requires a transient store fault specifically on release, propagating alone still leaves the durable marker wedged in `InProgress` with a lost fence, and already triaged/rejected in Review Pass 1 (`EC-2`).
+- **`scope.Dispose()` throwing after `IEventStoreNoEffectDeliveryException` logs the disposal exception type at `Debug`** — `low` (rejected): double-fault edge case where marker release remains safe because handler #0 already proved no effect.
+- **Catch-all `_ => InProgress` in `InMemoryEventStoreDomainEventMarkerStore.Acquire` for unknown enum states** — `false`: private `_markers` dictionary is never deserialized from external storage and can only hold `InProgress`, `Dispatched`, or `Completed`.
+- **Missing `IValidateOptions`/`ValidateOnStart()` in `AddEventStoreDomainEvents`** — `low` (rejected): `MapEventStoreDomainEvents` and `InMemoryEventStoreDomainEventMarkerStore` already validate at mapping/construction time; adding startup validator plumbing is beyond a direct correction.
+- **Unvalidated constructors on `EventStoreSubscriberFailure` and `EventStoreDomainEventMarkerLease`** — `false`: `EventStoreSubscriberFailure` is a wire DTO intentionally validated in `DeadLetterDrainActor` (returning `Conflict` + telemetry instead of throwing on JSON deserialization); `EventStoreDomainEventMarkerLease` is guarded at store boundaries.
 
 ## Implementation Notes
 
