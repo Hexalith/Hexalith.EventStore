@@ -413,11 +413,15 @@ public sealed partial class DomainServiceTrustBoundaryTests
             application.MapPost("/probe/principal", (HttpContext context) => Results.Json(
                     context.User.Claims.Select(static claim => new[] { claim.Type, claim.Value }).ToArray()))
                 .RequireAuthorization(EventStoreDomainServicePolicies.AnyWorkload));
+        DateTime issuedAt = DateTime.UtcNow;
+        TimeSpan lifetime = TimeSpan.FromMinutes(2);
         using HttpRequestMessage request = JsonPost("/probe/principal", "{}");
         AddInternalHeaders(
             request,
             Assertion(
                 [EventStoreWorkloadOperations.DomainServiceQuery],
+                issuedAt: issuedAt,
+                lifetime: lifetime,
                 extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     ["sub"] = "human-administrator",
@@ -440,11 +444,14 @@ public sealed partial class DomainServiceTrustBoundaryTests
             {
                 System.Security.Claims.ClaimTypes.NameIdentifier,
                 EventStoreWorkloadAuthenticationDefaults.OperationClaimType,
+                EventStoreWorkloadAuthenticationDefaults.VerifiedExpirationClaimType,
                 EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType,
             }.Order(StringComparer.Ordinal));
         claims.Single(static claim => claim[0] == System.Security.Claims.ClaimTypes.NameIdentifier)[1].ShouldBe("workload:" + Caller);
         claims.Single(static claim => claim[0] == EventStoreWorkloadAuthenticationDefaults.OperationClaimType)[1]
             .ShouldBe(EventStoreWorkloadOperations.DomainServiceQuery);
+        claims.Single(static claim => claim[0] == EventStoreWorkloadAuthenticationDefaults.VerifiedExpirationClaimType)[1]
+            .ShouldBe(new DateTimeOffset(issuedAt.Add(lifetime)).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
         claims.ShouldAllBe(static claim => claim[1] != "human-administrator" && claim[1] != "true" && claim[1] != "tenant-a");
     }
 
