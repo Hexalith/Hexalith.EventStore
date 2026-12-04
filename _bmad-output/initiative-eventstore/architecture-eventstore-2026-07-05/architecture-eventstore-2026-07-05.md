@@ -1,0 +1,1 @@
+../architecture-eventstore/architecture-eventstore.md
