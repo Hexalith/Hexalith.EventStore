@@ -475,3 +475,12 @@ runtime evidence. This reissue changes planning ownership only; it does not reop
 
 Generated REST and Tenants consumer rendering is Story 2.11. Tenants producer cleanup is
 Story 4.7. Neither may weaken or duplicate this completed platform contract.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR4 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R16 — NFR8 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

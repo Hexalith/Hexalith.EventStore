@@ -543,3 +543,13 @@ The six pass-3 patches are applied but not committed. `AddEventStore`, `AddEvent
 - consolidating the gateway's correlation-ID predicate with the AD-32 rule (DW-543)
 
 Findings outside these acceptance criteria go to `deferred-work.md` as optional follow-ups, not to this story.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.
+- R3 — NFR7 in the approved v6 planning sources.
+- R5 — NFR12 in the approved v6 planning sources.
+- R6 — NFR16 in the approved v6 planning sources.
+- R7 — NFR18 in the approved v6 planning sources.

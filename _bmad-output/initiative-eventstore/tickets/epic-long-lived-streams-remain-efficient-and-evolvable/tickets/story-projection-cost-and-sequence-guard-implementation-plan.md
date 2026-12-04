@@ -778,3 +778,14 @@ Resolution: B1/V1 use identical audience trimming and a custom padded gateway au
 ## Verification
 
 Build affected test projects individually in Debug/source mode, then run built xUnit v3 assemblies with single-dash filters when needed. Run full affected suites when practical; use narrow checks to isolate unrelated failures. `git diff --check` must pass. No claim of deployed acceptance, publication or consumer enrollment follows from synthetic RSA tests.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.
+- R2 — NFR6 in the approved v6 planning sources.
+- R3 — NFR7 in the approved v6 planning sources.
+- R4 — NFR8 in the approved v6 planning sources.
+- R5 — NFR12 in the approved v6 planning sources.
+- R6 — NFR16 in the approved v6 planning sources.

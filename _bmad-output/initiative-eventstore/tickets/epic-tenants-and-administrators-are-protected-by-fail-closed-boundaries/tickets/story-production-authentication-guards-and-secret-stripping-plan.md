@@ -623,3 +623,11 @@ Scanner recognition is structural: it parses decoded JSON to identify JWT claim 
 **When** a valid development token and each unsafe production configuration fixture are exercised
 **Then** local development authentication remains functional while absent authority, unapproved symmetric mode, insecure metadata, missing issuer/audience, weak key, missing or empty authority-mode algorithm allowlist, and non-allowlisted algorithm fixtures fail deterministically in their intended environments
 **And** focused option tests, real-host authentication/probe tests, secret scans, the Admin Host regression lane, and Release build pass.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR26 in the approved v6 planning sources.
+- R10 — NFR3 in the approved v6 planning sources.
+- R11 — NFR4 in the approved v6 planning sources.

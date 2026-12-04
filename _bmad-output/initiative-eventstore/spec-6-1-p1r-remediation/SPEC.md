@@ -10,7 +10,7 @@ companions:
 - ../../../../projects/_bmad-output/implementation-artifacts/6-1-p1r-compatibility-scenarios.md
 - ../../../../projects/_bmad-output/implementation-artifacts/spec-6-1-p2-supply-supported-query-security-projection-capabilities.md
 sources:
-- ../../../../projects/_bmad-output/initiative-eventstore/archive-v6/implementation/spec-6-1-p1r-remediation.md
+- ../../../../projects/_bmad-output/initiative-eventstore/archive-v6/implementation/SPEC.md
 - ../../implementation-artifacts/spec-6-1-p1r-remediation-runtime.md
 type: spec
 title: Spec 6 1 P1R Remediation

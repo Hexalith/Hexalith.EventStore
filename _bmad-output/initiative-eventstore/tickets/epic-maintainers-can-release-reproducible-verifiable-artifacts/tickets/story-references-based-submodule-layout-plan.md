@@ -399,3 +399,10 @@ Added by the 2026-07-29 code review (11 applied patches):
 **When** story scope and completion evidence are reviewed
 **Then** they are preserved and excluded unless separately authorized, reachable, and explicitly recorded
 **And** this verification does not rerun the migration, redesign dependency modes, or absorb shared-workflow work.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R5 — FR19 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.

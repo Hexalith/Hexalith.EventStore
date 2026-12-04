@@ -566,3 +566,11 @@ Code-review action files:
 **When** completion evidence is reviewed
 **Then** repository workflows, shared callers, solution/project files, `docs/ci.md`, exact dependency inputs, and the current 17-class/two-collection inventory are cited without turning counts into permanent invariants
 **And** repository-specific rules are not copied into synchronized universal assistant instructions.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR17 in the approved v6 planning sources.
+- R17 — NFR10 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

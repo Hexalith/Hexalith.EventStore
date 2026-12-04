@@ -17,7 +17,7 @@ source_files:
 - _bmad-output/initiative-eventstore/ux.md
 - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-07-16.md
 - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-08-01.md
-- _bmad-output/initiative-eventstore/story-id-migration-2026-08-01.md
+- _bmad-output/initiative-eventstore/archive-v6/planning/story-id-migration-2026-08-01.md
 - _bmad-output/initiative-eventstore/archive-v6/sprint-status.yaml
 - docs/guides/payload-protection-and-crypto-shredding.md
 - src/Hexalith.EventStore.Contracts/Security/IEventPayloadProtectionService.cs
@@ -566,3 +566,17 @@ kept Story 8.1 in progress.
 **When** artifact structure/traceability, marker/digest, vector registry, two-toolchain plus independent reproduction, source register, ownership/package/custody, compatibility, threat/no-leak, sequence, and detached approval checks run
 **Then** the exact approved artifact remains `_bmad-output/implementation-artifacts/spec-shared-payload-protection-engine.md`, its current digest and authority are reproducible, and 8.2/8.3 authorization is bounded by the respective exact-content packets
 **And** the package manifest remains 14, no engine/adapter/runtime/provider/Parties mutation is present, and no completion or G5 claim exceeds the content-bound evidence.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R2 — NFR1 in the approved v6 planning sources.
+- R5 — NFR4 in the approved v6 planning sources.
+- R6 — NFR7 in the approved v6 planning sources.
+- R7 — NFR9 in the approved v6 planning sources.
+- R9 — NFR12 in the approved v6 planning sources.
+- R10 — NFR16 in the approved v6 planning sources.
+- R11 — NFR17 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.

@@ -1859,3 +1859,9 @@ Integrate B2’s explicit V2 complete-save replacement and diagnostic simulation
 10. Carry the disclosed Admin timeline behavior change into activation notes (B9).
 
 Local verification for this documentation candidate is reproducible from the repository: extract this section's fenced Python block and run it with `python3` (expected output starts `LB-01..LB-18 passed`); run `git diff --check`; resolve every relative link and anchor; confirm with `git diff --name-only 68492519..<candidate commit>` that only this candidate, its execution record, the sprint tracker and the deferred-work ledger changed; and confirm `sha256sum _bmad-output/implementation-artifacts/spec-event-versioning-upcasting.md` is `bcf6eee0b2d0795fa8a53b6d4e99ae0fd1ea79896acfca9927f5e448042f3d4a` (a preservation checksum, not approval evidence). Runtime builds/tests cannot validate these contracts and are intentionally not used as substitute evidence. VB-01..VB-20 remain unexecuted future runtime/provider work, including source readback, allocator measurement, snapshot fallback, rollback, query/root/cache races and durable cleanup. The AD-13 approval receipt remains `UNAPPROVED` and Story 6.6 remains unauthorized. The dated build verification logs, which cited ephemeral `/tmp` scripts, are non-normative and now live in the [execution record](story-verified-read-replay-and-projection-spec-plan.md#implementation-notes).
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.

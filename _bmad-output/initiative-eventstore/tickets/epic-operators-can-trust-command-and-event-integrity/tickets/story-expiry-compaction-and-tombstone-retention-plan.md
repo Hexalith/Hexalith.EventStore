@@ -181,3 +181,11 @@ Order checks as identity/collision, expiry, then semantics. Purge and hold share
 **When** fixed/calendar retention, boundary ticks, clock rollback, reminder ordering, cross-tier/intention indistinguishability, currentness, lifecycle, legal-hold, corruption, purge races, restart, Redis state, and zero-work fixtures execute
 **Then** retained state contains only the expected tombstone after expiry/restart and all exact boundaries pass
 **And** this story makes no legacy-migration, multi-host closure, UI, or final OQ8 availability claim.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

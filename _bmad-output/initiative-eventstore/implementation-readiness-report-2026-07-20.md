@@ -248,7 +248,7 @@ These are traceability-fidelity notes for later steps, not epic-coverage failure
 | ID | Story | Observation | Remediation |
 | --- | --- | --- | --- |
 | MIN-1 | 1.2 | Largest slice in Epic 1 (10 ACs, 4 layers). Gate-authorized as single-owner contract; each AC independently testable — a review-risk concentration, not a defect. | Track internally as two review boundaries (routing/dispatch vs metadata-merge/provenance); no identifier re-split. |
-| MIN-2 | 1.6 | Post-split identifier reuse (former parent "1.6→1.8-1.11" vs active Story 1.6); crosswalk-dispositioned. | Add a one-line pointer from Story 1.6 to `story-id-migration-2026-07-15.md`. |
+| MIN-2 | 1.6 | Post-split identifier reuse (former parent "1.6→1.8-1.11" vs active Story 1.6); crosswalk-dispositioned. | Add a one-line pointer from Story 1.6 to `archive-v6/planning/story-id-migration-2026-07-15.md`. |
 | MIN-3 | 1.7 | Health-check AC asserts positive case only. | Add a negative/unreachable-state-store probe AC. |
 | MIN-4 | 1.14–1.20 | Newly split parity children omit the per-story `Owner / review boundary` + `Focused validation` blocks that 1.3-1.5/1.8-1.11 carry. | Add per-story owner/validation lines for parity. |
 | MIN-5 | 3.4 | Aspire security rename is happy-path-weighted (no failure AC). | Add a "no stale `keycloak` name resolves anywhere" scan AC. |

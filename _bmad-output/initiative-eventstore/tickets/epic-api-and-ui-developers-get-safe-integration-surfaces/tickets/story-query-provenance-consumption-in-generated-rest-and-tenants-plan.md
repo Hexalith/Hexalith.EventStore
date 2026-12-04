@@ -294,3 +294,15 @@ The 2026-07-30 review patches remain uncommitted in the Tenants working tree.
 **When** the Tenants implementation and expanded review fixes are cited
 **Then** the accepted published merge and its maintainer authority are recorded separately from later working-tree-only verification
 **And** Story 2.6 UX approval cannot substitute for this provenance proof or vice versa.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR4 in the approved v6 planning sources.
+- R3 — FR12 in the approved v6 planning sources.
+- R6 — FR15 in the approved v6 planning sources.
+- R13 — FR34 in the approved v6 planning sources.
+- R19 — NFR8 in the approved v6 planning sources.
+- R23 — NFR14 in the approved v6 planning sources.
+- R25 — NFR16 in the approved v6 planning sources.

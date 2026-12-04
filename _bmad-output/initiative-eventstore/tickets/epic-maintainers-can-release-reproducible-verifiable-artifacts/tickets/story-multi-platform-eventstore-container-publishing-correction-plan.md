@@ -1034,3 +1034,14 @@ OpenAI Codex (GPT-5)
 **When** that story considers approval, deployment, or migration
 **Then** it independently revalidates the evidence and its own owner, runtime, limitations, and authorization gates
 **And** Story 3.12 does not modify Parties or Tenants, approve G5, authorize consumer migration, or manufacture deployed-runtime parity.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R8 — FR22 in the approved v6 planning sources.
+- R9 — FR25 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.
+- R22 — NFR17 in the approved v6 planning sources.

@@ -260,3 +260,9 @@ Rejected:
 **And** byte-stable or deterministic generator output is out of scope.
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md` as the NFR13 primary owner required by OR26.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R22 — NFR13 in the approved v6 planning sources.

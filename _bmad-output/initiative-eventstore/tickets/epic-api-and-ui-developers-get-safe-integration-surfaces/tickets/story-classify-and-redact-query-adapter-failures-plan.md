@@ -160,3 +160,10 @@ As an API consumer, I want a stable failure code and correlation ID that support
 - Map supported adapter reason codes to the documented status, problem type and safe detail. Map legacy sentinels through an explicit allowlist. Treat arbitrary legacy text as an internal failure even when it contains words such as “not found”. Carry the correlation ID through both paths.
 - Drive a known reason, a legacy sentinel and an unknown failure containing a synthetic marker through the ordinary handler and HTTP error pipeline. Verify the expected status and reason. Inspect both serialized ProblemDetails and captured structured log properties for the marker. Neither surface may contain the marker or the original free text.
 - Run the existing paging, authorization, unsupported-query and missing-resource cases alongside the new cases. Preserve their documented status and safe diagnostic fields when the producer supplies recognized evidence.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR4 in the approved v6 planning sources.
+- R21 — NFR12 in the approved v6 planning sources.

@@ -43,7 +43,7 @@ trigger = "recommended"
 # a typed stories.yaml (Story Breakdown output, sibling of SPEC.md) and dispatches
 # each entry by spec-folder + story id. `bmad-loop run --spec <folder>` forces
 # stories mode for a single run regardless of this setting.
-source = "sprint-status"     # sprint-status | stories
+source = "tickets"           # BMAD v7 active initiative
 # Required (and must parse) when source = "stories": the project-relative path to
 # the epic's spec folder holding stories.yaml + SPEC.md. Ignored under sprint-status.
 spec_folder = ""

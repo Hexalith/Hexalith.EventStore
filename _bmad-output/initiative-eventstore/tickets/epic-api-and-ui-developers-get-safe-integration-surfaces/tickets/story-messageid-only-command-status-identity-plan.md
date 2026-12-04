@@ -278,3 +278,9 @@ Review of the pass-3 documentation patches
 **And** explicit v1 compatibility is preserved, the manifest records an NFR12 compatibility classification for every changed public surface, and approval uses the G-HIGH-RISK Assurance Control at its computed level.
 
 **Current reconciliation (2026-11-29).** Done. Owner closed Story 2.15 for the generated-REST `Location` slice ([sprint-change-proposal-2026-11-29-readiness-decisions.md](../../../sprint-change-proposal-2026-11-29-readiness-decisions.md); custom Story 9.2 seal hold retired `2026-11-29`; 4 review passes and 11,512 Release tests passing). Story 2.20 owns retiring the gateway `GET /api/v1/commands/status/{messageId}` correlation fallback under NFR12 (`OR21`).
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR12 in the approved v6 planning sources.

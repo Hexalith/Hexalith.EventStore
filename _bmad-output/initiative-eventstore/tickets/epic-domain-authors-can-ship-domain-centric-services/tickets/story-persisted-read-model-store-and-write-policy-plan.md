@@ -210,3 +210,12 @@ Residual Risks:
 **When** success, first write, conflict, retry, retry exhaustion, cancellation, and DAPR failure are exercised
 **Then** focused client tests verify observable results and stored state rather than mock call counts alone
 **And** `dotnet test tests/Hexalith.EventStore.Client.Tests/ --configuration Release` and `dotnet build Hexalith.EventStore.slnx --configuration Release` pass under warnings-as-errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R5 — FR5 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R15 — NFR7 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

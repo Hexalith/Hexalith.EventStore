@@ -51,3 +51,13 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** in-order, completed duplicate, active duplicate, reverse trigger, gap then missing event, partial failure retry, identity/content conflict, cutover, downgrade, and reconciliation scenarios traverse production orchestration, `/project/v2`, handlers, batch store, and Redis
 **Then** persisted detail, index, batch receipt, delivery row, lifecycle, retry work, and checkpoint state match the single in-order baseline
 **And** Release and complete live-sidecar lanes pass with no new warnings, errors, or leaked processes.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR7 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R14 — NFR6 in the approved v6 planning sources.
+- R15 — NFR7 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

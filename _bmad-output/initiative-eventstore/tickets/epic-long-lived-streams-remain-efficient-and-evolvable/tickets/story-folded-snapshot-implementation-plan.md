@@ -858,3 +858,11 @@ Code review 2026-10-13, maintainer acceptance, chunk 3 group 1 of 3 (Server acto
 - Review closure: R6-BH5/R6-EC1/R6-EC3 and R7-EC1/R7-EC2 are resolved by fixed-buffer/input-bound serializer admission; R6-BH8 by example links; R6-EC2 by post-read cancellation; R6-VG2 by bounded stateful UTF-8 decoding; R7-BH6 by cached typed-version bypass; R7-BH9 by durable retained-floor validation; R7-VG1 by handler-mutation preservation; R8-BH12 and R8-VG1 by eventful old-binary and receipt-bearing actor proofs. Previously pending R6 independent entries were appended once after re-derivation; R8 independent entries were appended once. Carried rows retain their prior dispositions without duplicate ledger entries.
 - The approved normative digest is still `a4ca9686628b284fb74da931e8cfb1466e80de45fd3d4e89a3c62358a4498ca5`; frozen intent is byte-for-byte unchanged. Syntax, CI workflow validation and whitespace checks pass. Conservative helper limits and independent protected-representation/process follow-ups remain explicitly documented above and in deferred-work.md.
 - Build spec is done; sprint story `6-2-folded-snapshot-implementation` moves to `review` for maintainer acceptance. The workflow's automatic local-commit step was skipped under this run's interpretation of the user-supplied AGENTS.md rule, 'Do not revert, overwrite, clean, stage, commit, push, branch, or update dependencies unless the task explicitly requires it.' This run leaves the reviewed implementation uncommitted. No staging, commit, push, branch/dependency/submodule mutation was performed.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.
+- R4 — NFR8 in the approved v6 planning sources.
+- R5 — NFR12 in the approved v6 planning sources.

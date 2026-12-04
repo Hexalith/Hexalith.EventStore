@@ -1672,3 +1672,12 @@ No separate human completion approval beyond that requirements approval is
 claimed. No package, provider, lifecycle, compatibility, Server/snapshot
 integration, deployment, NIST CAVP certification, later vector, or G5 claim is
 authorized by this artifact.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R2 — NFR1 in the approved v6 planning sources.
+- R4 — NFR3 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.

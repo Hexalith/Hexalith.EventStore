@@ -582,3 +582,13 @@ Only the four current SDK version references in the section 2 client-calls bulle
 The assurance is `single-maintainer-attested`. Code constants and their bound checks move to revision 4; roots, fences, deployments and leases bound to revision 3 are refused and never restamped. No stored-root migration is authorized. Fresh source/unit and isolated-kind qualification must identify SDK 1.19.1; earlier 1.19.0 results remain historical. Platform custody/cluster, state/fleet/restore/history, Server activation, release and G5 gates remain open.
 
 Revision 4 local verification on 2026-11-12 passed 1,245 core unit tests and all 14 selected isolated-kind crypto cases, with zero failures/skips. The live lane resolved `Dapr.Client/1.19.1` and `Dapr.Protos/1.19.1` and used the lock-verified daprd 1.19.1 binary. No lane cluster or container survived. Commands and limits are recorded in the Story 8.7 SDK approval entry; these results qualify the bounded local handoff only, not the Platform target or Server activation.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R9 — NFR12 in the approved v6 planning sources.
+- R10 — NFR16 in the approved v6 planning sources.
+- R11 — NFR17 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.

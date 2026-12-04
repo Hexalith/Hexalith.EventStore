@@ -334,3 +334,12 @@ Scope: the 5.14-owned HTTP-host tests and fixtures (43 files). Owner decision (2
 **And** valid sidecar deliveries, actor callbacks, and probes still work.
 
 **Current reconciliation (2026-11-09):** In progress, matching the owning spec and tracker. The EventStore-owned host-security milestone is recorded as implemented; parent completion, actor-context/protocol qualification, resumable audit, cross-owner and UI conformance remain pending. Earlier descriptions are historical and do not negate the implemented milestone or establish a new test result.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR26 in the approved v6 planning sources.
+- R5 — FR28 in the approved v6 planning sources.
+- R7 — FR34 in the approved v6 planning sources.
+- R8 — NFR1 in the approved v6 planning sources.

@@ -356,3 +356,9 @@ Original: _bmad-output/initiative-eventstore/archive-v6/implementation/spec-4-16
 - `dotnet build Hexalith.EventStore.slnx --configuration Release -m:1` — PASS (0 warnings, 0 errors, 7.73s).
 - `git diff --check` — PASS (exit 0).
 - **CI run:** Pending PR push and GitHub Actions CI (`sprint-status.yaml` remains `review` and `G-APPEND` remains `FAIL/BLOCKED` until deferred Platform/5.6/5.7/AC5/AC8/AC9/AC11 items close).
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R9 — NFR7 in the approved v6 planning sources.

@@ -515,3 +515,9 @@ The edge-case-hunter layer did not return and was stopped; blind-hunter, verific
 **Given** Story 1.12 validation runs
 **When** package-manifest tests, an actual manifest-driven pack, exact output validation, and `dotnet build Hexalith.EventStore.slnx --configuration Release` execute
 **Then** the governed package set is reproducible and the build completes with zero warnings and errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R10 — FR10 in the approved v6 planning sources.

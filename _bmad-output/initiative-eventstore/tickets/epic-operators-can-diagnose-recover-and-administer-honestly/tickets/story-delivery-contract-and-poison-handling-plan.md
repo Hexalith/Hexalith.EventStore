@@ -317,3 +317,13 @@ All 496 cases passed with zero failures or skips. The live-sidecar cases used is
 **And** focused Client/Server/Admin contract tests, structured DAPR configuration tests, a real-sidecar/broker lane, and Release build pass with no unexpected skips, warnings, errors, or leaked processes.
 
 **Audit acceptance addition (2026-11-20).** Publish two events from separate aggregates in the same tenant and domain with equal correlation IDs and sequence numbers and distinct persisted message IDs. Capture the emitted CloudEvents metadata, feed both deliveries and a repeat of the first through a subscriber, and assert two distinct durable handling effects. Use the received source and ID for the external subscriber example in Story 5.9. Retain subscription scoping and the existing processor's persisted-message identity contract.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR34 in the approved v6 planning sources.
+- R6 — NFR2 in the approved v6 planning sources.
+- R8 — NFR5 in the approved v6 planning sources.
+- R9 — NFR6 in the approved v6 planning sources.
+- R16 — NFR16 in the approved v6 planning sources.

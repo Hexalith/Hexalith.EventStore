@@ -758,3 +758,15 @@ matches the pre-existing call sites in the same file; `CorrectiveDispatcherNever
 keying off an exact `v3.py` comment line has a real control (`lineStart.ShouldBeGreaterThan(0)`) and any
 `v3.py` edit already forces a pin update; and "chunk-3 items land pre-checked in the same diff" is how
 the loop is designed to work — chunk 3 left them as action items and this range applied them.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R8 — FR22 in the approved v6 planning sources.
+- R9 — FR25 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.
+- R22 — NFR17 in the approved v6 planning sources.

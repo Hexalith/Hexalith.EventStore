@@ -226,3 +226,9 @@ Residual risks:
 **Given** Story 2.2 validation runs
 **When** generator discovery, source emission, runtime-controller, Contracts compatibility, and package-mode Release build lanes execute
 **Then** accepted behavior passes under warnings-as-errors and remaining generator-hardening items stay explicitly deferred.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR12 in the approved v6 planning sources.

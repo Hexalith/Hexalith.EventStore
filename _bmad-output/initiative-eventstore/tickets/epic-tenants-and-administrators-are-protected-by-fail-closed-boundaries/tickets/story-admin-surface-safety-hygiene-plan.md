@@ -1001,3 +1001,11 @@ Server cannot construct Platform's internal providers without a project cycle. T
 
 **Manual checks (if no CLI):**
 - The new packet section names the observed HEAD and the missing references, and does not say Committed or Available.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR26 in the approved v6 planning sources.
+- R8 — NFR1 in the approved v6 planning sources.
+- R11 — NFR4 in the approved v6 planning sources.

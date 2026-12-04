@@ -320,3 +320,14 @@ _Adversarial review (Blind Hunter, Edge Case Hunter, Verification Gap, Acceptanc
 **When** contract, client, SignalR, server, validation, controller, direct/pubsub DAPR, and Redis-backplane lanes execute
 **Then** scoped delivery, legacy compatibility, authorization denial, metadata bounds, cross-instance fan-out, and reconnect behavior pass under warnings-as-errors
 **And** the live proof uses the packaged reusable SignalR client against the real hub/backplane path.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR16 in the approved v6 planning sources.
+- R15 — NFR1 in the approved v6 planning sources.
+- R18 — NFR6 in the approved v6 planning sources.
+- R21 — NFR12 in the approved v6 planning sources.
+- R24 — NFR15 in the approved v6 planning sources.
+- R25 — NFR16 in the approved v6 planning sources.

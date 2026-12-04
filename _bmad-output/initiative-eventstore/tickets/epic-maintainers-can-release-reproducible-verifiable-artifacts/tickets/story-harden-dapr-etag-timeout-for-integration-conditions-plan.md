@@ -419,3 +419,10 @@ Added by the 2026-07-29 code review (uncommitted at the time of writing):
 **When** completion is accepted
 **Then** the three-second production default, per-instance options, fail-open/rethrow contract, 30-second live value, fixture thresholds, and CI lane wiring remain unchanged
 **And** optional appsettings/`IOptions` runtime tuning and unrelated integration hardening remain deferred.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR18 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

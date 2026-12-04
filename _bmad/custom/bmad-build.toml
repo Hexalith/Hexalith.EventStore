@@ -8,6 +8,6 @@ on the exact commit SHA, and explicit maintainer PR approval/merge (enforcing in
 peer review via GitHub branch protection once two or more human maintainers exist).
 Record exact verification commands, pass/fail counts, commit SHA, and CI run links in the
 story spec `Verification` section before marking a story `done` in its spec frontmatter
-and `sprint-status.yaml`. Do not commit `_bmad-output/**/evidence/` or `docs/evidence/`
+and the v7 ticket plan. Do not commit `_bmad-output/**/evidence/` or `docs/evidence/`
 folders (`scripts/check-committed-files.sh` enforces this).
 """]

@@ -446,3 +446,11 @@ _Adversarial code review 2026-07-12 (baseline `322e3193` → working tree; layer
 **When** actor, state-machine, security, idempotency, store/fake, gateway, generator, replay, Admin, and higher-tier lanes execute
 **Then** tests inspect committed tenant/message-keyed state, exact resume, drain handoff, retry outcomes, correlation-index state, and absence of unauthorized reads
 **And** HTTP status or mock-call evidence alone is insufficient, duplicate-result fidelity and stable event IDs remain intact, and broad environment blockers are reported without weakening the deterministic gates.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

@@ -117,3 +117,10 @@ NFR12 classifies this as a breaking HTTP behavior/OpenAPI change, not a patch or
 **And** affected callers, migration guidance, and the NFR12 classification (SemVer / deprecation impact) are documented in the story spec and `docs/reference/command-api.md`.
 
 **Current reconciliation (2026-11-29):** Backlog. Added by [sprint-change-proposal-2026-11-29-readiness-decisions.md](../../../sprint-change-proposal-2026-11-29-readiness-decisions.md) per owner decision on PRD §12 `OR21`.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR12 in the approved v6 planning sources.
+- R21 — NFR12 in the approved v6 planning sources.

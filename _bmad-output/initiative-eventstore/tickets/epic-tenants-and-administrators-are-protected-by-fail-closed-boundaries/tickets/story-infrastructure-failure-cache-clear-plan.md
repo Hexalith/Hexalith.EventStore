@@ -512,3 +512,10 @@ Synthesized by the bmad-loop orchestrator from frontmatter status `done` for sto
 **When** infrastructure-stage, conflict-retry, conflict-exhaustion, clear failure, dead-letter failure, and persisted-state regression lanes run
 **Then** the focused tests, full Server regression lane, and Release build pass with exact results and no warning regression
 **And** no retry policy, event identity, append fencing, idempotency semantics, public contract, package, UI, or topology change is introduced.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR26 in the approved v6 planning sources.
+- R12 — NFR7 in the approved v6 planning sources.

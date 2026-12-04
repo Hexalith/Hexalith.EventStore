@@ -935,3 +935,13 @@ Restore verification joins the same shared local-operation and distributed read-
 
 Required regression checks cover changing typed getters, canonical/ordinary callback ordering and subtree suppression, two competing workers, foreground/recovery races, persisted evidence after an invalidation barrier, confirmed missing and wrong-target rewrap recovery, different-DEK replacement rejection, restore races at unwrap and decision persistence, cancellation-ignoring restore backends, provider-ID bounds, and every failed half-open probe. Existing frozen wire/golden fixtures, package inventory, packability and production/G5 boundaries remain unchanged.
 ```
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R2 — NFR1 in the approved v6 planning sources.
+- R5 — NFR4 in the approved v6 planning sources.
+- R6 — NFR7 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.

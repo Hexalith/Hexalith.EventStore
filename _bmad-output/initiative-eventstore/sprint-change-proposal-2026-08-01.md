@@ -246,7 +246,7 @@ Every existing obligation remains represented once; scope, dependencies, require
 - Convert SPEC traceability to ID, PRD anchor, capability/gate, and story coverage.
 - Validate exact FR1–FR37 and NFR1–NFR19 sets plus story-reference validity.
 - Preserve historical reports/proposals as snapshots.
-- Preserve `story-id-migration-2026-07-15.md` and add `story-id-migration-2026-08-01.md`.
+- Preserve `archive-v6/planning/story-id-migration-2026-07-15.md` and add `archive-v6/planning/story-id-migration-2026-08-01.md`.
 - Qualify pre-July Story 1.6 as legacy Sample/Tenants adoption; bare current Story 1.6 means Projection And Domain Event Consumer Seams.
 - Record 3.13, 4.9–4.15, 5.10, 7.19–7.20, and 8.2–8.11 with evidence/status rules in the August crosswalk.
 

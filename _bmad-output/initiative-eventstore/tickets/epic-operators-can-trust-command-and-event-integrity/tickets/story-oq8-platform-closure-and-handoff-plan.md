@@ -1729,3 +1729,11 @@ The lifecycle record has exact fields `schema`, `story`, `state`, `successorDire
 - Pre-close default, final, and historical v1/v2/v3 validators passed; focused Contracts passed 464/464 and full Contracts passed 2072/2072 with zero failures or skips.
 - Post-close default, closed, and historical v1/v2/v3 validators passed; final mode correctly rejected the closed record; full Contracts again passed 2072/2072 with zero failures or skips.
 - Corrective verification passed default and closed validation, all historical modes, both sealed manifests, validator-record identity, actionlint, the LiveSidecar Release build and focused production path, the focused Contracts class at 476/476, and the full Contracts assembly at 2084/2084, with zero failures, errors, skips, or not-run cases.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

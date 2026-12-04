@@ -652,3 +652,11 @@ running.
 **When** forged-header, valid-credential, wrong-caller, wrong-audience, expiry, duplicate-header, route-inventory, wire-admin-flag, projection-callback, probe, and infrastructure-failure suites run against representative real host pipelines
 **Then** zero downstream execution and unchanged durable/freshness state are proved for every denial, while valid internal flows still work
 **And** DomainService, EventStore Host, SignalR, Admin, integration, and Release gates pass without relying only on HTTP status codes or mock authentication calls.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R5 — FR28 in the approved v6 planning sources.
+- R8 — NFR1 in the approved v6 planning sources.
+- R9 — NFR2 in the approved v6 planning sources.

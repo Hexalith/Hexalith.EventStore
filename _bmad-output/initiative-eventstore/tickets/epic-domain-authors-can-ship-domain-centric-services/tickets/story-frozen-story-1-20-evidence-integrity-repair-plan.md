@@ -162,3 +162,10 @@ The planning shorthand `10.0.301 -> 10.0.302` is not reconstruction authority: t
 **When** the exact repair diff and verification packet are reviewed
 **Then** EventStore evidence-owner authorization and Test Architect verification bind to that exact subject
 **And** Story 1.20's decision, approved identities, consumer authorization, and Epic 1 status remain unchanged.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R12 — FR36 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

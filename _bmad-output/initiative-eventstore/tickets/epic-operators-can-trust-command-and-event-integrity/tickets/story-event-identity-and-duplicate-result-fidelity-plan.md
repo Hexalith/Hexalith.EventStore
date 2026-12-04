@@ -269,3 +269,11 @@ Not recorded by the implementation session; review patches applied by Codex (GPT
 **When** focused allocator, persistence, publisher, subscriber-idempotency, duplicate-result, registration, full Server, Testing, and Release-build gates execute
 **Then** persisted positions, stable message identity, all eight duplicate-result fields, and production wiring pass through observable state and caller behavior
 **And** no idempotency re-keying, global-position sharding, projection semantics, publication recovery, package, topology, or public-contract change is introduced.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R2 — FR23 in the approved v6 planning sources.
+- R8 — NFR6 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.

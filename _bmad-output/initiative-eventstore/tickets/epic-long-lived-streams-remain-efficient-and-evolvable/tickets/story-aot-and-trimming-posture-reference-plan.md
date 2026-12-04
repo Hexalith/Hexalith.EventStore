@@ -161,3 +161,9 @@ The inventory omissions share one incomplete inventory root cause and were corre
 **Current reconciliation (2026-11-29):** Done and attested. Story 6.7 delivered `docs/reference/aot-and-trimming-posture.md` and `AotTrimmingPostureTests` (8/8 passing; `ReleasePackageManifestTests` 127/127 passing). On `2026-11-29`, the owner (`Administrator` / `jpiquot`) recorded `single-maintainer-attested` review of the current page bytes at SHA-256 `99395b0adf8f86c8c18bf58f57e863c52f91bf03d068eca7f000965972126a61` ([sprint-change-proposal-2026-11-29-readiness-decisions.md](../../../sprint-change-proposal-2026-11-29-readiness-decisions.md)), closing PRD §12 `OR6`, `G-NFR18`, and Epic 6 retrospective items 5 and 6.
 
 <!-- Epic 6 story set confirmed complete for planning. -->
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — NFR18 in the approved v6 planning sources.

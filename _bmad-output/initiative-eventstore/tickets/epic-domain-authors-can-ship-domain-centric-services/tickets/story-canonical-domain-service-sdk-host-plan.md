@@ -153,3 +153,11 @@ Residual risks: The Sample `Program.cs` guardrail is intentionally lightweight t
 **When** `dotnet test tests/Hexalith.EventStore.DomainService.Tests/`, `dotnet test tests/Hexalith.EventStore.Sample.Tests/`, and `dotnet build Hexalith.EventStore.slnx --configuration Release` execute
 **Then** focused host, route, guardrail, and Sample tests pass
 **And** the Release build completes with zero warnings and errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR1 in the approved v6 planning sources.
+- R2 — FR2 in the approved v6 planning sources.
+- R3 — FR3 in the approved v6 planning sources.

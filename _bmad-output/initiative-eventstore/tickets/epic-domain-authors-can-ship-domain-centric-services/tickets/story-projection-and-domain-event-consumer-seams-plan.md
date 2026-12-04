@@ -247,3 +247,10 @@ Tenants' current projection path is intentionally not converted to `IDomainProje
 
 **Notes:**
 - A parallel verification attempt caused the known Tenants version mismatch while another test build wrote shared root outputs, and one concurrent Sample run was interrupted after its test host stopped producing output. The affected suites were rerun serially and passed.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR7 in the approved v6 planning sources.
+- R14 — NFR6 in the approved v6 planning sources.

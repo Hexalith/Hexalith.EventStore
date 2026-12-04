@@ -479,3 +479,10 @@ GPT-5 Codex
 | --- | --- | --- | --- |
 | 2026-07-10 | 0.1 | Produced the EventStore projection/query SDK owner proof packet and recorded final decision `still blocked` because G3 erasure hooks, G6 full freshness mapping, and full rebuild verification against aggregate replay are not fully satisfied. | GPT-5 Codex |
 | 2026-07-10 | 0.2 | Applied adversarial review corrections and expanded the `still blocked` decision with unsupported G10/replay classifications and concrete projection-seam limitations. | GPT-5 Codex |
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R9 — FR9 in the approved v6 planning sources.
+- R18 — NFR14 in the approved v6 planning sources.

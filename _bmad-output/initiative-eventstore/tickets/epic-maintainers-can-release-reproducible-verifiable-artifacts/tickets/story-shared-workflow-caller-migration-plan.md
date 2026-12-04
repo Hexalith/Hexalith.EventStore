@@ -243,3 +243,12 @@ The shared `domain-ci.yml` currently has no per-project trait filter or advisory
 **When** workflow scans, wrapper compilation, package dry-run/validation, lane inventory, deterministic tests, live-project listing, Release build, and documentation checks execute
 **Then** thin callers, 14-package scope, independent lanes, and `.slnx`-only operation pass with warnings-as-errors
 **And** no shared Builds workflow, nested submodule, publication target, or external artifact is modified without separate authority.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR17 in the approved v6 planning sources.
+- R8 — FR22 in the approved v6 planning sources.
+- R9 — FR25 in the approved v6 planning sources.
+- R17 — NFR10 in the approved v6 planning sources.

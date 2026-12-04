@@ -834,3 +834,11 @@ Layers: Blind Hunter, Edge Case Hunter, Verification Gap, Acceptance Auditor (al
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07-architecture-routing.md` (Group 1).
 
 **Owner scope amendment (2026-10-27):** Runtime enforcement, exhaustive parity, metadata-outage target stability or rejection and cross-host agreement belong here alongside activation. Story 5.12 declaration checks may pass independently while its retained strict runtime gate rejects the current fallback. This planning amendment changes no runtime, dependency, deployment, readiness or story status.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR27 in the approved v6 planning sources.
+- R6 — FR32 in the approved v6 planning sources.
+- R15 — NFR17 in the approved v6 planning sources.

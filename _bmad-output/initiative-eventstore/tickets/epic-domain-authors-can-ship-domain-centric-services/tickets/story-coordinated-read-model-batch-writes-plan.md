@@ -290,3 +290,13 @@ GPT-5 Codex
 **When** the Tier-3 batch live-sidecar lane executes in a suitable environment
 **Then** Redis detail, index, envelope/receipt, cancellation, recovery, and unchanged-checkpoint end states are inspected directly before wiring is authorized
 **And** Story 1.17's later successful execution closes the originally recorded environment gate without rewriting its historical blocker.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R5 — FR5 in the approved v6 planning sources.
+- R7 — FR7 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R15 — NFR7 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

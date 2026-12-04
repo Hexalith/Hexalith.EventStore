@@ -1260,3 +1260,9 @@ Re-executed the unchanged Python block with `exec(compile(block, candidate_path,
 Remaining work is Story 6.5 review/integration with 6.5b/6.5c and the human gate, then separately authorized runtime implementation/provider verification. In particular, no current provider is claimed to support complete historical-generation readback or purpose-11 receipts, and the local arithmetic vectors cannot establish those capabilities.
 
 Review-pass-7 implementation verification on 2026-09-27: applied the owner's option-1 payload decision and six patches to A1, A8 (payload gate, failed-revision body, retry/status integration, committed-rejection classification, scope lookup), V13, V22, V24 and the handoff. Re-executed the unchanged Python block with `exec(compile(block, candidate_path, 'exec'))`: K01–K12 and all 40 literal length/hash pairs passed, and the block matches HEAD. V01–V24 are contiguous, all Markdown links resolve, and `git diff --check` passed. The normative draft, historical triage and epic context match the SHA-256 values recorded above. The new expectations are future runtime/provider vectors. Story 6.5 remains unapproved and Story 6.6 unauthorized.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.

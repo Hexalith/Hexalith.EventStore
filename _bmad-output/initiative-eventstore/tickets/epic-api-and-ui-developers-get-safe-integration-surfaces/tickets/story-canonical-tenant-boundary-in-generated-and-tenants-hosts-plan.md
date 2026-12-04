@@ -1032,3 +1032,11 @@ The hosted story-completion workflow exposes `GH_TOKEN`. Cross-repository access
 **And** approval uses the G-HIGH-RISK Assurance Control at its computed level.
 
 **Current reconciliation (2026-11-20).** The spec and tracker record Story 2.14 as in progress. The 21 November spec records the passing 5.4.0 consumer runs. The Story 2.14 owner supplies the NFR2 completion adapter. Story 9.2 integrates the G-TENANT business check and verifies the exact-subject CI seal and human attestation. Both spec and tracker completion require the applicable evidence. The October 7 proposal assigned OR20 to this story. Scope extended 2026-10-07 by `sprint-change-proposal-2026-10-07-architecture-routing.md` (Group 4) to the gateway `ClaimsTenantValidator`, Admin Server's tenant checks (owner option 4b), and the migration of existing `system` usage.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR12 in the approved v6 planning sources.
+- R6 — FR15 in the approved v6 planning sources.
+- R16 — NFR2 in the approved v6 planning sources.

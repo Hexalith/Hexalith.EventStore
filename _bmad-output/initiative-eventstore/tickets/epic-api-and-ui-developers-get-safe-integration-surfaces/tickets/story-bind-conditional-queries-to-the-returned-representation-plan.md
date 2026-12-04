@@ -612,3 +612,11 @@ As a query client, I want to reuse a cached result only when its validator ident
 - Exercise the gateway with a projection returning revision 1 and no validator while the current projection advances to revision 2. The response carries the revision 1 payload, HTTP 200 and no ETag in either the header or the body. A subsequent conditional request cannot receive 304 on the strength of the later lookup.
 - For an eligible projection query, a strong validator bound by the producer to the selected payload survives a 200. Repeating that query with a matching tag may yield 304 after authorization and routing. A changed representation yields 200. Preserve existing paging, provenance and freshness restrictions, including handler-computed and unknown routes.
 - Replace tests that expect the post-read lookup to authenticate an untagged payload. Verify through the controller and gateway client that omitting a tag preserves the response body, independent projection metadata and legacy client behavior.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR4 in the approved v6 planning sources.
+- R19 — NFR8 in the approved v6 planning sources.
+- R21 — NFR12 in the approved v6 planning sources.

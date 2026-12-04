@@ -110,3 +110,14 @@ Validation on 2026-07-16:
 **When** they replace complete-prefix reconstruction or paging mechanics
 **Then** they preserve this duplicate, gap, staging, promotion, lifecycle, and replay-equivalence baseline
 **And** correctness limits and failure modes remain explicit.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR7 in the approved v6 planning sources.
+- R11 — FR33 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R15 — NFR7 in the approved v6 planning sources.
+- R16 — NFR8 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

@@ -734,3 +734,16 @@ The 8 `[Review][Decision]` items are **resolved** (interactive human decision; t
 **Follow-up stories to spin (backlog):** FU1 — canonical read-model write-path adoption + write→erase conformance proof (relates to Tenants Story 4.7); FU2 — lifecycle-actor write fence/lease (D3); FU3 — Aspire authenticated cross-replica live E2E (D4).
 
 R1–R3 landed green on 2026-07-14 (all configured suites + the Tier-3 LiveSidecar lane); 1.9 is complete against the amended contract and ready for review.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR4 in the approved v6 planning sources.
+- R5 — FR5 in the approved v6 planning sources.
+- R6 — FR6 in the approved v6 planning sources.
+- R9 — FR9 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R13 — NFR2 in the approved v6 planning sources.
+- R16 — NFR8 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

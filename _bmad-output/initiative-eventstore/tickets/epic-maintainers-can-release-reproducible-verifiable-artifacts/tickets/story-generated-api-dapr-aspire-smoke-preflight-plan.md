@@ -70,3 +70,14 @@ This clarification does not reopen the completed tooling implementation.
 **When** Bash syntax/tests, redaction/classification tests, Testing.Integration, AppHost regression, Release build, blocked-environment mutation, and an available live topology execute
 **Then** argument parsing, exit precedence, temp cleanup, support-safe diagnostics, endpoint discovery, sidecar readiness, generated API behavior, and required persisted evidence pass without solution-level `dotnet test`
 **And** exact environment blockers are retained when the live gate cannot run.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR17 in the approved v6 planning sources.
+- R11 — FR34 in the approved v6 planning sources.
+- R13 — NFR1 in the approved v6 planning sources.
+- R14 — NFR2 in the approved v6 planning sources.
+- R20 — NFR15 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

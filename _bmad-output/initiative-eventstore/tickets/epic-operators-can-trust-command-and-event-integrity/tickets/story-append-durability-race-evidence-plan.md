@@ -611,3 +611,11 @@ Known residual gaps, each carried as a structured deferred-work entry:
 ## Verification Packet
 
 `classifier-parser-test-results.json` records the deterministic matrix (53 cases: both classifiers, the safe error parser, component canonicalization, and the perturbation switch's own fail-closed behaviour); `solution-build.log` records the exact `--no-incremental` Release solution build through `pipefail` and a redacting `tee`; `live-sidecar-test-results.json` and `post-mutation-live-sidecar-test-results.json` record the full suite green before and after the mutation campaign; and `validate-evidence.py` fails closed on receipt summaries and ordering, per-invariant perturbation attribution, the binding between the C# perturbation set and its own map, capture-to-receipt identity, provider facts, gate invariants, exact retained values, invariant key sets, source hashes, redaction, and manifest integrity, with named failures rather than tracebacks. It refuses to run under `python -O`. `commands.md` defaults every ordinary rerun to a fresh timestamped directory, requires an explicit baseline token before the canonical reviewed capture can be replaced, and cannot leave `errexit`/`pipefail` armed in the operator's shell or act on an unset variable.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR31 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

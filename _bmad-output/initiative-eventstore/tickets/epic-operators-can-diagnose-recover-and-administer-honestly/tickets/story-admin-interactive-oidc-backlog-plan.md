@@ -46,3 +46,9 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** `_bmad-output/initiative-eventstore/backlog/iam-1-admin-oidc-login.md`, its metadata, source-story link, and sprint ledger are independently validated
 **Then** scope, non-goals, dependencies, risks, identity/credential boundaries, decision owners/gates, UX states, validation expectations, and explicit no-runtime-authority statement are present and internally consistent, with `source_story: 7.16`
 **And** artifact and ledger statuses no longer contradict one another, referenced requirements resolve, and no client registration, provider configuration, secret, callback, cookie, login UI, or deployed authentication behavior is created or changed.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR35 in the approved v6 planning sources.

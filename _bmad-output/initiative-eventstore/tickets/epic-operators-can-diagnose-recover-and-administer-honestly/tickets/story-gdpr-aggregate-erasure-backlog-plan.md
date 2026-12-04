@@ -41,3 +41,9 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** `_bmad-output/initiative-eventstore/backlog/gdpr-1-aggregate-erasure.md`, its metadata, source-story link, and sprint ledger are checked independently
 **Then** scope, non-goals, dependencies, risks, decision owners/gates, validation expectations, and the explicit no-runtime-authority statement are present and internally consistent, with `source_story: 7.15`
 **And** artifact and ledger statuses no longer contradict one another, all referenced paths/requirements resolve, and no code, UI action, data deletion, secret rotation, deployment, or external approval is performed by this planning story.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR35 in the approved v6 planning sources.

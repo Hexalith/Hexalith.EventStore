@@ -22,3 +22,12 @@ The v6 board recorded this state but had no matching build record. This placehol
 **Current reconciliation (2026-10-21):** Backlog. Approved as the second EventStore storage work package. No file deletion, fixture migration or artifact upload is claimed by this planning update. Git history remains intact; report measured current-tree savings only after the enumerated removals pass their dependent checks.
 
 **Current reconciliation (2026-10-23):** Done — superseded by the [evidence-storage simplification spec](../../../../implementation-artifacts/spec-evidence-storage-simplification.md), which removed all committed evidence together with the validators, seals and closure tests that only re-verified it, instead of a manifest-driven migration. Rewriting `main` history to reclaim the stored bytes is a separate, explicitly confirmed owner step.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R12 — FR36 in the approved v6 planning sources.
+- R17 — NFR10 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

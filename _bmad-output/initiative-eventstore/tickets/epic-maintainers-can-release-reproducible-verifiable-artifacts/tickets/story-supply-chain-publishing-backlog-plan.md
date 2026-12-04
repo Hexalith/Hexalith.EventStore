@@ -82,3 +82,10 @@ or runtime change.
 **When** any future team reads the artifact
 **Then** it can select a separately approved, owner-coordinated implementation story with defined risks and validation expectations
 **And** this planning story itself authorizes no publishing, workflow, credential, registry, package, container, repository, or runtime change.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R9 — FR25 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.

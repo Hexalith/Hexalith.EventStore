@@ -331,3 +331,13 @@ Only the Story 6.5 status and date are synchronized in sprint tracking, with com
 **When** the integrated artifact and relevant local checks are reviewed
 **Then** its metadata and registry rules, matrices, compatibility/migration plan, vectors and actual reviewed input pins validate, and the owner’s conversational approval is recorded with a tooling-computed content digest
 **And** normal owner commits, unrelated working-tree changes and submodule advancement do not block completion; material technical changes still receive owner review.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.
+- R3 — NFR7 in the approved v6 planning sources.
+- R5 — NFR12 in the approved v6 planning sources.
+- R7 — NFR18 in the approved v6 planning sources.
+- R8 — NFR19 in the approved v6 planning sources.

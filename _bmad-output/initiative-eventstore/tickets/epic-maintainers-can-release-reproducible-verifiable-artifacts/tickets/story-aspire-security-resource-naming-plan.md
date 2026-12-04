@@ -391,3 +391,11 @@ Residual risks: the live `aspire describe` gate remains baseline prose evidence 
 **When** package-mode restore/build, focused helper/model/port tests, full AppHost tests, Admin UI authority fixtures, JSON validation, audit, Compose publish, and live proof execute
 **Then** Release build has zero warnings/errors, focused classes pass 8/8, 3/3, and 20/20, full AppHost passes 63/63, Admin UI classes pass 9/9 and 7/7, and generated/live identity checks pass
 **And** deferred CLI-flag, shared-temp, source-mode-CI, and version-documentation issues remain explicit and do not become hidden acceptance claims.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R6 — FR20 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

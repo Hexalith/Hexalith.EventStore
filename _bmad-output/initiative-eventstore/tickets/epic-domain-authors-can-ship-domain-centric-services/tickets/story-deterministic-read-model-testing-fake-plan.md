@@ -30,3 +30,11 @@ The v6 board recorded this state but had no matching build record. This placehol
 **Given** Story 1.4 validation runs
 **When** `dotnet test tests/Hexalith.EventStore.Testing.Tests/ --configuration Release` and the focused in-memory store tests in `tests/Hexalith.EventStore.Client.Tests/` execute
 **Then** deterministic storage, cloning, ETag, and fault-injection tests pass under warnings-as-errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R5 — FR5 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

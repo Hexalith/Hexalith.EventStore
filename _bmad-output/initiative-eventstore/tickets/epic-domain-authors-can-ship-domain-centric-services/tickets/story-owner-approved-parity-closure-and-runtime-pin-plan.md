@@ -1585,3 +1585,11 @@ _Restated 2026-07-18 with owner approval after the change was committed as `ea6c
 
 - Exact identity, single-document membership, and whole-tree isolation checks prevent drift.
   [`spec-1-20-add-github-approval-login.md:61`](../../../archive-v6/implementation/spec-1-20-add-github-approval-login.md#L61)
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R12 — FR36 in the approved v6 planning sources.
+- R17 — NFR12 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

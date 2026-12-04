@@ -2952,3 +2952,12 @@ Original: _bmad-output/initiative-eventstore/archive-v6/implementation/spec-3-21
 - `python3 -B tools/install-dapr-qualification-tools.py --profile deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json --validate-only` — **PASS** (exit `0`, `profileSha256: 36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265`).
 - `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tools/tests -p 'test_builds_pin_alignment.py'` — **11/13 PASS, 2 FAIL (pre-existing baseline `HEAD` `dd44399d8` pins `references/Hexalith.Builds` at `a22f775d`, untouched by this slice)**.
 - `bash scripts/check-committed-files.sh && git diff --check` — **PASS** (exit `0`; verified `--staged` across all 4 newly added files before commit).
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R10 — FR32 in the approved v6 planning sources.
+- R11 — FR34 in the approved v6 planning sources.
+- R15 — NFR6 in the approved v6 planning sources.
+- R22 — NFR17 in the approved v6 planning sources.

@@ -5270,3 +5270,10 @@ PY
 ```
 
 It must print its single success line. Current runtime tests establish only the inventory's present behavior; they do not validate this future contract. Production provider, broker and injected-crash vectors in C7 remain unexecuted, so no activation-readiness conclusion is permitted. Record exact local results and independent review findings in the separate 6.5c execution record.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.
+- R3 — NFR7 in the approved v6 planning sources.

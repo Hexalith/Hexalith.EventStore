@@ -635,3 +635,13 @@ The pre-fourth-pass paths above are committed at approved SHA
 - 2026-07-27: Third-pass review resolved three owner decisions and applied all ten accepted patches. Kept AC3 authoritative; introduced lifecycle state alongside freshness and rendered all four previously collapsed operational states across five UI surfaces; hardened action denial, dependency closure, MVC discovery, endpoint matching, process cleanup, and 200/304 verification. Re-established Story 2.11's exclusive gateway-consumer ownership. Automated evidence is green (gateway 191/191, lifecycle badge/action 31/31, composition 29/29, full UI 1090/1090, Debug/source and Release/package builds at 0 warnings/errors). Returned the story to `in-progress` because the new Tenants changes are uncommitted and require a new exact approved SHA plus focused UX and maintainer acceptance.
 - 2026-07-27: **Final acceptance gates closed; story advanced to `review`.** Pinned committed Tenants SHA `55e6000a41e7846868ff7512b79e5f7a36464a37`, verified it at `origin/main` and in the EventStore gitlink, and confirmed the accepted admin-authored maintainer authority chain. Sally's fresh SHA-bound review approved the four operational lifecycle presentations across the five required UI surfaces. Fresh validation passed 209/209 focused UX renders, 1090/1090 UI tests in both dependency modes, 1473/1473 configured unit tests, 738/738 Server tests, and 167 integration tests with only the scheduled performance case skipped. The broad `.slnx` restore remains environment-blocked by intentionally uninitialized nested submodules, so the complete project matrix was validated individually per the fallback policy.
 - 2026-07-30: **Fourth-pass review complete; story advanced to `done`.** Resolved all 11 accepted HIGH/MEDIUM patches after four owner decisions: lifecycle-confirmed gates now cover all affected high-impact mutations; lifecycle and freshness render independently; aggregate live regions cover empty surfaces without noisy row announcements; lifecycle-less projection-backed `304` responses fail closed; open flows re-evaluate changed evidence; route and restore guardrails are hardened; detail failures preserve resolved lifecycle; and consumer render coverage reaches actual pages and grids. Release/package build passed with 0 warnings and 0 errors; the full UI suite passed 1583/1583. Changes remain uncommitted by design.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR13 in the approved v6 planning sources.
+- R6 — FR15 in the approved v6 planning sources.
+- R13 — FR34 in the approved v6 planning sources.
+- R23 — NFR14 in the approved v6 planning sources.
+- R24 — NFR15 in the approved v6 planning sources.

@@ -168,3 +168,11 @@ Production processes prove transport/restart/PostgreSQL behavior; deterministic 
 **When** the packet is handed to Story 4.15
 **Then** it remains evidence-ready only and claims no release/pin, Epic 4 closure, Folders mutation, or Folders OQ8 availability
 **And** publication, push, submodule movement, external identity handoff, and final review require their separate authorities.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

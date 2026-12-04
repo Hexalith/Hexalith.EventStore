@@ -2691,3 +2691,13 @@ Original: _bmad-output/initiative-eventstore/archive-v6/implementation/spec-3-15
 - `dotnet tests/Hexalith.EventStore.Contracts.Tests/bin/Release/net10.0/Hexalith.EventStore.Contracts.Tests.dll -method Hexalith.EventStore.Contracts.Tests.Packaging.DeployedRuntimeParityClosureTests.CorrectedLifecycleRowsRetainTheirCorrectedStatus -method Hexalith.EventStore.Contracts.Tests.Packaging.CorrectedDeployedRuntimeParityClosureTests.PlanningRuntimeParityAccountMatchesCurrentPacketAndPendingControl -noLogo` -- expected: both pass.
 - `dotnet tests/Hexalith.EventStore.Contracts.Tests/bin/Release/net10.0/Hexalith.EventStore.Contracts.Tests.dll -method Hexalith.EventStore.Contracts.Tests.Packaging.CorrectedDeployedRuntimeParityClosureTests.CheckedInPacketClosesAtThreeRosterBoundReceipts -noLogo` -- expected: pass.
 - `git diff --check` -- expected: no whitespace errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R12 — FR36 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.
+- R19 — NFR12 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

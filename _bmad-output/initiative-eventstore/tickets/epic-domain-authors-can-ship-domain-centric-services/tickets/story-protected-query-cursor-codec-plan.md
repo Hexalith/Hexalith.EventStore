@@ -200,3 +200,11 @@ Follow-up review recommended: false — the three patches are all low-severity a
 **Given** Story 1.5 validation runs
 **When** cursor, scope, registration, contract, gateway-client, validation, and Problem Details tests execute in their focused projects
 **Then** opacity, compatibility, scope isolation, paging evidence, and safe-failure behavior pass under warnings-as-errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R6 — FR6 in the approved v6 planning sources.
+- R13 — NFR2 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

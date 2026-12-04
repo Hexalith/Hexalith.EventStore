@@ -273,3 +273,9 @@ Residual risks:
 **Given** Story 1.7 validation runs
 **When** `dotnet test tests/Hexalith.EventStore.DomainService.Tests/`, `dotnet test tests/Hexalith.EventStore.AppHost.Tests/`, and the Release build execute
 **Then** domain diagnostics, health probes, and Aspire topology tests pass with zero warnings and errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R8 — FR8 in the approved v6 planning sources.

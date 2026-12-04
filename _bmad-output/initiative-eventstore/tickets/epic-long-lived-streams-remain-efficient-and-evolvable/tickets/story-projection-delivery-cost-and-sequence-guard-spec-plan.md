@@ -170,3 +170,11 @@ Resolution: all 13 layer findings above were corrected in the canonical document
 **When** `_bmad-output/implementation-artifacts/spec-projection-cost-sequence-guard.md` is reviewed
 **Then** it records the exact accepted scope, design/version or content digest, quantitative cost budgets, invariants and preservation matrix, compatibility posture, validation matrix, rejected alternatives, open decisions, named approver, approval date, and explicit authorization for Story 6.4
 **And** missing, stale, self-declared, conditional, or scope-mismatched approval keeps Story 6.3 backlog and Story 6.4 unauthorized.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.
+- R4 — NFR8 in the approved v6 planning sources.
+- R5 — NFR12 in the approved v6 planning sources.

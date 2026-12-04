@@ -406,3 +406,15 @@ GPT-5 Codex
 **When** final availability evidence is produced
 **Then** it records source paths, test paths, commands/results, approval source, exact SHA, rollback note, limitations, and the `available` decision
 **And** each consuming repository must still verify its own pin before deleting local infrastructure.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR4 in the approved v6 planning sources.
+- R5 — FR5 in the approved v6 planning sources.
+- R6 — FR6 in the approved v6 planning sources.
+- R7 — FR7 in the approved v6 planning sources.
+- R9 — FR9 in the approved v6 planning sources.
+- R16 — NFR8 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

@@ -647,3 +647,11 @@ Review pass 12 (2026-09-11, `bmad-code-review`). Group 1 Tenants Code Map `d2b7e
 **When** authority and runtime identity are reviewed
 **Then** evidence names the authenticated Tenants maintainer approval, approved PR/commit, exact Tenants SHA, accepted scope, source/package mode, command results, and production-path proof
 **And** without that exact evidence the story remains backlog or review; no EventStore gitlink movement, producer-fix claim, or external completion is inferred.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR15 in the approved v6 planning sources.
+- R10 — NFR8 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

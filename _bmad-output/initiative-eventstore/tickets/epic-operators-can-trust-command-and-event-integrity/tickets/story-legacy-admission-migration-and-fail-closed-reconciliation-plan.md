@@ -180,3 +180,11 @@ The irreversible boundary is the durable legacy-source redirect. Before it, only
 **When** every supported/rejected legacy shape, manifest corruption, cross-aggregate ambiguity, phase crash, rollback boundary, forward recovery, rotation, expiry, purge, exact replay, leakage sentinel, zero-downstream, and Redis restart fixture executes
 **Then** persisted target/redirect/inventory/directory state proves one executable authority and unchanged logical replay
 **And** no raw idempotency key, canonical intent, digest material, protected result payload, or raw source key appears in state, logs, errors, metrics, traces, or evidence.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

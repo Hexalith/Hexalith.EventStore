@@ -395,3 +395,12 @@ Follow-up review recommendation: false.
 Verification performed: all commands listed in the 2026-07-07 verification results, follow-up review results, second follow-up review results, and third follow-up review results passed.
 
 Residual risks: Metadata remains a freshness hint only; consumers still need to re-query projection state. The raw hub leave projection/tenant validation gap is deferred as pre-existing work in `_bmad-output/implementation-artifacts/deferred-work.md`. The optional Tier 3 Redis proof depends on external Redis/Docker availability, but it passed in this run.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR13 in the approved v6 planning sources.
+- R6 — FR15 in the approved v6 planning sources.
+- R16 — NFR2 in the approved v6 planning sources.
+- R23 — NFR14 in the approved v6 planning sources.

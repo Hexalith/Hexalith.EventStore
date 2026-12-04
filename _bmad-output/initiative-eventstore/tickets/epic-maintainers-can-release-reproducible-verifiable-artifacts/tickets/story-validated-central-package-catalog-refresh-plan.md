@@ -204,3 +204,14 @@ Residual risks: eight packages remain absent from the configured feed and are re
 **When** exact identities, results, and authority are reviewed
 **Then** 13 accepted rows in five groups, 271 retained rows, eight feed-missing retained IDs, one configured source, validation results, rollback boundaries, and all retained exceptions are recorded
 **And** Administrator's dated Builds-maintainer and EventStore-maintainer approvals bind only the exact approved commits and authorize no package publication.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR21 in the approved v6 planning sources.
+- R8 — FR22 in the approved v6 planning sources.
+- R9 — FR25 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R17 — NFR10 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

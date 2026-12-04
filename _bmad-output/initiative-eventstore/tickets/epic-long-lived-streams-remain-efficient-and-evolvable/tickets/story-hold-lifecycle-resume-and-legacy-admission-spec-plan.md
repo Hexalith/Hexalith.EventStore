@@ -963,3 +963,11 @@ Owner selected recommended RD1–RD4 decisions and authorized implementation in 
 ## Current correction completion — 2026-10-04
 
 All RD1–RD4 recommendations and RP1–RP26 corrections are implemented and individually accounted for in the [correction execution record](story-hold-lifecycle-resume-and-legacy-admission-spec-plan.md). Full parent gates and targeted three-layer review closure pass. Both execution records and the child sprint entry are done; D-SPLIT evidence/status agree. Original frozen intent, source baseline and historical review counter 12 remain unchanged. No new deferral; existing RW1 remains. The verification layer reused a read-only investigator after the fresh-launch tool limit; the review record discloses its prior context. Runtime implementation, provider qualification, Story 6.5 integration and AD-13 approval remain pending.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR33 in the approved v6 planning sources.
+- R3 — NFR7 in the approved v6 planning sources.
+- R5 — NFR12 in the approved v6 planning sources.

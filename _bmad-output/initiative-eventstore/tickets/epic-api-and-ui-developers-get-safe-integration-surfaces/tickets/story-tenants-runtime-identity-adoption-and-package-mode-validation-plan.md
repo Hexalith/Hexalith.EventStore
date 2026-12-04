@@ -1346,3 +1346,15 @@ touched, so the maintainer's acceptance of `f9e51c6` is unaffected):
 **When** authority, CI, drift, and receipt evidence are checked
 **Then** maintainer `jpiquot` accepts the exact published Tenants SHA, the EventStore umbrella gitlink records it, accepted CI checks are bound, and the final and prior receipts identify all carried or superseded evidence
 **And** later working-tree drift, a newer dependency head, deferred guard generalizations, or an unrelated gitlink cannot silently replace the accepted identity.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R6 — FR15 in the approved v6 planning sources.
+- R8 — FR21 in the approved v6 planning sources.
+- R9 — FR22 in the approved v6 planning sources.
+- R14 — FR36 in the approved v6 planning sources.
+- R20 — NFR9 in the approved v6 planning sources.
+- R21 — NFR12 in the approved v6 planning sources.
+- R25 — NFR16 in the approved v6 planning sources.

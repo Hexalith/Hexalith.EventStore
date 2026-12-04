@@ -343,3 +343,11 @@ The request-limit record is an enumerated table, not a generic method-category s
 **When** anonymous, insufficient-role, wrong-tenant, global-admin, valid-tenant, default-count, excessive-count, exact-limit, and oversized-body cases run
 **Then** persisted and interaction evidence proves consistent fail-closed behavior across representative read, write, sandbox, and import endpoints
 **And** Admin Server tests, OpenAPI authorization metadata checks, the full Admin regression lane, and Release build pass without weakening explicit anonymous health-probe behavior.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR26 in the approved v6 planning sources.
+- R8 — NFR1 in the approved v6 planning sources.
+- R9 — NFR2 in the approved v6 planning sources.

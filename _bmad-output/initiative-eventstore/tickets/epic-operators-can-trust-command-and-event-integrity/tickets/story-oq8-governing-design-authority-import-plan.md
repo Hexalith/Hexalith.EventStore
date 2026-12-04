@@ -155,3 +155,11 @@ All patch findings are resolved and covered by the final 111-test run; no findin
 **Current reconciliation (2026-11-29).** Done. The dedicated fixture and live evaluation jobs in `.github/workflows/oq8-governing-design.yml` passed on committed source (`44775644088`, `44726206620`, `44780280952`; PRD §1.1), and `spec-4-17-oq8-governing-design-authority-import.md` records `status: 'done'`. The previously skipped manual assured-decision seal job was retired on 2026-11-29 ([sprint-change-proposal-2026-11-29.md](../../../sprint-change-proposal-2026-11-29.md)). Tracker synchronized to `done`. Each changed candidate still requires fresh hosted `oq8-governing-design.yml` checks; runtime conformance and Epic 4 completion remain separate.
 
 <!-- Epic 4 story set confirmed complete for planning. -->
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

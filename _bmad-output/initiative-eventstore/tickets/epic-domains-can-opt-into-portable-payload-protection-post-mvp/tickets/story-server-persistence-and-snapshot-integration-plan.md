@@ -562,3 +562,14 @@ The spec is now `ready-for-dev`; implementation is authorized only within the su
 ## Implementation resume — 2026-11-07
 
 The owner's later `$bmad-build 8.7` invocation resumed the authorized EventStore Contracts/backend phase. Neutral wire contracts/codecs, Dapr transport, closed options/authority profiles and first-phase tests are implemented. Enabled registration deliberately refuses activation before hosted services until the separately scoped prerequisites are satisfied. The [owning spec](story-server-persistence-and-snapshot-integration-plan.md) records exact commands and results; the story remains `in-progress`. Platform implementation/conformance, capacity work and Server host wiring remain pending. The normative supplement, frozen intent and derived authority digests were reverified unchanged; this progress note grants no new authority.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R2 — NFR1 in the approved v6 planning sources.
+- R3 — NFR2 in the approved v6 planning sources.
+- R6 — NFR7 in the approved v6 planning sources.
+- R10 — NFR16 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.

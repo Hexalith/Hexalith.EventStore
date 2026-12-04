@@ -51,3 +51,9 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** `_bmad-output/initiative-eventstore/backlog/rest-generator-hardening.md`, metadata, S1–S6 matrix, linked evidence, AD-17 reconciliation, source-story link, and sprint ledger are independently validated
 **Then** resolved and open work are unambiguous, all remaining items have named implementation/test destinations and authority, and `source_story: 7.18` is internally consistent
 **And** artifact and ledger statuses no longer contradict one another, no completed fix is reopened, and no generator, contract, host, package, route, or runtime behavior is changed by this planning story.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR35 in the approved v6 planning sources.

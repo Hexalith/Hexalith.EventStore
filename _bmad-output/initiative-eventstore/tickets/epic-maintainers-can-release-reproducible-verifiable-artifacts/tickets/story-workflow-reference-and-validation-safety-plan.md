@@ -345,3 +345,14 @@ _Code review (bmad-code-review), 2026-07-07. Scope: `dd80931e..HEAD` (baseline_c
 **When** YAML/reference scans, cache assertions, exact-source and secret-preflight mutation fixtures, manifest/package wrappers, release-order tests, Release build, and `docs/ci.md` consistency checks execute
 **Then** every unsafe reference, source, cache, credential, package scope, or ordering mutation fails with a support-safe diagnostic and the accepted path remains green
 **And** validation does not itself publish, tag, deploy, or modify registry state.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R8 — FR22 in the approved v6 planning sources.
+- R9 — FR25 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R17 — NFR10 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

@@ -319,3 +319,10 @@ Run test projects individually — never solution-level `dotnet test`. `--filter
 **When** source and regression guardrails run
 **Then** exactly one event-type suffix resolver remains, every covered reader explicitly uses the shared options object, and deliberate anchor/options mutations make the guardrails fail
 **And** `EventPersister`, `DomainServiceWireResult`, `FakeEventPersister`, payload-protection metadata, query cursors, Admin JSON, DAPR serializer options, persisted bytes, and wire bytes are unchanged.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R5 — FR29 in the approved v6 planning sources.
+- R8 — NFR6 in the approved v6 planning sources.

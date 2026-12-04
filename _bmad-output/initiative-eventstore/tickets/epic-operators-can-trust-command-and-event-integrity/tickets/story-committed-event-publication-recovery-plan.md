@@ -365,3 +365,11 @@ Run test projects individually — never solution-level `dotnet test`. `--filter
 **When** crash-window, activation, per-creation-site index, capacity, stable-ID, success, bounded-failure, exhaustion, dead-letter-failure, retention-transition, response-mapping, and mutation tests execute
 **Then** each guard is proven by a named failing mutation and persisted actor end state
 **And** `EventPublisher.cs` and `CommandStatus.cs` remain unchanged while Server, Contracts, Client, and Release gates pass under their normal per-project workflow.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R6 — FR30 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

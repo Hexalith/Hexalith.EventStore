@@ -600,3 +600,14 @@ Story 1.6 implementation/review record.
 - Root focused lanes: configuration `3/3`, syntax-aware guardrail `10/10`, health endpoint/writer `7/7`.
 - Tenants Release/package lanes: production consumer `2/2`, real-host plus support-safe health `2/2`, persisted projection/query evidence `68/68`, using the default published dependencies (`Hexalith.EventStore 3.67.1`, `Hexalith.Memories 2.6.17`). A no-cache, force-evaluated restore succeeded without version overrides.
 - Tenants source lanes (`HexalithEventStoreFromSource=true`): production consumer `2/2`, real-host plus support-safe health `2/2`, persisted projection/query evidence `68/68`; the Server lane deliberately used the present Memories source checkout to exercise the source-reference path.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR7 in the approved v6 planning sources.
+- R9 — FR9 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R13 — NFR2 in the approved v6 planning sources.
+- R14 — NFR6 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

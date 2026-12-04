@@ -1014,3 +1014,14 @@ Parent repeated all six direct CLI controls using `/tmp/story-5-12-split-parent-
 Exact final commands, expected/actual exits, stdout/stderr, per-command log paths and preservation assertions are retained in `/tmp/story-5-12-split-parent-final-results.json`. Logs use `/tmp/story-5-12-split-parent-final-{client,server}-{build,tests}.log` and `/tmp/story-5-12-split-parent-final-gateway-tests.log`. `git diff --check` and `bash scripts/check-committed-files.sh` both exited 0.
 
 This bounded amendment is complete. Parent 5.12 and its sprint row remain in-progress for their recorded package/validation delivery gates; 2.14 remains draft/pending and 5.13 remains backlog with explicit runtime enforcement/exhaustive-parity obligations. Runtime certification is still rejected. No package-mode CI or broader suite was rerun, and no runtime authority, deployment or production readiness is claimed. The approved no-Git-mutation constraint was preserved; no commit or push was made.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR12 in the approved v6 planning sources.
+- R2 — FR15 in the approved v6 planning sources.
+- R3 — FR27 in the approved v6 planning sources.
+- R6 — FR32 in the approved v6 planning sources.
+- R9 — NFR2 in the approved v6 planning sources.
+- R13 — NFR12 in the approved v6 planning sources.

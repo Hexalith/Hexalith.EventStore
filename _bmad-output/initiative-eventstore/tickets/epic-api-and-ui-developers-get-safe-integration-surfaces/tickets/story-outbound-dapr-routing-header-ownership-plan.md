@@ -148,3 +148,14 @@ v6_key: 2-10-outbound-dapr-routing-header-ownership
 **When** Release build, Client, Sample, Admin UI, structural-guardrail, Tier-1 CI, and local topology checks execute
 **Then** configured lanes pass with warnings-as-errors and healthy host/sidecar evidence
 **And** deferred theoretical guardrail generalizations remain explicitly outside this delivered invariant.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR13 in the approved v6 planning sources.
+- R5 — FR14 in the approved v6 planning sources.
+- R11 — FR26 in the approved v6 planning sources.
+- R12 — FR28 in the approved v6 planning sources.
+- R15 — NFR1 in the approved v6 planning sources.
+- R23 — NFR14 in the approved v6 planning sources.

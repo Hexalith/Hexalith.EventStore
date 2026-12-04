@@ -309,7 +309,7 @@ Tenants commit, source/package adoption, maintainer approval, and verification e
 
 - [x] [Review][Patch] Story enters review while the AC1-AC2 correction and live proof remain open [_bmad-output/initiative-eventstore/archive-v6/sprint-status.yaml:98]
 - [x] [Review][Patch] Out-of-scope dependency pointers change and Builds downgrades the EventStore version [references/Hexalith.Builds:1]
-- [x] [Review][Patch] The authoritative migration crosswalk contradicts the Story 2.7 split and omits Story 2.12 [_bmad-output/initiative-eventstore/story-id-migration-2026-07-15.md:46]
+- [x] [Review][Patch] The authoritative migration crosswalk contradicts the Story 2.7 split and omits Story 2.12 [_bmad-output/initiative-eventstore/archive-v6/planning/story-id-migration-2026-07-15.md:46]
 - [x] [Review][Patch] The epic plan references an untracked sprint-change proposal [_bmad-output/initiative-eventstore/archive-v6/epics.md:30]
 - [x] [Review][Patch] The CI source-mode guard can pass a skipped or token-only job [tests/Hexalith.EventStore.Contracts.Tests/Packaging/ReleasePackageManifestTests.cs:185]
 
@@ -335,3 +335,12 @@ Tenants commit, source/package adoption, maintainer approval, and verification e
 - This evidence is from the reviewed working tree based on
   `5afbe0b4fb89620344c515ea007df4a162913574`. Story 1.20 must still rerun its complete gate
   at one exact clean committed candidate SHA before it can authorize migration.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR4 in the approved v6 planning sources.
+- R6 — FR15 in the approved v6 planning sources.
+- R21 — NFR12 in the approved v6 planning sources.
+- R25 — NFR16 in the approved v6 planning sources.

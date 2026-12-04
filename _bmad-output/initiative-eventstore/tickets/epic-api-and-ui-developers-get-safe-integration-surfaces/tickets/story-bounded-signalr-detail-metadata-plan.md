@@ -217,3 +217,9 @@ Rejected:
 **And** NFR5 is not extended to DAPR, generated APIs, or other response types.
 
 **Current reconciliation (2026-10-07):** Backlog. Added by `sprint-change-proposal-2026-10-07.md` as the NFR5 primary owner required by OR25.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R17 — NFR5 in the approved v6 planning sources.

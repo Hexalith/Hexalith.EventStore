@@ -122,3 +122,11 @@ The current fence is an internal capability, not a storage-provider claim. Repea
 **When** exhaustive transition-table, restart/resume, replay/conflict, recovery/unknown, stale/tampered fence, repeated-boundary, exact-result, authorization-denial, zero-downstream-work, and deliberate mutation fixtures execute
 **Then** persisted actor state and caller outcomes prove every named invariant with no raw-key/canonical-intent leakage
 **And** this story claims no multi-host production closure, expiry/compaction, legacy migration, provider-specific fence, or OQ8 platform availability.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

@@ -256,3 +256,12 @@ Residual risks (carried forward from the previous pass, still accurate):
 **When** dry pack, Contracts build/tests, real 14-package pack, both validators, isolated consumers, mutation cases, and whitespace checks execute
 **Then** 14 safe commands are produced, focused manifest tests pass 89/89, full Contracts passes 878/878, all archives validate, and all 14 isolated consumers succeed
 **And** no package, registry, GitHub Release, submodule, or external publication mutation is performed by this story.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R8 — FR22 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

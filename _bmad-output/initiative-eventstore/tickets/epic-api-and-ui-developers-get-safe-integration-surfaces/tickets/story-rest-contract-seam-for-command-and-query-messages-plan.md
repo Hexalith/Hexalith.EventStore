@@ -170,3 +170,9 @@ Residual risks:
 **Given** Story 2.1 validation runs
 **When** Contracts tests, focused generator normalization regressions, and the Release build execute
 **Then** marker behavior, route metadata, tenant source, tag/scope normalization, binding validation, and compatibility pass with zero warnings and errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R2 — FR11 in the approved v6 planning sources.

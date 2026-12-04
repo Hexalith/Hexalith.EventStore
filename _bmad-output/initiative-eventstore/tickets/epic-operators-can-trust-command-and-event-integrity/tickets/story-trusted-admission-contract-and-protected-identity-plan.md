@@ -46,3 +46,11 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** admission is requested
 **Then** it fails closed before admission-state access or downstream execution with a stable support-safe outcome
 **And** no key is consumed, authority inferred, or protected detail disclosed.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

@@ -253,3 +253,11 @@ This story starts from an already-created Tenants API host. Treat missing proof 
 - `dotnet build Hexalith.EventStore.slnx --configuration Release -p:UseHexalithProjectReferences=false` -- expected: package-mode Release build stays green without compiling Tenants source.
 - `dotnet build Hexalith.EventStore.slnx --configuration Debug -p:UseHexalithProjectReferences=true` -- expected: source-mode AppHost compiles with `Projects.Hexalith_Tenants_Api`.
 - `git diff --check` -- expected: no whitespace errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R2 — FR11 in the approved v6 planning sources.
+- R6 — FR15 in the approved v6 planning sources.
+- R22 — NFR13 in the approved v6 planning sources.

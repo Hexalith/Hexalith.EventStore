@@ -813,3 +813,13 @@ and `accepted_exceptions: []` are unchanged.
 Post-append `bash scripts/check-committed-files.sh` passed (9,096 tracked entries),
 and `git diff --check` passed. Preservation checks confirmed the prior story
 prefix and unchanged active spec, sprint file and exception register.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR16 in the approved v6 planning sources.
+- R17 — NFR5 in the approved v6 planning sources.
+- R21 — NFR12 in the approved v6 planning sources.
+- R24 — NFR15 in the approved v6 planning sources.
+- R25 — NFR16 in the approved v6 planning sources.

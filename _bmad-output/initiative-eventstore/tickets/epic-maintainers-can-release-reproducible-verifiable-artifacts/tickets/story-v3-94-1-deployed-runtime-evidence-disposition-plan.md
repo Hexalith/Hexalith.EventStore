@@ -1238,7 +1238,7 @@ command line or in the story record.
 - [Source: _bmad-output/initiative-eventstore/architecture-eventstore/architecture-eventstore.md#AD-12---High-Risk-Verification-Requires-Persisted-Evidence-ADOPTED]
 - [Source: _bmad-output/initiative-eventstore/architecture-eventstore/architecture-eventstore.md#AD-22---Consumer-Infrastructure-Removal-Requires-Owner-Approved-Exact-SHA-Parity-ADOPTED]
 - [Source: _bmad-output/initiative-eventstore/sprint-change-proposal-2026-08-01.md#41-Remove-The-Epic-1-Forward-Dependency]
-- [Source: _bmad-output/initiative-eventstore/story-id-migration-2026-08-01.md#Dependency-And-Scope-Corrections]
+- [Source: _bmad-output/initiative-eventstore/archive-v6/planning/story-id-migration-2026-08-01.md#Dependency-And-Scope-Corrections]
 - [Source: _bmad-output/initiative-eventstore/implementation-readiness-report-2026-08-01-post-correction.md#Dependency-Analysis]
 - [Source: _bmad-output/implementation-artifacts/1-20-owner-approved-parity-closure-proof-packet.md#Artifact-Identity-Pin]
 - [Source: _bmad-output/implementation-artifacts/1-20-owner-approved-parity-closure-proof-packet.md#Owner-Review]
@@ -2121,3 +2121,12 @@ The reparse-point double-deferral needing a shared identifier (folded into the l
 
 - End with the production receipt-anchor deferral before collecting real receipts.
   [`deferred-work.md:1410`](../../../../implementation-artifacts/deferred-work.md#L1410)
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R12 — FR36 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R19 — NFR12 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

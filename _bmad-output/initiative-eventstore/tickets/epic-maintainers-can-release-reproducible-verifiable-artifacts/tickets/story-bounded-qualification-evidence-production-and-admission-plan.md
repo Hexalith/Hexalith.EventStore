@@ -710,3 +710,11 @@ The full secrets gate stays red until 12.2 resolves both. The full Contracts cla
 **Current reconciliation (2026-10-21):** Backlog. Administrator approved the complete proposal with “approve” in the course-correction conversation. Approval establishes this storage work package and its budgets; it is not a runtime qualification, evidence seal, readiness verdict or external publication authority. Story 3.23 follows consumer migration and verified artifact availability.
 
 **Current reconciliation (2026-10-23):** Done — superseded by the [evidence-storage simplification spec](../../../../implementation-artifacts/spec-evidence-storage-simplification.md). Evidence folders are ignored local scratch and `scripts/check-committed-files.sh` rejects committed evidence and files over 1 MiB in the pre-commit hook and CI; the bounded producer/reader contract, external output and metadata budgets above are not built.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R17 — NFR10 in the approved v6 planning sources.
+- R18 — NFR11 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

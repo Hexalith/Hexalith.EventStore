@@ -573,7 +573,7 @@ None.
 
 ### Recommended Next Steps
 
-1. Use `_bmad-output/initiative-eventstore/story-id-migration-2026-07-15.md` as the audit
+1. Use `_bmad-output/initiative-eventstore/archive-v6/planning/archive-v6/planning/story-id-migration-2026-07-15.md` as the audit
    authority for all migrated story IDs; preserve historical files and commits under their
    original identifiers.
 2. Resolve external-authority review gates for Stories 1.9, 1.10, 2.4-2.7, and 2.11 by

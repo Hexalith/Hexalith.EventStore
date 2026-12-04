@@ -41,3 +41,11 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** configured, unconfigured, failure, malformed-base, query-only, and compiled-runtime cases execute
 **Then** absolute-when-configured, absent-when-unconfigured, and never-relative behavior passes across Client, generator, and Sample suites
 **And** the Story 2.2 and 2.3 command-status-location deferred entries are recorded resolved without closing unrelated generator backlog.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR12 in the approved v6 planning sources.
+- R10 — FR27 in the approved v6 planning sources.
+- R22 — NFR13 in the approved v6 planning sources.

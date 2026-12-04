@@ -612,3 +612,14 @@ Raw local observations, decompiled emitter snippets, 65-component dependency inv
 ## Approval record
 
 The interactive user in this Codex task answered **“Approve the exact client-ID exception (Recommended)”** to the exact digest-bound question retained in [the owner approval record](../../../../implementation-artifacts/story-8-6-identity-diagnostics-owner-approval.json). Its `recordedAtUtc` is recording time only; the response supplied no human-response timestamp. Codex implements under that delegation and claims no independent reviewers. Original normative marker bytes, prior approval bytes and frozen story intent remain unchanged. Historical failed observations above are retained as evidence; the approved exception supplies no live Azure, production, Server, release or G5 authority.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R2 — NFR1 in the approved v6 planning sources.
+- R4 — NFR3 in the approved v6 planning sources.
+- R5 — NFR4 in the approved v6 planning sources.
+- R11 — NFR17 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.

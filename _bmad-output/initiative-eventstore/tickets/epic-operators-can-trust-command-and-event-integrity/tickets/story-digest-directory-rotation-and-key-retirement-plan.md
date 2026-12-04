@@ -51,3 +51,11 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** current/previous versions, concurrent directory selection, interrupted promotion at every phase, collision, unavailable key, mixed-host incompatibility, refusal, later retirement, and leakage fixtures run
 **Then** persisted directory/actor before-and-after state and bounded outcomes match the approved protocol
 **And** raw keys, key bytes, and protected intent appear in no state, log, trace, metric, error, or evidence artifact.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR27 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.
+- R11 — NFR16 in the approved v6 planning sources.

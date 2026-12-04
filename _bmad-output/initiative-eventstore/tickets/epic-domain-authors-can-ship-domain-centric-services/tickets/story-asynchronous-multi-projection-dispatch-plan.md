@@ -51,3 +51,13 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** Contracts, Client, DomainService, AppHost, Server, and live DAPR/Redis lanes execute
 **Then** deterministic fan-out, compatibility, partial failure, retry recreation, persisted detail/index state, durable receipts, independent checkpoints, and idempotent convergence pass under warnings-as-errors
 **And** runtime versions and post-test process cleanup are recorded.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR7 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R15 — NFR7 in the approved v6 planning sources.
+- R17 — NFR12 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

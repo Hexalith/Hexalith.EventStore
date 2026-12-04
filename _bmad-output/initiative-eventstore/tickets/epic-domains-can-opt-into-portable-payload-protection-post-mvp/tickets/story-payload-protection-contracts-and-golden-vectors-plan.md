@@ -366,3 +366,12 @@ no-op and Testing fake providers.
 - Story 8.3 authorization permits its separately bounded planning and
   implementation work. It does not start Story 8.3, authorize Story 8.4 or
   later successors, or claim any Story 8.3 evidence.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R6 — NFR7 in the approved v6 planning sources.
+- R9 — NFR12 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.

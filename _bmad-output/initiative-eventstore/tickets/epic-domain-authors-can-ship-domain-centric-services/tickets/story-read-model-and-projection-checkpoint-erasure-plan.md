@@ -282,7 +282,7 @@ Expected: whole-solution Release build clean (warnings-as-errors); new replay-eq
 - `src/Hexalith.EventStore.Server/Projections/ProjectionUpdateOrchestrator.cs`
 - `tests/Hexalith.EventStore.Server.Tests/Projections/ProjectionUpdateOrchestratorTests.cs`
 - `_bmad-output/initiative-eventstore/spec-correct-paged-rebuild-and-replay-equivalence/.memlog.md`
-- `_bmad-output/initiative-eventstore/spec-correct-paged-rebuild-and-replay-equivalence/spec-correct-paged-rebuild-and-replay-equivalence.md`
+- `_bmad-output/initiative-eventstore/spec-correct-paged-rebuild-and-replay-equivalence/SPEC.md`
 - `_bmad-output/initiative-eventstore/spec-correct-paged-rebuild-and-replay-equivalence/rebuild-semantics.md`
 - `src/Hexalith.EventStore.DomainService/DomainProjectionDispatcher.cs`
 - `src/Hexalith.EventStore.DomainService/DomainProjectionRebuildPlan.cs`
@@ -363,3 +363,12 @@ Expected: whole-solution Release build clean (warnings-as-errors); new replay-eq
 **When** focused Client, Testing, Server, Admin, DomainService, and live-sidecar persisted-state lanes execute
 **Then** compatibility, canonical ownership, tenant isolation, resume behavior, checkpoint recovery, and domain-module guardrails pass
 **And** waived Tier-3 and in-flight write-fence limitations remain visibly tracked rather than promoted to evidence.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R5 — FR5 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R13 — NFR2 in the approved v6 planning sources.
+- R20 — NFR16 in the approved v6 planning sources.

@@ -565,3 +565,11 @@ Validated repository identities, with no gitlink changes: EventStore `e4618d9114
 **When** catalog validators, mode truth tables, ownership scans, fresh source/package builds, packed metadata, focused consumer suites, and full Debug/source integration execute
 **Then** Builds validates 284 entries, EventStore Contracts passes 817/817, both EventStore solution modes build with zero warnings/errors, all inventoried consumer projects validate, and Integration passes 279/279 with native lease cleanup
 **And** no nested submodule, unrelated version refresh, release-manifest change, publication, or gitlink mutation is smuggled into closure.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R7 — FR21 in the approved v6 planning sources.
+- R16 — NFR9 in the approved v6 planning sources.
+- R21 — NFR16 in the approved v6 planning sources.

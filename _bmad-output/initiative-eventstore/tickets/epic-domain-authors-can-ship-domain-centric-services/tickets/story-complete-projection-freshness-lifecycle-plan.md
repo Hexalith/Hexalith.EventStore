@@ -1583,3 +1583,12 @@ working-tree snapshot.
 **Given** Story 1.16 validation runs
 **When** focused Contracts, Client, QueryRouting, Server, generator, Sample, Testing, and exact-runtime live-sidecar lanes execute
 **Then** serialization, provenance gating, cache invalidation, lifecycle policy, persisted propagation, and compatibility pass under warnings-as-errors.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR4 in the approved v6 planning sources.
+- R12 — FR36 in the approved v6 planning sources.
+- R16 — NFR8 in the approved v6 planning sources.
+- R19 — NFR15 in the approved v6 planning sources.

@@ -46,3 +46,9 @@ The v6 board recorded this state but had no matching build record. This placehol
 **When** `_bmad-output/initiative-eventstore/backlog/kit-1-aggregate-test-kit.md`, its metadata, source-story link, and sprint ledger are independently validated
 **Then** scope, non-goals, dependencies, risks, proposed fixture semantics, package boundary, proof limitations, decision gates, and validation expectations are present and internally consistent, with `source_story: 7.17`
 **And** artifact and ledger statuses no longer contradict one another, all references resolve, and no code, package, dependency, solution membership, or test execution behavior is changed by this planning story.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR35 in the approved v6 planning sources.

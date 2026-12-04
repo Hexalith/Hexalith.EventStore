@@ -2194,3 +2194,11 @@ The final main fault run is `sharding-177689c5faaf4340bc7574557d6c0a29`, with al
 The final independent audit covers all 24 initial/final environments: 52 containers, 88 host/sidecar processes, 3,000 transient commands, 24 named provider volumes and 24 private runtime directories are absent. All proxy listeners/sessions are stopped and drained. The final 12 environments account for 26 containers, 44 host/sidecar processes and 1,509 commands. Results are retained in ignored `artifacts/sharding/provider-review-independent-audit-reviewed.json`. Production/protected hashes match the pre-live snapshot, and approved subject/sprint bytes still match the original baseline. The correction is done; original Story 4.6 remains awaiting operator evidence. No production qualification or CI success is claimed.
 
 The source snapshot and earlier correction draft were committed externally during this run as recorded above. This workflow's subsequent test assertions and final records remain uncommitted. Automatic staging/commit is intentionally omitted to honor the approved frozen constraint; pushes, merges and releases remain on hold. No user work or unrelated concurrent commit was reverted.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R3 — FR24 in the approved v6 planning sources.
+- R8 — NFR6 in the approved v6 planning sources.
+- R9 — NFR7 in the approved v6 planning sources.

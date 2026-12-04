@@ -267,3 +267,12 @@ Added a stable seven-state projection lifecycle contract, provenance-safe normal
 **When** `DomainModuleAuthoringGuardrailTests`, Sample tests, AppHost configuration tests, and read-only initialized-root scans execute
 **Then** approved and prohibited fixtures produce stable, support-safe outcomes
 **And** deferred broad host-wiring or cross-file route-analysis limits are not misrepresented as completed coverage.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR1 in the approved v6 planning sources.
+- R9 — FR9 in the approved v6 planning sources.
+- R10 — FR10 in the approved v6 planning sources.
+- R18 — NFR14 in the approved v6 planning sources.

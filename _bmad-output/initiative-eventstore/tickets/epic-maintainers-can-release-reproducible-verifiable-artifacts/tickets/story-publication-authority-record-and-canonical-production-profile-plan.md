@@ -788,3 +788,9 @@ Post-review parent verification is complete: **15 snapshot tests, 25 publication
 The [preservation check](evidence/profile-bridge-isolation-20261116/review-final-preservation-check.log) confirms exact owner source/body bytes, unchanged pins and absent production files. Existing configuration is compared with `git cat-file --filters` because `global.json` intentionally has a CRLF checkout and LF Git blob. The initial raw-byte comparison of those two formats was corrected without editing configuration. Disposable verification jobs and all child work have finished.
 
 Completion: three independent review layers and all final checks are complete. The workflow records the owner change in a local Conventional Commit; its exact revision is reported in the Platform parent completion record. No push or remote CI run is performed. Production authority, complete SDK proof, ratified inventory and parent-story acceptance remain outstanding.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R12 — FR36 in the approved v6 planning sources.

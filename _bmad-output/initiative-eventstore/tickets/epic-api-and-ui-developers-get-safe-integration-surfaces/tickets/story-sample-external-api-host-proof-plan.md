@@ -253,3 +253,11 @@ Residual risks:
 **When** Sample, AppHost, DomainService, and package-mode Release lanes execute
 **Then** compiled-controller, host-boundary, auth, handler-chain, topology, and configuration evidence passes under warnings-as-errors
 **And** absence of a live Aspire topology is recorded separately from the green Tier-1 proof.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R4 — FR13 in the approved v6 planning sources.
+- R5 — FR14 in the approved v6 planning sources.
+- R23 — NFR14 in the approved v6 planning sources.

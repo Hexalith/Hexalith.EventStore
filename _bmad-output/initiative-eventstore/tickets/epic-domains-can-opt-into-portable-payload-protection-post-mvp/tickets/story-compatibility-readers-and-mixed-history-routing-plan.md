@@ -527,3 +527,12 @@ The blind hunter (BH) reviewed the pass-7 fix delta. The edge-case hunter return
 **When** exhaustive metadata-format-shape table tests, legacy/custom/redacted/v1 registration/v2 vectors, mixed-history permutations, first-unreadable stop/checkpoint assertions, snapshot retention/fallback, cancellation, fuzz/bounds, and no-leak tests run across each existing EventStore read path seam
 **Then** an immutable packet binds source SHA, normative/contract/core evidence, route matrix, reader registry, fixture hashes, commands/results, limitations, and owner/security/test approvals
 **And** it satisfies only the compatibility half of Story 8.6's gate; no Azure adapter, lifecycle store, Server persistence integration, packability/release, Parties edit, legacy-path deletion, or G5 claim is authorized.
+
+## Migrated requirement crosswalk
+
+These IDs carry forward the v6 planning coverage. They do not add acceptance claims.
+
+- R1 — FR37 in the approved v6 planning sources.
+- R6 — NFR7 in the approved v6 planning sources.
+- R9 — NFR12 in the approved v6 planning sources.
+- R12 — NFR19 in the approved v6 planning sources.
