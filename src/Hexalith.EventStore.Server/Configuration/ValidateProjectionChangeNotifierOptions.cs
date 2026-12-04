@@ -32,10 +32,10 @@ public sealed class ValidateProjectionChangeNotifierOptions(IWorkloadAssertionIs
 
         // Story 5.5: the receiver denies unbound provenance, so pub/sub without a binding issuer would silently drop
         // every notification. Refuse it before the host starts.
-        if (options.Transport == ProjectionChangeTransport.PubSub && provenanceIssuer?.CanBindResources != true)
+        if (options.Transport == ProjectionChangeTransport.PubSub && !CanBindProjectionNotifications())
         {
             return ValidateOptionsResult.Fail(
-                "Projection change pub/sub transport requires a provenance issuer that binds each notification to its tenant, projection type, and topic. No registered issuer can bind them here (none is registered, its JWT contract is not admitted in this environment, or its authority profile does not enable resource-binding requests); use Transport=Direct.");
+                "Projection change pub/sub transport requires an issuer that binds each notification to its tenant, projection type, and topic. The built-in JWT issuer supports these bindings only in an admitted symmetric signing mode; otherwise use Transport=Direct.");
         }
 
         if (options.MaxDetailMetadataEntries is < 1 or > ProjectionChangedMetadataLimits.MaximumEntries)
@@ -56,4 +56,8 @@ public sealed class ValidateProjectionChangeNotifierOptions(IWorkloadAssertionIs
 
         return ValidateOptionsResult.Success;
     }
+
+    private bool CanBindProjectionNotifications() => provenanceIssuer is JwtWorkloadAssertionIssuer jwtIssuer
+        ? jwtIssuer.CanBindProjectionNotifications
+        : provenanceIssuer?.CanBindResources == true;
 }

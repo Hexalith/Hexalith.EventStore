@@ -44,7 +44,8 @@ const provider = new PactV3({
 describe('User API Contract', () => {
   describe('GET /users/:id', () => {
     it('should return user when user exists', async () => {
-      const authorization = `Bearer ${crypto.randomUUID()}`;
+      // This inert example is serialized in the pact. The verifier injects a test credential separately.
+      const mockAuthorization = 'Bearer <PACT_MOCK_ONLY>';
       // Arrange: Define expected interaction
       await provider
         .given('user with id 1 exists') // Provider state
@@ -54,7 +55,7 @@ describe('User API Contract', () => {
           path: '/users/1',
           headers: {
             Accept: 'application/json',
-            Authorization: like(authorization), // Matcher: any string
+            Authorization: like(mockAuthorization), // Matcher: any string
           },
         })
         .willRespondWith({
@@ -74,7 +75,7 @@ describe('User API Contract', () => {
           // Act: Call consumer code against mock server
           const user = await getUserById(1, {
             baseURL: mockServer.url,
-            headers: { Authorization: authorization },
+            headers: { Authorization: mockAuthorization },
           });
 
           // Assert: Validate consumer behavior
@@ -315,6 +316,7 @@ jobs:
         env:
           PACT_BROKER_BASE_URL: ${{ secrets.PACT_BROKER_BASE_URL }}
           PACT_BROKER_TOKEN: ${{ secrets.PACT_BROKER_TOKEN }}
+          TEST_ACCESS_TOKEN: ${{ secrets.TEST_ACCESS_TOKEN }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_BRANCH: ${{ github.head_ref || github.ref_name }}
 
@@ -325,6 +327,7 @@ jobs:
 
 **Key Points**:
 
+- `TEST_ACCESS_TOKEN` is a test-provider credential, separate from the broker token. Configure it for the verifier job only and keep it out of the generated pact.
 - **State handlers**: Setup provider data for each given() state
 - **Request filters**: Add auth/headers for verification requests
 - **CI publishing**: Verification results sent to broker

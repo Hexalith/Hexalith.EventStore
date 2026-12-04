@@ -1,16 +1,15 @@
-using Hexalith.EventStore.ServiceDefaults.Routing;
-
-
 using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Client;
 
 using Hexalith.EventStore.Client.Conventions;
 using Hexalith.EventStore.Client.Projections;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Projections;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
+using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -40,20 +39,20 @@ public partial class DaprProjectionChangeNotifier(
         string? entityId = null,
         CancellationToken cancellationToken = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectionType);
-        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        string canonicalTenant = CanonicalizeTenant(tenantId, nameof(tenantId));
 
         ProjectionChangeTransport transport = options.Value.Transport;
-        string topic = NamingConventionEngine.GetProjectionChangedTopic(projectionType, tenantId);
+        string topic = NamingConventionEngine.GetProjectionChangedTopic(projectionType, canonicalTenant);
 
-        Log.NotificationReceived(logger, projectionType, tenantId, entityId, transport.ToString());
+        Log.NotificationReceived(logger, projectionType, canonicalTenant, entityId, transport.ToString());
 
         if (transport == ProjectionChangeTransport.PubSub) {
-            string? provenance = await IssueProvenanceAsync(projectionType, tenantId, topic, cancellationToken).ConfigureAwait(false);
+            string? provenance = await IssueProvenanceAsync(projectionType, canonicalTenant, topic, cancellationToken).ConfigureAwait(false);
             if (provenance is null) {
                 return;
             }
 
-            var notification = new ProjectionChangedNotification(projectionType, tenantId, entityId) { Provenance = provenance };
+            var notification = new ProjectionChangedNotification(projectionType, canonicalTenant, entityId) { Provenance = provenance };
             await RouteCatalogRemoteCall.InvokeAsync(() => daprClient.PublishEventAsync(
                 options.Value.PubSubName,
                 topic,
@@ -62,7 +61,7 @@ public partial class DaprProjectionChangeNotifier(
             return;
         }
 
-        string actorId = $"{projectionType}:{tenantId}";
+        string actorId = $"{projectionType}:{canonicalTenant}";
 
         IETagActor proxy = actorProxyFactory.CreateActorProxy<IETagActor>(
             new ActorId(actorId),
@@ -72,11 +71,11 @@ public partial class DaprProjectionChangeNotifier(
 
         // Broadcast to SignalR clients (fail-open — ADR-18.5a)
         try {
-            await broadcaster.BroadcastChangedAsync(projectionType, tenantId, cancellationToken)
+            await broadcaster.BroadcastChangedAsync(projectionType, canonicalTenant, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) {
-            Log.BroadcastFailed(logger, projectionType, tenantId, ex.GetType().Name);
+            Log.BroadcastFailed(logger, projectionType, canonicalTenant, ex.GetType().Name);
         }
     }
 
@@ -86,12 +85,8 @@ public partial class DaprProjectionChangeNotifier(
         CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(detail);
         ArgumentException.ThrowIfNullOrWhiteSpace(detail.ProjectionType);
-        ArgumentException.ThrowIfNullOrWhiteSpace(detail.TenantId);
-
-        if (detail.ProjectionType.Contains(':', StringComparison.Ordinal)
-            || detail.TenantId.Contains(':', StringComparison.Ordinal)) {
-            throw new ArgumentException("Projection type and tenant id must not contain colons.", nameof(detail));
-        }
+        string canonicalTenant = CanonicalizeTenant(detail.TenantId, nameof(detail));
+        string topic = NamingConventionEngine.GetProjectionChangedTopic(detail.ProjectionType, canonicalTenant);
 
         string? groupScope = string.IsNullOrWhiteSpace(detail.GroupScope) ? null : detail.GroupScope;
         if (groupScope is not null && groupScope.Contains(':', StringComparison.Ordinal)) {
@@ -106,17 +101,16 @@ public partial class DaprProjectionChangeNotifier(
         (IReadOnlyDictionary<string, string> metadata, bool clipped, int originalCount) =
             BoundMetadata(detail.Metadata, currentOptions);
         ProjectionChangedDetail normalizedDetail = detail with {
+            TenantId = canonicalTenant,
             GroupScope = groupScope,
             Metadata = metadata,
         };
-
-        string topic = NamingConventionEngine.GetProjectionChangedTopic(detail.ProjectionType, detail.TenantId);
 
         if (clipped) {
             Log.DetailMetadataClipped(
                 logger,
                 detail.ProjectionType,
-                detail.TenantId,
+                canonicalTenant,
                 groupScope,
                 originalCount,
                 metadata.Count);
@@ -125,20 +119,20 @@ public partial class DaprProjectionChangeNotifier(
         Log.DetailNotificationReceived(
             logger,
             detail.ProjectionType,
-            detail.TenantId,
+            canonicalTenant,
             groupScope,
             normalizedDetail.Metadata.Count,
             currentOptions.Transport.ToString());
 
         if (currentOptions.Transport == ProjectionChangeTransport.PubSub) {
-            string? provenance = await IssueProvenanceAsync(detail.ProjectionType, detail.TenantId, topic, cancellationToken).ConfigureAwait(false);
+            string? provenance = await IssueProvenanceAsync(detail.ProjectionType, canonicalTenant, topic, cancellationToken).ConfigureAwait(false);
             if (provenance is null) {
                 return;
             }
 
             var notification = new ProjectionChangedNotification(
                 detail.ProjectionType,
-                detail.TenantId,
+                canonicalTenant,
                 EntityId: null,
                 GroupScope: groupScope,
                 Metadata: normalizedDetail.Metadata) {
@@ -153,7 +147,7 @@ public partial class DaprProjectionChangeNotifier(
             return;
         }
 
-        string actorId = $"{detail.ProjectionType}:{detail.TenantId}";
+        string actorId = $"{detail.ProjectionType}:{canonicalTenant}";
 
         IETagActor proxy = actorProxyFactory.CreateActorProxy<IETagActor>(
             new ActorId(actorId),
@@ -167,8 +161,17 @@ public partial class DaprProjectionChangeNotifier(
                 .ConfigureAwait(false);
         }
         catch (Exception ex) {
-            Log.DetailBroadcastFailed(logger, detail.ProjectionType, detail.TenantId, groupScope, ex.GetType().Name);
+            Log.DetailBroadcastFailed(logger, detail.ProjectionType, canonicalTenant, groupScope, ex.GetType().Name);
         }
+    }
+
+    private static string CanonicalizeTenant(string tenantId, string parameterName) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId, parameterName);
+        if (!TenantCanonicalizer.TryCanonicalize(tenantId, out string canonicalTenant)) {
+            throw new ArgumentException("Tenant must be a valid, non-reserved tenant identifier.", parameterName);
+        }
+
+        return canonicalTenant;
     }
 
     private async Task<string?> IssueProvenanceAsync(

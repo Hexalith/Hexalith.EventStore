@@ -67,14 +67,16 @@ public class ProjectionChangeNotifierOptionsTests {
 
     /// <summary>
     /// Story 5.5, through the real <c>AddEventStoreServer</c> wiring: an OIDC-authority EventStore refuses a configured
-    /// pub/sub transport at startup, while the symmetric Development issuer can bind and is accepted.
+    /// pub/sub transport at startup even when its domain resource bindings are enabled. The symmetric
+    /// Development issuer accepts the projection binding shape.
     /// </summary>
     /// <param name="authorityMode">Whether the shared JWT contract names an OIDC authority instead of a signing key.</param>
-    /// <param name="expectValid">Whether the pub/sub configuration must validate.</param>
+    /// <param name="enableAuthorityBindings">Whether the authority can bind domain resource requests.</param>
     [Theory]
     [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void AddEventStoreServer_PubSubTransport_RequiresABindingIssuer(bool authorityMode, bool expectValid) {
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void AddEventStoreServer_PubSubTransport_RequiresProjectionBindings(bool authorityMode, bool enableAuthorityBindings) {
         var settings = new Dictionary<string, string?>(StringComparer.Ordinal) {
             ["EventStore:ProjectionChanges:Transport"] = nameof(ProjectionChangeTransport.PubSub),
             ["Authentication:JwtBearer:Audience"] = "hexalith-eventstore",
@@ -86,6 +88,7 @@ public class ProjectionChangeNotifierOptionsTests {
             settings["Authentication:JwtBearer:RequireHttpsMetadata"] = "true";
             settings["Authentication:WorkloadIssuer:ClientId"] = "eventstore";
             settings["Authentication:WorkloadIssuer:ClientSecret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            settings["Authentication:WorkloadIssuer:EnableResourceBindingRequests"] = enableAuthorityBindings.ToString();
         }
         else {
             settings["Authentication:JwtBearer:Issuer"] = "hexalith-dev";
@@ -106,7 +109,8 @@ public class ProjectionChangeNotifierOptionsTests {
         _ = services.AddEventStoreServer(configuration);
         using ServiceProvider provider = services.BuildServiceProvider();
 
-        if (expectValid) {
+        provider.GetRequiredService<IWorkloadAssertionIssuer>().CanBindResources.ShouldBe(!authorityMode || enableAuthorityBindings);
+        if (!authorityMode) {
             provider.GetRequiredService<IOptions<ProjectionChangeNotifierOptions>>().Value.Transport.ShouldBe(ProjectionChangeTransport.PubSub);
             return;
         }
