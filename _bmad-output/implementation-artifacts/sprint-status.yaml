@@ -95,7 +95,8 @@ development_status:
   2-12-tenants-runtime-identity-adoption-and-package-mode-validation: done
   2-13-dapr-notification-distribution-qualification: done
   # 2.13: closed 2026-10-25 by an owner-accepted SignalR Redis exception; no Dapr replacement.
-  2-14-canonical-tenant-boundary-in-generated-and-tenants-hosts: in-progress
+  # 2.14: closed 2026-12-04 after exact-pair qualification and maintainer merges (EventStore #418, Tenants #84).
+  2-14-canonical-tenant-boundary-in-generated-and-tenants-hosts: done
   # do 5.12 before
   # 2026-11-29: closed done (generated-REST Location slice verified; 4 review passes, 11,512 tests; custom 9.2 seal retired).
   2-15-messageid-only-command-status-identity: done

@@ -31,8 +31,12 @@
     <Compile Remove="Validation\**\*.cs" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(HexalithUsePublishedSdkForHostedTests)' != 'true'">
     <ProjectReference Include="..\Hexalith.EventStore.Gateway\Hexalith.EventStore.Gateway.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(HexalithUsePublishedSdkForHostedTests)' == 'true'">
+    <PackageReference Include="Hexalith.EventStore.Gateway" />
   </ItemGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(EnablePrivateCatalogInvocationProof)' == 'true'">

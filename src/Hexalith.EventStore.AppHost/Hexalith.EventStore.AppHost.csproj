@@ -23,12 +23,13 @@
     <ProjectReference Include="..\..\samples\Hexalith.EventStore.Sample.BlazorUI\Hexalith.EventStore.Sample.BlazorUI.csproj" />
     <ProjectReference Include="..\..\samples\Hexalith.EventStore.Sample.Api\Hexalith.EventStore.Sample.Api.csproj" />
     <ProjectReference Include="..\..\tests\Hexalith.EventStore.TestSubscriber\Hexalith.EventStore.TestSubscriber.csproj" />
-    <ProjectReference Include="..\Hexalith.EventStore.Aspire\Hexalith.EventStore.Aspire.csproj" IsAspireProjectResource="false" />
+    <ProjectReference Include="..\Hexalith.EventStore.Aspire\Hexalith.EventStore.Aspire.csproj" IsAspireProjectResource="false" Condition="'$(HexalithUsePublishedSdkForHostedTests)' != 'true'" />
     <ProjectReference Include="$(HexalithTenantsBasePath)\Hexalith.Tenants\Hexalith.Tenants.csproj" Condition="'$(HexalithTenantsFromSource)' == 'true'" />
     <ProjectReference Include="$(HexalithTenantsBasePath)\Hexalith.Tenants.Api\Hexalith.Tenants.Api.csproj" Condition="'$(HexalithTenantsFromSource)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Hexalith.EventStore.Aspire" Condition="'$(HexalithUsePublishedSdkForHostedTests)' == 'true'" />
     <PackageReference Include="Aspire.Hosting.AppHost" />
     <PackageReference Include="Aspire.Hosting.Azure.AppContainers" />
     <PackageReference Include="Aspire.Hosting.Docker" />

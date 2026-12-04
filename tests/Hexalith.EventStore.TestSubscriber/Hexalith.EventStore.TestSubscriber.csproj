@@ -11,7 +11,8 @@
   <ItemGroup>
     <PackageReference Include="Dapr.Client" />
     <ProjectReference Include="..\..\samples\Hexalith.EventStore.Sample\Hexalith.EventStore.Sample.csproj" />
-    <ProjectReference Include="..\..\src\Hexalith.EventStore.DomainService\Hexalith.EventStore.DomainService.csproj" />
+    <ProjectReference Include="..\..\src\Hexalith.EventStore.DomainService\Hexalith.EventStore.DomainService.csproj" Condition="'$(HexalithUsePublishedSdkForHostedTests)' != 'true'" />
+    <PackageReference Include="Hexalith.EventStore.DomainService" Condition="'$(HexalithUsePublishedSdkForHostedTests)' == 'true'" />
   </ItemGroup>
 
 </Project>
