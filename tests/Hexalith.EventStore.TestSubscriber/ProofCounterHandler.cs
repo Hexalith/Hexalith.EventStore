@@ -9,7 +9,7 @@ using Hexalith.EventStore.Sample.Counter.Events;
 namespace Hexalith.EventStore.TestSubscriber;
 
 /// <summary>Records effects without deduplicating, so the test cannot hide a duplicated SDK dispatch.</summary>
-internal sealed class ProofCounterHandler(DaprClient dapr) : IEventStoreDomainEventHandler<CounterIncremented>
+internal sealed class ProofCounterHandler(DaprClient dapr, IConfiguration configuration) : IEventStoreDomainEventHandler<CounterIncremented>
 {
     /// <summary>The private Redis-backed Dapr component used by the proof subscriber.</summary>
     internal const string EffectStore = "subscriber-proof-state";
@@ -17,6 +17,12 @@ internal sealed class ProofCounterHandler(DaprClient dapr) : IEventStoreDomainEv
     /// <inheritdoc />
     public async Task HandleAsync(CounterIncremented @event, EventStoreDomainEventContext context, CancellationToken cancellationToken = default)
     {
+        string? failurePrefix = configuration["EVENTSTORE_TEST_SUBSCRIBER_NO_EFFECT_CORRELATION_PREFIX"];
+        if (!string.IsNullOrWhiteSpace(failurePrefix) && context.CorrelationId.StartsWith(failurePrefix, StringComparison.Ordinal))
+        {
+            throw new ProofNoEffectException();
+        }
+
         string key = BuildEffectKey($"hexalith-eventstore/{context.TenantId}/{context.Domain}", context.MessageId);
         (PersistedSubscriberEffect? existing, string etag) = await dapr.GetStateAndETagAsync<PersistedSubscriberEffect?>(
             EffectStore, key, ConsistencyMode.Strong, cancellationToken: cancellationToken).ConfigureAwait(false);

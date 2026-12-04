@@ -17,6 +17,7 @@ namespace Hexalith.EventStore.IntegrationTests.Fixtures;
 public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
     internal const string LiveTopic = "tenant-a.counter.events";
     internal const string SubscriberRoute = "/events/tenant-a-counter-events";
+    internal const string NoEffectCorrelationPrefix = "subscriber-proof-no-effect-";
     private const string AuthHeaderName = "dapr-api-token";
     private static readonly TimeSpan s_sampleInvocationReadinessTimeout = TimeSpan.FromSeconds(90);
 

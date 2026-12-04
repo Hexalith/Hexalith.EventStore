@@ -247,6 +247,71 @@ public sealed class PubSubDeliveryProofTests {
         => await _fixture.SubscriberClient.GetFromJsonAsync<JsonElement>(
             $"/effects?source={Uri.EscapeDataString(source)}&id={Uri.EscapeDataString(id)}");
 
+    [Theory]
+    [InlineData("skip")]
+    [InlineData("archive")]
+    public async Task PubSubDelivery_AttemptExhaustionRetainsPoisonAndOperatorActionPreservesEvent(string operation)
+    {
+        string aggregateId = $"attempt-limit-{Guid.NewGuid():N}";
+        string correlationId = AspirePubSubProofTestFixture.NoEffectCorrelationPrefix + Guid.NewGuid().ToString("N");
+        _ = await SubmitCounterAsync(aggregateId, correlationId);
+        JsonElement[] delivered = await WaitForSubscriberEventsAsync(correlationId, expectedCount: 2,
+            extraCondition: entries => entries.Any(item => IsCallback(item, HttpStatusCode.OK)));
+        JsonElement original = await ReadPersistedEventAsync(aggregateId);
+        string messageId = PersistedMessageId(original);
+        delivered.ShouldAllBe(item => GetString(item, "id") == messageId);
+        IsCallback(delivered[0], HttpStatusCode.ServiceUnavailable).ShouldBeTrue();
+        IsCallback(delivered[1], HttpStatusCode.OK).ShouldBeTrue();
+
+        string itemKey = ProofOperationsState + "item:" + messageId;
+        JsonElement retained = (await TryReadPersistedJsonAsync(itemKey)).ShouldNotBeNull();
+        string bodyHash = GetString(retained, "bodySha256").ShouldNotBeNull();
+        JsonElement index = (await TryReadPersistedJsonAsync(ProofOperationsState + "index")).ShouldNotBeNull();
+        index.GetProperty("messageIds").EnumerateArray().Count(id => id.GetString() == messageId).ShouldBe(1);
+        await WaitForBrokerAckAsync((await ReadBrokerEntryIdsAsync(messageId)).ShouldHaveSingleItem());
+
+        EventStoreDomainEventMarkerRecord released = await ReadMarkerAsync(messageId);
+        released.State.ShouldBe(EventStoreDomainEventMarkerState.Released);
+        released.Fence.ShouldNotBe(Guid.Empty);
+
+        const string subject = "proof-attempt-limit-operator";
+        string token = TestJwtTokenGenerator.GenerateToken(subject: subject, tenants: ["tenant-a"],
+            permissions: ["command:replay"], useCanonicalGrants: true);
+        JsonElement listing = await ReadOperationsWhenReadyAsync("/list?tenantId=tenant-a", token);
+        JsonElement evidence = listing.GetProperty("items").EnumerateArray()
+            .Single(item => GetString(item, "messageId") == messageId);
+        GetInt32(evidence, "deliveryAttempts").ShouldBe(2);
+        GetString(evidence, "failureCategory").ShouldBe("ProcessingFailure");
+        evidence.GetProperty("retryable").GetBoolean().ShouldBeTrue();
+        evidence.GetProperty("lastFailureAtUtc").GetDateTimeOffset()
+            .ShouldBeGreaterThan(evidence.GetProperty("firstFailureAtUtc").GetDateTimeOffset());
+
+        var action = new { tenantId = "tenant-a", messageIds = new[] { messageId }, actionId = $"attempt-limit-{operation}" };
+        using HttpResponseMessage response = await SendOperationsAsync(HttpMethod.Post, $"/{operation}", token, action);
+        JsonElement completed = await ReadSuccessfulJsonAsync(response);
+        string operationId = GetString(completed, "operationId").ShouldNotBeNull();
+        GetString(completed, "state").ShouldBe("completed");
+        JsonElement audit = (await TryReadPersistedJsonAsync(ProofOperationsState + "action:" + operationId)).ShouldNotBeNull();
+        GetString(audit, "subject").ShouldBe(subject);
+        GetString(audit, "tenantId").ShouldBe("tenant-a");
+        GetString(audit, "operation").ShouldBe($"operator-{operation}");
+        GetString(audit.GetProperty("result"), "state").ShouldBe("completed");
+        audit.GetProperty("messageIds").EnumerateArray().ShouldHaveSingleItem().GetString().ShouldBe(messageId);
+
+        using HttpResponseMessage repeat = await SendOperationsAsync(HttpMethod.Post, $"/{operation}", token, action);
+        JsonElement repeated = await ReadSuccessfulJsonAsync(repeat);
+        GetString(repeated, "operationId").ShouldBe(operationId);
+        GetString(repeated, "state").ShouldBe("completed");
+        JsonElement archived = (await TryReadPersistedJsonAsync(itemKey)).ShouldNotBeNull();
+        GetString(archived, "lastReasonCode").ShouldBe($"operator-{operation}");
+        GetString(archived, "bodySha256").ShouldBe(bodyHash);
+        (await ReadPersistedEventAsync(aggregateId)).GetRawText().ShouldBe(original.GetRawText());
+        (await ReadMarkerAsync(messageId)).ShouldBe(released);
+        using HttpResponseMessage noEffect = await _fixture.SubscriberClient.GetAsync(
+            $"/effects?source={Uri.EscapeDataString(ProofSource)}&id={messageId}");
+        noEffect.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
     [Fact]
     public async Task PubSubDelivery_ExpiredDeliveryWaitsForDurableTransferAndRecovery()
     {

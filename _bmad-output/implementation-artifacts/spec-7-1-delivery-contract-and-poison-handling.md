@@ -247,3 +247,21 @@ All 496 cases passed with zero failures or skips. The live-sidecar cases used is
 
 - The isolated Linux broker run used Dapr 1.19.1 and Redis 7.4. While Operations was stopped, the broker kept the expired message pending and no poison item existed. With Operations restored, the item and index were read back durably before broker settlement was confirmed. Restart and exact redelivery preserved one item. The test denied foreign-tenant reads and actions and replay without the current catalog binding. An authorized retry returned pending, then persisted a completed action and exactly one handler effect with a completed marker. Repeating the same action returned the same completed operation without an added effect. The other cases preserved two effects across duplicate and conflicting deliveries, the subscriber restart, and producer drain recovery.
 - The broker job completed its Dapr shutdown, and Docker recorded destruction of its owned Redis container. The disposable checkout was removed, with no lane processes remaining. This closes the private Redis exercise only. `test -f deploy/dapr/production-profile.yaml` exited 1 in the workspace, and Story 7.3 audit remains in the backlog. The exact Platform matrix and AD-31 production gates remain open, so the broker-evidence task stays unchecked and the story stays `in-progress`.
+
+### Private broker attempt limit and terminal actions (2026-12-04)
+
+- Added two isolated broker cases on `308cdd05e040b44764434f3463cc4ce5a474afee` plus the test patch. A test-only fault before the first handler effect leaves the first callback retryable. The second callback returns success with one durable poison item and index entry, two recorded attempts, and confirmed settlement of the broker entry. Authorized skip and archive each persist a completed, attributed action. Repeating the same action returns the same operation ID. Neither operation adds a handler effect, changes the marker, nor modifies the stored source event.
+- `dotnet build Hexalith.EventStore.slnx -c Release -m:3 --tl:off -v quiet` passed with zero warnings and errors in the disposable checkout. Ran each assembly as `dotnet tests/<project>/bin/Release/net11.0/<project>.dll <selectors>`. All 531 selected cases passed with no failures or skips.
+
+| Project | Selectors | Passed |
+| --- | --- | ---: |
+| `Hexalith.EventStore.IntegrationTests` | `-class '*PubSubDeliveryProofTests'` | 6 |
+| `Hexalith.EventStore.Client.Tests` | `-class '*Subscriptions*' -class '*EventStoreDomainEventsServiceCollectionExtensionsTests'` | 158 |
+| `Hexalith.EventStore.DomainService.Tests` | `-class '*EventStoreDomainEventsEndpointExtensionsTests'` | 43 |
+| `Hexalith.EventStore.Operations.Tests` | Full assembly | 134 |
+| `Hexalith.EventStore.Server.Tests` | `-class '*RouteCatalogBindingReuseTests' -class '*RouteCatalogTopologyIsolationTests'` | 83 |
+| `Hexalith.EventStore.Admin.Server.Tests` | `-class '*DeadLetter*'` | 95 |
+| `Hexalith.EventStore.AppHost.Tests` | `-class '*Topology*'` | 9 |
+| `Hexalith.EventStore.Server.LiveSidecar.Tests` | `-method '*DispatchedMarker_IsRecoveredAndCompletedThroughFreshClientView' -method '*ConcurrentDuplicateReverseAndConflict_StayEquivalentToOneInOrderDelivery' -method '*GapThenCanonicalMissingEvent_DoesNotInvokeUntilContiguousAndThenConverges'` | 3 |
+
+- The local runs used Redis and Dapr 1.19.1. Test-owned containers, processes, and disposable workspaces were cleaned up. The exact Platform Kafka/Dapr 1.19.2 acceptance run remains blocked on Story 3.21's qualified profile. `test -f deploy/dapr/production-profile.yaml` still exits 1. Story 7.3's durable mutation audit and AD-31 production release evidence are unavailable. The broker-evidence task and story remain open.

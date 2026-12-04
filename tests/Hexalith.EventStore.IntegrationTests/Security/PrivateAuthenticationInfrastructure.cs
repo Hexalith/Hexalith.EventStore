@@ -202,6 +202,7 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
         var subscriber = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>()
             .Single(project => project.Name == ProofSubscriber));
         _ = subscriber.WithHttpHealthCheck("/ready")
+            .WithEnvironment("EVENTSTORE_TEST_SUBSCRIBER_NO_EFFECT_CORRELATION_PREFIX", AspirePubSubProofTestFixture.NoEffectCorrelationPrefix)
             .WithEnvironment("EventStore__SubscriberDelivery__DevelopmentOperationsAppId", ProofOperations)
             .WithEnvironment("EventStore__SubscriberDelivery__MaximumDeliveryAttempts", ProofAttempts)
             .WithEnvironment("EventStore__SubscriberDelivery__MaximumDeliveryAge", "00:10:00")
