@@ -2,8 +2,8 @@
 title: Story ID Migration And Evidence Crosswalk
 date: 2026-07-15
 status: applied
-source: _bmad-output/initiative-eventstore/sprint-change-proposal-2026-07-15.md
-plan: _bmad-output/initiative-eventstore/archive-v6/epics.md
+source: _bmad-output/planning-artifacts/sprint-change-proposal-2026-07-15.md
+plan: _bmad-output/planning-artifacts/epics.md
 ---
 
 # Story ID Migration And Evidence Crosswalk
@@ -15,7 +15,7 @@ This is the audit authority for the approved July 15 epic/story restructuring. H
 | Old | New | Disposition | Evidence |
 | --- | --- | --- | --- |
 | 1.1 | 1.1 | `done` | Existing canonical-host implementation/spec; acceptance now explicitly lists `/query`, whose mapping/routing evidence is also covered by completed Story 1.2. |
-| 1.2 plus platform scope from 2.8 | 1.2 | `done` | `_bmad-output/initiative-eventstore/tickets/epic-domain-authors-can-ship-domain-centric-services/tickets/story-domain-query-routing-and-response-provenance-plan.md`, `spec-1-2-domain-query-handler-routing.md`, and `2-8-query-response-provenance-contract-and-route-aware-gateway-etag.md`; focused gateway/client tests and completed reviews cover routing, metadata, provenance, and route-aware ETag suppression. |
+| 1.2 plus platform scope from 2.8 | 1.2 | `done` | `_bmad-output/implementation-artifacts/1-2-domain-query-handler-routing.md`, `spec-1-2-domain-query-handler-routing.md`, and `2-8-query-response-provenance-contract-and-route-aware-gateway-etag.md`; focused gateway/client tests and completed reviews cover routing, metadata, provenance, and route-aware ETag suppression. |
 | 1.3 | 1.3 | `done` | `spec-1-3-generic-read-models-and-query-cursors.md`; production `IReadModelStore`/`DaprReadModelStore`/`ReadModelWritePolicy`, focused Client tests, Release build, and two review passes are recorded. |
 | 1.3 | 1.4 | `done` | Same parent spec; `InMemoryReadModelStore` plus deterministic conflict/JSON clone tests and completed review evidence are recorded independently. |
 | 1.3 | 1.5 | `done` | Same parent spec; cursor codec/scope, registration, validation/problem-detail tests, Release build, and completed review evidence are recorded. |
@@ -27,13 +27,13 @@ This is the audit authority for the approved July 15 epic/story restructuring. H
 | 1.6 | 1.11 | `done` | Parent adoption spec plus `spec-1-7-domainservice-packaging-and-guardrails.md` record focused domain-module guardrails, tests, and resolved review findings without requiring Tenants source mutation. |
 | 1.7 | 1.12 | `done` | Scope-only renumber; completed package/guardrail evidence remains unchanged. |
 | 1.8 | 1.13 | `done` | Investigation/proof-only scope preserved; owner packet remains `still blocked` and does not claim parity availability. |
-| 1.9 | 1.14 | `done` | Scope-only renumber; `_bmad-output/initiative-eventstore/archive-v6/implementation/1-9-read-model-and-projection-checkpoint-erasure.md` retains completed production-path/review evidence. |
-| 1.10 | 1.15 | `done` | Scope-only renumber; `_bmad-output/initiative-eventstore/archive-v6/implementation/1-10-coordinated-read-model-batch-writes.md` retains completed evidence. |
+| 1.9 | 1.14 | `done` | Scope-only renumber; `_bmad-output/implementation-artifacts/1-9-read-model-and-projection-checkpoint-erasure.md` retains completed production-path/review evidence. |
+| 1.10 | 1.15 | `done` | Scope-only renumber; `_bmad-output/implementation-artifacts/1-10-coordinated-read-model-batch-writes.md` retains completed evidence. |
 | 1.11 | 1.16 | `done` | Scope-only renumber; completed lifecycle spec/review evidence remains, with the prerequisite corrected from old 2.8 to Story 1.2. |
-| 1.12 | 1.17 | `done` | Scope-only renumber; `_bmad-output/initiative-eventstore/tickets/epic-domain-authors-can-ship-domain-centric-services/tickets/story-domainservice-packaging-and-governance-plan.md` retains evidence, while acceptance is narrowed to AD-19's exact normalized result. |
-| 1.13 | 1.18 | `done` | Scope-only renumber; `_bmad-output/initiative-eventstore/tickets/epic-domain-authors-can-ship-domain-centric-services/tickets/story-projection-and-query-sdk-owner-parity-proof-plan.md` retains completed production-path evidence. |
-| 1.14 | 1.19 | `review` | Active implementation/review state preserved; reissued file links to `_bmad-output/initiative-eventstore/tickets/epic-domain-authors-can-ship-domain-centric-services/tickets/story-read-model-and-projection-checkpoint-erasure-plan.md`. |
-| 1.15 | 1.20 | `ready-for-dev` | Active not-started closure scope preserved; reissued file links to `_bmad-output/initiative-eventstore/tickets/epic-domain-authors-can-ship-domain-centric-services/tickets/story-coordinated-read-model-batch-writes-plan.md` and adopts AD-22 artifact-identity rules. |
+| 1.12 | 1.17 | `done` | Scope-only renumber; `_bmad-output/implementation-artifacts/1-12-asynchronous-multi-projection-dispatch.md` retains evidence, while acceptance is narrowed to AD-19's exact normalized result. |
+| 1.13 | 1.18 | `done` | Scope-only renumber; `_bmad-output/implementation-artifacts/1-13-projection-handler-delivery-idempotency.md` retains completed production-path evidence. |
+| 1.14 | 1.19 | `review` | Active implementation/review state preserved; reissued file links to `_bmad-output/implementation-artifacts/1-14-correct-paged-rebuild-and-replay-equivalence.md`. |
+| 1.15 | 1.20 | `ready-for-dev` | Active not-started closure scope preserved; reissued file links to `_bmad-output/implementation-artifacts/1-15-owner-approved-parity-closure-and-runtime-pin.md` and adopts AD-22 artifact-identity rules. |
 
 ## Epic 2
 
@@ -59,7 +59,7 @@ Epic 2 remains `in-progress` until Stories 2.4-2.7, 2.11, and 2.12 satisfy their
 | 3.1-3.6 | 3.1-3.6 | Preserve current status | Identifiers unchanged; Story 3.1 acceptance now matches `docs/ci.md`: unfiltered deterministic `Server.Tests` plus dedicated `Server.LiveSidecar.Tests`. |
 | 3.7 | 3.7 | `done` | `spec-3-7-shared-ci-cd-security-gates-and-supply-chain-backlog.md` records shared caller migration, deterministic/live project split, focused validation, and completed reviews. |
 | 3.7 | 3.8 | `done` | Same parent spec records reference/cache/package validation safety, release-secret ordering, manifest tests, and completed reviews. |
-| 3.7 | 3.9 | `review` | Parent spec/doc records the remaining supply-chain themes, but the required standalone `_bmad-output/initiative-eventstore/backlog/supply-chain-publishing.md` artifact with owner/dependencies/risks/validation has not been completed and reviewed. |
+| 3.7 | 3.9 | `review` | Parent spec/doc records the remaining supply-chain themes, but the required standalone `_bmad-output/planning-artifacts/backlog/supply-chain-publishing.md` artifact with owner/dependencies/risks/validation has not been completed and reviewed. |
 | 3.8 | 3.10 | `done` | Scope-only renumber; active smoke-preflight evidence is reissued and acceptance now always requires persisted event plus read-model/query state. |
 
 ## Epics 4-7

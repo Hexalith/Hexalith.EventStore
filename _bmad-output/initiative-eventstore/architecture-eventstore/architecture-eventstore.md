@@ -38,7 +38,7 @@ sources:
 - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-10-05.md
 - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-09-30.md
 - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-09-27.md
-- references/Hexalith.Platform/_bmad-output/initiative-eventstore/sprint-change-proposal-2026-09-27.md
+- references/Hexalith.Platform/_bmad-output/planning-artifacts/sprint-change-proposal-2026-09-27.md
 - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-09-26.md
 - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-09-26-solo-maintainer-assurance.md
 - _bmad-output/initiative-eventstore/tickets/epic-long-lived-streams-remain-efficient-and-evolvable/tickets/story-event-versioning-and-upcasting-implementation-plan.md

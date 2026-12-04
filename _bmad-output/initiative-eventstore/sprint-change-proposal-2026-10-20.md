@@ -49,7 +49,7 @@ owners' acceptance. A README, this proposal, or a tool persona is no substitute.
 | [Initial qualification design](../implementation-artifacts/evidence/story-3-21/qualification-2026-10-20/qualification.md) and [rollout proposal](../implementation-artifacts/evidence/story-3-21/qualification-2026-10-20/rollout-rollback.md) | Read-only cluster observation, candidate identities, pinned-source concerns and exact-bundle approval boundaries; the initial NOT RUN statement remains true for its historical stage |
 | [Platform README](../../references/Hexalith.Platform/README.md) | Run/debug shared composition from Platform; technical-module AppHosts serve own-repository tests only; accepted development tool is exactly pinned, with a broader acceptance range |
 | [Platform spine](../../references/Hexalith.Platform/_bmad-output/planning-artifacts/architecture/architecture-platform-2026-09-27/ARCHITECTURE-SPINE.md), AD-4/9/10/13 and First shared versions | One active-root mapping, runner-owned test lifecycle, declarative subscriptions and a separate Platform-composed image subject; profile/template and issuer reconciliation remain owned work |
-| [Platform epics](../../references/Hexalith.Platform/_bmad-output/initiative-eventstore/archive-v6/epics.md), Stories 4.0/4.1/4.16/4.17/6.6/6.22 | Existing owners for backups, cluster upgrade, hosted Dapr policy, broker qualification, shared currency and controlled infrastructure changes |
+| [Platform epics](../../references/Hexalith.Platform/_bmad-output/planning-artifacts/epics.md), Stories 4.0/4.1/4.16/4.17/6.6/6.22 | Existing owners for backups, cluster upgrade, hosted Dapr policy, broker qualification, shared currency and controlled infrastructure changes |
 | [EventStore architecture](architecture-eventstore/architecture-eventstore.md), AD-5/8/9/11/12/24/26/28/31/34/36 | Persisted Dapr-path proof, durable poison handling, runtime floor, actor-state isolation, authority and unchanged fail-closed gates |
 | [EventStore epics](archive-v6/epics.md), Stories 3.17/3.19/3.21/5.6–5.9/7.6/7.22 | Qualification, inventory, profile, component, documentation, secrets and restore responsibilities |
 
@@ -379,7 +379,7 @@ ratified profile; preparation is not G-APPEND acceptance.
 
 ### G. Platform and Builds amendments, applied by their owners
 
-Platform [Story 4.17](../../references/Hexalith.Platform/_bmad-output/initiative-eventstore/archive-v6/epics.md):
+Platform [Story 4.17](../../references/Hexalith.Platform/_bmad-output/planning-artifacts/epics.md):
 
 **OLD:**
 

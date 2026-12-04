@@ -2,9 +2,9 @@
 title: August Story ID Migration And Evidence Crosswalk
 date: 2026-08-01
 status: applied
-source: _bmad-output/initiative-eventstore/sprint-change-proposal-2026-08-01.md
-prior_crosswalk: _bmad-output/initiative-eventstore/story-id-migration-2026-07-15.md
-plan: _bmad-output/initiative-eventstore/archive-v6/epics.md
+source: _bmad-output/planning-artifacts/sprint-change-proposal-2026-08-01.md
+prior_crosswalk: _bmad-output/planning-artifacts/story-id-migration-2026-07-15.md
+plan: _bmad-output/planning-artifacts/epics.md
 ---
 
 # August Story ID Migration And Evidence Crosswalk
@@ -26,7 +26,7 @@ This is the audit authority for the approved 2026-08-01 implementation-readiness
 
 ## Story 4.8 Durable-Admission Decomposition
 
-Story 4.8 is now a non-executable evidence ledger. Its implementation artifact remains at `_bmad-output/initiative-eventstore/archive-v6/implementation/4-8-durable-tenant-scoped-idempotency-admission-and-expired-key-precedence.md` solely to preserve the original acceptance criteria, source-candidate history, task checkboxes, and evidence links.
+Story 4.8 is now a non-executable evidence ledger. Its implementation artifact remains at `_bmad-output/implementation-artifacts/4-8-durable-tenant-scoped-idempotency-admission-and-expired-key-precedence.md` solely to preserve the original acceptance criteria, source-candidate history, task checkboxes, and evidence links.
 
 | Prior ledger work | Executable child | Migrated status | Evidence/disposition |
 | --- | --- | --- | --- |
@@ -73,9 +73,9 @@ The authoritative implementation sequence is `8.1 approval -> 8.2 -> 8.3 -> (8.4
 
 | Artifact | Disposition |
 | --- | --- |
-| `_bmad-output/initiative-eventstore/archive-v6/implementation/4-8-durable-tenant-scoped-idempotency-admission-and-expired-key-precedence.md` | Retained and reclassified as the Story 4.8 evidence ledger; its checked tasks support 4.9/4.10 review only. |
-| `_bmad-output/initiative-eventstore/tickets/epic-domains-can-opt-into-portable-payload-protection-post-mvp/tickets/story-shared-payload-protection-security-spec-and-adr-plan.md` | Retained at `in-progress`; handoff rebound to Stories 8.2-8.11. |
+| `_bmad-output/implementation-artifacts/4-8-durable-tenant-scoped-idempotency-admission-and-expired-key-precedence.md` | Retained and reclassified as the Story 4.8 evidence ledger; its checked tasks support 4.9/4.10 review only. |
+| `_bmad-output/implementation-artifacts/8-1-shared-payload-protection-security-spec-and-adr.md` | Retained at `in-progress`; handoff rebound to Stories 8.2-8.11. |
 | `_bmad-output/implementation-artifacts/spec-shared-payload-protection-engine.md` | Retained as the single normative security authority; ownership/sequence rebound and normative digest recomputed, while authorization remains `NOT AUTHORIZED`. |
-| `_bmad-output/initiative-eventstore/archive-v6/sprint-status.yaml` | Migrated to remove executable Story 4.8 status and add all focused children with the statuses above. |
+| `_bmad-output/implementation-artifacts/sprint-status.yaml` | Migrated to remove executable Story 4.8 status and add all focused children with the statuses above. |
 
 Historical reports, retrospectives, commits, test logs, and evidence keep their original story identifiers. New work cites this crosswalk rather than rewriting history.
