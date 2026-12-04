@@ -42,6 +42,13 @@ internal sealed partial class GuardedTailProductionHarness : IDisposable
     internal EventEnvelope[] Events { get; private set; }
     internal SourceProof Head { get; private set; }
     internal int? GrowOnInspectionNumber { get; set; }
+    internal (int Inspection, Func<Task> Mutate)? BeforeSourceInspection { get; set; }
+    internal async Task RebuildThenReturnIdleAsync(string route)
+    {
+        const string operation = "overlapping-rebuild";
+        await _lifecycle.BeginRebuildAsync(Identity, route, operation, CancellationToken.None).ConfigureAwait(false);
+        await _lifecycle.CompleteRebuildAsync(Identity, route, operation, CancellationToken.None).ConfigureAwait(false);
+    }
     internal int SourceInspections { get; private set; }
     internal Exception? InspectionFailure { get; set; }
     internal Exception? StateReadFailure { get; set; }
@@ -243,6 +250,8 @@ internal sealed partial class GuardedTailProductionHarness : IDisposable
         {
             if (InspectionFailure is { } failure) throw failure;
             SourceInspections++;
+            if (BeforeSourceInspection is { } changed && SourceInspections == changed.Inspection)
+                await changed.Mutate().ConfigureAwait(false);
             if (_productionSource is not null) return await _productionSource.InspectSourceProofAsync().ConfigureAwait(false);
             if (GrowOnInspectionNumber == SourceInspections)
             {
@@ -567,6 +576,9 @@ internal sealed partial class GuardedTailProductionHarness : IDisposable
         catalogs.Current.Returns(new NamedProjectionRouteCatalogSnapshot([catalog]));
         return new(catalogs, _states, _lifecycle, _owners, _actors, Options.Create(new EventStoreActorOptions()));
     }
+
+    internal ProjectionSourceGuardDelivery CreateReadOnlyProbe(INamedProjectionRouteCatalog catalogs)
+        => new(catalogs, _states, _lifecycle, _owners, _actors, Options.Create(new EventStoreActorOptions()));
 
     public void Dispose()
     {

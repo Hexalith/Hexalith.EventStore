@@ -142,12 +142,20 @@ internal sealed partial class ProjectionSourceGuardDelivery(INamedProjectionRout
         catch { return new(true, false, "delivery_state_unavailable"); }
     }
 
+    /// <inheritdoc/>
+    public Task<ProjectionSourceGuardDeliveryResult> InspectSelectedCurrentAsync(AggregateIdentity identity, string projection,
+        CancellationToken cancellationToken)
+        => string.IsNullOrWhiteSpace(projection)
+            ? Task.FromResult(new ProjectionSourceGuardDeliveryResult(false, false, null))
+            : TryObserveAsync(identity, false, cancellationToken, selectedProjection: projection);
+
     private async Task<ProjectionSourceGuardDeliveryResult> TryObserveAsync(AggregateIdentity identity,
-        bool allowDelivery, CancellationToken cancellationToken, int pageSize = 1, ProjectionDeliveryRetryWorkItem? originalWork = null)
+        bool allowDelivery, CancellationToken cancellationToken, int pageSize = 1, ProjectionDeliveryRetryWorkItem? originalWork = null,
+        string? selectedProjection = null)
     {
         var telemetry = new ProjectionSourceGuardAttemptTelemetry();
         ProjectionSourceGuardDeliveryResult result;
-        try { result = await TryDeliverCoreAsync(identity, allowDelivery, cancellationToken, pageSize, originalWork, telemetry).ConfigureAwait(false); }
+        try { result = await TryDeliverCoreAsync(identity, allowDelivery, cancellationToken, pageSize, originalWork, telemetry, selectedProjection).ConfigureAwait(false); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         { telemetry.Record(false, "delivery_reconciliation_required"); throw; }
         catch (OperationCanceledException) { result = new(true, false,
@@ -170,8 +178,9 @@ internal sealed partial class ProjectionSourceGuardDelivery(INamedProjectionRout
 
     private async Task<ProjectionSourceGuardDeliveryResult> TryDeliverCoreAsync(AggregateIdentity identity,
         bool allowDelivery, CancellationToken cancellationToken, int pageSize, ProjectionDeliveryRetryWorkItem? originalWork,
-        ProjectionSourceGuardAttemptTelemetry telemetry)
+        ProjectionSourceGuardAttemptTelemetry telemetry, string? selectedProjection)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         NamedProjectionRouteCatalogEntry[] entries = [.. catalogs.Current.Entries.Where(entry => entry.Domain == identity.Domain
             && entry.OrdinaryProjectionTypes.Count > 0 && (originalWork is null || MatchesBinding(entry, originalWork)))];
         if (entries.Length == 0) return originalWork is null
@@ -179,7 +188,11 @@ internal sealed partial class ProjectionSourceGuardDelivery(INamedProjectionRout
             : new(true, false, "delivery_reconciliation_required");
         if (entries.Length != 1) return new(true, false, "delivery_reconciliation_required");
         NamedProjectionRouteCatalogEntry entry = entries[0];
-        foreach (string route in entry.OrdinaryProjectionTypes) telemetry.Add(route);
+        if (selectedProjection is not null && (!entry.SourceGuardCapabilities.ContainsKey(selectedProjection)
+            || !entry.OrdinaryProjectionTypes.Contains(selectedProjection, StringComparer.Ordinal)))
+            return new(false, false, null);
+        IEnumerable<string> routes = selectedProjection is null ? entry.OrdinaryProjectionTypes : [selectedProjection];
+        foreach (string route in routes) telemetry.Add(route);
         IAggregateActor source = actors.CreateActorProxy<IAggregateActor>(new ActorId(identity.ActorId), actorOptions.Value.AggregateActorTypeName);
         SourceProofInspection? observedSource = null;
         bool emptyNoWork = false;
@@ -190,7 +203,7 @@ internal sealed partial class ProjectionSourceGuardDelivery(INamedProjectionRout
         var tails = new List<ProjectionSourceGuardRouteObservation>();
         var completedSiblings = new List<ProjectionSourceGuardRouteObservation>();
         var compatibleRoutes = new List<string>();
-        foreach (string projection in entry.OrdinaryProjectionTypes)
+        foreach (string projection in routes)
         {
             cancellationToken.ThrowIfCancellationRequested();
             SourceProofInspection? firstSource = null;
@@ -324,6 +337,18 @@ internal sealed partial class ProjectionSourceGuardDelivery(INamedProjectionRout
                 || evidence.CatalogFingerprint != entry.CatalogFingerprint || evidence.HandlerSemantics != capability.HandlerSemantics
                 || evidence.OwnerProof != selected.Proof || evidence.IdleLifecycleRevision != before.Revision)
                 return new(true, false, selected.ReasonCode ?? "delivery_reconciliation_required");
+            if (selectedProjection is not null)
+            {
+                // Bracket the owner and source observations with the same idle lifecycle generation.
+                ProjectionLifecycleSnapshot after = await lifecycle.ReadSnapshotAsync(identity, projection, cancellationToken).ConfigureAwait(false);
+                NamedProjectionRouteCatalogEntry[] current = [.. catalogs.Current.Entries.Where(item => item.Domain == identity.Domain
+                    && item.OrdinaryProjectionTypes.Count > 0)];
+                if (before != after || current is not [{ } currentEntry] || currentEntry.AppId != entry.AppId
+                    || currentEntry.ServiceVersion != entry.ServiceVersion || currentEntry.CatalogFingerprint != entry.CatalogFingerprint
+                    || !currentEntry.OrdinaryProjectionTypes.Contains(projection, StringComparer.Ordinal)
+                    || !currentEntry.SourceGuardCapabilities.TryGetValue(projection, out var currentCapability) || currentCapability != capability)
+                    return new(true, false, "delivery_in_progress");
+            }
             freshness[projection] = selected.Proof.Selection.FreshnessVersion;
             owners[projection] = selected.Proof;
             completedSiblings.Add(new(projection, state, before, selected));

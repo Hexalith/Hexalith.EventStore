@@ -541,7 +541,8 @@ public static class DomainProjectionDispatcher {
                         fullReplayRequest = UpcastRequest(services, await DomainProjectionNativeSourceAdmission
                             .VerifyAsync(services, complete.Request, cancellationToken).ConfigureAwait(false));
                     }
-                    plan = await MeasureHandler(fullHandler).PrepareRebuildAsync(fullReplayRequest,
+                    plan = await MeasureHandler(fullHandler).PrepareRebuildAsync(
+                        DomainProjectionOwnerProof.ForRebuildHandler(services, header, identity, fullHandler, fullReplayRequest),
                         header.DispatchId, cancellationToken).ConfigureAwait(false);
                 }
                 if (!StringComparer.Ordinal.Equals(plan.StoreName, storeName))
@@ -646,7 +647,7 @@ public static class DomainProjectionDispatcher {
             try {
                 DomainProjectionRebuildPlan plan = await MeasureHandler(rebuildHandler)
                     .PrepareRebuildAsync(
-                        effectiveRequest,
+                        DomainProjectionOwnerProof.ForRebuildHandler(serviceProvider, dispatchRequest, identityOptions, handler, effectiveRequest),
                         dispatchRequest.DispatchId,
                         cancellationToken)
                     .ConfigureAwait(false);

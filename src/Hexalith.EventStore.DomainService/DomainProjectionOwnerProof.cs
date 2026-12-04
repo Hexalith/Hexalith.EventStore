@@ -51,6 +51,22 @@ public static class DomainProjectionOwnerProof
         return bound;
     }
 
+    /// <summary>New mixed legacy coexistence owners can publish native selections only under the guarded catalog.</summary>
+    internal static ProjectionRequest ForRebuildHandler(IServiceProvider services, ProjectionDispatchRequest dispatch,
+        DomainProjectionIdentityOptions identity, IAsyncDomainProjectionHandler handler, ProjectionRequest verified)
+    {
+        DomainProjectionOwnerProofRegistration[] selected = [.. services.GetServices<DomainProjectionOwnerProofRegistration>()
+            .Where(item => item.Domain == handler.Domain && item.ProjectionType == handler.ProjectionType)];
+        if (!selected.Any(item => item.LegacyCoexistence?.NamedSiblings is { Count: > 0 })
+            || selected is [{ } owner] && owner.Capability.IsSupported && SupportsEnrollment(services, owner)
+                && UsesGuardedCatalog(services, dispatch, identity)) return verified;
+
+        // Do not change the ordinary native hint or the verification supplied to other handlers.
+        ProjectionRequest unguarded = verified with { };
+        unguarded.ClearNativeSourceAdmission();
+        return unguarded;
+    }
+
     /// <summary>Reads only a supported exact route from the same fingerprint issued by this service.</summary>
     public static async Task<ProjectionOwnerProofResult> ReadAsync(IServiceProvider services,
         ProjectionOwnerProofRequest request, DomainProjectionCatalogRegistry catalog, CancellationToken cancellationToken)
@@ -180,13 +196,21 @@ public static class DomainProjectionOwnerProof
         if (registration.LegacyCoexistence is not { } declaration) return legacy.Length == 0;
         IAsyncDomainProjectionHandler[] named = [.. namedHandlers.Where(handler =>
             string.Equals(handler.Domain, registration.Domain, StringComparison.OrdinalIgnoreCase))];
+        IAsyncDomainProjectionHandler[] owners = [.. named.Where(handler =>
+            string.Equals(handler.ProjectionType, registration.ProjectionType, StringComparison.OrdinalIgnoreCase))];
+        IAsyncDomainProjectionHandler[] siblings = [.. named.Where(handler =>
+            !string.Equals(handler.ProjectionType, registration.ProjectionType, StringComparison.OrdinalIgnoreCase))];
         return registration.Capability.IsSupported && registration.Capability.HandlerSemantics == "full-replay-v1"
             && legacy.Length == 1 && legacy[0].Domain == registration.Domain
             && legacy[0].GetType() == declaration.ResponseOnlyLegacyHandlerType
-            && named.Length == 1 && named[0].Domain == registration.Domain
-            && named[0].ProjectionType == registration.ProjectionType && named[0].GetType() == declaration.OwnerHandlerType
-            && named[0] is IAsyncDomainProjectionRebuildHandler { RebuildSemantics: DomainProjectionRebuildSemantics.FullReplay }
-            && named[0] is IAsyncDomainProjectionReconciliationHandler;
+            && owners is [{ } owner] && owner.Domain == registration.Domain
+            && owner.ProjectionType == registration.ProjectionType && owner.GetType() == declaration.OwnerHandlerType
+            && owner is IAsyncDomainProjectionRebuildHandler { RebuildSemantics: DomainProjectionRebuildSemantics.FullReplay }
+            && owner is IAsyncDomainProjectionReconciliationHandler
+            && declaration.NamedSiblings is { } declared && named.Length == 1 + declared.Count
+            && siblings.Select(static handler => handler.ProjectionType).Distinct(StringComparer.OrdinalIgnoreCase).Count() == siblings.Length
+            && siblings.All(handler => handler.Domain == registration.Domain && declared.Any(pair =>
+                pair.Key == handler.ProjectionType && pair.Value == handler.GetType()));
     }
 
     /// <summary>Accepts the independently fingerprinted historical catalog only for its compatible unguarded semantics.</summary>

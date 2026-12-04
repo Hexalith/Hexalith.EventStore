@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Contracts.Projections;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -12,6 +13,12 @@ public sealed class DomainProjectionLegacyCoexistenceTests
 {
     [Theory]
     [InlineData("exact", true)]
+    [InlineData("exact-with-sibling", true)]
+    [InlineData("missing-sibling", false)]
+    [InlineData("wrong-sibling-type", false)]
+    [InlineData("case-sibling", false)]
+    [InlineData("duplicate-sibling", false)]
+    [InlineData("duplicate-owner", false)]
     [InlineData("absent", false)]
     [InlineData("missing-legacy", false)]
     [InlineData("extra-legacy", false)]
@@ -34,28 +41,51 @@ public sealed class DomainProjectionLegacyCoexistenceTests
         ProjectionSourceGuardCapability capability = vector == "event-semantics"
             ? new(1, 1, 1, "single-event-v1", "projection-owner-proof/v1", "event-message-id/v1", "read-model-batch/v1")
             : new(1, 1, 1, "full-replay-v1", "projection-owner-proof/v1", null, null);
+        IAsyncDomainProjectionHandler sibling = Substitute.For<IAsyncDomainProjectionHandler>();
+        sibling.Domain.Returns("widget");
+        sibling.ProjectionType.Returns(vector == "case-sibling" ? "Reads" : "reads");
+        bool declaresSibling = vector is "exact-with-sibling" or "missing-sibling" or "wrong-sibling-type"
+            or "case-sibling" or "duplicate-sibling" or "duplicate-owner";
         var registration = new DomainProjectionOwnerProofRegistration("widget", "detail", capability, new("store", "detail"))
         {
             LegacyCoexistence = vector == "absent" ? null : new(vector == "wrong-named" ? typeof(object) : named.GetType(),
-                vector == "wrong-legacy" ? typeof(object) : legacy.GetType()),
+                vector == "wrong-legacy" ? typeof(object) : legacy.GetType())
+            {
+                NamedSiblings = declaresSibling ? new Dictionary<string, Type>(StringComparer.Ordinal)
+                {
+                    ["reads"] = vector == "wrong-sibling-type" ? typeof(object) : sibling.GetType(),
+                } : new Dictionary<string, Type>(StringComparer.Ordinal),
+            },
         };
         IDomainProjectionHandler[] legacyHandlers = vector == "missing-legacy" ? []
             : vector == "extra-legacy" ? [legacy, legacy] : [legacy];
-        IAsyncDomainProjectionHandler[] namedHandlers = vector == "missing-named" ? []
-            : vector == "extra-named" ? [named, named] : [named];
+        IAsyncDomainProjectionHandler[] namedHandlers = vector switch
+        {
+            "missing-named" => [],
+            "extra-named" => [named, sibling],
+            "duplicate-owner" => [named, named, sibling],
+            "duplicate-sibling" => [named, sibling, sibling],
+            "missing-sibling" => [named],
+            _ when declaresSibling => [named, sibling],
+            _ => [named],
+        };
+        string[] projectionTypes = declaresSibling ? ["detail", "reads"] : ["detail"];
         var response = new AdminOperationalIndexMetadata.Response([
             new("widget", [], [], [], [], ["widget"], [])
-            { NamedProjectionTypes = ["detail"], OrdinaryProjectionTypes = ["detail"] },
+            { NamedProjectionTypes = projectionTypes, OrdinaryProjectionTypes = projectionTypes },
         ]) { AppId = "source-fixture", ServiceVersion = "v1", CatalogFingerprint = new string('a', 64) };
         var bound = DomainProjectionOwnerProof.BindMetadata(response, [registration], legacyHandlers, namedHandlers);
         (bound.Domains[0].SourceGuardCapabilities?.ContainsKey("detail") ?? false).ShouldBe(expected);
+        (bound.Domains[0].SourceGuardCapabilities?.ContainsKey("reads") ?? false).ShouldBeFalse();
+        bound.Domains[0].OrdinaryProjectionTypes.ShouldBe(projectionTypes);
         var services = new ServiceCollection();
         foreach (var handler in legacyHandlers) services.AddSingleton(handler);
         foreach (var handler in namedHandlers) services.AddSingleton(handler);
         services.AddSingleton(registration);
         using var provider = services.BuildServiceProvider();
         DomainProjectionOwnerProof.SupportsEnrollment(provider, registration).ShouldBe(expected);
-        var routes = DomainProjectionOwnerProof.BindRoutes(provider, [new("widget", "detail")]).Single();
-        (routes.SourceGuard is not null).ShouldBe(expected);
+        var routes = DomainProjectionOwnerProof.BindRoutes(provider, projectionTypes.Select(type => new ProjectionDispatchRoute("widget", type))).ToArray();
+        (routes[0].SourceGuard is not null).ShouldBe(expected);
+        routes.Skip(1).ShouldAllBe(route => route.SourceGuard == null);
     }
 }

@@ -22,14 +22,14 @@ public partial class QueriesController
         {
             InspectProjectionCurrentQuery? inspection = payload.Deserialize<InspectProjectionCurrentQuery>(JsonSerializerOptions.Web);
             ProjectionOwnerSelection? selection = inspection?.Selection;
-            if (selection is null || selection.TenantId != request.Query.Tenant || selection.Domain != request.Query.Domain
+            if (selection is null || string.IsNullOrWhiteSpace(selection.ProjectionName) || selection.TenantId != request.Query.Tenant || selection.Domain != request.Query.Domain
                 || selection.AggregateId != request.Query.AggregateId) return Forbid();
             string? workload = User.FindFirst(Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)?.Value;
             string? allowedDomains = workload is null ? null : configuration?[$"Authentication:BoundOwnerQuery:AllowedProjectionDomains:{workload}"];
             if (allowedDomains?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                 .Contains(selection.Domain, StringComparer.Ordinal) != true) return Forbid();
             var identity = new AggregateIdentity(selection.TenantId, selection.Domain, selection.AggregateId);
-            ProjectionSourceGuardDeliveryResult result = await guard.InspectCurrentAsync(identity,
+            ProjectionSourceGuardDeliveryResult result = await guard.InspectSelectedCurrentAsync(identity,
                 selection.ProjectionName, cancellationToken).ConfigureAwait(false);
             ProjectionCurrentProof? current = result.Owned && result.AlreadyCurrent && result.ProvenSource is { } source
                 && result.CatalogFingerprint is { } catalog

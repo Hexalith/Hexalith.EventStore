@@ -19,6 +19,10 @@ internal interface IProjectionSourceGuardDelivery
     Task<ProjectionSourceGuardDeliveryResult> InspectCurrentAsync(AggregateIdentity identity, string projection,
         CancellationToken cancellationToken);
 
+    /// <summary>Inspects only one explicitly guarded named route, without conferring authority from compatible siblings.</summary>
+    Task<ProjectionSourceGuardDeliveryResult> InspectSelectedCurrentAsync(AggregateIdentity identity, string projection,
+        CancellationToken cancellationToken);
+
     /// <summary>Separately reconciles private material after an independently proven current result.</summary>
     Task<bool> ReclaimCompletedReplayAsync(AggregateIdentity identity, CancellationToken cancellationToken);
 

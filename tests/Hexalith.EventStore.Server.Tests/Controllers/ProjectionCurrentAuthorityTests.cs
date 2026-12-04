@@ -28,16 +28,46 @@ public sealed class ProjectionCurrentAuthorityTests
 {
     [Theory]
     [InlineData("current")]
+    [InlineData("current-with-sibling")]
+    [InlineData("unenrolled-sibling")]
+    [InlineData("head-changed")]
+    [InlineData("lifecycle-changed")]
+    [InlineData("catalog-replaced")]
+    [InlineData("empty-route")]
+    [InlineData("null-route")]
     [InlineData("unselected-version")]
     [InlineData("missing-domain-enrollment")]
     [InlineData("cross-tenant")]
     public async Task ExistingSignedOwnerRouteReturnsOnlyTheExactNativeSelectedGeneration(string scenario)
     {
-        using var fixture = await GuardedTailProductionHarness.CreateAsync(1, 1);
+        bool withSibling = scenario is "current-with-sibling" or "unenrolled-sibling";
+        using var fixture = await GuardedTailProductionHarness.CreateAsync(1, 1, routeCount: withSibling ? 2 : 1,
+            unguardedLastRoute: withSibling);
         await fixture.UseProductionOwnersAsync();
-        var inspected = await fixture.Probe.InspectCurrentAsync(fixture.Identity, CancellationToken.None);
         string route = fixture.Catalog.OrdinaryProjectionTypes[0];
+        var inspected = await fixture.Probe.InspectCurrentAsync(fixture.Identity, CancellationToken.None);
         var selection = inspected.ProvenOwners[route].Selection;
+        if (scenario == "head-changed") fixture.BeforeSourceInspection = (fixture.SourceInspections + 2, fixture.AppendPersistedSourceEventAsync);
+        if (scenario == "lifecycle-changed") fixture.BeforeSourceInspection = (fixture.SourceInspections + 2,
+            () => fixture.RebuildThenReturnIdleAsync(route));
+        if (withSibling) inspected.AlreadyCurrent.ShouldBeFalse();
+        if (scenario == "unenrolled-sibling") selection = selection with { ProjectionName = fixture.Catalog.OrdinaryProjectionTypes[1] };
+        ProjectionSourceGuardDelivery probe = fixture.Probe;
+        if (scenario == "catalog-replaced")
+        {
+            var catalog = new NamedProjectionRouteCatalog();
+            catalog.Replace(new([fixture.Catalog]));
+            probe = fixture.CreateReadOnlyProbe(catalog);
+            fixture.BeforeSourceInspection = (fixture.SourceInspections + 2, () =>
+            {
+                var replacement = new NamedProjectionRouteCatalogEntry(fixture.Catalog.AppId, fixture.Catalog.ServiceVersion,
+                    fixture.Identity.Domain, 2, fixture.Catalog.DispatchCapability, new string('f', 64), [route]);
+                catalog.Replace(new([replacement]));
+                return Task.CompletedTask;
+            });
+        }
+        if (scenario == "empty-route") selection = selection with { ProjectionName = string.Empty };
+        if (scenario == "null-route") selection = selection with { ProjectionName = null! };
         using RSA key = RSA.Create(2048);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -53,7 +83,7 @@ public sealed class ProjectionCurrentAuthorityTests
         });
         builder.Services.AddAuthentication().AddEventStoreWorkloadScheme(DaprInternalAuthenticationOptions.SchemeName, "Authentication:DaprInternal",
             (options, _) => { options.Audience = "hexalith-eventstore"; options.AllowedCallers.Add("conversations"); });
-        builder.Services.AddSingleton<IProjectionSourceGuardDelivery>(fixture.Probe);
+        builder.Services.AddSingleton<IProjectionSourceGuardDelivery>(probe);
         await using var app = builder.Build();
         var original = new QueryEnvelope(fixture.Identity.TenantId, "conversations", fixture.Identity.AggregateId,
             "Metadata", "{}"u8.ToArray(), "corr", "actor")
@@ -84,14 +114,14 @@ public sealed class ProjectionCurrentAuthorityTests
             ["eventstore"], "conversations", TestContext.Current.CancellationToken);
         verifiedOrigin.Succeeded.ShouldBeTrue(verifiedOrigin.ReasonCode);
         QueryCallerAuthorityBinding.Verify(original, verifiedOrigin.Principal!, "eventstore").ShouldBeTrue();
-        controller.HttpContext.RequestServices.GetRequiredService<IProjectionSourceGuardDelivery>().ShouldBeSameAs(fixture.Probe);
+        controller.HttpContext.RequestServices.GetRequiredService<IProjectionSourceGuardDelivery>().ShouldBeSameAs(probe);
         using var costs = Hexalith.EventStore.Client.Projections.ProjectionDeliveryCostDiagnostics.BeginScope();
         var result = await controller.SubmitBoundOwnerAuthorityAsync(request, TestContext.Current.CancellationToken);
-        if (scenario is "cross-tenant" or "missing-domain-enrollment") result.ShouldBeOfType<ForbidResult>();
+        if (scenario is "cross-tenant" or "missing-domain-enrollment" or "empty-route" or "null-route") result.ShouldBeOfType<ForbidResult>();
         else
         {
             var value = result.ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<SubmitQueryResponse>().Payload;
-            if (scenario == "current")
+            if (scenario is "current" or "current-with-sibling")
             {
                 var proof = value.Deserialize<ProjectionCurrentProof>(JsonSerializerOptions.Web)!;
                 proof.Owner.Selection.ShouldBe(selection);
@@ -99,6 +129,13 @@ public sealed class ProjectionCurrentAuthorityTests
                 proof.CatalogFingerprint.ShouldBe(fixture.Catalog.CatalogFingerprint);
             }
             else value.ValueKind.ShouldBe(JsonValueKind.Null);
+        }
+        if (scenario is "empty-route" or "null-route")
+        {
+            var absent = await probe.InspectSelectedCurrentAsync(fixture.Identity, selection.ProjectionName, CancellationToken.None);
+            absent.AlreadyCurrent.ShouldBeFalse();
+            absent.ProvenOwners.ShouldBeEmpty();
+            costs[Hexalith.EventStore.Client.Projections.ProjectionDeliveryCost.SourceInspections].ShouldBe(0);
         }
         costs[Hexalith.EventStore.Client.Projections.ProjectionDeliveryCost.SourceRanges].ShouldBe(0);
         costs[Hexalith.EventStore.Client.Projections.ProjectionDeliveryCost.HandlerAttempts].ShouldBe(0);
