@@ -688,6 +688,39 @@ run-with-temp dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/
 # 1 failed, exit 1. Same result in an isolated git archive with a base-only index.
 ```
 
+### Post-merge verification — 2026-12-04
+
+[PR #419](https://github.com/Hexalith/Hexalith.EventStore/pull/419) merged the
+review fixes into `main` at `42c78b728fe6aa76d49e21b530e7f95e99c8e858`.
+Rerunning the three commands above with the existing Release assemblies on
+that checkout produced 127 DomainService passes and 177 gateway passes with
+no failures or skips in either selection. The tracked-content scan failed
+again (1 failed, exit 1), with 31 distinct path-and-line pairs across 18 BMad
+tooling files. Neither those files nor the scanner changed between the saved
+base and the merge commit.
+
+Keep the story `in-review`. The maintainer merge is recorded, but the required
+[build-and-test job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47415447482/job/145329811078)
+and [live-sidecar job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47415446408/job/145329805999)
+on the merge SHA had not completed at this checkpoint, and the local blocking
+scan remains red. No runtime, test, or scanner changes were made on this pass.
+
+### Secret scan follow-up
+
+The 31 path-and-line pairs above appeared in each of two tracked BMad trees.
+The local fix updates both copies to use runtime test data, injected credentials,
+and clearer non-credential names. No scanner code, rules, or exclusions changed.
+
+```bash
+run-with-temp dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.Tests.dll \
+  -class Hexalith.EventStore.Server.Tests.Security.SecretsProtectionTests
+# 316 passed, 0 failed, 0 skipped, including the full tracked-content scan.
+```
+
+The [build-and-test job on the merge SHA](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47415447482/job/145329811078)
+subsequently failed. The local fix has no hosted CI result yet. Story status
+remains `in-review` pending green required checks on the fix revision.
+
 ## Migrated epic acceptance criteria
 
 **Given** the DAPR internal authentication handler receives `dapr-caller-app-id`, forwarded identity headers, or another caller assertion

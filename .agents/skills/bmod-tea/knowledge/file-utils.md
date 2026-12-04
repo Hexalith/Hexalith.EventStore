@@ -220,12 +220,14 @@ test('should validate ZIP archive', async () => {
 
 ```typescript
 test('should download via API', async ({ page, request }) => {
+  const auth = process.env.TEST_ACCESS_TOKEN;
+  if (!auth) throw new Error('Set TEST_ACCESS_TOKEN for this test');
   const downloadPath = await handleDownload({
     page, // Still need page for download events
     downloadDir: DOWNLOAD_DIR,
     trigger: async () => {
       const response = await request.get('/api/export/csv', {
-        headers: { Authorization: 'Bearer token' },
+        headers: { Authorization: `Bearer ${auth}` },
       });
 
       if (!response.ok()) {

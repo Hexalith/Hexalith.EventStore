@@ -116,8 +116,9 @@ import { test, expect } from '@playwright/test';
 test.describe('[Story Name] API Tests (ATDD)', () => {
   // Red scaffold: awaiting implementation. Activate this criterion and confirm RED before coding.
   test.skip('[P0] AC-1 should register new user successfully', async ({ request }) => {
+    const registrationCode = `Aa1!${crypto.randomUUID()}`;
     const response = await request.post('/api/users/register', {
-      data: { email: 'newuser@example.com', password: 'SecurePass123!' },
+      data: { email: 'newuser@example.com', password: registrationCode },
     });
 
     expect(response.status()).toBe(201);
@@ -197,6 +198,8 @@ When generating Pact consumer contract tests in the ATDD red phase, provider scr
  */
 // Red scaffold: awaiting implementation. Activate this criterion and confirm RED before coding.
 test.skip('[P0] AC-1 should generate consumer contract for user registration', async () => {
+  const registrationCode = `Aa1!${crypto.randomUUID()}`;
+  const registration = { email: 'newuser@example.com', password: registrationCode };
   await provider
     .given('no users exist')
     .uponReceiving('a request to register a new user')
@@ -204,7 +207,7 @@ test.skip('[P0] AC-1 should generate consumer contract for user registration', a
       method: 'POST',
       path: '/api/v2/users/register',
       headers: { 'Content-Type': 'application/json' },
-      body: { email: 'newuser@example.com', password: 'SecurePass123!' },
+      body: registration,
     })
     .willRespondWith({
       status: 201,
@@ -216,7 +219,7 @@ test.skip('[P0] AC-1 should generate consumer contract for user registration', a
       }),
     })
     .executeTest(async (mockServer) => {
-      const result = await registerUser({ email: 'newuser@example.com', password: 'SecurePass123!' }, { baseUrl: mockServer.url });
+      const result = await registerUser(registration, { baseUrl: mockServer.url });
       expect(result.id).toEqual(expect.any(Number));
     });
 });

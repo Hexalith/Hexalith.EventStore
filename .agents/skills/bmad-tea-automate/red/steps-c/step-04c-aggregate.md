@@ -210,20 +210,24 @@ If `{test_dir}/support/merged-fixtures.ts` already exists, extend the existing `
 // {test_dir}/support/factories.ts
 import { faker } from '@faker-js/faker';
 
-export const registrationPayload = (overrides = {}) => ({
-  email: faker.internet.email(),
-  password: 'SecurePass123!',
-  ...overrides,
-});
+export const registrationPayload = (overrides = {}) => {
+  const registrationCode = `Aa1!${crypto.randomUUID()}`;
+  return {
+    email: faker.internet.email(),
+    password: registrationCode,
+    ...overrides,
+  };
+};
 ```
 
 **When `use_playwright_utils` is `false`**, generate the simpler vanilla shape:
 
 ```typescript
 // tests/fixtures/test-data.ts
+const registrationCode = `Aa1!${crypto.randomUUID()}`;
 export const testUserData = {
   email: 'test@example.com',
-  password: 'SecurePass123!',
+  password: registrationCode,
 };
 ```
 

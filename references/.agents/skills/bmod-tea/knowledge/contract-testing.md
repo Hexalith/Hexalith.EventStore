@@ -44,6 +44,7 @@ const provider = new PactV3({
 describe('User API Contract', () => {
   describe('GET /users/:id', () => {
     it('should return user when user exists', async () => {
+      const authorization = `Bearer ${crypto.randomUUID()}`;
       // Arrange: Define expected interaction
       await provider
         .given('user with id 1 exists') // Provider state
@@ -53,7 +54,7 @@ describe('User API Contract', () => {
           path: '/users/1',
           headers: {
             Accept: 'application/json',
-            Authorization: like('Bearer token123'), // Matcher: any string
+            Authorization: like(authorization), // Matcher: any string
           },
         })
         .willRespondWith({
@@ -73,7 +74,7 @@ describe('User API Contract', () => {
           // Act: Call consumer code against mock server
           const user = await getUserById(1, {
             baseURL: mockServer.url,
-            headers: { Authorization: 'Bearer token123' },
+            headers: { Authorization: authorization },
           });
 
           // Assert: Validate consumer behavior
@@ -218,6 +219,8 @@ describe('Pact Provider Verification', () => {
   });
 
   it('should verify pacts from all consumers', async () => {
+    const auth = process.env.TEST_ACCESS_TOKEN;
+    if (!auth) throw new Error('Set TEST_ACCESS_TOKEN for provider verification');
     const opts: VerifierOptions = {
       // Provider details
       provider: 'user-api-service',
@@ -260,9 +263,9 @@ describe('Pact Provider Verification', () => {
 
       // Request filters: Add auth headers to all requests
       requestFilter: (req, res, next) => {
-        // Mock authentication for verification
+        // Test-provider authentication for verification
         req.headers['x-user-id'] = 'test-user';
-        req.headers['authorization'] = 'Bearer valid-test-token';
+        req.headers['authorization'] = `Bearer ${auth}`;
         next();
       },
 
@@ -1026,7 +1029,7 @@ Document what was found from provider source and/or OpenAPI spec as a block comm
  * - Response type: UserResponseDto (server/src/types/user.ts:12)
  * - Status: 200 (line 52), 404 (line 48)
  * - Fields: { id: number, name: string, email: string, role: "user" | "admin", createdAt: string }
- * - Required request headers: Authorization (Bearer token)
+ * - Required request headers: Authorization using the Bearer scheme
  * - Validation: Zod schema at server/src/validation/user.ts:8
  */
 ```
