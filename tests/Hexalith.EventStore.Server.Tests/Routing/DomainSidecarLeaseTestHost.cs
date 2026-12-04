@@ -38,9 +38,11 @@ internal sealed class DomainSidecarLeaseTestHost : IAsyncDisposable, IEventStore
         var host = new DomainSidecarLeaseTestHost();
         Directory.CreateDirectory(host._directory);
         string aclPath = Path.Combine(host._directory, "acl.json");
-        byte[] acl = JsonSerializer.SerializeToUtf8Bytes(new { spec = new { accessControl = new {
-            defaultAction = "deny", trustDomain = "public", policies = new[] { new { appId = "eventstore", defaultAction = "deny",
-                operations = new[] { new { name = "counter/events", httpVerb = new[] { "POST" }, action = "allow" } } } } } } });
+        // A native callback has no application replay grant.
+        byte[] acl = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            spec = new { accessControl = new { defaultAction = "deny", trustDomain = "public", policies = Array.Empty<object>() } },
+        });
         await File.WriteAllBytesAsync(aclPath, acl);
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
