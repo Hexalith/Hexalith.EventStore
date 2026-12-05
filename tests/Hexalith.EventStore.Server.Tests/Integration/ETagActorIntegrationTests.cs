@@ -18,7 +18,6 @@ using Hexalith.EventStore.Testing.Fakes;
 
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -27,8 +26,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.Protocols;
-using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 using NSubstitute;
 
@@ -58,231 +55,6 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
     public void Dispose() {
         _client.Dispose();
         GC.SuppressFinalize(this);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_ValidNotification_InvokesRegenerateAndReturns200() {
-        // Arrange
-        var notification = new ProjectionChangedNotification("order-list", "acme");
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification));
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(1);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_WithEntityId_InvokesRegenerateAndReturns200() {
-        // Arrange
-        var notification = new ProjectionChangedNotification("order-list", "acme", "order-123");
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification));
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(1);
-    }
-
-    [Theory]
-    [InlineData("acme")]
-    [InlineData("AcMe")]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_WithDetail_RegeneratesBeforeDetailBroadcast(string tenant) {
-        // Arrange
-        var metadata = new Dictionary<string, string>(StringComparer.Ordinal) {
-            ["freshness"] = "changed",
-        };
-        var notification = new ProjectionChangedNotification(
-            "order-list",
-            tenant,
-            GroupScope: "order-123",
-            Metadata: metadata);
-        _factory.Broadcaster
-            .When(x => x.BroadcastChangedAsync(Arg.Any<ProjectionChangedDetail>(), Arg.Any<CancellationToken>()))
-            .Do(_ => _factory.FakeETagActor.RegenerateCount.ShouldBe(1));
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", notification with { Provenance = ValidProvenance("order-list", "acme") }).ConfigureAwait(true);
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(1);
-        _ = _factory.MockProxyFactory.Received(1).CreateActorProxy<IETagActor>(
-            Arg.Is<ActorId>(id => id.GetId() == "order-list:acme"), ETagActor.ETagActorTypeName);
-        await _factory.Broadcaster.Received(1).BroadcastChangedAsync(
-            Arg.Is<ProjectionChangedDetail>(d =>
-                d.ProjectionType == "order-list"
-                && d.TenantId == "acme"
-                && d.GroupScope == "order-123"
-                && d.Metadata.Count == 1
-                && d.Metadata["freshness"] == "changed"),
-            Arg.Any<CancellationToken>()).ConfigureAwait(true);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default!, default!, default).ConfigureAwait(true);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_WithTenantWideEmptyDetail_BroadcastsDetail() {
-        // Arrange
-        var notification = new ProjectionChangedNotification(
-            "order-list",
-            "acme",
-            Metadata: new Dictionary<string, string>(StringComparer.Ordinal));
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification)).ConfigureAwait(true);
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(1);
-        await _factory.Broadcaster.Received(1).BroadcastChangedAsync(
-            Arg.Is<ProjectionChangedDetail>(d =>
-                d.ProjectionType == "order-list"
-                && d.TenantId == "acme"
-                && d.GroupScope == null
-                && d.Metadata.Count == 0),
-            Arg.Any<CancellationToken>()).ConfigureAwait(true);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default!, default!, default).ConfigureAwait(true);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_DetailInvalidScope_ReturnsBadRequestWithoutActorOrBroadcast() {
-        // Arrange
-        var notification = new ProjectionChangedNotification(
-            "order-list",
-            "acme",
-            GroupScope: "order:123",
-            Metadata: new Dictionary<string, string>(StringComparer.Ordinal) {
-                ["freshness"] = "changed",
-            });
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification)).ConfigureAwait(true);
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(0);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default(ProjectionChangedDetail)!, default).ConfigureAwait(true);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default!, default!, default).ConfigureAwait(true);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_DetailMetadataExceedsEntryLimit_ReturnsBadRequestWithoutActorOrBroadcast() {
-        // Arrange
-        Dictionary<string, string> metadata = Enumerable
-            .Range(0, 17)
-            .ToDictionary(i => $"k{i}", i => "v", StringComparer.Ordinal);
-        var notification = new ProjectionChangedNotification(
-            "order-list",
-            "acme",
-            GroupScope: "order-123",
-            Metadata: metadata);
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification)).ConfigureAwait(true);
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(0);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default(ProjectionChangedDetail)!, default).ConfigureAwait(true);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default!, default!, default).ConfigureAwait(true);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_ActorFailure_ReturnsNon200ForDaprRetry() {
-        // Arrange
-        _factory.FakeETagActor.ConfiguredException = new InvalidOperationException("actor failure");
-        var notification = new ProjectionChangedNotification("order-list", "acme");
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification));
-
-        // Assert — CM-1: non-200 triggers DAPR retry
-        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_DetailActorFailure_DoesNotBroadcast() {
-        // Arrange
-        _factory.FakeETagActor.ConfiguredException = new InvalidOperationException("actor failure");
-        var notification = new ProjectionChangedNotification(
-            "order-list",
-            "acme",
-            GroupScope: "order-123",
-            Metadata: new Dictionary<string, string>(StringComparer.Ordinal) {
-                ["freshness"] = "changed",
-            });
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification)).ConfigureAwait(true);
-
-        // Assert — CM-1: non-200 triggers DAPR retry and no SignalR broadcast is attempted
-        response.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default(ProjectionChangedDetail)!, default).ConfigureAwait(true);
-        await _factory.Broadcaster.DidNotReceiveWithAnyArgs()
-            .BroadcastChangedAsync(default!, default!, default).ConfigureAwait(true);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_MissingProjectionType_ReturnsBadRequest() {
-        // Arrange
-        var notification = new ProjectionChangedNotification("", "acme");
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification));
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_MissingTenantId_ReturnsBadRequest() {
-        // Arrange
-        var notification = new ProjectionChangedNotification("order-list", "");
-
-        // Act
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification));
-
-        // Assert
-        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
     }
 
     [Fact]
@@ -441,13 +213,9 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
         string? before = await _factory.FakeETagActor.GetCurrentETagAsync();
         before.ShouldBe(initialETag);
 
-        // Act — send cross-process notification which regenerates the ETag
-        var notification = new ProjectionChangedNotification("test-projection", "acme");
-        HttpResponseMessage response = await _client.PostAsJsonAsync(
-            "/projections/changed", Signed(notification));
+        IProjectionChangeNotifier notifier = _factory.Services.GetRequiredService<IProjectionChangeNotifier>();
+        await notifier.NotifyProjectionChangedAsync("test-projection", "AcMe");
 
-        // Assert — ETag was regenerated, old ETag is now stale
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
         _ = _factory.MockProxyFactory.Received().CreateActorProxy<IETagActor>(
             Arg.Is<ActorId>(id => id.GetId() == "test-projection:acme"),
             Arg.Is(ETagActor.ETagActorTypeName));
@@ -499,318 +267,94 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
         await task.ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Story 5.5: a callback without the app-channel token, or whose signed publisher provenance is absent, forged,
-    /// stale, unauthorized, unbound, partially bound, or bound to another tenant/topic, performs no actor call,
-    /// freshness change, or broadcast. An unbound provenance (an authority's client-credentials token) is a replayable
-    /// forgery for any tenant, so it is denied like any other.
-    /// </summary>
-    /// <param name="scenario">The denial scenario.</param>
-    /// <param name="expectedStatus">The expected bounded status.</param>
-    /// <param name="expectedReason">The bounded reason recorded in the denial telemetry.</param>
     [Theory]
     [Trait("Category", "Integration")]
     [Trait("Tier", "2")]
-    [InlineData("absent-provenance", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.AssertionMissing)]
-    [InlineData("missing-channel-token", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.ChannelTokenMissing)]
-    [InlineData("wrong-channel-token", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.ChannelTokenInvalid)]
-    [InlineData("duplicate-channel-token", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.ChannelTokenDuplicate)]
-    [InlineData("forged-signature", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.SignatureInvalid)]
-    [InlineData("expired", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.AssertionExpired)]
-    [InlineData("unauthorized-publisher", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.CallerNotAllowed)]
-    [InlineData("wrong-operation", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.OperationNotGranted)]
-    [InlineData("wrong-audience", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.AudienceInvalid)]
-    [InlineData("audience-with-trailing-slash", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.AudienceInvalid)]
-    [InlineData("topic-mismatch", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMismatch)]
-    [InlineData("tenant-mismatch", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMismatch)]
-    [InlineData("projection-mismatch", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMismatch)]
-    [InlineData("unbound-provenance", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMissing)]
-    [InlineData("missing-tenant-binding", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMissing)]
-    [InlineData("missing-projection-binding", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMissing)]
-    [InlineData("missing-topic-binding", HttpStatusCode.Forbidden, WorkloadAuthenticationReasons.BindingMissing)]
-    public async Task CrossProcessPath_UnprovenCallback_LeavesFreshnessUnchanged(string scenario, HttpStatusCode expectedStatus, string expectedReason) {
-        // Arrange
+    [InlineData("application/json", "{")]
+    [InlineData("application/cloudevents+json", "{")]
+    [InlineData("application/cloudevents+json", """{"data":{"projectionType":"order-list","tenantId":"AcMe"},"data_base64":"invalid"}""")]
+    [InlineData("text/plain", "retired-body-marker")]
+    public async Task RetiredCallback_RefusesBeforeReadingOrBindingMalformedBody(string mediaType, string body) {
         string initialETag = await _factory.FakeETagActor.RegenerateAsync();
         int baseline = _factory.FakeETagActor.RegenerateCount;
-        var notification = new ProjectionChangedNotification(
-            "order-list",
-            "acme",
-            GroupScope: "order-123",
-            Metadata: new Dictionary<string, string>(StringComparer.Ordinal) { ["freshness"] = "changed" });
-        Dictionary<string, string> bindings = Bindings("order-list", "acme");
-        string? provenance = scenario switch {
-            "absent-provenance" => null,
-            "forged-signature" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: bindings,
-                signingKey: Convert.ToBase64String(new byte[48])),
-            "expired" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: bindings,
-                issuedAt: DateTime.UtcNow.AddMinutes(-10)),
-            "unauthorized-publisher" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, "intruder", [EventStoreWorkloadOperations.ProjectionNotify], bindings: bindings),
-            "wrong-operation" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.TrustedEffect], bindings: bindings),
-            "wrong-audience" => WorkloadAssertionTestTokens.Create(
-                "sample", Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: bindings),
-            "audience-with-trailing-slash" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience + "/", Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: bindings),
-            "topic-mismatch" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify],
-                bindings: new Dictionary<string, string>(bindings, StringComparer.Ordinal) {
-                    [EventStoreWorkloadAuthenticationDefaults.TopicBindingClaimType] = "globex.order-list.projection-changed",
-                }),
-            "tenant-mismatch" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: Bindings("order-list", "globex")),
-            "projection-mismatch" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify], bindings: Bindings("invoice-list", "acme")),
-            "unbound-provenance" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify]),
-            "missing-tenant-binding" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify],
-                bindings: Without(bindings, EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType)),
-            "missing-projection-binding" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify],
-                bindings: Without(bindings, EventStoreWorkloadAuthenticationDefaults.ProjectionTypeBindingClaimType)),
-            "missing-topic-binding" => WorkloadAssertionTestTokens.Create(
-                ProvenanceAudience, Publisher, [EventStoreWorkloadOperations.ProjectionNotify],
-                bindings: Without(bindings, EventStoreWorkloadAuthenticationDefaults.TopicBindingClaimType)),
-            _ => ValidProvenance("order-list", "acme"),
-        };
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/projections/changed") {
-            Content = JsonContent.Create(notification with { Provenance = provenance }),
-        };
-        request.Headers.Add(CorrelationHeaderName, CorrelationId);
-        switch (scenario) {
-            case "missing-channel-token":
-                using (HttpClient bare = _factory.CreateClient()) {
-                    HttpResponseMessage bareResponse = await bare.SendAsync(request).ConfigureAwait(true);
-                    bareResponse.StatusCode.ShouldBe(expectedStatus, scenario);
-                }
+        using var content = new StringContent(body, System.Text.Encoding.UTF8, mediaType);
 
-                await AssertFreshnessUnchangedAsync(initialETag, baseline).ConfigureAwait(true);
-                AssertSingleBoundedDenial(scenario, expectedReason, provenance);
-                return;
-            case "wrong-channel-token":
-                using (HttpClient wrong = _factory.CreateClient()) {
-                    wrong.DefaultRequestHeaders.Add(DaprAppChannelToken.HeaderName, "wrong-channel-token");
-                    HttpResponseMessage wrongResponse = await wrong.SendAsync(request).ConfigureAwait(true);
-                    wrongResponse.StatusCode.ShouldBe(expectedStatus, scenario);
-                }
+        using HttpResponseMessage response = await _client.PostAsync("/projections/changed", content);
 
-                await AssertFreshnessUnchangedAsync(initialETag, baseline).ConfigureAwait(true);
-                AssertSingleBoundedDenial(scenario, expectedReason, provenance);
-                return;
-            case "duplicate-channel-token":
-                using (HttpClient duplicate = _factory.CreateClient()) {
-                    request.Headers.Add(DaprAppChannelToken.HeaderName, [ChannelToken, ChannelToken]);
-                    HttpResponseMessage duplicateResponse = await duplicate.SendAsync(request).ConfigureAwait(true);
-                    duplicateResponse.StatusCode.ShouldBe(expectedStatus, scenario);
-                }
-
-                await AssertFreshnessUnchangedAsync(initialETag, baseline).ConfigureAwait(true);
-                AssertSingleBoundedDenial(scenario, expectedReason, provenance);
-                return;
-        }
-
-        // Act
-        HttpResponseMessage response = await _client.SendAsync(request).ConfigureAwait(true);
-
-        // Assert
-        response.StatusCode.ShouldBe(expectedStatus, scenario);
-        string body = await response.Content.ReadAsStringAsync().ConfigureAwait(true);
-        body.ShouldNotContain("acme", Case.Sensitive, scenario);
-        if (provenance is not null) {
-            body.ShouldNotContain(provenance, Case.Sensitive, scenario);
-        }
-
-        await AssertFreshnessUnchangedAsync(initialETag, baseline).ConfigureAwait(true);
-        AssertSingleBoundedDenial(scenario, expectedReason, provenance);
-    }
-
-    [Fact]
-    public async Task CrossProcessPath_ReservedTenant_LeavesFreshnessUnchanged() {
-        string initialETag = await _factory.FakeETagActor.RegenerateAsync();
-        int baseline = _factory.FakeETagActor.RegenerateCount;
-        var notification = new ProjectionChangedNotification("order-list", "system") {
-            Provenance = ValidProvenance("order-list", "system"),
-        };
-        using HttpResponseMessage response = await _client.PostAsJsonAsync("/projections/changed", notification);
-
-        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
-        (await response.Content.ReadAsStringAsync()).ShouldNotContain(notification.Provenance!);
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        (await response.Content.ReadAsStringAsync()).ShouldBeEmpty();
         await AssertFreshnessUnchangedAsync(initialETag, baseline);
     }
 
-    /// <summary>
-    /// Story 5.5: when the provenance verifier cannot reach its signing metadata, the callback is refused with a
-    /// retryable <c>503</c> and the <c>verifier-unavailable</c> reason before any actor call, freshness change, or
-    /// broadcast.
-    /// </summary>
-    [Fact]
-    [Trait("Category", "Integration")]
-    [Trait("Tier", "2")]
-    public async Task CrossProcessPath_ProvenanceVerifierUnavailable_Returns503WithoutFreshnessChange() {
-        // Arrange
-        string initialETag = await _factory.FakeETagActor.RegenerateAsync();
-        int baseline = _factory.FakeETagActor.RegenerateCount;
-        JwtBearerOptions bearer = _factory.Services.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>()
-            .Get(Hexalith.EventStore.Authentication.DaprInternalAuthenticationOptions.SchemeName);
-        IConfigurationManager<OpenIdConnectConfiguration>? original = bearer.ConfigurationManager;
-        bearer.ConfigurationManager = new UnavailableConfigurationManager();
-        string provenance = ValidProvenance("order-list", "acme");
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/projections/changed") {
-            Content = JsonContent.Create(new ProjectionChangedNotification("order-list", "acme") { Provenance = provenance }),
-        };
-        request.Headers.Add(CorrelationHeaderName, CorrelationId);
-
-        try {
-            // Act
-            HttpResponseMessage response = await _client.SendAsync(request).ConfigureAwait(true);
-
-            // Assert
-            response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
-            (await response.Content.ReadAsStringAsync().ConfigureAwait(true)).ShouldNotContain(provenance, Case.Sensitive);
-            await AssertFreshnessUnchangedAsync(initialETag, baseline).ConfigureAwait(true);
-            AssertSingleBoundedDenial("verifier-unavailable", WorkloadAuthenticationReasons.VerifierUnavailable, provenance);
-        }
-        finally {
-            bearer.ConfigurationManager = original;
-        }
-    }
-
-    /// <summary>
-    /// Story 5.5 (P-10): a real publisher → receiver round trip for both notifier overloads. The real
-    /// <see cref="DaprProjectionChangeNotifier"/> signs provenance with the host's own trusted issuer, the exact
-    /// published notification is delivered to <c>/projections/changed</c>, and only then do ETag regeneration and the
-    /// bounded broadcast run. Mixed-case publisher input uses the canonical tenant throughout.
-    /// Replaying the same provenance for another tenant changes nothing.
-    /// </summary>
-    /// <param name="detail">Whether the detail overload publishes the notification.</param>
     [Theory]
     [Trait("Category", "Integration")]
     [Trait("Tier", "2")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CrossProcessPath_RealPublisherProvenance_RoundTripsThroughTheReceiver(bool detail) {
-        // Arrange — a pub/sub publisher whose provenance comes from the host's own trusted issuer.
-        IWorkloadAssertionIssuer issuer = _factory.Services.GetRequiredService<IWorkloadAssertionIssuer>();
-        issuer.CanBindResources.ShouldBeTrue();
-        Dapr.Client.DaprClient daprClient = Substitute.For<Dapr.Client.DaprClient>();
-        string? publishedTopic = null;
-        ProjectionChangedNotification? published = null;
-        _ = daprClient.PublishEventAsync(
-                Arg.Any<string>(),
-                Arg.Do<string>(topic => publishedTopic = topic),
-                Arg.Do<ProjectionChangedNotification>(notification => published = notification),
-                Arg.Any<CancellationToken>())
-            .Returns(Task.CompletedTask);
-        var publisher = new Server.Projections.DaprProjectionChangeNotifier(
-            daprClient,
-            Substitute.For<IActorProxyFactory>(),
-            Substitute.For<IProjectionChangedBroadcaster>(),
-            Options.Create(new ProjectionChangeNotifierOptions { Transport = ProjectionChangeTransport.PubSub }),
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<Server.Projections.DaprProjectionChangeNotifier>.Instance,
-            issuer);
-        if (detail) {
-            await publisher.NotifyProjectionChangedAsync(
-                new ProjectionChangedDetail(
-                    "order-list",
-                    "AcME",
-                    "order-123",
-                    new Dictionary<string, string>(StringComparer.Ordinal) { ["freshness"] = "changed" }),
-                TestContext.Current.CancellationToken).ConfigureAwait(true);
-        }
-        else {
-            await publisher.NotifyProjectionChangedAsync("order-list", "AcME", "order-123", TestContext.Current.CancellationToken).ConfigureAwait(true);
-        }
-
-        published.ShouldNotBeNull();
-        published.TenantId.ShouldBe("acme");
-        published.Provenance.ShouldNotBeNullOrWhiteSpace();
-        publishedTopic.ShouldBe("acme.order-list.projection-changed");
-        string initialETag = await _factory.FakeETagActor.RegenerateAsync().ConfigureAwait(true);
+    [InlineData(false, "AcMe")]
+    [InlineData(true, "AcMe")]
+    [InlineData(true, "sYsTeM")]
+    public async Task RetiredCallback_RefusesEvenWellFormedLegacyDeliveries(bool signed, string tenant) {
+        ArgumentNullException.ThrowIfNull(tenant);
+        string initialETag = await _factory.FakeETagActor.RegenerateAsync();
         int baseline = _factory.FakeETagActor.RegenerateCount;
+        const string projection = "order-list";
+        string canonicalTenant = tenant.ToLowerInvariant();
+        string? provenance = signed
+            ? WorkloadAssertionTestTokens.Create("eventstore", "eventstore", [EventStoreWorkloadOperations.ProjectionNotify],
+                bindings: new Dictionary<string, string>(StringComparer.Ordinal) {
+                    [EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType] = canonicalTenant,
+                    [EventStoreWorkloadAuthenticationDefaults.ProjectionTypeBindingClaimType] = projection,
+                    [EventStoreWorkloadAuthenticationDefaults.TopicBindingClaimType] = $"{canonicalTenant}.{projection}.projection-changed",
+                })
+            : null;
+        var delivery = new ProjectionChangedNotification(projection, tenant, GroupScope: "order-123",
+            Metadata: new Dictionary<string, string> { ["freshness"] = "changed" }) { Provenance = provenance };
 
-        // Act — deliver exactly what the publisher put on the topic, then replay its provenance for another tenant.
-        HttpResponseMessage delivered = await _client.PostAsJsonAsync("/projections/changed", published).ConfigureAwait(true);
-        int afterDelivery = _factory.FakeETagActor.RegenerateCount;
-        HttpResponseMessage replayed = await _client.PostAsJsonAsync(
-            "/projections/changed",
-            published with { TenantId = "globex" }).ConfigureAwait(true);
+        using HttpResponseMessage response = await _client.PostAsJsonAsync("/projections/changed", delivery);
 
-        // Assert
-        delivered.StatusCode.ShouldBe(HttpStatusCode.OK);
-        afterDelivery.ShouldBe(baseline + 1);
-        (await _factory.FakeETagActor.GetCurrentETagAsync().ConfigureAwait(true)).ShouldNotBe(initialETag);
-        if (detail) {
-            await _factory.Broadcaster.Received(1).BroadcastChangedAsync(
-                Arg.Is<ProjectionChangedDetail>(d => d.ProjectionType == "order-list" && d.TenantId == "acme" && d.GroupScope == "order-123"),
-                Arg.Any<CancellationToken>()).ConfigureAwait(true);
-        }
-        else {
-            await _factory.Broadcaster.Received(1).BroadcastChangedAsync("order-list", "acme", Arg.Any<CancellationToken>()).ConfigureAwait(true);
-        }
-
-        replayed.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(afterDelivery);
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        (await response.Content.ReadAsStringAsync()).ShouldBeEmpty();
+        await AssertFreshnessUnchangedAsync(initialETag, baseline);
     }
 
-    private const string Publisher = "eventstore";
+    [Theory]
+    [Trait("Category", "Integration")]
+    [Trait("Tier", "2")]
+    [InlineData("missing", WorkloadAuthenticationReasons.ChannelTokenMissing)]
+    [InlineData("wrong", WorkloadAuthenticationReasons.ChannelTokenInvalid)]
+    [InlineData("duplicate", WorkloadAuthenticationReasons.ChannelTokenDuplicate)]
+    public async Task RetiredCallback_StillRequiresOneValidChannelCredential(string scenario, string expectedReason) {
+        const string correlationId = "story-5-5-etag-callback";
+        string initialETag = await _factory.FakeETagActor.RegenerateAsync();
+        int baseline = _factory.FakeETagActor.RegenerateCount;
+        using HttpClient client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/projections/changed") {
+            Content = new StringContent("{", System.Text.Encoding.UTF8, "application/cloudevents+json"),
+        };
+        request.Headers.Add("X-Correlation-ID", correlationId);
+        if (scenario == "wrong") {
+            request.Headers.Add(DaprAppChannelToken.HeaderName, "wrong-channel-marker");
+        }
+        else if (scenario == "duplicate") {
+            request.Headers.Add(DaprAppChannelToken.HeaderName, [ChannelToken, ChannelToken]);
+        }
 
-    private const string ProvenanceAudience = "eventstore";
+        using HttpResponseMessage response = await client.SendAsync(request);
 
-    private const string CorrelationHeaderName = "X-Correlation-ID";
-
-    private const string CorrelationId = "story-5-5-etag-callback";
-
-    private async Task AssertFreshnessUnchangedAsync(string initialETag, int baseline) {
-        _factory.FakeETagActor.RegenerateCount.ShouldBe(baseline);
-        (await _factory.FakeETagActor.GetCurrentETagAsync().ConfigureAwait(true)).ShouldBe(initialETag);
-        _factory.MockProxyFactory.ReceivedCalls().ShouldBeEmpty();
-        _factory.Broadcaster.ReceivedCalls().ShouldBeEmpty();
-    }
-
-    private void AssertSingleBoundedDenial(string scenario, string expectedReason, string? provenance) {
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        await AssertFreshnessUnchangedAsync(initialETag, baseline);
         string denial = _factory.Logs.Messages
             .Where(static message => message.Contains("InternalAuthenticationDenied", StringComparison.Ordinal))
             .ShouldHaveSingleItem(scenario);
         denial.ShouldContain($"Reason={expectedReason}", Case.Sensitive, scenario);
-        denial.ShouldContain($"CorrelationId={CorrelationId}", Case.Sensitive, scenario);
+        denial.ShouldContain($"CorrelationId={correlationId}", Case.Sensitive, scenario);
         _factory.Logs.Messages.ShouldAllBe(message => !message.Contains(ChannelToken, StringComparison.Ordinal), scenario);
-        if (provenance is not null) {
-            _factory.Logs.Messages.ShouldAllBe(message => !message.Contains(provenance, StringComparison.Ordinal), scenario);
-        }
     }
 
-    private sealed class UnavailableConfigurationManager : IConfigurationManager<OpenIdConnectConfiguration> {
-        public Task<OpenIdConnectConfiguration> GetConfigurationAsync(CancellationToken cancel)
-            => throw new InvalidOperationException("IDX20803: Unable to obtain configuration.");
-
-        public void RequestRefresh() {
-        }
-    }
-
-    private static ProjectionChangedNotification Signed(ProjectionChangedNotification notification)
-        => notification with { Provenance = ValidProvenance(notification.ProjectionType, notification.TenantId) };
-
-    private static string ValidProvenance(string projectionType, string tenantId)
-        => WorkloadAssertionTestTokens.Create(
-            ProvenanceAudience,
-            Publisher,
-            [EventStoreWorkloadOperations.ProjectionNotify],
-            bindings: string.IsNullOrEmpty(projectionType) || string.IsNullOrEmpty(tenantId) ? null : Bindings(projectionType, tenantId));
-
-    private static Dictionary<string, string> Bindings(string projectionType, string tenantId)
-        => new(StringComparer.Ordinal) {
-            [EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType] = tenantId,
-            [EventStoreWorkloadAuthenticationDefaults.ProjectionTypeBindingClaimType] = projectionType,
-            [EventStoreWorkloadAuthenticationDefaults.TopicBindingClaimType] = $"{tenantId}.{projectionType}.projection-changed",
-        };
-
-    private static Dictionary<string, string> Without(Dictionary<string, string> bindings, string claimType) {
-        var remaining = new Dictionary<string, string>(bindings, StringComparer.Ordinal);
-        _ = remaining.Remove(claimType);
-        return remaining;
+    private async Task AssertFreshnessUnchangedAsync(string initialETag, int baseline) {
+        _factory.FakeETagActor.RegenerateCount.ShouldBe(baseline);
+        (await _factory.FakeETagActor.GetCurrentETagAsync()).ShouldBe(initialETag);
+        _factory.MockProxyFactory.ReceivedCalls().ShouldBeEmpty();
+        _factory.Broadcaster.ReceivedCalls().ShouldBeEmpty();
     }
 
     /// <summary>

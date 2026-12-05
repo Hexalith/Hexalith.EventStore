@@ -7,7 +7,7 @@ namespace Hexalith.EventStore.Server.Configuration;
 /// </summary>
 public class ProjectionChangeNotifierOptions {
     /// <summary>
-    /// The supported DAPR pub/sub component name for projection change notifications.
+    /// The former DAPR pub/sub component name for projection change notifications.
     /// </summary>
     public const string DefaultPubSubName = "pubsub";
 
@@ -22,15 +22,13 @@ public class ProjectionChangeNotifierOptions {
     public const int DefaultMaxDetailMetadataBytes = ProjectionChangedMetadataLimits.MaximumSerializedUtf8Bytes;
 
     /// <summary>
-    /// Gets or sets the DAPR pub/sub component name used for projection change notifications.
+    /// Gets or sets the former DAPR pub/sub component name. Retained for compatibility and unused by Direct.
     /// </summary>
     public string PubSubName { get; init; } = DefaultPubSubName;
 
     /// <summary>
-    /// Gets or sets the transport used to notify EventStore about projection changes. Defaults to
-    /// <see cref="ProjectionChangeTransport.Direct"/>. <see cref="ProjectionChangeTransport.PubSub"/> requires a
-    /// provenance issuer that binds each notification to its tenant, projection type, and topic (Story 5.5); an OIDC
-    /// authority cannot, so the host refuses pub/sub at startup in that mode.
+    /// Gets or sets the projection notification transport. Only <see cref="ProjectionChangeTransport.Direct"/>
+    /// is supported. The host refuses <see cref="ProjectionChangeTransport.PubSub"/> at startup.
     /// </summary>
     public ProjectionChangeTransport Transport { get; init; } = ProjectionChangeTransport.Direct;
 
@@ -46,13 +44,12 @@ public class ProjectionChangeNotifierOptions {
     public int MaxDetailMetadataBytes { get; init; } = DefaultMaxDetailMetadataBytes;
 
     /// <summary>
-    /// Gets or sets the workload audience a pub/sub notification's signed provenance is issued for. It must equal
-    /// the receiving EventStore's <c>Authentication:DaprInternal:Audience</c>.
+    /// Gets or sets the former audience for signed pub/sub provenance. Unused by Direct.
     /// </summary>
     public string ProvenanceAudience { get; init; } = DefaultProvenanceAudience;
 
     /// <summary>
-    /// Gets or sets the workloads allowed to publish projection-changed notifications. Empty means only
+    /// Gets or sets the formerly allowed pub/sub publishers. Unused by Direct. An empty list represents
     /// <see cref="DefaultProvenanceAudience"/> (EventStore itself).
     /// </summary>
     public IList<string> AllowedPublishers { get; init; } = [];

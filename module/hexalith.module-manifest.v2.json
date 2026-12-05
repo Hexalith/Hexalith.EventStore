@@ -54,15 +54,6 @@
             ]
           },
           {
-            "role": "events",
-            "capability": "pubsub",
-            "recoveryClass": "rebuild-only",
-            "configurationKey": "EventStore:ProjectionChanges:PubSubName",
-            "servers": [
-              "gateway"
-            ]
-          },
-          {
             "role": "rate-limit-configuration",
             "capability": "configuration",
             "recoveryClass": "authoritative-restore",
@@ -468,18 +459,6 @@
             "role": "events",
             "deadLetter": {
               "strategy": "none"
-            }
-          },
-          {
-            "name": "projection-notifications",
-            "role": "events",
-            "deadLetter": {
-              "strategy": "none"
-            },
-            "subscription": {
-              "server": "gateway",
-              "route": "/projections/changed",
-              "topic": "*.*.projection-changed"
             }
           }
         ],

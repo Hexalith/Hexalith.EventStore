@@ -643,11 +643,15 @@ Configuration section: `Authentication:WorkloadIssuer` (EventStore gateway, and 
 
 In authority mode, every (audience, operation) pair is its own token, requested with `scope=<AudienceScopePrefix><audience> <OperationScopePrefix><operation>` and cached per pair until shortly before it expires. A token whose `aud` is not exactly the requested audience, or whose `eventstore:operation` is not exactly the requested operation, is discarded (event `5511`, reasons `token-audience-mismatch` or `token-operation-mismatch`); the call then leaves without an assertion and its receiver denies it. The authority must therefore grant no audience or operation by default; see [External identity provider constraints](security-model.md#external-identity-provider-constraints).
 
-When no assertion can be obtained, EventStore logs event `5541` and the domain service denies the unasserted call; for a projection-changed notification it logs event `5551` and skips the publication.
+When no assertion can be obtained, EventStore logs event `5541` and the domain service denies the unasserted call.
 
-Projection-changed publications carry the assertion as signed provenance bound to the notification's tenant, projection type, and topic. On the receiving gateway, `EventStore:ProjectionChanges:AllowedPublishers` lists the accepted publisher workloads (default `["eventstore"]`), and `EventStore:ProjectionChanges:ProvenanceAudience` (default `"eventstore"`) is the audience the publisher requests. A provenance without all three bindings is denied.
+### Projection notification transport
 
-`EventStore:ProjectionChanges:Transport` defaults to `Direct`: EventStore calls the ETag actor in-process and broadcasts through SignalR, so no provenance is needed. Both transports use the same canonical public tenant for routing, and invalid or reserved tenant IDs are rejected before notification work. `PubSub` requires an issuer that supports the exact tenant, projection type, and topic bindings. The built-in JWT issuer supports those bindings with the symmetric signing key in `Development` or an explicit non-Production break-glass environment. Its OIDC authority profile requires a domain binding instead, so EventStore fails startup for `PubSub` in authority mode even when `EnableResourceBindingRequests` is enabled.
+`EventStore:ProjectionChanges:Transport=Direct` is the default and only supported value. EventStore uses the canonical public tenant to invoke the ETag actor via its Dapr proxy and then broadcasts a bounded SignalR hint. Invalid and reserved tenant IDs are rejected before the actor call or broadcast.
+
+`PubSub` fails startup with a migration message in every environment, regardless of signing mode or custom issuers. Set the value to `Direct` (environment variable `EventStore__ProjectionChanges__Transport`) and remove any stale projection notification subscription resources, including exact-topic subscriptions that target `/projections/changed`. Legacy `PubSubName`, `ProvenanceAudience`, and `AllowedPublishers` settings remain for compatibility but do not participate in Direct delivery. Keep your domain-event pub/sub resources. The optional [SignalR Redis backplane](../operations/redis-signalr-channel-isolation.md) remains available for supported multi-instance use.
+
+`EventStore:ProjectionChanges:PubSubName` and `EventStore:ProjectionChanges:ProvenanceAudience` must still be nonblank if configured. Omit those overrides to use their defaults (`pubsub` and `eventstore`, respectively) instead of setting them to empty strings.
 
 ### Published UI token acquisition
 

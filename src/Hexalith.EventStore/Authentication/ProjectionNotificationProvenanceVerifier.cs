@@ -9,10 +9,11 @@ using Microsoft.Extensions.Options;
 namespace Hexalith.EventStore.Authentication;
 
 /// <summary>
-/// Verifies the signed publisher provenance of a projection-changed callback before any freshness or SignalR effect.
+/// Verifies the signed publisher provenance of a legacy projection-changed payload.
 /// </summary>
 /// <remarks>
-/// The provenance must be a valid workload assertion for this host's <c>DaprInternal</c> audience, issued to an
+/// This API is retained for compatibility. The retired callback never invokes the verifier. For a legacy payload,
+/// the provenance must be a valid workload assertion for this host's <c>DaprInternal</c> audience, issued to an
 /// allowed publisher, granting <see cref="EventStoreWorkloadOperations.ProjectionNotify"/>, and short-lived. It must
 /// also carry canonical tenant, projection-type, and topic bindings that match the notification. An unbound provenance,
 /// such as an authority's client-credentials token, is denied because it could be replayed for any tenant or topic.
@@ -32,7 +33,7 @@ public sealed class ProjectionNotificationProvenanceVerifier(
     public async Task<string?> VerifyAsync(ProjectionChangedNotification notification, CancellationToken cancellationToken)
         => (await VerifyTenantAsync(notification, cancellationToken).ConfigureAwait(false)).Denial;
 
-    /// <summary>Returns the verified canonical tenant and bounded denial reason for routing the callback.</summary>
+    /// <summary>Returns the canonical tenant and bounded denial reason for the legacy payload.</summary>
     internal async Task<(string Tenant, string? Denial)> VerifyTenantAsync(
         ProjectionChangedNotification notification, CancellationToken cancellationToken)
     {

@@ -43,11 +43,13 @@ Platform owns concrete environment lifecycle, provider/component configuration a
 
 ## Notification And Crypto Qualification
 
-Story 2.13 compared Dapr pub/sub fan-out to locally connected hubs and the Azure SignalR output binding with the self-hosted Redis backplane. Local runs with two hosts and independent sidecars delivered the signal and the scoped detail to both hosts with matching persisted readback. Tenant denials, the metadata ceilings (16 entries, 2,048 serialized UTF-8 bytes), connection-reset and silent-discard outages, and fresh-endpoint replica restart also passed. Three gaps blocked a Dapr replacement:
+Historical Story 2.13 experiments compared Dapr pub/sub fan-out to locally connected hubs and the Azure SignalR output binding with the self-hosted Redis backplane. Local runs with two hosts and independent sidecars delivered the signal and the scoped detail to both hosts with matching persisted readback. Tenant denials, the metadata ceilings (16 entries, 2,048 serialized UTF-8 bytes), connection-reset and silent-discard outages, and fresh-endpoint replica restart also passed. Three gaps blocked a Dapr replacement:
 
-1. **Tenant enrollment.** `pubsub.redis` treats the shipped wildcard subscription `*.*.projection-changed` as one literal stream, so concrete tenant topics are not delivered. Fan-out worked only with exact per-tenant subscriptions and an operator sidecar reload.
+1. **Tenant enrollment.** `pubsub.redis` treats the former wildcard subscription `*.*.projection-changed` as one literal stream, so concrete tenant topics are not delivered. Fan-out worked only with exact per-tenant subscriptions and an operator sidecar reload.
 2. **Replica restart.** With stock daprd 1.18.x, the surviving host's remote actor call fails after a peer restarts on the same internal endpoint. Only a disposable patched runtime passed.
 3. **Production profile.** The self-hosted Kubernetes target runs Dapr 1.18.1, below the AD-26 floor, with no durable broker or binding-capable issuer selected. Azure is outside MVP.
+
+These experiments do not establish current support. Story 5.5 withdrew Dapr projection notification pub/sub because the callback does not independently verify the broker topic. Direct is the supported projection notification transport. This does not withdraw domain-event pub/sub or the SignalR Redis backplane.
 
 On 2026-10-25 the owner accepted a scoped exception for the retained backplane instead. Its paths, configuration keys, alternatives and removal trigger are in the [register](../architecture/dapr-infrastructure-exceptions.yaml). Results, commands and run identities are in the [Story 2.13 story](../../_bmad-output/implementation-artifacts/2-13-dapr-notification-distribution-qualification.md) per architecture AD-12. Earlier qualification write-ups remain in Git history. Story 3.17 inventories the exception paths and enforces them in its guard.
 

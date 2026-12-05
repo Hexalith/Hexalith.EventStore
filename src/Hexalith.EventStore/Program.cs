@@ -1,6 +1,5 @@
 using Hexalith.EventStore;
 using Hexalith.EventStore.Extensions;
-using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.HealthChecks;
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.OpenApi;
@@ -63,6 +62,9 @@ if (app.Configuration.GetValue("EventStore:OpenApi:Enabled", true)) {
 
 app.UseEventStoreHttpHostSecurity();
 app.UseAuthorization();
+#if !PUBLISHED_GATEWAY_HOSTED_TESTS
+app.UseRetiredProjectionNotificationRefusal();
+#endif
 if (!string.IsNullOrEmpty(app.Configuration["EventStore:RouteCatalog:DevelopmentBootstrap:CatalogPath"]))
 {
     if (Hexalith.EventStore.ServiceDefaults.Routing.TechnicalHttpRouteCatalogReceiver.IsEnabled(app.Configuration))

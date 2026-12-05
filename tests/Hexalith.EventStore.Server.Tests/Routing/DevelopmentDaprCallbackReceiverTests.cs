@@ -11,19 +11,18 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Shouldly;
 
 namespace Hexalith.EventStore.Server.Tests.Routing;
 
-/// <summary>Actual SDK mapper/action observation, including configured component and declarative absence.</summary>
+/// <summary>Actual SDK mapper/action observation, including the retired callback and declarative discovery absence.</summary>
 public sealed class DevelopmentDaprCallbackReceiverTests
 {
     [Theory]
     [InlineData("pubsub", false)]
     [InlineData("in-memory-events", false)]
     [InlineData("in-memory-events", true)]
-    public async Task ActualMapperAndControllerBindConfiguredTopicAndRefuseForeignCodeAndPolicy(string component, bool declarative)
+    public async Task ActualMapperAndRetiredControllerRefuseForeignCodePolicyAndTopics(string component, bool declarative)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -39,7 +38,7 @@ public sealed class DevelopmentDaprCallbackReceiverTests
         if (!declarative) app.MapSubscribeHandler().RequireEventStoreChannel();
         await app.StartAsync(TestContext.Current.CancellationToken);
         var source = app.Services.GetRequiredService<EndpointDataSource>();
-        var observer = new DevelopmentDaprCallbackReceiver(source, app.Configuration, app.Services.GetRequiredService<IOptions<ProjectionChangeNotifierOptions>>());
+        var observer = new DevelopmentDaprCallbackReceiver(source, app.Configuration);
         var notification = source.Endpoints.OfType<RouteEndpoint>().Single(endpoint => endpoint.RoutePattern.RawText?.Trim('/') == "projections/changed");
         var captured = observer.Observe(notification).ShouldNotBeNull();
         captured.Kind.ShouldBe("projection-notification"); captured.Verbs.ShouldBe("POST");
@@ -57,23 +56,17 @@ public sealed class DevelopmentDaprCallbackReceiverTests
             var discovery = source.Endpoints.OfType<RouteEndpoint>().Single(endpoint => endpoint.RoutePattern.RawText?.Trim('/') == "dapr/subscribe");
             observer.Observe(discovery).ShouldNotBeNull().Kind.ShouldBe("subscribe");
             observer.Observe(new RouteEndpoint(_ => Task.CompletedTask, discovery.RoutePattern, discovery.Order, discovery.Metadata, discovery.DisplayName)).ShouldBeNull();
-            var wrongTopic = new RouteEndpoint(notification.RequestDelegate, notification.RoutePattern, notification.Order,
-                new EndpointMetadataCollection(notification.Metadata.Where(item => item is not ITopicMetadata).Concat([new TopicAttribute("wrong-component", "*.*.projection-changed")])), notification.DisplayName);
-            observer.Observe(wrongTopic).ShouldBeNull();
-            foreach (var changedTopic in new[]
-            {
-                new TopicAttribute(component, "*.*.projection-changed") { EnableRawPayload = true },
-                new TopicAttribute(component, "*.*.projection-changed") { DeadLetterTopic = "unowned-dead-letter" },
-                new TopicAttribute(component, "*.*.projection-changed") { MetadataSeparator = ";" },
-            })
-            {
-                var mutated = new RouteEndpoint(notification.RequestDelegate, notification.RoutePattern, notification.Order,
-                    new EndpointMetadataCollection(notification.Metadata.Where(item => item is not ITopicMetadata).Concat([changedTopic])), notification.DisplayName);
-                observer.Observe(mutated).ShouldBeNull();
-            }
         }
-        var changed = new DevelopmentDaprCallbackReceiver(source, app.Configuration, Options.Create(new ProjectionChangeNotifierOptions { PubSubName = "changed-after-capture" }));
-        if (!declarative) changed.Observe(notification).ShouldBeNull();
-        else changed.Observe(notification).ShouldNotBeNull().InventoryDigest.ShouldNotBe(captured.InventoryDigest);
+
+        var missingFilter = new RouteEndpoint(notification.RequestDelegate, notification.RoutePattern, notification.Order,
+            new EndpointMetadataCollection(notification.Metadata.Where(item => item is not RetiredProjectionNotificationAttribute)), notification.DisplayName);
+        observer.Observe(missingFilter).ShouldBeNull();
+
+        var legacyTopic = new RouteEndpoint(notification.RequestDelegate, notification.RoutePattern, notification.Order,
+            new EndpointMetadataCollection(notification.Metadata.Concat([new TopicAttribute(component, "*.*.projection-changed")])), notification.DisplayName);
+        observer.Observe(legacyTopic).ShouldBeNull();
+
+        app.Configuration["EventStore:ProjectionChanges:PubSubName"] = "changed-after-capture";
+        observer.Observe(notification).ShouldNotBeNull().InventoryDigest.ShouldBe(captured.InventoryDigest);
     }
 }

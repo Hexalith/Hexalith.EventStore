@@ -38,51 +38,40 @@ public class ProjectionChangeNotifierOptionsTests {
         result.Succeeded.ShouldBeTrue();
     }
 
-    /// <summary>Story 5.5: pub/sub is valid only with an issuer that binds provenance to tenant, projection, and topic.</summary>
-    [Fact]
-    public void Validation_PubSubTransportWithBindingIssuer_Succeeds() {
-        var validator = new ValidateProjectionChangeNotifierOptions(Issuer(canBind: true));
-
-        ValidateOptionsResult result = validator.Validate(null, new ProjectionChangeNotifierOptions { Transport = ProjectionChangeTransport.PubSub });
-
-        result.Succeeded.ShouldBeTrue();
-    }
-
-    /// <summary>
-    /// Story 5.5: without a binding issuer (no issuer, or an OIDC authority's client-credentials issuer) every pub/sub
-    /// notification would be denied as unbound, so the transport is refused.
-    /// </summary>
-    /// <param name="hasIssuer">Whether a non-binding issuer is registered.</param>
     [Theory]
+    [InlineData(null)]
     [InlineData(false)]
     [InlineData(true)]
-    public void Validation_PubSubTransportWithoutBindingIssuer_Fails(bool hasIssuer) {
-        var validator = new ValidateProjectionChangeNotifierOptions(hasIssuer ? Issuer(canBind: false) : null);
+    public void Validation_PubSubFailsRegardlessOfIssuerCapability(bool? issuerCanBind) {
+        IWorkloadAssertionIssuer? issuer = issuerCanBind.HasValue ? Issuer(issuerCanBind.Value) : null;
+        var validator = new ValidateProjectionChangeNotifierOptions(issuer);
 
-        ValidateOptionsResult result = validator.Validate(null, new ProjectionChangeNotifierOptions { Transport = ProjectionChangeTransport.PubSub });
+        ValidateOptionsResult result = validator.Validate(null, new ProjectionChangeNotifierOptions {
+            Transport = ProjectionChangeTransport.PubSub,
+            PubSubName = string.Empty,
+        });
 
         result.Failed.ShouldBeTrue();
         result.FailureMessage.ShouldContain("Transport=Direct");
+        result.FailureMessage.ShouldContain("remove the stale projection-changed subscription");
+        if (issuer is not null) {
+            issuer.ReceivedCalls().ShouldBeEmpty();
+        }
     }
 
-    /// <summary>
-    /// Story 5.5, through the real <c>AddEventStoreServer</c> wiring: an OIDC-authority EventStore refuses a configured
-    /// pub/sub transport at startup even when its domain resource bindings are enabled. The symmetric
-    /// Development issuer accepts the projection binding shape.
-    /// </summary>
-    /// <param name="authorityMode">Whether the shared JWT contract names an OIDC authority instead of a signing key.</param>
-    /// <param name="enableAuthorityBindings">Whether the authority can bind domain resource requests.</param>
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public void AddEventStoreServer_PubSubTransport_RequiresProjectionBindings(bool authorityMode, bool enableAuthorityBindings) {
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    public async Task AddEventStoreServer_PubSubIsRefusedAtStartup(bool authorityMode, bool enableAuthorityBindings, bool customIssuer) {
         var settings = new Dictionary<string, string?>(StringComparer.Ordinal) {
             ["EventStore:ProjectionChanges:Transport"] = nameof(ProjectionChangeTransport.PubSub),
             ["Authentication:JwtBearer:Audience"] = "hexalith-eventstore",
         };
         if (authorityMode) {
             settings["Authentication:JwtBearer:Authority"] = "https://identity.example.test/realms/hexalith";
+            settings["Authentication:JwtBearer:SigningKey"] = null;
             settings["Authentication:JwtBearer:Issuer"] = "https://identity.example.test/realms/hexalith";
             settings["Authentication:JwtBearer:AllowedAlgorithms:0"] = "RS256";
             settings["Authentication:JwtBearer:RequireHttpsMetadata"] = "true";
@@ -91,33 +80,29 @@ public class ProjectionChangeNotifierOptionsTests {
             settings["Authentication:WorkloadIssuer:EnableResourceBindingRequests"] = enableAuthorityBindings.ToString();
         }
         else {
+            settings["Authentication:JwtBearer:Authority"] = null;
             settings["Authentication:JwtBearer:Issuer"] = "hexalith-dev";
             settings["Authentication:JwtBearer:SigningKey"] = AuthenticationTestEnvironment.SigningKey;
             settings["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256";
             settings["Authentication:JwtBearer:RequireHttpsMetadata"] = "false";
         }
 
-        IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var services = new ServiceCollection();
-        _ = services.AddLogging();
-        _ = services.AddSingleton(configuration);
-        IHostEnvironment environment = Substitute.For<IHostEnvironment>();
-        environment.EnvironmentName.Returns(authorityMode ? Environments.Production : Environments.Development);
-        environment.ApplicationName.Returns("Hexalith.EventStore");
-        _ = services.AddSingleton(environment);
-        _ = services.AddSingleton(Substitute.For<DaprClient>());
-        _ = services.AddEventStoreServer(configuration);
-        using ServiceProvider provider = services.BuildServiceProvider();
-
-        provider.GetRequiredService<IWorkloadAssertionIssuer>().CanBindResources.ShouldBe(!authorityMode || enableAuthorityBindings);
-        if (!authorityMode) {
-            provider.GetRequiredService<IOptions<ProjectionChangeNotifierOptions>>().Value.Transport.ShouldBe(ProjectionChangeTransport.PubSub);
-            return;
+        HostApplicationBuilder builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings {
+            ApplicationName = "Hexalith.EventStore",
+            EnvironmentName = authorityMode ? Environments.Production : Environments.Development,
+        });
+        builder.Configuration.AddInMemoryCollection(settings);
+        builder.Services.AddSingleton(Substitute.For<DaprClient>());
+        if (customIssuer) {
+            builder.Services.AddSingleton(Issuer(canBind: true));
         }
+        builder.Services.AddEventStoreServer(builder.Configuration);
+        using IHost host = builder.Build();
 
-        OptionsValidationException failure = Should.Throw<OptionsValidationException>(
-            () => provider.GetRequiredService<IOptions<ProjectionChangeNotifierOptions>>().Value);
+        host.Services.GetRequiredService<IWorkloadAssertionIssuer>().CanBindResources.ShouldBe(!authorityMode || enableAuthorityBindings);
+        OptionsValidationException failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync());
         failure.Message.ShouldContain("Transport=Direct");
+        failure.Message.ShouldContain("remove the stale projection-changed subscription");
     }
 
     private static IWorkloadAssertionIssuer Issuer(bool canBind) {
@@ -126,16 +111,49 @@ public class ProjectionChangeNotifierOptionsTests {
         return issuer;
     }
 
-    [Fact]
-    public void Validation_PubSubTransportWithAssignedComponentAndBindingIssuer_Succeeds() {
-        var options = new ProjectionChangeNotifierOptions {
-            PubSubName = "custom-pubsub",
-            Transport = ProjectionChangeTransport.PubSub,
-        };
+    [Theory]
+    [InlineData(ProjectionChangeTransport.PubSub)]
+    [InlineData(ProjectionChangeTransport.Direct)]
+    public async Task AddEventStoreServer_ValidatesTransportAlongsideAnEarlierHostValidator(ProjectionChangeTransport transport)
+    {
+        HostApplicationBuilder builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+        {
+            ApplicationName = "Hexalith.EventStore",
+            EnvironmentName = Environments.Development,
+        });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["EventStore:ProjectionChanges:Transport"] = transport.ToString(),
+            ["Authentication:JwtBearer:Authority"] = null,
+            ["Authentication:JwtBearer:Audience"] = "hexalith-eventstore",
+            ["Authentication:JwtBearer:Issuer"] = "hexalith-dev",
+            ["Authentication:JwtBearer:SigningKey"] = AuthenticationTestEnvironment.SigningKey,
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
+            ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
+        });
 
-        ValidateOptionsResult result = new ValidateProjectionChangeNotifierOptions(Issuer(canBind: true)).Validate(null, options);
+        IValidateOptions<ProjectionChangeNotifierOptions> hostValidator = Substitute.For<IValidateOptions<ProjectionChangeNotifierOptions>>();
+        _ = hostValidator.Validate(Arg.Any<string?>(), Arg.Any<ProjectionChangeNotifierOptions>()).Returns(ValidateOptionsResult.Success);
+        builder.Services.AddSingleton(hostValidator);
+        builder.Services.AddSingleton(Substitute.For<DaprClient>());
+        builder.Services.AddEventStoreServer(builder.Configuration);
+        using IHost host = builder.Build();
+        CancellationToken token = TestContext.Current.CancellationToken;
 
-        result.Succeeded.ShouldBeTrue();
+        if (transport == ProjectionChangeTransport.PubSub)
+        {
+            OptionsValidationException failure = await Should.ThrowAsync<OptionsValidationException>(() => host.StartAsync(token));
+            failure.OptionsType.ShouldBe(typeof(ProjectionChangeNotifierOptions));
+            failure.Message.ShouldContain("Transport=Direct");
+            failure.Message.ShouldContain("remove the stale projection-changed subscription");
+        }
+        else
+        {
+            await host.StartAsync(token);
+            await host.StopAsync(token);
+        }
+
+        _ = hostValidator.Received().Validate(Arg.Any<string?>(), Arg.Is<ProjectionChangeNotifierOptions>(options => options.Transport == transport));
     }
 
     [Fact]
@@ -193,7 +211,7 @@ public class ProjectionChangeNotifierOptionsTests {
         result.FailureMessage.ShouldContain("MaxDetailMetadataBytes");
     }
 
-    /// <summary>Story 5.5: pub/sub provenance needs an audience, so a blank one fails startup instead of every notify call.</summary>
+    /// <summary>Compatibility validation still rejects a blank legacy audience.</summary>
     /// <param name="audience">The blank provenance audience.</param>
     [Theory]
     [InlineData("")]
@@ -217,7 +235,7 @@ public class ProjectionChangeNotifierOptionsTests {
 
     /// <summary>
     /// Story 5.5: a configured publisher allow-list replaces the EventStore default, trimmed and without blank entries.
-    /// A blank-only list admits nobody, so the receiver fails closed instead of falling back to the default.
+    /// A blank-only list yields no publishers, without falling back to the default.
     /// </summary>
     /// <param name="configured">The configured allow-list.</param>
     /// <param name="expected">The effective allow-list.</param>

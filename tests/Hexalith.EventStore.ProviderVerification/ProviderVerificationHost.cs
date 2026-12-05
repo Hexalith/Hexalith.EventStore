@@ -98,9 +98,12 @@ internal sealed class ProviderVerificationHost : IAsyncDisposable
         application.UseMiddleware<CorrelationIdMiddleware>();
         application.UseExceptionHandler();
         application.MapDefaultEndpoints();
+        application.UseRouting();
         application.UseAuthentication();
         application.UseRateLimiter();
         application.UseAuthorization();
+        // Match the package composition documented in the upgrade guide.
+        application.UseRetiredProjectionNotificationRefusal();
         application.UseCloudEvents();
         application.MapControllers();
         application.MapErrorReferences();

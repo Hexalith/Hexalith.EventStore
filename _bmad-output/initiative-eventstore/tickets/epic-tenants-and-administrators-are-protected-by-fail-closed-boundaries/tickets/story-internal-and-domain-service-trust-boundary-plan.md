@@ -4,13 +4,16 @@ type: feature
 created: '2026-09-22'
 status: in-review
 baseline_commit: 253980f9eb63cc5a7d96be7c8676197e78f39d67
+baseline_revision: c1faa0bf14cf189b24453d50611c8613e58be545
 resume_commit: 69b244d9cfb0e5fc077e324fe9c2a9cae7d026dc
-workflow_checkpoint: step-04-blocking-baseline-gate
+workflow_checkpoint: step-04-direct-only-review-rerun-passed
 review: quick
 review_source: pinned
 lenses_ran: [quick]
-route: dispatch
-review_loop_iteration: 1
+route: full
+route_source: auto
+risk: medium
+review_loop_iteration: 3
 context:
 - '{project-root}/_bmad-output/initiative-eventstore/archive-v6/implementation/epic-5-context.md'
 - '{project-root}/_bmad-output/initiative-eventstore/archive-v6/epics.md'
@@ -24,13 +27,17 @@ v6_key: 5-5-internal-and-domain-service-trust-boundary
 
 **Problem:** A plaintext DAPR caller header creates a global-administrator principal. Domain routes and projection notifications lack credentials, while Tenants trusts wire administrator flags.
 
-**Approach:** Authenticate the application channel and independently establish the caller or publisher identity; authorize each operation and scope before binding or downstream work. Rebuild administrator context from trusted identity at every protected boundary and preserve the three anonymous probes.
+**Traces:** R5, R8, R9.
 
-**Decision:** Use `APP_API_TOKEN` to authenticate the DAPR-to-app channel and short-lived workload assertions from the existing trusted JWT issuer for caller, audience, and operation proof. Bind signed publisher provenance to projection tenant/topic. Reuse the shared JWT validation contract; do not introduce a custom signing protocol or certificate platform. Human administrator authority requires separately verified, current delegation or authorization.
+**Approach:** Authenticate the application channel and independently establish the caller identity; authorize each operation and scope before binding or downstream work. Rebuild administrator context from trusted identity at every protected boundary and preserve the three anonymous probes.
+
+**Decision:** Use `APP_API_TOKEN` to authenticate the DAPR-to-app channel and short-lived workload assertions from the existing trusted JWT issuer for caller, audience, and operation proof. Reuse the shared JWT validation contract; do not introduce a custom signing protocol or certificate platform. Human administrator authority requires separately verified, current delegation or authorization.
+
+**Approved follow-up (QM-1):** Use the existing Direct projection notification transport. Withdraw the projection notification PubSub path until a separately approved delivery contract supplies independently verified broker-topic information. Do not remove the enum value, route signature, or published DTOs. Existing PubSub configuration must fail startup with a clear migration action rather than silently changing delivery semantics. Authenticated calls to the retired callback get a bounded non-retryable refusal before binding or effects. This decision does not change domain-event pub/sub or the approved SignalR Redis backplane.
 
 ## Boundaries & Constraints
 
-**Always:** Deny missing, duplicate, conflicting, expired, wrong-audience, wrong-caller, wrong-operation, and unavailable credentials before protected work. Validate notification tenant/topic consistency. Keep only `/health`, `/alive`, and `/ready` explicitly anonymous and support-safe. Retain authorized internal and delegated-human flows and bounded, safe reason/correlation telemetry.
+**Always:** Deny missing, duplicate, conflicting, expired, wrong-audience, wrong-caller, wrong-operation, and unavailable credentials before protected work. Canonicalize the public tenant for Direct notifications and deny retired PubSub delivery before effects. Keep only `/health`, `/alive`, and `/ready` explicitly anonymous and support-safe. Retain authorized internal and delegated-human flows and bounded, safe reason/correlation telemetry.
 
 **Never:** Derive grants from `dapr-caller-app-id`, loopback, ACLs, mTLS alone, or wire admin flags. Commit secrets; weaken public Admin policy or DTOs; claim Stories 5.6–5.8 topology parity; or change Story 5.10 reserved-`system` provisioning.
 
@@ -41,7 +48,8 @@ v6_key: 5-5-internal-and-domain-service-trust-boundary
 | Internal invocation | Valid workload, audience, operation, tenant | Minimal principal; permitted operation executes | Wrong/stale proof denies |
 | Header forgery | App ID or admin flag without proof | No grant or downstream work | Bounded denial |
 | Route override | SDK or pre-mapped `/project` | Same policy on effective endpoint | Weak override fails inventory/startup |
-| Projection callback | Publisher and tenant/topic match | ETag and bounded broadcast | Forgery leaves freshness unchanged |
+| Direct projection notification | Valid public tenant, including mixed case that canonicalizes to the same tenant | ETag changes for the canonical tenant and bounded broadcast occurs | Invalid or reserved tenant has no effects |
+| Retired projection PubSub | PubSub configured, or delivery arrives at the legacy callback | Startup refuses PubSub or authenticated callback returns 404 before binding | Zero actor, broker publish, freshness, and SignalR effects |
 
 </frozen-after-approval>
 
@@ -58,6 +66,26 @@ v6_key: 5-5-internal-and-domain-service-trust-boundary
 - `src/Hexalith.EventStore/Program.cs`, `tests/Hexalith.EventStore.IntegrationTests/Helpers/DaprInvocationReadinessProbe.cs` — gateway default authorization; the Tier-3 readiness probe invokes `admin/operational-index-metadata`.
 
 ## Tasks & Acceptance
+
+### Approved Direct-only follow-up
+
+The existing AppHost was started in isolated mode on the baseline, the EventStore resource became healthy, and the owned AppHost was stopped before the edits. Implement only this follow-up, not the historical deferred findings.
+
+- [x] `src/Hexalith.EventStore.Server/Configuration/ValidateProjectionChangeNotifierOptions.cs` and `Projections/DaprProjectionChangeNotifier.cs` — refuse PubSub at host startup irrespective of signing mode or custom issuer. Protect both public notifier overloads independently of host validation so an injected options value cannot publish. Preserve Direct validation, actor and scoped SignalR behavior, public enum/options, and constructor compatibility. Remove dead publication internals or make withdrawal clear in code. Clarify the generic issuer capability comment in `src/Hexalith.EventStore.ServiceDefaults/Authentication/IWorkloadAssertionIssuer.cs`.
+- [x] `src/Hexalith.EventStore/Controllers/ProjectionNotificationController.cs` and `ProjectionNotificationTopicAttribute.cs` / `Extensions/ProjectionNotificationEndpointExtensions.cs` — retain the exact public controller action path, signature, and sidecar policy. A narrow MVC resource filter (or equivalent endpoint mechanism that preserves action identity) returns 404 before binding for authorized stale deliveries. The action itself has no mutation path. Remove only projection notification topic advertisement, leaving other Dapr subscriptions and actor callbacks intact.
+- [x] `src/Hexalith.EventStore.Gateway/Routing/DevelopmentDaprCallbackReceiver.cs`, `deploy/dapr/subscription-projection-changed.yaml`, `module/hexalith.module-manifest.v2.json`, and the deploy/configuration/security guides — recognize the retired action without trusting replacement metadata or widening the catalog; do not advertise the retired subscription. Document migration to Direct, removal of stale subscription resources, continued Redis backplane availability, and that Dapr projection-notification distribution is not supported. Preserve unrelated domain-event components and app health.
+- [x] `tests/Hexalith.EventStore.Server.Tests` projection options, notifier, callback, and catalog classes — replace assertions that require the withdrawn transport with startup/outbound refusal, no subscription advertisement, authorized pre-binding callback refusal, no ETag or broadcast change, and valid Direct notifications. Keep unrelated boundary cases and prove Direct effects. Do not add a test-only PubSub bypass.
+- [x] `tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/NativeActorCatalogLiveTests.cs` and any Tier-3 `SignalRDapr*ProofTests` and evidence fixture actually affected — retain independent actor/catalog/SignalR assertions that are still valid. Rework coverage that depends on successful PubSub notification into explicit retirement or supported Direct coverage. Do not skip required tests, or represent historical experimental PubSub distribution proofs as current support. Report exact tests not runnable and why.
+
+Risk is medium because a deployment that opted in to PubSub must change configuration and retire the stale subscription before upgrading. No package release, Git mutation, or deployment is part of this implementation. Preserve the published surfaces and call out the change of behavior for maintainers.
+
+#### Direct-only review corrections
+
+- [x] `src/Hexalith.EventStore.Server/Configuration/ServiceCollectionExtensions.cs` and `tests/Hexalith.EventStore.Server.Tests/Configuration/ProjectionChangeNotifierOptionsTests.cs` — register the built-in validator alongside host validators. Prove a host registering a successful additional validator before `AddEventStoreServer` still refuses `PubSub` at startup with the Direct migration message, while Direct still starts.
+- [x] `src/Hexalith.EventStore/Extensions/ProjectionNotificationEndpointExtensions.cs`, `tests/Hexalith.EventStore.ProviderVerification/ProviderVerificationHost.cs`, `tests/Hexalith.EventStore.Server.Tests/Controllers/ProjectionSubscriptionMetadataTests.cs`, and `docs/guides/upgrade-path.md` — make the exact retired action's pre-CloudEvents guard available to supported package composition. Preserve the action, route and mapping signatures, the shared channel-policy authorization order, and the fail-closed MVC fallback. Prove that the documented host setup returns an empty 404 without entering CloudEvents for an authorized stale callback, does not weaken unauthenticated denial, and leaves domain-event middleware active. Verify public accessibility from a consumer without friend access and keep the older published-package build path compatible.
+- [x] `module/hexalith.module-manifest.v2.json` — remove the retired projection `PubSubName` runtime binding as well as the already-removed subscription. Verify the retained domain-event runtime binding and integration topics are unchanged.
+- [x] `tests/Hexalith.EventStore.IntegrationTests/ContractTests/SignalRDaprDistributionRuntimeProofTests.cs` and its Dapr fixture — restore the independently valid shared state-store outage and readback assertions without projection PubSub. During both a TCP reset and a silent blackhole, verify bounded Dapr read failure from both sidecars, then verify the same persisted version and ETag on both after recovery. Keep the existing stale broker refusal and SignalR rejoin and tenant checks. Preserve independent persisted readback after a replica restart.
+- [x] `## Verification` — run the affected focused suites on the revised source, then attempt the candidate Release gate. Record exact commands and counts, distinguishing the old-package smoke check from candidate package evidence. Keep `in-review` until checks for the exact candidate and maintainer PR approval or merge are recorded.
 
 **Execution:**
 - [x] `src/Hexalith.EventStore.ServiceDefaults/`, `src/Hexalith.EventStore/Authentication/`, `src/Hexalith.EventStore/Extensions/ServiceCollectionExtensions.cs` — add shared credential validation, startup checks, and operation policy; remove header-only admin mint.
@@ -563,6 +591,67 @@ acceptance evidence for this story.
 | QH-10 | medium | carried QS-2 defer | Domain replay still does not compare a signed tenant binding before reconstruction. |
 | QH-11 | medium | verification gate | The follow-up now has hosted runs, but it does not yet have a green required gate. See the hosted verification checkpoint below. |
 
+### Post-merge quick review of PR #420
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QM-1 | medium | intent_gap | R5/R8/R9. The projection callback compares the signed topic to the topic derived from the DTO, and the existing topic test only varies the signed claim. Both subscription configurations share the same callback. The pinned Dapr HTTP path retains the structured CloudEvent's topic separately from the broker topic used internally by the sidecar, so forwarding the envelope's topic alone would not meet the delivery-binding requirement. A change to the pub/sub delivery contract or an explicit decision to use Direct only is needed. |
+| QM-2 | medium | patch pending loopback | The `CanBindResources` XML comment still names projection-topic binding as a general capability. PR #420 correctly separates that capability for startup, but the public interface's documentation can still lead SDK consumers to accept a domain-only issuer for projection notifications. Clarify the comment without changing the interface. |
+| QM-3a | medium | carried QF-1 defer | The legacy unbound query can still reach the SDK administrator verifier. |
+| QM-3b | high | carried QS-1 defer | The command path still lacks mandatory actor binding before administrator verification in unenrolled domains. |
+| QM-4 | medium | carried QF-2 defer | A parameterized endpoint can still fall outside the canonical operation classification. |
+| QM-5a | medium | carried QF-3 defer | The callback formatter can still collapse duplicate properties before provenance is checked. |
+| QM-5b | medium | carried QF-4 defer | The callback can still emit formatter details before publisher verification. |
+| QM-6 | medium | carried QF-5 defer | Identical repeated signed caller values are still collapsed before the single-value check. |
+| QM-7 | medium | carried QS-2 defer | Domain replay still does not compare a signed tenant binding to the reconstruction tenant. |
+
+Pause for a maintainer decision on QM-1. Retain the merged authentication and
+tenant canonicalization changes. Either use the existing Direct transport and
+explicitly withdraw PubSub until a supported delivery contract exists, or
+preserve PubSub with an approved transition that conveys the broker-derived topic
+to the callback. Do not equate envelope attributes or forwarded headers with
+independent delivery evidence. If retaining PubSub, require native sidecar
+evidence that a matched delivery changes the intended ETag and that a rejected
+delivery produces no state change or broadcast. See the pinned [Dapr subscription
+runtime](https://github.com/dapr/dapr/blob/v1.18.7/pkg/runtime/subscription/subscription.go#L195-L303)
+and [HTTP delivery adapter](https://github.com/dapr/dapr/blob/v1.18.7/pkg/runtime/subscription/postman/http/http.go#L71-L81).
+
+### Direct-only implementation quick review
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QD-1 | medium | patch | The published Gateway build resolves an older package which does not define the new retirement marker. Keep the existing mapping convention and compile the new retirement middleware only against the source Gateway. |
+| QD-2 | medium | patch | A package-composed verification host runs CloudEvents middleware before MVC. The retired response must occur after authorization and before that middleware, as in the main host. |
+| QD-3 | medium | patch | The nontechnical finite fence has no callback observer and may reject the retired callback before MVC. Place the exact retired endpoint refusal ahead of the fence, without changing its authorization or routing rules. |
+| QD-4 | medium | patch | The initial two-process test observed the configured stale subscription and then sent direct app-channel requests. Distinguish that evidence from real broker delivery, and prove the latter with an ordinary stale delivery. |
+| QD-5 | medium | patch | The historical distribution proof also checked that group membership was not inherited and that tenant checks still held after process restart. Retain the independent assertions via the existing Development broadcaster while retiring the old transport-specific qualification. |
+| QD-6 | low | patch | The new notifier constructor and transport guard use declaration-line braces. Use Allman formatting for those additions. |
+
+### Resumed Direct-only quick review
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QR-1 | medium | bad_plan | Server registration uses `TryAddSingleton` by service type, so a preceding host options validator prevents the built-in PubSub validator from ever being registered. The configured `ValidateOnStart` cannot enforce an absent rule. |
+| QR-2 | medium | bad_plan | R5/R8, QM-1. The MVC resource filter runs after `UseCloudEvents`. The mapping convention is a no-op, and the earlier exact-action guard is internal. The provider test uses friend access, so this test does not prove that a package consumer can install the same before-body guard. |
+| QR-3 | medium | patch, included in loopback | The manifest's runtime Dapr record continues to generate `EventStore__ProjectionChanges__PubSubName` in Platform composition. The separate `EventStore:Publisher:PubSubName` record owns the domain-event broker. |
+| QR-4 | medium | bad_plan | The deleted fault cases exercised two sidecars' state-store reads under both fault modes and persisted version/ETag recovery independent of projection publication. The remaining stale subscription and SignalR restart tests do not exercise those provider failures. |
+| QR-5 | medium | verification gate | The current candidate is uncommitted. The evidence records focused Debug checks and an older Gateway 5.8.0 package smoke build, neither of which establishes the Release and hosted checks for this candidate. This is a closure condition, not a defect in the previous local results. |
+
+### Quick recheck of the Direct-only corrections
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QR-6 | medium | patch | R8/R9. The baseline's `AssertConnectionDenialsAsync` did not publish projection notifications. The replacement rejoin proof tests fresh cross-tenant credentials but no longer runs the expired/anonymous, tenantless, malformed, or safe-denial checks. |
+| QR-7 | medium | patch | Both network-fault cases check that reads recover, but do not write after restoring the route. Baseline readback of a new version and changed ETag through the second sidecar occurred independently of broker recovery. |
+| QR-8 | medium | patch | Replica restart retains the sidecar port, but the test currently creates a fresh Dapr client for its post-restart read. That cannot prove the previously connected client recovers. |
+| QR-9 | medium | patch | The TestServer, WebApplicationFactory and native fixtures can all refuse through the pre-CloudEvents guard or finite receiver. The package metadata test does not exercise the MVC filter's behavior independently. |
+| QR-10 | low | patch | Legacy component and audience overrides do not affect Direct delivery, but the retained options validator still rejects empty configured values. State that operators can remove the overrides to use their defaults. |
+| QR-11 | low | patch | The changed notifier declaration has a same-line brace, contrary to the repository's Allman convention. |
+
+## Plan Change Log
+
+- Review loop 3 — QR-1 and QR-2 exposed startup and package-composition gaps in the Direct-only withdrawal. QR-3 removes the stale runtime binding with the rest of the migration. QR-4 restores independent provider assertions. QR-5 keeps candidate Release and hosted checks distinct. KEEP the verified Direct command-to-scoped-hint and persisted readback path, authenticated stale delivery refusal, public controller and DTO signatures, unrelated domain-event pub/sub, Redis backplane availability, and the existing branch and working-tree changes. No pre-existing changes were reverted.
+
 ## Design Notes
 
 Intent gap resolved: use the existing trusted JWT issuer. Irreversibles: none. Footprint: shared auth API, hosts, transports, tests, and Tenants. `APP_API_TOKEN` proves only the sidecar channel.
@@ -574,6 +663,8 @@ Every internal caller is a workload with its own assertion. That includes EventS
 - **Human global-administrator bootstrap:** a delegated human credential in every mode; never an app-id grant.
 
 ## Verification
+
+**Direct-only follow-up checks:** Use `run-with-temp` for fresh Debug source-reference builds and xUnit assembly invocations. Build Server.Tests, Server.LiveSidecar.Tests, and IntegrationTests. Run the exact modified Server test classes for notifier/options, ETag/callback and metadata, catalog and admission protection, plus the affected live sidecar test with the repository-pinned runtime when available. Run affected Tier-3 tests on a suitable local topology where supported. Run `git diff --check`. The current main SHA evidence below is historical and cannot substitute for these checks.
 
 **Commands:**
 `dotnet test` hangs in this repository. Build first, then run each test assembly directly: `dotnet tests/<Project>/bin/Release/net10.0/<Project>.dll [-class <FullName>]`.
@@ -841,6 +932,226 @@ compared the two BMad copies, generated byte-identical contracts on two runs,
 and verified the contract against a loopback test provider using runtime
 credentials and provider-state input. The story remains `in-review`. The
 working-tree fixes have no commit or hosted checks.
+
+### Fresh post-merge verification — PR #420
+
+[PR #420](https://github.com/Hexalith/Hexalith.EventStore/pull/420) merged at
+`c1faa0bf14cf189b24453d50611c8613e58be545`. Both Debug source-reference builds
+reported zero warnings and zero errors. The test job ran under `run-with-temp`
+with a tracked-file view created by `git archive --format=tar HEAD` and the
+owning repository's index used read-only. The decisive commands were:
+
+```bash
+domain=Hexalith.EventStore.DomainService.Tests
+server=Hexalith.EventStore.Server.Tests
+for project in "$domain" "$server"; do
+  dotnet build "tests/$project/$project.csproj" -c Debug -m:1 \
+    --artifacts-path "$repo_view/artifacts" -p:UseHexalithProjectReferences=true --verbosity quiet
+done
+env GIT_DIR="$git_dir" GIT_WORK_TREE="$repo_view" \
+  dotnet "$repo_view/artifacts/bin/$domain/debug/$domain.dll" \
+  -class "$domain.DomainServiceTrustBoundaryTests" \
+  -class "$domain.DomainServiceTrustedEffectAssertionHandlerTests"
+# 127 passed, 0 failed, 0 skipped
+env GIT_DIR="$git_dir" GIT_WORK_TREE="$repo_view" \
+  dotnet "$repo_view/artifacts/bin/$server/debug/$server.dll" \
+  -class "$server.Authentication.DaprInternalAuthenticationHandlerTests" \
+  -class "$server.Authentication.JwtWorkloadAssertionIssuerTests" \
+  -class "$server.Authentication.ProductionAuthorityAuthenticationTests" \
+  -class "$server.Configuration.ProjectionChangeNotifierOptionsTests" \
+  -class "$server.Integration.ETagActorIntegrationTests" \
+  -class "$server.Projections.DaprProjectionChangeNotifierTests" \
+  -class "$server.Projections.DaprProjectionChangeNotifierSignalRTests" \
+  -class "$server.Projections.DaprProjectionChangeNotifierLeaseTests" \
+  -class "$server.Validation.ProjectionChangedNotificationValidatorTests" \
+  -class "$server.Security.SecretsProtectionTests"
+# 552 passed, 0 failed, 0 skipped
+```
+
+`gh api repos/Hexalith/Hexalith.EventStore/commits/c1faa0bf14cf189b24453d50611c8613e58be545/check-runs --paginate`
+showed [Tenants source mode](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47442555906/job/145423902467)
+passed at the checkpoint. [Build and test](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47442555906/job/145423902830),
+[live sidecar](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47442555364/job/145424042801),
+and [CodeQL](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47442555668/job/145423752103)
+were still running. Neither local pass establishes broker-topic binding. Keep
+the story in review until the delivery-contract decision and required gates
+are resolved. No runtime, test, or configuration sources changed in this pass.
+
+### Direct-only follow-up verification
+
+The approved withdrawal and independent quick-review patches are local changes
+on base `c1faa0bf14cf189b24453d50611c8613e58be545`. No candidate commit was
+created, so no hosted check is evidence for this change.
+
+```bash
+project=Hexalith.EventStore.Server.Tests
+dotnet build "tests/$project/$project.csproj" -c Debug -m:1 \
+  --artifacts-path "$view/artifacts" -p:UseHexalithProjectReferences=true --verbosity quiet
+env GIT_DIR="$git_dir" GIT_WORK_TREE="$view" dotnet "$view/artifacts/bin/$project/debug/$project.dll" \
+  -class "$project.Authentication.DaprInternalAuthenticationHandlerTests" \
+  -class "$project.Authentication.JwtWorkloadAssertionIssuerTests" \
+  -class "$project.Configuration.ProjectionChangeNotifierOptionsTests" \
+  -class "$project.Controllers.ProjectionSubscriptionMetadataTests" \
+  -class "$project.Integration.ETagActorIntegrationTests" \
+  -class "$project.Projections.DaprProjectionChangeNotifierTests" \
+  -class "$project.Projections.DaprProjectionChangeNotifierSignalRTests" \
+  -class "$project.Projections.DaprProjectionChangeNotifierLeaseTests" \
+  -class "$project.Routing.DevelopmentDaprCallbackReceiverTests" \
+  -class "$project.Routing.DaprCallbackActivationBindingTests" \
+  -class "$project.Routing.LegacyTechnicalObserverEnrollmentTests" \
+  -class "$project.Routing.CatalogRemoteAdapterCancellationTests" \
+  -class "$project.Validation.ProjectionChangedNotificationValidatorTests" \
+  -class "$project.Security.SecretsProtectionTests"
+# 554 passed, 0 failed, 0 skipped after review patches
+dotnet build src/Hexalith.EventStore/Hexalith.EventStore.csproj -c Debug -m:1 \
+  --artifacts-path "$TMPDIR/published" \
+  -p:HexalithUsePublishedSdkForHostedTests=true -p:UseHexalithProjectReferences=false --verbosity quiet
+# 0 warnings and 0 errors. Assets resolve Hexalith.EventStore.Gateway/5.8.0 as a package.
+```
+
+Both commands ran under `run-with-temp`. The same Debug source-reference build
+and direct xUnit invocation for the DomainService trust-boundary and trusted-effect
+handler classes passed 127/127. The edited real-Kestrel provider verification
+passed 13/13. `git diff --check` and
+`jq empty module/hexalith.module-manifest.v2.json docs/brownfield/project-parts.json` passed.
+
+- `dotnet "$artifacts/bin/Hexalith.EventStore.Server.LiveSidecar.Tests/debug/Hexalith.EventStore.Server.LiveSidecar.Tests.dll" -class Hexalith.EventStore.Server.LiveSidecar.Tests.Integration.NativeActorCatalogLiveTests` passed 9/9 using `EVENTSTORE_DAPR_RUNTIME_PROFILE=original`, the runtime-lock Dapr 1.18.7 and CLI, and isolated placement, scheduler, and Redis. This verifies Direct ETag mutation and persisted readback plus the retired callback's no-effect behavior.
+- `dotnet tests/Hexalith.EventStore.IntegrationTests/bin/Debug/net11.0/Hexalith.EventStore.IntegrationTests.dll -class Hexalith.EventStore.IntegrationTests.Helpers.DaprInvocationReadinessProbeTests` passed 12/12 after a clean Debug source-reference build. In the isolated Dapr 1.18.7 and Redis namespace, the same assembly with `-class Hexalith.EventStore.IntegrationTests.ContractTests.SignalRDaprDistributionRuntimeProofTests` passed 2/2 after review. An actual stale broker delivery returned a non-retryable 404 on both sidecars, with no ETag or SignalR change. A separate local hub restart proved fresh joins and tenant authorization with the existing Development broadcaster.
+- The initial composed command proof exited 1 in `AspireContractTestFixture.InitializeAsync` after 187.389 seconds. The writer-protocol readiness check received 503 because the local route catalog was `configuration-missing`. No command was submitted. The qualified-fixture rerun below supersedes this result without relaxing readiness.
+
+The withdrawal is a deployment behavior change. The old enum, DTOs, action
+signature, and constructor signatures remain available, but operators must set
+Direct and remove stale projection subscriptions before adopting the change.
+Apply the repository's compatibility and release approval rules before shipping.
+Keep the story in review until candidate hosted checks and maintainer PR
+approval or merge are recorded.
+
+### Composed Direct verification with the owned catalog
+
+The test now uses the existing private Aspire gateway and Counter topology in
+its own serial xUnit collection. That fixture commits an independently bound
+Development route catalog and activates the writer protocol through the existing
+admin endpoint. Separate fixtures prevent another Counter test's asynchronous
+hint from satisfying this one. SignalR uses the fixture's private certificate
+with chain and hostname checks, and command status uses the accepted message ID
+and explicit tenant header. No application, route catalog, or authorization gate
+changed in this follow-up.
+
+In a disposable `run-with-temp` source copy using Dapr 1.19.1 and the existing
+private fixture infrastructure:
+
+```bash
+project=Hexalith.EventStore.IntegrationTests
+dotnet build "tests/$project/$project.csproj" -c Debug -m:1 \
+  -p:UseHexalithProjectReferences=true --verbosity quiet
+assembly="tests/$project/bin/Debug/net11.0/$project.dll"
+dotnet "$assembly" \
+  -method "$project.ContractTests.SignalRDaprProjectionDispatchProofTests.IncrementCounter_DirectNotification_EmitsScopedHintWithPersistedReadback" \
+  -method "$project.ContractTests.PubSubDeliveryProofTests.PubSubDelivery_CommandPublished_SubscriberReceivesCloudEvent"
+dotnet "$assembly" -class "$project.Security.PrivateAuthenticationInfrastructureTests"
+```
+
+The build reported zero warnings and errors. The two composed tests passed in
+45.944 seconds, and all three private-infrastructure tests passed. The Direct
+proof observes a completed command, a scoped SignalR hint sent only to its
+authorized tenant, and a persisted projection query with a strong ETag. The
+other composed test verifies ordinary domain-event pub/sub still delivers the
+persisted event. No candidate commit was created.
+
+### Direct-only review corrections verification
+
+Local candidate changes on base `fdbb5514c82eab439637e5698df64b088672d4d3`.
+The focused jobs ran under `run-with-temp` against a disposable copy of the
+revised source. The build command for each test project was:
+
+```bash
+dotnet build "tests/$project/$project.csproj" -c Debug -m:1 \
+  -p:UseHexalithProjectReferences=true --verbosity quiet
+dotnet "tests/$project/bin/Debug/net11.0/$project.dll" -class "$project.$class"
+```
+
+- Server.Tests passed 560/560 without skips using the class filters in
+  **Direct-only follow-up verification**, plus
+  `Authentication.ProductionAuthorityAuthenticationTests`. This selection
+  checks the earlier host validator, actual CloudEvents middleware, exact
+  callback authorization, Direct effects, and tracked-content secret scan.
+- DomainService.Tests passed 127/127 without skips under
+  `DomainServiceTrustBoundaryTests` and `DomainServiceTrustedEffectAssertionHandlerTests`.
+- ProviderVerification.Tests passed 13/13 without skips under
+  `RealKestrelPactTests`. Server.LiveSidecar.Tests passed 9/9 without skips under
+  `Integration.NativeActorCatalogLiveTests` with the runtime-lock Dapr 1.18.7
+  binary and CLI. The initial native run from a source copy without Git metadata
+  stopped at the writer's source-revision check. The passing rerun used a
+  disposable Git checkout and kept that check intact.
+- IntegrationTests passed 15/15 without skips under
+  `Helpers.DaprInvocationReadinessProbeTests` and `Security.PrivateAuthenticationInfrastructureTests`.
+  `ContractTests.SignalRDaprDistributionRuntimeProofTests` passed 5/5 on the
+  pinned Dapr 1.18.7 runtime with owned loopback Redis, placement and scheduler.
+  The state-only topology loaded no pub/sub component. Both sidecars failed to
+  finish either outage read within the two-second client budget, then returned
+  persisted version 1 and its original ETag. A separate complete replica
+  restart read version 2 and its ETag, written through the surviving sidecar
+  while the replica was offline. The stale broker delivery and local SignalR
+  rejoin and tenant checks still passed. The two exact methods in **Composed
+  Direct verification with the owned catalog** passed 2/2 on the private
+  Dapr 1.19.1 topology.
+- `dotnet build ExternalGatewayConsumer.csproj --configuration Debug -warnaserror -m:1 --verbosity quiet`
+  compiled the documented guard call against the revised Gateway DLL with zero
+  warnings and errors. The test assembly `IndependentGatewayConsumer` was not
+  a friend assembly. The older SDK smoke command in **Direct-only follow-up
+  verification** passed separately with zero warnings and errors and resolved
+  `Hexalith.EventStore.Gateway/5.8.0`. It is not candidate package evidence.
+- `git diff --check` and `jq empty module/hexalith.module-manifest.v2.json docs/brownfield/project-parts.json`
+  passed. A `jq -e` comparison with the base manifest, excluding exactly the
+  retired runtime binding and integration topic, matched both preserved arrays.
+
+The local candidate Release gate ran in a separate disposable Git checkout:
+
+```bash
+dotnet restore Hexalith.EventStore.slnx -p:Configuration=Release \
+  -p:UseHexalithProjectReferences=false --verbosity quiet
+dotnet build Hexalith.EventStore.slnx --no-restore --configuration Release \
+  -warnaserror -m:1 -p:UseHexalithProjectReferences=false --verbosity quiet
+python3 scripts/pack-release-packages.py "$TMPDIR/nupkgs" 0.0.0-ci-test
+python3 scripts/validate-nuget-packages.py "$TMPDIR/nupkgs"
+python3 scripts/validate-consumer-package-references.py "$TMPDIR/nupkgs"
+```
+
+Restore and Release build passed with zero warnings and errors. The local feed
+contained all 14 declared packages, validated at the synthetic CI test version
+`999.0.0-ci-test`. The package gate passed all 13 isolated package consumers
+and the one isolated tool consumer. Against that feed,
+`dotnet build CandidateGatewayConsumer.csproj --configuration Release -warnaserror -m:1 --verbosity quiet`
+compiled the documented guard call without friend access and resolved
+`Hexalith.EventStore.Gateway/999.0.0-ci-test`. This verifies the candidate API
+from an actual package, separately from the older 5.8.0 smoke build.
+
+No package was published. The story stays `in-review` until hosted checks for
+the exact candidate and maintainer PR approval or merge are recorded.
+
+### Final local rerun after the quick recheck
+
+After QR-6–QR-11, a fresh `run-with-temp` checkout with its own Git metadata
+reran the Debug builds and exact focused selections above on base
+`fdbb5514c82eab439637e5698df64b088672d4d3`. All 733 selected tests passed,
+with zero failures, errors, or skips:
+
+- Server.Tests 562, including the two authenticated/unauthenticated MVC
+  fallback cases without the pre-CloudEvents guard.
+- DomainService.Tests 127 and real-Kestrel ProviderVerification.Tests 13.
+- Native actor/catalog 9 on pinned Dapr 1.18.7 and integration readiness/private
+  infrastructure 15.
+- Dapr 1.18.7 runtime distribution 5, including new writes and changed ETags
+  after each outage, persisted readback through the original Dapr client after
+  the replica restart, and restored live SignalR credential/tenant denials.
+- Dapr 1.19.1 composed Direct and domain-event pub/sub tests 2.
+
+The older Gateway 5.8.0 smoke build and the exact local Release restore, build,
+pack, validation and package-consumer commands above passed again. The Release
+build had zero warnings and errors. The isolated feed validated 14 packages,
+13 package-only consumers and one tool consumer. The commands and counts
+above summarize the local run. This evidence is not hosted CI on the PR
+candidate, so the approval gate remains open.
 
 ## Migrated epic acceptance criteria
 

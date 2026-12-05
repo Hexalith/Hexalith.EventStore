@@ -48,6 +48,9 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
     /// <summary>Creates a client retaining TLS chain and hostname validation against this run's certificate.</summary>
     internal HttpClient CreateClient(Uri endpoint) => _certificate.CreateClient(endpoint);
 
+    /// <summary>Creates a transport handler with strict run-private TLS trust for SignalR.</summary>
+    internal HttpMessageHandler CreateTransportHandler() => _certificate.CreateHandler();
+
     /// <summary>Gets the private Redis endpoint.</summary>
     internal string RedisEndpoint => _redis.Endpoint;
 

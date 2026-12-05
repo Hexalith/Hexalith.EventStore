@@ -62,10 +62,10 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
     public Task LegacyNativeAmbiguityRetainsItsExactFenceAndRefusesSuccessor(string failure)
         => RunNativeBoundariesAsync("in-memory-events", false, true, failure);
 
-    /// <summary>The real callback's caught loss retains its fence after independently verified durable ETag regeneration.</summary>
+    /// <summary>A lost Direct ETag response retains its fence after independently verified durable regeneration.</summary>
     [Fact]
-    public Task LegacyCallbackCaughtETagLossRetainsItsExactFenceAndRefusesSuccessor()
-        => RunNativeBoundariesAsync("in-memory-events", false, true, "legacy-callback");
+    public Task LegacyDirectNotificationETagLossRetainsItsExactFenceAndRefusesSuccessor()
+        => RunNativeBoundariesAsync("in-memory-events", false, true, "legacy-direct-notification");
 
     private async Task RunNativeBoundariesAsync(string component, bool declarative, bool legacyFinite, string? ambiguityFailure)
     {
@@ -85,16 +85,6 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
             await File.WriteAllTextAsync(Path.Combine(resources, name + ".yaml"), JsonSerializer.Serialize(new { apiVersion = "dapr.io/v1alpha1", kind = "Component", metadata = new { name, @namespace = appId }, spec = new { type, version = "v1", metadata }, scopes = new[] { appId } }));
         }
         await Component("statestore", "state.redis", true); await Component(component, "pubsub.in-memory", false);
-        // This exact fixture-owned subscription supplies real native delivery on the pinned
-        // broker. Programmatic discovery metadata is tested separately; its embedded-star
-        // pattern is not supported by this broker and earns no wildcard-delivery claim.
-        {
-            await File.WriteAllTextAsync(Path.Combine(resources, "projection-subscription.yaml"), JsonSerializer.Serialize(new
-            {
-                apiVersion = "dapr.io/v2alpha1", kind = "Subscription", metadata = new { name = "projection-changed", @namespace = appId },
-                spec = new { pubsubname = component, topic = "tenant-a.counter.projection-changed", routes = new { @default = "projections/changed" } }, scopes = new[] { appId },
-            }));
-        }
         string aclPath = Path.Combine(directory, "acl.json");
         await File.WriteAllTextAsync(aclPath, JsonSerializer.Serialize(new { apiVersion = "dapr.io/v1alpha1", kind = "Configuration", metadata = new { name = appId }, spec = new { accessControl = new { defaultAction = "deny", trustDomain = "public", policies = new[] { new { appId, @namespace = appId, trustDomain = "public", defaultAction = "deny", operations = new[] { new { name = "/**", httpVerb = new[] { "GET", "POST", "PUT" }, action = "allow" } } } } } } }));
         string componentPath = Path.Combine(directory, "authority.json");
@@ -111,8 +101,7 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Dapr:DeclarativeSubscriptions"] = declarative.ToString(),
-            ["EventStore:ProjectionChanges:PubSubName"] = component, ["EventStore:ProjectionChanges:Transport"] = "PubSub",
-            ["EventStore:ProjectionChanges:ProvenanceAudience"] = appId, ["EventStore:ProjectionChanges:AllowedPublishers:0"] = appId,
+            ["EventStore:ProjectionChanges:Transport"] = "Direct",
             ["Authentication:DaprInternal:Audience"] = appId, ["Authentication:WorkloadIssuer:Workload"] = appId,
             ["APP_API_TOKEN"] = appToken, ["NAMESPACE"] = appId, ["DAPR_HTTP_ENDPOINT"] = sidecar.HttpEndpoint, ["DAPR_GRPC_ENDPOINT"] = sidecar.GrpcEndpoint,
             ["EventStore:DomainService:AppId"] = appId, ["EventStore:DomainService:ServiceVersion"] = "v1",
@@ -158,30 +147,14 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
         await using var app = builder.Build();
         var store = app.Services.GetRequiredService<IRouteCatalogStateStore>();
         app.UseRouting();
-        var notificationObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool notificationHadHttpGeneration = false;
-        int notificationCount = 0;
-        var secondNotificationObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thirdNotificationObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reminderObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         app.Use(async (context, next) =>
         {
-            bool cloudEvent = context.Request.ContentType?.StartsWith("application/cloudevents+json", StringComparison.OrdinalIgnoreCase) == true;
             await next(context);
-            if (cloudEvent && context.Request.Path == "/projections/changed" && context.Response.StatusCode == StatusCodes.Status200OK)
-            {
-                notificationHadHttpGeneration = context.Request.Headers.ContainsKey(RouteCatalogInvocationHandler.RootHeader)
-                    || context.Request.Headers.ContainsKey(RouteCatalogInvocationHandler.EpochHeader);
-                int count = Interlocked.Increment(ref notificationCount);
-                if (count == 2) secondNotificationObserved.TrySetResult(true);
-                if (count == 3) thirdNotificationObserved.TrySetResult(true);
-                notificationObserved.TrySetResult(true);
-            }
             if (context.Request.Path.Value?.EndsWith("/method/remind/native-catalog-proof", StringComparison.Ordinal) == true
                 && context.Response.StatusCode == StatusCodes.Status200OK) reminderObserved.TrySetResult(true);
         });
         app.UseEventStoreHttpHostSecurity(); app.UseAuthentication(); app.UseAuthorization();
-        app.UseCloudEvents();
         app.MapControllers().WithEventStoreProjectionNotifications(app.Services, declarative);
         if (!declarative) app.MapSubscribeHandler().RequireEventStoreChannel();
         app.MapActorsHandlers().WithMetadata(EventStoreActorCallbackEndpointMetadata.Instance).RequireEventStoreChannel();
@@ -278,14 +251,16 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
                 if (!declarative)
                 {
                     using var subscriptions = JsonDocument.Parse(await discovered.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
-                    subscriptions.RootElement.EnumerateArray().Single(item => item.GetProperty("topic").GetString() == "*.*.projection-changed")
-                        .EnumerateObject().Single(property => property.Name.Equals("pubsubname", StringComparison.OrdinalIgnoreCase)).Value.GetString().ShouldBe(component);
+                    subscriptions.RootElement.EnumerateArray().ShouldBeEmpty();
                 }
             }
             using (var pending = new HttpRequestMessage(HttpMethod.Post, "/projections/changed"))
             {
-                pending.Headers.Add("dapr-api-token", appToken); pending.Content = JsonContent.Create(new ProjectionChangedNotification("counter", "tenant-a"));
-                using var refused = await direct.SendAsync(pending, TestContext.Current.CancellationToken); refused.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+                pending.Headers.Add("dapr-api-token", appToken);
+                pending.Content = new StringContent("{", Encoding.UTF8, "application/cloudevents+json");
+                using var refused = await direct.SendAsync(pending, TestContext.Current.CancellationToken);
+                refused.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+                (await refused.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty();
             }
             using var scope = app.Services.CreateScope();
             var observer = app.Services.GetRequiredService<FiniteRouteCatalogReceiver>().Observe();
@@ -359,7 +334,8 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
                 if (failure != "missing-channel") invalid.Headers.Add("dapr-api-token", failure == "invalid-channel" ? "invalid" : appToken);
                 if (failure == "duplicate-channel") invalid.Headers.Add("dapr-api-token", appToken);
                 using var denied = await direct.SendAsync(invalid, TestContext.Current.CancellationToken);
-                denied.StatusCode.ShouldBe(failure.EndsWith("channel", StringComparison.Ordinal) ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden);
+                denied.StatusCode.ShouldBe(failure.EndsWith("channel", StringComparison.Ordinal) ? HttpStatusCode.Unauthorized : HttpStatusCode.NotFound);
+                (await denied.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty();
                 using var deactivateTarget = new HttpRequestMessage(HttpMethod.Delete, $"/actors/ETagActor/{targetId}");
                 deactivateTarget.Headers.Add("dapr-api-token", appToken);
                 using var deactivated = await direct.SendAsync(deactivateTarget, TestContext.Current.CancellationToken);
@@ -367,29 +343,27 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
                 (await target.GetCurrentETagAsync()).ShouldBe(before);
                 (await etag.GetCurrentETagAsync()).ShouldBeNull();
             }
-            // Observe actual sidecar subscriptions before one real SDK signed publication.
+            // The real sidecar has no retired subscription. Direct notification reaches the
+            // real ETag actor through the sidecar without calling the publish RPC.
             using (var metadata = new HttpClient { BaseAddress = new Uri(sidecar.HttpEndpoint) })
-            using (var ready = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken))
             {
-                ready.CancelAfter(TimeSpan.FromSeconds(30));
-                while (true)
+                using var current = JsonDocument.Parse(await metadata.GetStringAsync("/v1.0/metadata", TestContext.Current.CancellationToken));
+                current.RootElement.GetProperty("components").EnumerateArray().ShouldContain(item => item.GetProperty("name").GetString() == component);
+                if (current.RootElement.TryGetProperty("subscriptions", out JsonElement subscriptions))
                 {
-                    using var current = JsonDocument.Parse(await metadata.GetStringAsync("/v1.0/metadata", ready.Token));
-                    if (current.RootElement.GetProperty("subscriptions").EnumerateArray().Any(item => item.EnumerateObject().Single(property => property.Name.Equals("pubsubname", StringComparison.OrdinalIgnoreCase)).Value.GetString() == component
-                        && item.GetProperty("topic").GetString() == "tenant-a.counter.projection-changed")) break;
-                    await Task.Delay(100, ready.Token);
+                    subscriptions.EnumerateArray().ShouldBeEmpty();
                 }
             }
             var notifier = app.Services.GetRequiredService<IProjectionChangeNotifier>();
             notifier.ShouldBeOfType<DaprProjectionChangeNotifier>();
-            var notificationOptions = app.Services.GetRequiredService<IOptions<ProjectionChangeNotifierOptions>>().Value;
-            notificationOptions.Transport.ShouldBe(ProjectionChangeTransport.PubSub); notificationOptions.PubSubName.ShouldBe(component);
-            notificationOptions.ProvenanceAudience.ShouldBe(appId);
-            await notifier.NotifyProjectionChangedAsync("counter", "tenant-a", cancellationToken: TestContext.Current.CancellationToken);
-            rpcObserver.PublishCalls.ShouldBe(1);
-            await notificationObserved.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            notificationHadHttpGeneration.ShouldBeFalse();
+            app.Services.GetRequiredService<IOptions<ProjectionChangeNotifierOptions>>().Value.Transport.ShouldBe(ProjectionChangeTransport.Direct);
+            await notifier.NotifyProjectionChangedAsync("counter", "TeNaNt-A", cancellationToken: TestContext.Current.CancellationToken);
+            string directETag = (await etag.GetCurrentETagAsync()).ShouldNotBeNull();
+            await notifier.NotifyProjectionChangedAsync(new ProjectionChangedDetail("counter", "TeNaNt-A", "scope",
+                new Dictionary<string, string>(StringComparer.Ordinal)), TestContext.Current.CancellationToken);
             string persistedETag = (await etag.GetCurrentETagAsync()).ShouldNotBeNull();
+            persistedETag.ShouldNotBe(directETag);
+            rpcObserver.PublishCalls.ShouldBe(0);
             using (var deactivateETag = new HttpRequestMessage(HttpMethod.Delete, "/actors/ETagActor/counter:tenant-a"))
             {
                 deactivateETag.Headers.Add("dapr-api-token", appToken);
@@ -399,10 +373,9 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
             string actorId = "counter:tenant-a:one";
             var actor = proxyFactory.Create(new ActorId(actorId), "ProjectionActor");
             await actor.InvokeMethodAsync(nameof(IProjectionWriteActor.UpdateProjectionAsync), ProjectionState.FromJsonElement("counter", "tenant-a", JsonSerializer.SerializeToElement(new { count = 7 })), TestContext.Current.CancellationToken);
-            // The real projection update emits another signed notification. Observe its completed
-            // receiver scope before asserting the final durable lease inventory.
-            await secondNotificationObserved.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            rpcObserver.PublishCalls.ShouldBe(2);
+            string writeETag = (await etag.GetCurrentETagAsync()).ShouldNotBeNull();
+            writeETag.ShouldNotBe(persistedETag);
+            rpcObserver.PublishCalls.ShouldBe(0);
             // Re-activation must load the previously persisted projection from the real actor store.
             await DeactivateReplayProjectionAsync();
             var result = await new DefaultProjectionActorInvoker(proxyFactory).InvokeAsync(actorId, "ProjectionActor", new QueryEnvelope("tenant-a", "counter", "one", "get-counter-status", [], "native-query", "native-user", "one"), TestContext.Current.CancellationToken);
@@ -435,10 +408,11 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
                 matching.Headers.GetValues(QueryResponseProvenancePolicy.HeaderName).ShouldHaveSingleItem().ShouldBe("ProjectionBacked");
                 (await matching.Content.ReadAsStringAsync(cancellationToken)).ShouldBeEmpty();
 
-                // Persist revised bytes and observe the callback before reading them from a fresh activation.
+                // Persist revised bytes and require the Direct stamp change before reading from a fresh activation.
                 await actor.InvokeMethodAsync(nameof(IProjectionWriteActor.UpdateProjectionAsync),
                     ProjectionState.FromJsonElement("counter", "tenant-a", JsonSerializer.SerializeToElement(new { count = 8 })), cancellationToken);
-                await thirdNotificationObserved.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+                (await etag.GetCurrentETagAsync()).ShouldNotBeNull().ShouldNotBe(writeETag);
+                rpcObserver.PublishCalls.ShouldBe(0);
                 await DeactivateReplayProjectionAsync();
                 using HttpResponseMessage changed = await SubmitReplayQueryAsync(FirstTag);
                 await AssertTaggedReplayResponseAsync(changed, 8, "Y291bnRlcg.KG75lHOEI4bgk7cOLLQ1JA", cancellationToken);
@@ -485,15 +459,15 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
             if (ambiguityFailure is not null)
             {
                 legacyFinite.ShouldBeTrue();
-                if (ambiguityFailure == "legacy-callback")
+                if (ambiguityFailure == "legacy-direct-notification")
                 {
                     string beforeTag = (await etag.GetCurrentETagAsync()).ShouldNotBeNull();
                     responseLoss.Arm();
-                    using var callback = new HttpRequestMessage(HttpMethod.Post, "/projections/changed")
-                        { Content = JsonContent.Create(new ProjectionChangedNotification("counter", "tenant-a") { Provenance = provenance }) };
-                    callback.Headers.Add("dapr-api-token", appToken);
-                    using var callbackResult = await direct.SendAsync(callback, TestContext.Current.CancellationToken);
-                    callbackResult.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+                    // The native projection callback persists the update and handles the lost Direct
+                    // notifier response without undoing the ETag already persisted by the target actor.
+                    await actor.InvokeMethodAsync(nameof(IProjectionWriteActor.UpdateProjectionAsync),
+                        ProjectionState.FromJsonElement("counter", "tenant-a", JsonSerializer.SerializeToElement(new { count = 9 })),
+                        TestContext.Current.CancellationToken);
                     responseLoss.CompletedResponses.ShouldBe(1);
                     string completedTag = (await etag.GetCurrentETagAsync()).ShouldNotBeNull();
                     completedTag.ShouldNotBe(beforeTag);

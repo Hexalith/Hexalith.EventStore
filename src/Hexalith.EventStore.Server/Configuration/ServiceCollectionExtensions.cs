@@ -252,7 +252,7 @@ public static class EventStoreServerServiceCollectionExtensions {
         _ = services.AddOptions<IdempotencyAdmissionOptions>()
             .Bind(configuration.GetSection("EventStore:IdempotencyAdmission"))
             .ValidateOnStart();
-        services.TryAddSingleton<IValidateOptions<ProjectionChangeNotifierOptions>, ValidateProjectionChangeNotifierOptions>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ProjectionChangeNotifierOptions>, ValidateProjectionChangeNotifierOptions>());
         _ = services.AddOptions<DomainServiceOptions>()
             .Bind(configuration.GetSection("EventStore:DomainServices"))
             .Validate(

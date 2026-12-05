@@ -5,13 +5,12 @@ using System.Text.Json;
 namespace Hexalith.EventStore.IntegrationTests.ContractTests;
 
 /// <summary>
-/// Owns a disposable two-host, two-sidecar Dapr Redis Streams candidate profile.
+/// Owns a disposable two-host, two-sidecar fixture for callback retirement and independent state-store and SignalR proofs.
 /// The component files are test-only and do not change the shipped AppHost or deployment profile.
 /// </summary>
 public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
 {
     private readonly string _componentsPath;
-    private int _subscriptionCount;
 
     private SignalRDaprDistributionFixture(string repositoryRoot)
     {
@@ -31,48 +30,32 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
     /// <summary>Gets the second product host and sidecar.</summary>
     public SignalRDaprDistributionNode Second { get; }
 
-    /// <summary>Gets the SHA-256 of the actual test-only pub/sub component bytes.</summary>
-    public string PubSubComponentSha256 => HashFile(Path.Combine(_componentsPath, "pubsub.yaml"));
-
-    /// <summary>Gets the SHA-256 of the actual test-only state component bytes.</summary>
-    public string StateComponentSha256 => HashFile(Path.Combine(_componentsPath, "statestore.yaml"));
-
-    /// <summary>Gets the SHA-256 of a generated exact-topic subscription's bytes.</summary>
-    public string SubscriptionSha256(int index)
-        => HashFile(Path.Combine(_componentsPath, $"subscription-{index}.yaml"));
-
     /// <summary>Starts both real host/sidecar pairs with the same app identity.</summary>
+    /// <param name="topics">Exact stale subscription topics, or an empty list for a state-only fixture.</param>
+    /// <param name="cancellationToken">The startup cancellation token.</param>
+    /// <param name="stateStorePort">The optional isolated network route for state-store calls.</param>
+    /// <returns>The owned host and sidecar pairs.</returns>
     public static async Task<SignalRDaprDistributionFixture> StartAsync(
         IReadOnlyList<string> topics,
         CancellationToken cancellationToken,
-        bool enablePubSubProjectionTransport = false,
-        string? aggregateActorTypeName = null,
-        int redisPort = 6379)
+        int? stateStorePort = null)
     {
         ArgumentNullException.ThrowIfNull(topics);
-        if (topics.Count == 0)
-        {
-            throw new ArgumentException("At least one exact projection topic is required.", nameof(topics));
-        }
-
-        ArgumentOutOfRangeException.ThrowIfLessThan(redisPort, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(redisPort, 65_535);
+        int redisPort = SignalRDaprDistributionNode.ReadLoopbackPort("EVENTSTORE_TEST_REDIS_PORT", 6379);
 
         string root = FindRepositoryRoot();
         var fixture = new SignalRDaprDistributionFixture(root);
         try
         {
-            await fixture.WriteComponentsAsync(topics, redisPort, cancellationToken).ConfigureAwait(false);
+            await fixture.WriteComponentsAsync(topics, stateStorePort ?? redisPort, redisPort, cancellationToken).ConfigureAwait(false);
             await fixture.First.StartAsync(
-                root, fixture._componentsPath, cancellationToken,
-                enablePubSubProjectionTransport, aggregateActorTypeName).ConfigureAwait(false);
+                root, fixture._componentsPath, cancellationToken).ConfigureAwait(false);
             await fixture.Second.StartAsync(
-                root, fixture._componentsPath, cancellationToken,
-                enablePubSubProjectionTransport, aggregateActorTypeName).ConfigureAwait(false);
+                root, fixture._componentsPath, cancellationToken).ConfigureAwait(false);
             if (fixture.First.ApplicationProcessId == fixture.Second.ApplicationProcessId
                 || fixture.First.SidecarProcessId == fixture.Second.SidecarProcessId)
             {
-                throw new InvalidOperationException("Qualification requires two independent host and sidecar processes.");
+                throw new InvalidOperationException("The fixture requires two independent host and sidecar processes.");
             }
 
             return fixture;
@@ -84,34 +67,8 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
         }
     }
 
-    /// <summary>Restarts the second sidecar after a bounded outage.</summary>
-    public Task RestartSecondSidecarAsync(CancellationToken cancellationToken)
-        => Second.StartSidecarAsync(_componentsPath, cancellationToken);
-
-    /// <summary>Adds an exact topic to the disposable catalog; sidecars must reload it before delivery is claimed.</summary>
-    public async Task<int> AddExactTopicAsync(string topic, CancellationToken cancellationToken)
-    {
-        int index = _subscriptionCount;
-        await WriteSubscriptionAsync(topic, index, cancellationToken).ConfigureAwait(false);
-        _subscriptionCount++;
-        return index;
-    }
-
-    /// <summary>Reloads both fixture sidecars while leaving product hosts and their SignalR connections running.</summary>
-    public async Task ReloadSidecarsAsync(CancellationToken cancellationToken)
-    {
-        await Second.StopSidecarAsync().ConfigureAwait(false);
-        await First.StopSidecarAsync().ConfigureAwait(false);
-        await First.StartSidecarAsync(_componentsPath, cancellationToken).ConfigureAwait(false);
-        await Second.StartSidecarAsync(_componentsPath, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Restarts the second complete replica with its original application and component configuration.</summary>
-    public async Task RestartSecondAsync(CancellationToken cancellationToken, bool renewInternalGrpcEndpoint = false)
-    {
-        await Second.RestartApplicationAsync(cancellationToken).ConfigureAwait(false);
-        await Second.StartSidecarAsync(_componentsPath, cancellationToken, renewInternalGrpcEndpoint).ConfigureAwait(false);
-    }
+    /// <summary>Starts the previously stopped second replica with its original sidecar configuration.</summary>
+    internal Task StartSecondAsync(CancellationToken cancellationToken) => Second.StartAsync(RepositoryRoot, _componentsPath, cancellationToken);
 
     /// <summary>Retains exact component bytes, redacted process logs, and source/binary identities when requested.</summary>
     /// <param name="scenario">The scenario or failure-diagnostic label.</param>
@@ -158,6 +115,7 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
             "tests/Hexalith.EventStore.IntegrationTests/ContractTests/SignalRDaprDistributionRuntimeProofTests.cs",
             "tests/Hexalith.EventStore.IntegrationTests/ContractTests/SignalRDaprProjectionDispatchProofTests.cs",
             "src/Hexalith.EventStore/Controllers/ProjectionNotificationController.cs",
+            "src/Hexalith.EventStore/Extensions/ProjectionNotificationEndpointExtensions.cs",
             "src/Hexalith.EventStore/Authentication/ProjectionNotificationProvenanceVerifier.cs",
             "src/Hexalith.EventStore/Validation/ProjectionChangedNotificationValidator.cs",
             "src/Hexalith.EventStore/SignalRHub/ProjectionChangedHub.cs",
@@ -193,7 +151,7 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
             "src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj",
             "src/Hexalith.EventStore.AppHost/Program.cs",
             "src/Hexalith.EventStore.AppHost/DaprComponents/pubsub.yaml",
-            "deploy/dapr/subscription-projection-changed.yaml",
+            "src/Hexalith.EventStore/Controllers/RetiredProjectionNotificationAttribute.cs",
             "_bmad-output/implementation-artifacts/spec-2-13-dapr-notification-distribution-qualification.md",
             "_bmad-output/implementation-artifacts/2-13-dapr-notification-distribution-qualification.md",
             "_bmad-output/planning-artifacts/architecture.md",
@@ -273,7 +231,7 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
         }
     }
 
-    private async Task WriteComponentsAsync(IReadOnlyList<string> topics, int redisPort, CancellationToken cancellationToken)
+    private async Task WriteComponentsAsync(IReadOnlyList<string> topics, int stateStorePort, int redisPort, CancellationToken cancellationToken)
     {
         string state = $"""
             apiVersion: dapr.io/v1alpha1
@@ -285,7 +243,7 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
               version: v1
               metadata:
                 - name: redisHost
-                  value: "127.0.0.1:{redisPort}"
+                  value: "127.0.0.1:{stateStorePort}"
                 - name: redisPassword
                   value: ""
                 - name: actorStateStore
@@ -295,6 +253,12 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
             scopes:
               - eventstore
             """;
+        await File.WriteAllTextAsync(Path.Combine(_componentsPath, "statestore.yaml"), state + "\n", Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        if (topics.Count == 0)
+        {
+            return;
+        }
+
         string pubsub = $$"""
             apiVersion: dapr.io/v1alpha1
             kind: Component
@@ -313,13 +277,11 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
             scopes:
               - eventstore
             """;
-        await File.WriteAllTextAsync(Path.Combine(_componentsPath, "statestore.yaml"), state + "\n", Encoding.UTF8, cancellationToken).ConfigureAwait(false);
         await File.WriteAllTextAsync(Path.Combine(_componentsPath, "pubsub.yaml"), pubsub + "\n", Encoding.UTF8, cancellationToken).ConfigureAwait(false);
         for (int index = 0; index < topics.Count; index++)
         {
             await WriteSubscriptionAsync(topics[index], index, cancellationToken).ConfigureAwait(false);
         }
-        _subscriptionCount = topics.Count;
     }
 
     private async Task WriteSubscriptionAsync(string topic, int index, CancellationToken cancellationToken)
@@ -333,7 +295,7 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
                 apiVersion: dapr.io/v2alpha1
                 kind: Subscription
                 metadata:
-                  name: projection-qualification-{index}
+                  name: legacy-projection-subscription-{index}
                 spec:
                   pubsubname: pubsub
                   topic: "{topic}"
