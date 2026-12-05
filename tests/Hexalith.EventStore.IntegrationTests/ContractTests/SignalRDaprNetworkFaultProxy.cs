@@ -15,6 +15,7 @@ public sealed class SignalRDaprNetworkFaultProxy : IAsyncDisposable
     private readonly ConcurrentDictionary<long, (TcpClient Incoming, TcpClient Outgoing)> _connections = new();
     private readonly ConcurrentDictionary<long, Task> _forwarders = new();
     private readonly Task _accepting;
+    private readonly int _redisPort;
     private long _nextId;
     private long _rejected;
     private long _disconnected;
@@ -23,8 +24,10 @@ public sealed class SignalRDaprNetworkFaultProxy : IAsyncDisposable
     private int _blackholed;
 
     /// <summary>Starts a transparent test-only route to the existing loopback Redis service.</summary>
-    public SignalRDaprNetworkFaultProxy()
+    /// <param name="redisPort">The fixture Redis provider port.</param>
+    public SignalRDaprNetworkFaultProxy(int redisPort)
     {
+        _redisPort = redisPort;
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _accepting = AcceptAsync();
@@ -51,7 +54,7 @@ public sealed class SignalRDaprNetworkFaultProxy : IAsyncDisposable
         Interlocked.Exchange(ref _blocked, 1);
         foreach ((TcpClient incoming, TcpClient outgoing) in _connections.Values)
         {
-            incoming.Dispose();
+            Reset(incoming);
             outgoing.Dispose();
             Interlocked.Increment(ref _disconnected);
         }
@@ -95,7 +98,7 @@ public sealed class SignalRDaprNetworkFaultProxy : IAsyncDisposable
                 if (Volatile.Read(ref _blocked) != 0)
                 {
                     Interlocked.Increment(ref _rejected);
-                    incoming.Dispose();
+                    Reset(incoming);
                     continue;
                 }
 
@@ -122,10 +125,16 @@ public sealed class SignalRDaprNetworkFaultProxy : IAsyncDisposable
                 // Recheck after registration so a concurrent fault cannot leave a live bypass.
                 if (Volatile.Read(ref _blocked) != 0 || _stopping.IsCancellationRequested)
                 {
+                    if (Volatile.Read(ref _blocked) != 0)
+                    {
+                        Interlocked.Increment(ref _rejected);
+                        Reset(incoming);
+                    }
+
                     return;
                 }
 
-                await outgoing.ConnectAsync(IPAddress.Loopback, 6379, _stopping.Token).ConfigureAwait(false);
+                await outgoing.ConnectAsync(IPAddress.Loopback, _redisPort, _stopping.Token).ConfigureAwait(false);
                 NetworkStream source = incoming.GetStream();
                 NetworkStream target = outgoing.GetStream();
                 Task upload = ForwardOpaqueBytesAsync(source, target);
@@ -143,6 +152,26 @@ public sealed class SignalRDaprNetworkFaultProxy : IAsyncDisposable
             {
                 _connections.TryRemove(id, out _);
             }
+        }
+    }
+
+    private static void Reset(TcpClient connection)
+    {
+        try
+        {
+            // Abort the sidecar-facing socket instead of sending a graceful TCP FIN.
+            if (connection.Client is { } socket)
+            {
+                socket.LingerState = new LingerOption(enable: true, seconds: 0);
+            }
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or SocketException)
+        {
+            // The forwarder can close the socket while the fault is being applied.
+        }
+        finally
+        {
+            connection.Dispose();
         }
     }
 

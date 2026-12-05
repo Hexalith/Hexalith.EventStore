@@ -47,7 +47,7 @@
 
 | Method | Route | Controller | Auth | Notes |
 |--------|-------|------------|------|-------|
-| `POST` | `/projections/changed` | `ProjectionNotificationController.OnProjectionChanged` | `SidecarChannelPolicy` | DAPR pub/sub subscription `*.*.projection-changed`. Verifies signed publisher provenance, regenerates actor-cache stamp via `IETagActor`, broadcasts to SignalR (fail-open). Non-200 triggers DAPR retry. |
+| `POST` | `/projections/changed` | `ProjectionNotificationController.OnProjectionChanged` | `SidecarChannelPolicy` | Retired compatibility endpoint. Authenticated requests return 404 before model binding and cannot regenerate an ETag or broadcast. |
 
 ### Admin endpoints exposed *on the gateway* (service-to-service / global-admin)
 

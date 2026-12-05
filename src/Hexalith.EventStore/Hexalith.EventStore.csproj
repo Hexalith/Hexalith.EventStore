@@ -39,6 +39,10 @@
     <PackageReference Include="Hexalith.EventStore.Gateway" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(HexalithUsePublishedSdkForHostedTests)' == 'true'">
+    <DefineConstants>$(DefineConstants);PUBLISHED_GATEWAY_HOSTED_TESTS</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(EnablePrivateCatalogInvocationProof)' == 'true'">
     <DefineConstants>$(DefineConstants);PRIVATE_CATALOG_INVOCATION_PROOF</DefineConstants>
   </PropertyGroup>

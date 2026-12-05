@@ -1,3 +1,4 @@
+using Dapr.Actors;
 using Dapr.Actors.Client;
 using Dapr.Client;
 
@@ -5,11 +6,11 @@ using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Projections;
 using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Server.Projections;
-using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -40,8 +41,10 @@ public sealed class CatalogRemoteAdapterCancellationTests
         var first = fixture.Candidate();
         await fixture.ActivateAsync(first);
         DaprClient backend = Substitute.For<DaprClient>();
+        IETagActor etagActor = Substitute.For<IETagActor>();
+        etagActor.RegenerateAsync().Returns(_ => Task.FromException<string>(new TimeoutException("ETag update response lost.")));
         ConfigureLostResponses(backend);
-        Func<CancellationToken, Task> invoke = Adapter(adapter, backend);
+        Func<CancellationToken, Task> invoke = Adapter(adapter, backend, etagActor);
         using var cancellation = new CancellationTokenSource();
         if (!dispatched) await cancellation.CancelAsync();
 
@@ -56,7 +59,8 @@ public sealed class CatalogRemoteAdapterCancellationTests
                 await Should.ThrowAsync<TimeoutException>(() => invoke(cancellation.Token));
         }
 
-        int writes = backend.ReceivedCalls().Count(call => call.GetMethodInfo().Name is "PublishEventAsync" or "TrySaveStateAsync");
+        int writes = backend.ReceivedCalls().Count(call => call.GetMethodInfo().Name is "PublishEventAsync" or "TrySaveStateAsync")
+            + etagActor.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IETagActor.RegenerateAsync));
         writes.ShouldBe(dispatched ? 1 : 0);
         var leases = (await fixture.Store.ReadAsync(default)).State.Leases;
         if (dispatched)
@@ -69,7 +73,7 @@ public sealed class CatalogRemoteAdapterCancellationTests
         else leases.ShouldBeEmpty();
     }
 
-    private static Func<CancellationToken, Task> Adapter(string adapter, DaprClient backend)
+    private static Func<CancellationToken, Task> Adapter(string adapter, DaprClient backend, IETagActor etagActor)
     {
         var identity = new AggregateIdentity("tenant-a", "counter", "counter-one");
         switch (adapter)
@@ -88,11 +92,11 @@ public sealed class CatalogRemoteAdapterCancellationTests
                 return token => letters.PublishDeadLetterAsync(identity, message, token);
             case "projection":
             case "projection-detail":
-                IWorkloadAssertionIssuer issuer = Substitute.For<IWorkloadAssertionIssuer>();
-                issuer.IssueAsync(Arg.Any<WorkloadAssertionRequest>(), Arg.Any<CancellationToken>()).Returns(ValueTask.FromResult<string?>("fixture-provenance"));
-                var notifier = new DaprProjectionChangeNotifier(backend, Substitute.For<IActorProxyFactory>(),
-                    Substitute.For<IProjectionChangedBroadcaster>(), Options.Create(new ProjectionChangeNotifierOptions { Transport = ProjectionChangeTransport.PubSub }),
-                    NullLogger<DaprProjectionChangeNotifier>.Instance, issuer);
+                IActorProxyFactory proxyFactory = Substitute.For<IActorProxyFactory>();
+                proxyFactory.CreateActorProxy<IETagActor>(Arg.Any<ActorId>(), ETagActor.ETagActorTypeName).Returns(etagActor);
+                var notifier = new DaprProjectionChangeNotifier(backend, proxyFactory,
+                    Substitute.For<IProjectionChangedBroadcaster>(), Options.Create(new ProjectionChangeNotifierOptions()),
+                    NullLogger<DaprProjectionChangeNotifier>.Instance);
                 return adapter == "projection"
                     ? token => notifier.NotifyProjectionChangedAsync("counter", identity.TenantId, identity.AggregateId, token)
                     : token => notifier.NotifyProjectionChangedAsync(new ProjectionChangedDetail("counter", identity.TenantId, null, new Dictionary<string, string>()), token);
@@ -111,8 +115,6 @@ public sealed class CatalogRemoteAdapterCancellationTests
             Arg.Any<Dictionary<string, string>>(), Arg.Any<CancellationToken>()).Returns(_ => Task.FromException(new TimeoutException("Publish response lost.")));
         backend.PublishEventAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<DeadLetterMessage>(),
             Arg.Any<Dictionary<string, string>>(), Arg.Any<CancellationToken>()).Returns(_ => Task.FromException(new TimeoutException("Publish response lost.")));
-        backend.PublishEventAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Hexalith.EventStore.Contracts.Projections.ProjectionChangedNotification>(),
-            Arg.Any<CancellationToken>()).Returns(_ => Task.FromException(new TimeoutException("Publish response lost.")));
         backend.GetStateAndETagAsync<CommandCorrelationIndexRecord>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ConsistencyMode?>(),
             Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>()).Returns((default(CommandCorrelationIndexRecord)!, string.Empty));
         backend.TrySaveStateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CommandCorrelationIndexRecord>(), Arg.Any<string>(),

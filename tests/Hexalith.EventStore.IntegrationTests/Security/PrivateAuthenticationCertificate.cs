@@ -38,12 +38,18 @@ internal sealed class PrivateAuthenticationCertificate : IDisposable
     internal string Password => _password;
 
     /// <summary>Creates a client that trusts only this run's certificate, retaining chain and hostname checks.</summary>
-    internal HttpClient CreateClient(Uri endpoint)
+    internal HttpClient CreateClient(Uri endpoint) => new(CreateHandler())
+    {
+        BaseAddress = endpoint,
+        Timeout = TimeSpan.FromSeconds(15),
+    };
+
+    /// <summary>Creates a transport handler with the same run-private trust policy for protocol clients.</summary>
+    internal SocketsHttpHandler CreateHandler()
     {
         var chain = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust };
         chain.CustomTrustStore.Add(_certificate);
-        var handler = new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { CertificateChainPolicy = chain } };
-        return new HttpClient(handler) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(15) };
+        return new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { CertificateChainPolicy = chain } };
     }
 
     /// <inheritdoc/>

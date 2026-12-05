@@ -113,7 +113,7 @@ public sealed class TechnicalHttpRouteCatalogReceiver
             if (!channel && !markedSdkAction) { await next(context).ConfigureAwait(false); return; }
             if (channel && !DaprAppChannelToken.IsAdmitted(DaprAppChannelToken.Verify(context.Request, app.Configuration, app.Environment)))
             { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
-            RouteCatalogNativeActorTransport? native = null; RouteCatalogDaprCallbackTransport? callback = null;
+            RouteCatalogNativeActorTransport? native = null;
             if (context.GetEndpoint() is RouteEndpoint nativeEndpoint)
             {
                 bool discovery;
@@ -121,12 +121,16 @@ public sealed class TechnicalHttpRouteCatalogReceiver
                 using (var images = fence.BeginPrivateImagePrecheck())
                 {
                     var nativePass = new TechnicalHttpObservationPass(app.Services);
-                    native = fence._native?.Observe(nativeEndpoint, nativePass); callback = fence._callbacks?.Observe(nativeEndpoint, nativePass);
+                    native = fence._native?.Observe(nativeEndpoint, nativePass);
+                    var callback = fence._callbacks?.Observe(nativeEndpoint, nativePass);
                     string? nativeFingerprint = native is not null || callback is not null ? fence.Fingerprint(nativeEndpoint, nativePass, out _) : null;
                     nativePass.Complete();
                     if (native is not null && (!fence._native!.Allows(context) || nativeFingerprint is null || native.Verbs != context.Request.Method)
                         || callback is not null && (nativeFingerprint is null || callback.Verbs != context.Request.Method))
                     { context.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
+                    // This exact SDK action is retired. Refusal needs no catalog authority or dispatch lease.
+                    if (callback?.Kind == "projection-notification")
+                    { context.Response.StatusCode = StatusCodes.Status404NotFound; return; }
                     discovery = native?.Kind is "config" or "health" || callback?.Kind == "subscribe";
                 }
                 // These real sidecar handshake/discovery protocols must work before catalog activation.
@@ -145,9 +149,9 @@ public sealed class TechnicalHttpRouteCatalogReceiver
                     ? StatusCodes.Status404NotFound : StatusCodes.Status403Forbidden;
                 return;
             }
-            if (native is not null || callback is not null)
+            if (native is not null)
             {
-                await fence.InvokeNativeAsync(context, next, endpoint, native, callback).ConfigureAwait(false); return;
+                await fence.InvokeNativeAsync(context, next, endpoint, native).ConfigureAwait(false); return;
             }
             if (captured.StartsWith("technical:", StringComparison.Ordinal))
             {
@@ -333,7 +337,7 @@ public sealed class TechnicalHttpRouteCatalogReceiver
     }
 
     private async Task InvokeNativeAsync(HttpContext context, RequestDelegate next, RouteEndpoint endpoint,
-        RouteCatalogNativeActorTransport? native, RouteCatalogDaprCallbackTransport? callback)
+        RouteCatalogNativeActorTransport native)
     {
         DispatchDiagnostics? diagnostics = DispatchDiagnostics.Create<TechnicalHttpRouteCatalogReceiver>(context.RequestServices, context.RequestAborted);
         RouteCatalogDispatchLease? lease = null;
@@ -343,15 +347,15 @@ public sealed class TechnicalHttpRouteCatalogReceiver
             {
                 var authority = context.RequestServices.GetRequiredService<IRouteCatalogAuthority>();
                 lease = await AcquireDispatchAsync(authority, IsReadOnlyAggregateActorMethod(context, native),
-                    native is not null, context.RequestAborted).ConfigureAwait(false);
+                    true, context.RequestAborted).ConfigureAwait(false);
                 stage?.Complete();
             }
             var snapshot = lease.Snapshot;
             if (snapshot.Envelope.SchemaVersion != 3 || snapshot.Envelope.Profile != "Development" || snapshot.ActivationBindingDigest is null
-                || native is not null && !_native!.AllowsSnapshot(context, snapshot)
+                || !_native!.AllowsSnapshot(context, snapshot)
                 || !snapshot.AuxiliaryOperations.Any(operation => operation.AppId == snapshot.LocalAppId
                     && operation.Method == endpoint.RoutePattern.RawText!.Trim('/')
-                    && (native is not null ? operation.NativeActor == native : operation.DaprCallback == callback)))
+                    && operation.NativeActor == native))
                 throw new RouteCatalogUnavailableException("The actual SDK native callback code and runtime inventory is not committed.", RouteCatalogRefusalReason.Inventory);
         }
         catch (RouteCatalogUnavailableException)

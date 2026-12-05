@@ -28,7 +28,7 @@
     { "from": "eventstore", "to": "sample/tenants/custom domain services", "type": "DAPR service invocation" },
     { "from": "eventstore", "to": "state store", "type": "DAPR state (actor-scoped)" },
     { "from": "eventstore", "to": "pub/sub", "type": "DAPR pub/sub (CloudEvents 1.0)" },
-    { "from": "pub/sub", "to": "eventstore /projections/changed", "type": "DAPR subscription *.*.projection-changed" },
+    { "from": "EventStore Direct notifier", "to": "ETag actor and SignalR", "type": "Dapr actor proxy plus SignalR" },
     { "from": "eventstore", "to": "clients", "type": "SignalR (ProjectionChangedHub, Redis backplane)" },
     { "from": "admin-server", "to": "eventstore", "type": "DAPR service invocation (write delegation) + state reads" },
     { "from": "admin-ui/admin-cli/admin-mcp", "to": "admin-server", "type": "REST (JWT)" },

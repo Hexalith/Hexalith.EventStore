@@ -32,8 +32,8 @@ accepted_exceptions:
       docs/operations/redis-signalr-channel-isolation.md and grants nothing beyond this entry.
     missing_guarantees:
       - >-
-        Tenant enrollment: CFD-1 topics are {tenantId}.{projectionType}.projection-changed.
-        pubsub.redis (Redis Streams) treats the shipped wildcard subscription
+        Historical tenant enrollment: CFD-1 topics were {tenantId}.{projectionType}.projection-changed.
+        pubsub.redis (Redis Streams) treats the former wildcard subscription
         *.*.projection-changed as one literal stream, so no tenant topic is delivered.
         Fan-out worked only with exact per-tenant subscriptions and an operator sidecar
         reload; new tenants are not enrolled automatically.
@@ -47,7 +47,7 @@ accepted_exceptions:
         Dapr 1.18.1, below the AD-26 1.18.3 floor, with no durable broker, runtime or
         binding-capable AD-36 issuer selected.
     alternatives:
-      - Dapr pub/sub fan-out with a per-replica consumer group; blocked by the three gaps above.
+      - Historical Dapr pub/sub fan-out with a per-replica consumer group. Story 5.5 withdrew projection notification PubSub pending an independently verified broker-topic contract.
       - bindings.azure.signalr output binding; not run, because the owner excluded Azure from MVP on 2026-10-20, and the binding does not own self-hosted negotiation or group membership.
       - One fixed topic with tenant filtering in the application; avoids enrollment but changes the Story 2.8 / CFD-1 topic contract and AD-36 topic-bound provenance.
       - One EventStore replica with no multi-replica freshness claim (AD-26); needs no exception.
@@ -89,9 +89,9 @@ accepted_exceptions:
     guard_handoff: 3-17-dapr-boundary-inventory-and-enforcement
     review_removal_trigger: >-
       Review this entry when any of the following changes, and remove it only when all
-      hold: (1) an unpatched daprd at or above the AD-26 floor passes
-      DaprRedisStreams_ReplicaRestart_ReauthorizesAndReconcilesPersistedState (today it
-      passes only with HEXALITH_STORY_2_13_DAPRD_PATH pointing at the patched build);
+      hold: (1) an unpatched daprd at or above the AD-26 floor passes the behavior
+      covered by the historical DaprRedisStreams_ReplicaRestart_ReauthorizesAndReconcilesPersistedState
+      experiment (it passed only with HEXALITH_STORY_2_13_DAPRD_PATH pointing at the patched build);
       (2) a tenant-topic enrollment design exists; (3) an AD-26 profile names a durable
       broker and binding-capable issuer. Any change to the allowed paths, package
       version, configuration keys, Redis server major version or replica topology, or

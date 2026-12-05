@@ -347,29 +347,12 @@ $ curl -X POST https://localhost:5001/api/v1/queries/validate \
 
 If authorization fails, the endpoint still returns `200 OK`, but `isAuthorized` is `false`; `reason` is safe human-readable detail and `reasonCode` is the stable machine-readable denial category. Runtime query submission returns RFC 7807 401/403/503 responses for authentication, authorization, and validator-infrastructure failures.
 
-## POST /projections/changed
+## POST /projections/changed (retired)
 
-Notify the Command API that a projection changed so it can regenerate the actor-cache stamp and optionally broadcast a SignalR refresh signal.
-
-This endpoint is designed for internal projection/update flows rather than browser clients. The current implementation consumes a `ProjectionChangedNotification` payload:
-
-| Field          | Type   | Required | Description                                                                   |
-| -------------- | ------ | -------- | ----------------------------------------------------------------------------- |
-| projectionType | string | Yes      | Kebab-case projection name, for example `counter` or `order-list`.            |
-| tenantId       | string | Yes      | Kebab-case tenant identifier.                                                 |
-| entityId       | string | No       | Optional entity identifier reserved for finer-grained invalidation scenarios. |
-
-### Example Payload
-
-```json
-{
-    "projectionType": "counter",
-    "tenantId": "tenant-a",
-    "entityId": "counter-1"
-}
-```
-
-The API uses this signal to refresh the actor-cache stamp and, when SignalR is enabled, broadcast a `ProjectionChanged` message to subscribed clients in the corresponding `{projectionType}:{tenantId}` group.
+This former Dapr callback is retained for compatibility. It requires the sidecar
+channel credential and returns an empty `404 Not Found` to authenticated
+requests before reading or validating the body. It does not update the ETag
+actor or broadcast. EventStore now uses [Direct notifications](../guides/configuration-reference.md#projection-notification-transport).
 
 ## SignalR Hub: /hubs/projection-changes
 
@@ -465,7 +448,7 @@ Projection type names are base64url-encoded inside self-routing ETags. Replay pr
 - Use short kebab-case names (e.g., `order-list`, `product-catalog`, `user-profile`) — the API validator enforces the pattern `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`
 - Omit namespace prefixes — projection type names are already scoped by tenant and domain
 - Omit suffixes like `-projection`, `-readmodel`, or version numbers — these add bytes without adding clarity
-- The `projectionType` field in `POST /projections/changed` and SignalR group names uses the same short name
+- Use the same short projection type in Direct notifications and SignalR group names
 
 > **Reference:** FR64 — projection type names should be short for compact ETags.
 

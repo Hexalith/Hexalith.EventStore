@@ -8,17 +8,24 @@ namespace Hexalith.EventStore.Server.Configuration;
 /// <summary>
 /// Validates projection change notifier configuration.
 /// </summary>
-/// <param name="provenanceIssuer">
-/// The issuer of notification provenance. The pub/sub transport is valid only when it can bind provenance to the
-/// notification's tenant, projection type, and topic.
-/// </param>
-public sealed class ValidateProjectionChangeNotifierOptions(IWorkloadAssertionIssuer? provenanceIssuer = null)
-    : IValidateOptions<ProjectionChangeNotifierOptions>
+public sealed class ValidateProjectionChangeNotifierOptions : IValidateOptions<ProjectionChangeNotifierOptions>
 {
+    /// <summary>Gets the startup and runtime migration message for the retired transport.</summary>
+    internal const string PubSubRetiredMessage = "Dapr projection notification PubSub is no longer supported. Set EventStore:ProjectionChanges:Transport=Direct and remove the stale projection-changed subscription resources.";
+
+    /// <summary>Initializes the options validator.</summary>
+    /// <param name="provenanceIssuer">A former notification provenance issuer, retained for compatibility.</param>
+    public ValidateProjectionChangeNotifierOptions(IWorkloadAssertionIssuer? provenanceIssuer = null) => _ = provenanceIssuer;
+
     /// <inheritdoc/>
     public ValidateOptionsResult Validate(string? name, ProjectionChangeNotifierOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+
+        if (options.Transport == ProjectionChangeTransport.PubSub)
+        {
+            return ValidateOptionsResult.Fail(PubSubRetiredMessage);
+        }
 
         if (string.IsNullOrWhiteSpace(options.PubSubName))
         {
@@ -28,14 +35,6 @@ public sealed class ValidateProjectionChangeNotifierOptions(IWorkloadAssertionIs
         if (!Enum.IsDefined(typeof(ProjectionChangeTransport), options.Transport))
         {
             return ValidateOptionsResult.Fail("Projection change transport must be a defined value.");
-        }
-
-        // Story 5.5: the receiver denies unbound provenance, so pub/sub without a binding issuer would silently drop
-        // every notification. Refuse it before the host starts.
-        if (options.Transport == ProjectionChangeTransport.PubSub && !CanBindProjectionNotifications())
-        {
-            return ValidateOptionsResult.Fail(
-                "Projection change pub/sub transport requires an issuer that binds each notification to its tenant, projection type, and topic. The built-in JWT issuer supports these bindings only in an admitted symmetric signing mode; otherwise use Transport=Direct.");
         }
 
         if (options.MaxDetailMetadataEntries is < 1 or > ProjectionChangedMetadataLimits.MaximumEntries)
@@ -56,8 +55,4 @@ public sealed class ValidateProjectionChangeNotifierOptions(IWorkloadAssertionIs
 
         return ValidateOptionsResult.Success;
     }
-
-    private bool CanBindProjectionNotifications() => provenanceIssuer is JwtWorkloadAssertionIssuer jwtIssuer
-        ? jwtIssuer.CanBindProjectionNotifications
-        : provenanceIssuer?.CanBindResources == true;
 }

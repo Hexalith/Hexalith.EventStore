@@ -17,8 +17,19 @@ deploy/
     accesscontrol.eventstore-admin.yaml # Admin.Server access control (deny-by-default)
     accesscontrol.sample.yaml     # Sample domain-service access control (deny-by-default)
     subscription-sample-counter.yaml       # Sample subscription template
-    subscription-projection-changed.yaml   # Projection change subscription
 ```
+
+## Projection notification migration
+
+Before upgrading a deployment that used Dapr projection notifications, set
+`EventStore__ProjectionChanges__Transport=Direct` or remove the override to use
+the default. Remove the old `projection-changed` Subscription and any custom
+subscriptions to `/projections/changed` from deployment inputs and existing
+sidecars. This includes exact-topic subscriptions. The gateway rejects `PubSub`
+at startup and no longer advertises a projection notification subscription.
+Dapr projection notification distribution is not supported. Keep domain-event
+pub/sub components, subscriptions, and app-health configuration unchanged.
+The optional SignalR Redis backplane remains available where supported.
 
 ## Backend Compatibility Matrix
 

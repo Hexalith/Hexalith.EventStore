@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -43,7 +44,7 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
     /// <summary>Gets the explicitly selected fixture runtime, or the installed runtime when no selection is supplied.</summary>
     public string SidecarExecutablePath { get; }
 
-    /// <summary>Gets the selected runtime hash, which must remain unchanged across starts and restarts.</summary>
+    /// <summary>Gets the selected runtime hash, which must remain unchanged before startup.</summary>
     public string SidecarExecutableSha256 { get; }
 
     /// <summary>Gets the application HTTP port.</summary>
@@ -56,7 +57,7 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
     public int DaprGrpcPort { get; }
 
     /// <summary>Gets the sidecar internal gRPC port.</summary>
-    public int DaprInternalGrpcPort { get; private set; }
+    public int DaprInternalGrpcPort { get; }
 
     /// <summary>Gets the sidecar metrics port.</summary>
     public int MetricsPort { get; }
@@ -86,9 +87,7 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
     public async Task StartAsync(
         string repositoryRoot,
         string componentsPath,
-        CancellationToken cancellationToken,
-        bool enablePubSubProjectionTransport = false,
-        string? aggregateActorTypeName = null)
+        CancellationToken cancellationToken)
     {
         string assembly = Path.Combine(repositoryRoot, "src", "Hexalith.EventStore", "bin", "Debug", "net11.0", "Hexalith.EventStore.dll");
         if (!File.Exists(assembly))
@@ -122,16 +121,11 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
         application.Environment["Authentication__JwtBearer__RequireHttpsMetadata"] = "false";
         application.Environment["Authentication__JwtBearer__AllowInsecureSymmetricKey"] = "true";
         application.Environment["EventStore__SignalR__Enabled"] = "true";
+        application.Environment["EventStore__SignalR__RuntimeProof__Enabled"] = "true";
         application.Environment["EventStore__OpenApi__Enabled"] = "false";
         application.Environment["Logging__LogLevel__Default"] = "Information";
         application.Environment["Logging__LogLevel__Hexalith.EventStore.Controllers.ProjectionNotificationController"] = "Debug";
         application.Environment["Logging__LogLevel__Hexalith.EventStore.Server.Actors.ETagActor"] = "Debug";
-        if (enablePubSubProjectionTransport)
-        {
-            application.Environment["EventStore__ProjectionChanges__Transport"] = "PubSub";
-            ArgumentException.ThrowIfNullOrWhiteSpace(aggregateActorTypeName);
-            application.Environment["EventStore__Actors__AggregateActorTypeName"] = aggregateActorTypeName;
-        }
         _ = application.Environment.Remove("EVENTSTORE_SIGNALR_REDIS");
         _ = application.Environment.Remove("EventStore__SignalR__BackplaneRedisConnectionString");
         _applicationStartInfo = application;
@@ -141,54 +135,53 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
         await WaitForHealthyAsync(AppEndpoint, "/alive", _application, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Restarts just the owned SignalR host, leaving its Dapr sidecar and network identity alone.</summary>
+    internal async Task RestartApplicationAsync(CancellationToken cancellationToken)
+    {
+        ProcessStartInfo startInfo = _applicationStartInfo ?? throw new InvalidOperationException("The fixture host was not started.");
+        await StopProcessAsync(_application).ConfigureAwait(false);
+        _application = null;
+        _application = StartCapturedProcess(startInfo, _applicationLog);
+        await WaitForHealthyAsync(AppEndpoint, "/alive", _application, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Waits for the owned sidecar to report that the exact event was dropped after a callback 404.</summary>
+    internal async Task WaitForRetiredDeliveryAsync(string eventId, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            while (!_sidecarLog.Any(line => line.Contains($"pub/sub event {eventId}:", StringComparison.Ordinal)
+                && line.Contains("non-retriable error", StringComparison.OrdinalIgnoreCase)
+                && line.Contains("status code returned: 404", StringComparison.Ordinal)))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(50), timeout.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"{Name} did not report a non-retryable callback 404 for event {eventId}. {SnapshotDiagnostics()}");
+        }
+    }
+
     /// <summary>Stops this node's sidecar so the test can exercise outage and recovery.</summary>
-    public async Task StopSidecarAsync()
+    private async Task StopSidecarAsync()
     {
         await StopProcessAsync(_sidecar).ConfigureAwait(false);
         _sidecar = null;
     }
 
-    /// <summary>Stops the owned replica and sidecar, leaving its configuration available for restart.</summary>
-    public async Task StopAsync()
+    /// <summary>Stops the owned replica and sidecar, and discards their process handles.</summary>
+    internal async Task StopAsync()
     {
         await StopSidecarAsync().ConfigureAwait(false);
         await StopProcessAsync(_application).ConfigureAwait(false);
         _application = null;
     }
 
-    /// <summary>Restarts the same application configuration without inheriting any old hub membership.</summary>
-    public async Task RestartApplicationAsync(CancellationToken cancellationToken)
+    private async Task StartSidecarAsync(string componentsPath, CancellationToken cancellationToken)
     {
-        if (_application is not null || _applicationStartInfo is null)
-        {
-            throw new InvalidOperationException("Stop a previously started application before restarting it.");
-        }
-
-        _application = StartCapturedProcess(_applicationStartInfo, _applicationLog);
-        await WaitForHealthyAsync(AppEndpoint, "/alive", _application, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Starts this node's sidecar after an outage.</summary>
-    public async Task StartSidecarAsync(
-        string componentsPath,
-        CancellationToken cancellationToken,
-        bool renewInternalGrpcEndpoint = false)
-    {
-        if (_sidecar is not null)
-        {
-            throw new InvalidOperationException("Sidecar is already running.");
-        }
-
-        if (renewInternalGrpcEndpoint)
-        {
-            int replacementPort = ReservePort();
-            if (replacementPort == DaprInternalGrpcPort)
-            {
-                throw new InvalidOperationException("The diagnostic replacement must have a fresh internal gRPC endpoint.");
-            }
-            DaprInternalGrpcPort = replacementPort;
-        }
-
         if (!string.Equals(HashSidecarExecutable(), SidecarExecutableSha256, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The selected fixture runtime changed after its identity was captured.");
@@ -211,8 +204,8 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
             "--metrics-port", MetricsPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--profile-port", ProfilePort.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--resources-path", componentsPath,
-            "--placement-host-address", "127.0.0.1:50005",
-            "--scheduler-host-address", "127.0.0.1:50006",
+            "--placement-host-address", $"127.0.0.1:{ReadLoopbackPort("EVENTSTORE_TEST_PLACEMENT_PORT", 50005)}",
+            "--scheduler-host-address", $"127.0.0.1:{ReadLoopbackPort("EVENTSTORE_TEST_SCHEDULER_PORT", 50006)}",
             "--log-level", "debug",
         ];
         foreach (string argument in arguments)
@@ -247,12 +240,6 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
             .Replace(Helpers.TestJwtTokenGenerator.SigningKey, "[redacted]", StringComparison.Ordinal);
     }
 
-    /// <summary>Returns recent application lines for a failed composed command, with test credentials redacted.</summary>
-    public string SnapshotRecentApplicationLogs()
-        => string.Join('\n', _applicationLog.TakeLast(40))
-            .Replace(AppChannelToken, "[redacted]", StringComparison.Ordinal)
-            .Replace(Helpers.TestJwtTokenGenerator.SigningKey, "[redacted]", StringComparison.Ordinal);
-
     /// <summary>Returns bounded captured process logs with test keys and JWT credentials removed.</summary>
     public string SnapshotRedactedLogs()
     {
@@ -269,6 +256,8 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
         string json = await client.GetStringAsync("/v1.0/metadata", cancellationToken).ConfigureAwait(false);
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement root = document.RootElement;
+        JsonElement[] subscriptions = root.TryGetProperty("subscriptions", out JsonElement subscriptionList)
+            && subscriptionList.ValueKind != JsonValueKind.Null ? subscriptionList.EnumerateArray().ToArray() : [];
         return JsonSerializer.SerializeToElement(new
         {
             id = root.GetProperty("id").GetString(),
@@ -281,7 +270,7 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
                 type = component.GetProperty("type").GetString(),
                 version = component.GetProperty("version").GetString(),
             }).ToArray(),
-            subscriptions = root.GetProperty("subscriptions").EnumerateArray().Select(subscription => new
+            subscriptions = subscriptions.Select(subscription => new
             {
                 pubsubname = subscription.GetProperty("pubsubname").GetString(),
                 topic = subscription.GetProperty("topic").GetString(),
@@ -294,6 +283,20 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Reads one explicit, validated loopback port or the disposable fixture's default.</summary>
+    internal static int ReadLoopbackPort(string variableName, int defaultPort)
+    {
+        string? value = Environment.GetEnvironmentVariable(variableName);
+        if (value is null)
+        {
+            return defaultPort;
+        }
+
+        return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is >= 1 and <= 65_535
+            ? port
+            : throw new InvalidOperationException($"{variableName} must name a loopback port between 1 and 65535.");
     }
 
     private string HashSidecarExecutable()

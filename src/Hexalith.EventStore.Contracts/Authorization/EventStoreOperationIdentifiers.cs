@@ -27,7 +27,7 @@ public static class EventStoreOperationIdentifiers
     /// <summary>Read the operational catalog through <c>POST /admin/operational-index-metadata</c>.</summary>
     public const string DomainServiceMetadata = "domain-service:metadata";
 
-    /// <summary>Publish a projection-changed notification to EventStore.</summary>
+    /// <summary>The retired projection notification operation, retained for compatibility.</summary>
     public const string ProjectionNotify = "projection:notify";
 
     /// <summary>Submit a target-receipted trusted effect to EventStore.</summary>

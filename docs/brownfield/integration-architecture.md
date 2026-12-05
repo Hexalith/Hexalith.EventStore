@@ -41,7 +41,7 @@ flowchart LR
 | `eventstore` | Domain services (`sample`, `tenants`, custom) | **DAPR service invocation** | `DaprDomainServiceInvoker` resolves (AppId, MethodName) via `IDomainServiceResolver` from `EventStore:DomainServices`; version from command extensions (`v{n}`) |
 | `eventstore` | State store | DAPR state (actor-scoped) | Events (write-once), metadata, snapshots, ETags, projection state, command status/archive |
 | `eventstore` | Pub/Sub | DAPR pub/sub | Events as CloudEvents 1.0; topic `{tenant}.{domain}.events`; dead-letter `deadletter.*` |
-| Pub/Sub | `eventstore` `POST /projections/changed` | DAPR subscription `*.*.projection-changed` | Rotate actor-cache stamp + SignalR broadcast |
+| EventStore Direct notifier | ETag actor and SignalR hub | Dapr actor proxy plus SignalR | Rotate actor-cache stamp and broadcast a bounded hint |
 | `eventstore` | Clients | SignalR (`ProjectionChangedHub`) + Redis backplane | Real-time read-model refresh per `{projectionType}:{tenantId}` group |
 | `eventstore-admin` | `eventstore` | DAPR service invocation + state reads | Admin **writes are delegated** to the gateway (ADR-P4); reads go direct to state store (`keyPrefix=none`) |
 | Admin.UI / Cli / Mcp | `eventstore-admin` | REST (JWT) | All admin operations via the Admin.Server REST API |
@@ -111,7 +111,7 @@ Each receiving service has its own DAPR Configuration CRD (`accesscontrol*.yaml`
 - Domain name: kebab-case from aggregate/projection type (suffixes `Aggregate`/`Projection`/`Processor`
   stripped), or `[EventStoreDomain]` override.
 - State store name: `{domain}-eventstore`. Events topic: `{domain}.events`.
-- Projection-changed topic: `{tenantId}.{projectionType}.projection-changed`.
+- Dapr projection notification topics are retired. Domain-event topics remain supported.
 
 ## Failure isolation
 

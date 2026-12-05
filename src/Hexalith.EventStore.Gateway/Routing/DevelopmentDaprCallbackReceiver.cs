@@ -5,19 +5,17 @@ using System.Text;
 using Dapr;
 using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Contracts.Routing;
-using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
-using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.Routing;
 
 /// <summary>Closes private Development callback observations over the actual installed Dapr mapper and SDK notification action.</summary>
-internal sealed class DevelopmentDaprCallbackReceiver(EndpointDataSource endpoints, IConfiguration configuration,
-    IOptions<ProjectionChangeNotifierOptions> options) : IDevelopmentDaprCallbackReceiver
+internal sealed class DevelopmentDaprCallbackReceiver(EndpointDataSource endpoints, IConfiguration configuration)
+    : IDevelopmentDaprCallbackReceiver
 {
     private static readonly MethodInfo Notify = typeof(ProjectionNotificationController).GetMethod(nameof(ProjectionNotificationController.OnProjectionChanged))!;
 
@@ -30,7 +28,7 @@ internal sealed class DevelopmentDaprCallbackReceiver(EndpointDataSource endpoin
         if (kind is null || !Channel(endpoint) || !Inventory()) return null;
         string verb = kind == "subscribe" ? "GET" : "POST";
         if (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.SequenceEqual([verb], StringComparer.Ordinal) != true) return null;
-        string identity = "projection-notification|" + options.Value.PubSubName + "|*.*.projection-changed|" + Declarative;
+        string identity = "projection-notification|retired-no-subscription|" + Declarative;
         string code = Digest(typeof(ProjectionNotificationController).Assembly, pass);
         string framework = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             Digest(typeof(DaprEndpointRouteBuilderExtensions).Assembly, pass) + "|" + Digest(typeof(ControllerBase).Assembly, pass))));
@@ -45,29 +43,23 @@ internal sealed class DevelopmentDaprCallbackReceiver(EndpointDataSource endpoin
 
     private bool Inventory()
     {
-        if (string.IsNullOrWhiteSpace(options.Value.PubSubName)) return false;
         var routes = endpoints.Endpoints.OfType<RouteEndpoint>().ToArray();
         var receivers = routes.Where(endpoint => endpoint.RoutePattern.RawText?.Trim('/') == "projections/changed").ToArray();
         if (receivers.Length != 1 || !Notification(receivers[0]) || !Channel(receivers[0])) return false;
-        var topics = routes.Where(endpoint => endpoint.Metadata.GetOrderedMetadata<ITopicMetadata>().Count > 0).ToArray();
-        if (Declarative) return topics.Length == 0;
-        return topics.Length == 1 && ReferenceEquals(topics[0], receivers[0]);
+        return routes.All(endpoint => endpoint.Metadata.GetOrderedMetadata<ITopicMetadata>().Count == 0);
     }
 
-    private bool Notification(RouteEndpoint endpoint)
+    private static bool Notification(RouteEndpoint endpoint)
     {
         var action = endpoint.Metadata.GetMetadata<ControllerActionDescriptor>();
         if (action?.ControllerTypeInfo.AsType() != typeof(ProjectionNotificationController) || action.MethodInfo != Notify
             || !DevelopmentTechnicalHttpTransport.ExecutesAction(endpoint.RequestDelegate, action)
             || endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.SequenceEqual(["POST"], StringComparer.Ordinal) != true
+            || action.FilterDescriptors.Count(descriptor => descriptor.Filter is RetiredProjectionNotificationAttribute) != 1
+            || endpoint.Metadata.GetMetadata<RetiredProjectionNotificationAttribute>() is null
             || endpoint.Metadata.GetOrderedMetadata<IOriginalTopicMetadata>().Count != 0
             || endpoint.Metadata.GetOrderedMetadata<Dapr.AspNetCore.IBulkSubscribeMetadata>().Count != 0) return false;
-        var topics = endpoint.Metadata.GetOrderedMetadata<ITopicMetadata>();
-        if (Declarative) return topics.Count == 0;
-        return topics.Count == 1 && topics[0] is TopicAttribute topic && topic.GetType() == typeof(TopicAttribute)
-            && topic.EnableRawPayload is null && topic.DeadLetterTopic is null && topic.MetadataSeparator is null
-            && topic.OwnedMetadatas is not { Length: > 0 } && topic.Name == "*.*.projection-changed"
-            && topics[0].PubsubName == options.Value.PubSubName && string.IsNullOrEmpty(topics[0].Match) && topics[0].Priority == 0;
+        return endpoint.Metadata.GetOrderedMetadata<ITopicMetadata>().Count == 0;
     }
 
     private static bool Channel(RouteEndpoint endpoint) => endpoint.Metadata.GetMetadata<IAllowAnonymous>() is null

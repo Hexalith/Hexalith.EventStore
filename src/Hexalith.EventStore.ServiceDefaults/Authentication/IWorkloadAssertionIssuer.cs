@@ -11,9 +11,8 @@ namespace Hexalith.EventStore.ServiceDefaults.Authentication;
 public interface IWorkloadAssertionIssuer
 {
     /// <summary>
-    /// Gets whether the issuer can embed per-request resource bindings (tenant, projection type, topic) in the
-    /// assertions it issues. An issuer that cannot refuses every request carrying bindings instead of issuing an
-    /// unbound assertion.
+    /// Gets whether the issuer supports per-request resource bindings. The issuer profile determines which bindings
+    /// are supported and required for a given request. Unsupported bindings are refused, not silently omitted.
     /// </summary>
     bool CanBindResources { get; }
 

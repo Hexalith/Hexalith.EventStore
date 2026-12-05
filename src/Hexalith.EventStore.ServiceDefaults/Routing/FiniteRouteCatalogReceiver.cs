@@ -110,13 +110,16 @@ public sealed class FiniteRouteCatalogReceiver
             {
                 var nativeHandshake = fence._native?.Observe(handshakeEndpoint);
                 var callbackHandshake = fence._callbacks?.Observe(handshakeEndpoint);
-                if (nativeHandshake?.Kind is "config" or "health" || callbackHandshake?.Kind == "subscribe")
+                if (nativeHandshake?.Kind is "config" or "health" || callbackHandshake?.Kind is "subscribe" or "projection-notification")
                 {
                     if (!DaprAppChannelToken.IsAdmitted(DaprAppChannelToken.Verify(context.Request, app.Configuration, app.Environment)))
                     { context.Response.StatusCode = StatusCodes.Status401Unauthorized; return; }
                     if (nativeHandshake is not null && (nativeHandshake.Verbs != context.Request.Method || !fence._native!.Allows(context))
                         || callbackHandshake is not null && callbackHandshake.Verbs != context.Request.Method)
                     { context.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
+                    // This exact SDK action is retired. Refusal needs no catalog authority or dispatch lease.
+                    if (callbackHandshake?.Kind == "projection-notification")
+                    { context.Response.StatusCode = StatusCodes.Status404NotFound; return; }
                     await next(context).ConfigureAwait(false); return;
                 }
             }
@@ -182,35 +185,6 @@ public sealed class FiniteRouteCatalogReceiver
                         if (context.Response.Headers.ContainsKey("X-Daprerrorresponseheader")) nativeLease.Retain();
                     }
                     catch { nativeLease.Retain(); throw; }
-                }
-                return;
-            }
-            if (fence._technical && context.Request.Headers.ContainsKey(DaprAppChannelToken.HeaderName)
-                && context.GetEndpoint() is RouteEndpoint callbackEndpoint && fence._callbacks?.Observe(callbackEndpoint) is { } callback)
-            {
-                // Native discovery is an authenticated immutable startup handshake. Pub/sub
-                // notifications have signed publisher/body provenance, not HTTP sender stamps.
-                if (callback.Kind == "subscribe") { await next(context).ConfigureAwait(false); return; }
-                RouteCatalogDispatchLease? callbackLease = null;
-                try
-                {
-                    callbackLease = await app.Services.GetRequiredService<IRouteCatalogAuthority>().AcquireAsync(context.RequestAborted).ConfigureAwait(false);
-                    var snapshot = callbackLease.Snapshot;
-                    if (snapshot.Envelope.SchemaVersion != 3 || snapshot.Envelope.Profile != "Development"
-                        || !snapshot.AuxiliaryOperations.Any(operation => operation.AppId == snapshot.LocalAppId
-                            && operation.Method == callbackEndpoint.RoutePattern.RawText!.Trim('/') && operation.DaprCallback == callback))
-                        throw new RouteCatalogUnavailableException("The actual SDK callback code and subscription inventory is not committed.");
-                }
-                catch (RouteCatalogUnavailableException)
-                {
-                    if (callbackLease is not null) await callbackLease.DisposeAsync().ConfigureAwait(false);
-                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable; return;
-                }
-                await using (callbackLease.ConfigureAwait(false))
-                using (RouteCatalogRemoteCall.Enter(callbackLease))
-                {
-                    try { await next(context).ConfigureAwait(false); }
-                    catch { callbackLease.Retain(); throw; }
                 }
                 return;
             }

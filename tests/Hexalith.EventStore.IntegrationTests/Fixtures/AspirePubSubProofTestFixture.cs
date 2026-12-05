@@ -36,6 +36,9 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
     public HttpClient EventStoreClient => _eventStoreClient ?? throw new InvalidOperationException(
         "Test infrastructure not initialized. Ensure InitializeAsync has completed.");
 
+    /// <summary>Creates a client transport that validates the fixture gateway's certificate and hostname.</summary>
+    internal HttpMessageHandler CreateGatewayTransportHandler() => _infrastructure.CreateTransportHandler();
+
     public HttpClient SubscriberClient => _subscriberClient ?? throw new InvalidOperationException(
         "Test subscriber not initialized. Ensure InitializeAsync has completed.");
 

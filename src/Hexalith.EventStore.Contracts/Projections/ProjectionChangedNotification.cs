@@ -4,8 +4,7 @@ using System.Text.Json.Serialization;
 namespace Hexalith.EventStore.Contracts.Projections;
 
 /// <summary>
-/// Notification raised when a projection's read model changes.
-/// Used to trigger ETag regeneration for cache invalidation.
+/// Legacy Dapr projection notification payload, retained for wire compatibility.
 /// </summary>
 /// <param name="ProjectionType">The kebab-case projection type name (e.g., "order-list").</param>
 /// <param name="TenantId">The tenant identifier (kebab-case).</param>
@@ -20,10 +19,7 @@ public record ProjectionChangedNotification(
     string? GroupScope = null,
     IReadOnlyDictionary<string, string>? Metadata = null) {
     /// <summary>
-    /// Gets the signed publisher provenance: a short-lived workload assertion from the trusted JWT issuer that
-    /// names the publishing workload, grants the projection-notify operation, and is bound to this notification's
-    /// tenant, projection type, and topic. All three bindings are mandatory: the receiver denies unbound or partially
-    /// bound provenance and performs no ETag regeneration or broadcast unless the provenance validates and matches.
+    /// Gets the former publisher provenance. The retired callback no longer accepts this payload and Direct does not use it.
     /// </summary>
     /// <remarks>The value is an opaque credential: it is never logged, echoed, or displayed.</remarks>
     public string? Provenance { get; init; }
