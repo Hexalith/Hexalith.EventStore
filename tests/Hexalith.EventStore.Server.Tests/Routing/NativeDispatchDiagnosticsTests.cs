@@ -189,10 +189,10 @@ public sealed class NativeDispatchDiagnosticsTests
         // or making the real Dapr actor runtime contact a sidecar.
         var receiver = fixture.App.Services.GetRequiredService<TechnicalHttpRouteCatalogReceiver>();
         var invoke = typeof(TechnicalHttpRouteCatalogReceiver).GetMethod("InvokeNativeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .CreateDelegate<Func<HttpContext, RequestDelegate, RouteEndpoint, RouteCatalogNativeActorTransport?, RouteCatalogDaprCallbackTransport?, Task>>(receiver);
+            .CreateDelegate<Func<HttpContext, RequestDelegate, RouteEndpoint, RouteCatalogNativeActorTransport, Task>>(receiver);
         try
         {
-            Task pending = invoke(context, next, endpoint, native, null);
+            Task pending = invoke(context, next, endpoint, native);
             if (outcome == "acquisition")
             {
                 CommandDispatchDiagnosticsTests.AssertOpen(log, "NativeAcquire");
