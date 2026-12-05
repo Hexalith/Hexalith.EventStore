@@ -12,6 +12,25 @@ namespace Hexalith.EventStore.Extensions;
 
 /// <summary>Separates verified internal traffic from unauthenticated traffic without relaxing either quota.</summary>
 internal static class EventStoreRateLimitPartition {
+    /// <summary>Determines whether the routed request is a channel-verified delivery to the retired projection callback.</summary>
+    /// <param name="context">The routed request, before authorization middleware runs.</param>
+    /// <returns><see langword="true"/> when the request targets the exact retired action with a valid app-channel token and no conflicting credentials; otherwise, <see langword="false"/>.</returns>
+    internal static bool IsVerifiedRetiredProjectionNotification(HttpContext context)
+    {
+        if (!ProjectionNotificationEndpointExtensions.IsRetiredProjectionNotificationRequest(context)
+            || context.Request.Headers.ContainsKey("Authorization")
+            || context.Request.Headers.ContainsKey(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName))
+        {
+            return false;
+        }
+
+        // Rate limiting precedes endpoint authorization, so verify the configured secret directly rather
+        // than trusting the current principal or exempting unauthenticated traffic from the anonymous bucket.
+        IConfiguration configuration = context.RequestServices.GetRequiredService<IConfiguration>();
+        return DaprAppChannelToken.Verify(context.Request, configuration[DaprAppChannelToken.ConfigurationKey], isDevelopment: false)
+            == DaprAppChannelTokenStatus.Valid;
+    }
+
     /// <summary>Gets a bounded callback quota key only for a mapped actor and a configured, verified channel token.</summary>
     /// <param name="context">The routed request, before authorization middleware runs.</param>
     /// <returns>A non-reversible actor identity key, or <see langword="null"/> for ordinary traffic.</returns>

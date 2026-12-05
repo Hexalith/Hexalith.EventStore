@@ -42,7 +42,8 @@ public class ProjectionChangeNotifierOptionsTests {
     [InlineData(null)]
     [InlineData(false)]
     [InlineData(true)]
-    public void Validation_PubSubFailsRegardlessOfIssuerCapability(bool? issuerCanBind) {
+    public void Validation_PubSubFailsRegardlessOfIssuerCapability(bool? issuerCanBind)
+    {
         IWorkloadAssertionIssuer? issuer = issuerCanBind.HasValue ? Issuer(issuerCanBind.Value) : null;
         var validator = new ValidateProjectionChangeNotifierOptions(issuer);
 
@@ -54,7 +55,8 @@ public class ProjectionChangeNotifierOptionsTests {
         result.Failed.ShouldBeTrue();
         result.FailureMessage.ShouldContain("Transport=Direct");
         result.FailureMessage.ShouldContain("remove the stale projection-changed subscription");
-        if (issuer is not null) {
+        if (issuer is not null)
+        {
             issuer.ReceivedCalls().ShouldBeEmpty();
         }
     }
@@ -64,12 +66,14 @@ public class ProjectionChangeNotifierOptionsTests {
     [InlineData(true, true, false)]
     [InlineData(false, false, false)]
     [InlineData(false, false, true)]
-    public async Task AddEventStoreServer_PubSubIsRefusedAtStartup(bool authorityMode, bool enableAuthorityBindings, bool customIssuer) {
+    public async Task AddEventStoreServer_PubSubIsRefusedAtStartup(bool authorityMode, bool enableAuthorityBindings, bool customIssuer)
+    {
         var settings = new Dictionary<string, string?>(StringComparer.Ordinal) {
             ["EventStore:ProjectionChanges:Transport"] = nameof(ProjectionChangeTransport.PubSub),
             ["Authentication:JwtBearer:Audience"] = "hexalith-eventstore",
         };
-        if (authorityMode) {
+        if (authorityMode)
+        {
             settings["Authentication:JwtBearer:Authority"] = "https://identity.example.test/realms/hexalith";
             settings["Authentication:JwtBearer:SigningKey"] = null;
             settings["Authentication:JwtBearer:Issuer"] = "https://identity.example.test/realms/hexalith";
@@ -79,7 +83,8 @@ public class ProjectionChangeNotifierOptionsTests {
             settings["Authentication:WorkloadIssuer:ClientSecret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
             settings["Authentication:WorkloadIssuer:EnableResourceBindingRequests"] = enableAuthorityBindings.ToString();
         }
-        else {
+        else
+        {
             settings["Authentication:JwtBearer:Authority"] = null;
             settings["Authentication:JwtBearer:Issuer"] = "hexalith-dev";
             settings["Authentication:JwtBearer:SigningKey"] = AuthenticationTestEnvironment.SigningKey;
@@ -93,7 +98,8 @@ public class ProjectionChangeNotifierOptionsTests {
         });
         builder.Configuration.AddInMemoryCollection(settings);
         builder.Services.AddSingleton(Substitute.For<DaprClient>());
-        if (customIssuer) {
+        if (customIssuer)
+        {
             builder.Services.AddSingleton(Issuer(canBind: true));
         }
         builder.Services.AddEventStoreServer(builder.Configuration);

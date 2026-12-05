@@ -200,9 +200,10 @@ public sealed class SignalRDaprDistributionRuntimeProofTests
         }
 
         await SaveVersionAsync(firstStore, key, 2, token).ConfigureAwait(true);
-        ReadModelEntry<Dictionary<string, int>> updated = await ReadbackAsync(secondStore, key, token).ConfigureAwait(true);
+        ReadModelEntry<Dictionary<string, int>> updated = await ReadbackAsync(firstStore, key, token).ConfigureAwait(true);
         AssertState(updated, 2);
         updated.ETag.ShouldNotBe(before.ETag);
+        AssertState(await ReadbackAsync(secondStore, key, token).ConfigureAwait(true), 2, updated.ETag);
 
         await fixture.CaptureEvidenceAsync(blackhole ? "shared-state-store-blackhole" : "shared-state-store-reset", startedUtc, new
         {
@@ -214,7 +215,7 @@ public sealed class SignalRDaprDistributionRuntimeProofTests
             PersistedVersion = 1,
             PersistedETagUnchangedOnBothSidecars = true,
             PostRecoveryVersion = 2,
-            PostRecoveryETagChangedOnSecondSidecar = true,
+            PostRecoveryETagChangedAndAgreesOnBothSidecars = true,
             Scope = "state-store-only",
         }, token).ConfigureAwait(true);
     }
@@ -398,8 +399,9 @@ public sealed class SignalRDaprDistributionRuntimeProofTests
     private static async Task<(string Failure, double Milliseconds)> ObserveBoundedReadFailureAsync(
         DaprReadModelStore store, string key, CancellationToken token)
     {
+        TimeSpan readBudget = TimeSpan.FromSeconds(2);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(TimeSpan.FromSeconds(2));
+        budget.CancelAfter(readBudget);
         long started = Stopwatch.GetTimestamp();
         try
         {
@@ -409,7 +411,10 @@ public sealed class SignalRDaprDistributionRuntimeProofTests
         catch (Exception exception) when (!token.IsCancellationRequested &&
             (exception is DaprException || (exception is OperationCanceledException && budget.IsCancellationRequested)))
         {
-            return (exception.GetType().Name, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
+            elapsed.ShouldBeLessThanOrEqualTo(readBudget + TimeSpan.FromMilliseconds(500),
+                "the Dapr client must complete near the cancellation deadline, allowing for timer and continuation scheduling");
+            return (exception.GetType().Name, elapsed.TotalMilliseconds);
         }
 
         throw new InvalidOperationException("A read completed successfully while the sidecar's only state-store route was faulted.");

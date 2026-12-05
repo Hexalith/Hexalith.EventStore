@@ -56,10 +56,13 @@ If you compose a gateway with the `Hexalith.EventStore.Gateway` package, keep yo
 
 ```csharp
 using Hexalith.EventStore.Extensions;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 // After registering EventStore services and building the gateway application:
 app.UseRouting();
 app.UseAuthentication();
+app.UseRateLimiter();
+app.UseEventStoreHttpHostSecurity();
 app.UseAuthorization();
 app.UseRetiredProjectionNotificationRefusal();
 app.UseCloudEvents();

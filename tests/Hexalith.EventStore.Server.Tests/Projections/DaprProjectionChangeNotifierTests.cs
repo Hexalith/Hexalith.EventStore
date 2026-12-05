@@ -22,7 +22,8 @@ namespace Hexalith.EventStore.Server.Tests.Projections;
 
 public class DaprProjectionChangeNotifierTests {
     [Fact]
-    public async Task DetailMetadata_ClipsSerializedOverheadEscapingAndMultibyteValues() {
+    public async Task DetailMetadata_ClipsSerializedOverheadEscapingAndMultibyteValues()
+    {
         foreach ((string value, int repetitions, bool retained) in new[] {
             ("x", 2_040, true), ("x", 2_041, false), ("\\", 1_021, false),
             ("\"", 400, false), ("é", 342, false), ("😀", 200, false),
@@ -56,12 +57,14 @@ public class DaprProjectionChangeNotifierTests {
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task NotifyProjectionChangedAsync_InjectedPubSubIsRefusedBeforeAnyWork(bool detail, bool hasIssuer) {
+    public async Task NotifyProjectionChangedAsync_InjectedPubSubIsRefusedBeforeAnyWork(bool detail, bool hasIssuer)
+    {
         DaprClient daprClient = Substitute.For<DaprClient>();
         IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
         IProjectionChangedBroadcaster broadcaster = Substitute.For<IProjectionChangedBroadcaster>();
         IWorkloadAssertionIssuer? issuer = hasIssuer ? Substitute.For<IWorkloadAssertionIssuer>() : null;
-        if (issuer is not null) {
+        if (issuer is not null)
+        {
             issuer.CanBindResources.Returns(true);
             issuer.IssueAsync(Arg.Any<WorkloadAssertionRequest>(), Arg.Any<CancellationToken>())
                 .Returns(ValueTask.FromResult<string?>("legacy-provenance"));
@@ -79,7 +82,8 @@ public class DaprProjectionChangeNotifierTests {
         daprClient.ReceivedCalls().ShouldBeEmpty();
         actorProxyFactory.ReceivedCalls().ShouldBeEmpty();
         broadcaster.ReceivedCalls().ShouldBeEmpty();
-        if (issuer is not null) {
+        if (issuer is not null)
+        {
             issuer.ReceivedCalls().ShouldBeEmpty();
         }
     }
@@ -150,7 +154,8 @@ public class DaprProjectionChangeNotifierTests {
     [Theory]
     [InlineData("sYsTeM")]
     [InlineData(" acme")]
-    public async Task NotifyProjectionChangedAsync_NonTenantIsRejectedBeforeEffects(string tenantId) {
+    public async Task NotifyProjectionChangedAsync_NonTenantIsRejectedBeforeEffects(string tenantId)
+    {
         DaprClient daprClient = Substitute.For<DaprClient>();
         IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
         IProjectionChangedBroadcaster broadcaster = Substitute.For<IProjectionChangedBroadcaster>();
@@ -173,7 +178,8 @@ public class DaprProjectionChangeNotifierTests {
     }
 
     [Fact]
-    public async Task NotifyProjectionChangedAsync_DetailDirectTransport_ClipsMetadataBeforeBroadcast() {
+    public async Task NotifyProjectionChangedAsync_DetailDirectTransport_ClipsMetadataBeforeBroadcast()
+    {
         DaprClient daprClient = Substitute.For<DaprClient>();
         IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
         IETagActor actor = Substitute.For<IETagActor>();
@@ -202,7 +208,8 @@ public class DaprProjectionChangeNotifierTests {
     }
 
     [Fact]
-    public async Task NotifyProjectionChangedAsync_DetailDirectTransport_ClipsMetadataByByteLimitBeforeBroadcast() {
+    public async Task NotifyProjectionChangedAsync_DetailDirectTransport_ClipsMetadataByByteLimitBeforeBroadcast()
+    {
         DaprClient daprClient = Substitute.For<DaprClient>();
         IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
         IETagActor actor = Substitute.For<IETagActor>();
@@ -233,7 +240,8 @@ public class DaprProjectionChangeNotifierTests {
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task NotifyProjectionChangedAsync_DetailDirectTransport_InvalidScopeThrowsBeforeActorAndBroadcast(bool tooLong) {
+    public async Task NotifyProjectionChangedAsync_DetailDirectTransport_InvalidScopeThrowsBeforeActorAndBroadcast(bool tooLong)
+    {
         DaprClient daprClient = Substitute.For<DaprClient>();
         IActorProxyFactory actorProxyFactory = Substitute.For<IActorProxyFactory>();
         ILogger<DaprProjectionChangeNotifier> logger = Substitute.For<ILogger<DaprProjectionChangeNotifier>>();

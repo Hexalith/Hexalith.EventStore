@@ -2,11 +2,11 @@
 title: 'Story 5.5: Internal And Domain-Service Trust Boundary'
 type: feature
 created: '2026-09-22'
-status: in-review
+status: built
 baseline_commit: 253980f9eb63cc5a7d96be7c8676197e78f39d67
 baseline_revision: c1faa0bf14cf189b24453d50611c8613e58be545
 resume_commit: 69b244d9cfb0e5fc077e324fe9c2a9cae7d026dc
-workflow_checkpoint: step-04-direct-only-review-rerun-passed
+workflow_checkpoint: step-05-built-pending-hosted-ci-and-maintainer-approval
 review: quick
 review_source: pinned
 lenses_ran: [quick]
@@ -361,6 +361,33 @@ Applied 2026-11-01: the four doc corrections in `security-model.md`, `configurat
 - EC-8, the Tenants Development bootstrap token's audience: low. It is Development only, the AppHost gives both hosts `HexalithEventStoreSecurityOptions.DefaultAudience` (`Program.cs:595`), and a mismatch fails visibly as a bootstrap failure.
 - EC-11, a submitter client without the opt-in assertion handler goes undetected: low. This is a documented upgrade step, and detecting it would require inspecting HttpClient registrations.
 
+#### Post-merge local correction review — 2026-12-05
+
+- [x] [Review][Patch] `[DisableRateLimiting]` on `ProjectionNotificationController.OnProjectionChanged` unconditionally exempts unauthenticated and forged requests from `GlobalLimiter` [src/Hexalith.EventStore/Controllers/ProjectionNotificationController.cs:43]
+  - **Severity / Sources:** `high` (`acceptance-auditor+blind-hunter+edge-case-hunter+verification-gap`)
+  - **Evidence:** `UseRateLimiter()` runs before `UseEventStoreHttpHostSecurity()` and `UseAuthorization()` in both `Program.cs:49-66` and `ProjectionSubscriptionMetadataTests.cs:31-35`. ASP.NET Core's `RateLimitingMiddleware` bypasses `GlobalLimiter` unconditionally when `IDisableRateLimitingAttribute` is on the matched endpoint, so unauthenticated/missing/wrong/duplicate-token `POST /projections/changed` floods bypass the `"anonymous"` partition and repeatedly invoke `EventStoreHttpEndpointInventory.ValidateAsync` and `DaprSidecarChannelAuthenticationHandler` (`InternalAuthenticationDenied` logging). Violates QM-1 (scoped to authenticated calls), bounded denial telemetry, and the `EventStoreRateLimitPartition` invariant.
+  - **Fix:** Remove `[DisableRateLimiting]` from `OnProjectionChanged`; instead, exempt only the exact retired `ProjectionNotificationController.OnProjectionChanged` endpoint inside `AddEventStore()`'s `GlobalLimiter` (`tenantLimiter` and `consumerLimiter`) via `RateLimitPartition.GetNoLimiter(...)` when `DaprAppChannelToken.Verify(context.Request, configuration[DaprAppChannelToken.ConfigurationKey], isDevelopment: false) == DaprAppChannelTokenStatus.Valid` (matching `EventStoreRateLimitPartition.TrustedActorKey`), keeping unauthenticated traffic in `"anonymous"`.
+- [x] [Review][Patch] Package-composition rate-limit test no longer proves non-consumption of the shared `"sidecar:verified"` permit or repeated unauthenticated `429` throttling [tests/Hexalith.EventStore.Server.Tests/Controllers/ProjectionSubscriptionMetadataTests.cs:48-62]
+  - **Severity / Sources:** `medium` (`blind-hunter+verification-gap`)
+  - **Evidence:** Removing the pre-`/domain-events` authorized `POST /projections/changed` request leaves only an authorized call after `/domain-events` has already exhausted the 1-permit `"sidecar:verified"` bucket, so a regression that consumes a permit on `/projections/changed` before returning `404` would starve active callbacks undetected. In addition, sending only one unauthenticated `POST /projections/changed` never verifies that repeated unauthenticated calls hit `429 TooManyRequests`.
+  - **Fix:** Under `PermitLimit = 1` / `ConsumerPermitLimit = 1`, send an authorized `POST /projections/changed` (asserting empty `404`, null `Retry-After`, `cloudEventsEntries == 0`) *before* `/domain-events` (proving `/domain-events` still gets `200 OK`), keep the post-`429` authorized `/projections/changed` check, and send a second unauthenticated `POST /projections/changed` asserting `429 TooManyRequests` with `Retry-After`.
+- [x] [Review][Patch] Upgrade guide package-composition snippet omits `app.UseRateLimiter()`, diverging from `Program.cs` and `ProjectionSubscriptionMetadataTests` [docs/guides/upgrade-path.md:62-68]
+  - **Severity / Sources:** `medium` (`acceptance-auditor+blind-hunter`)
+  - **Evidence:** `ProjectionSubscriptionMetadataTests.cs:31-35` and `Program.cs:49-66` call `app.UseRouting(); app.UseAuthentication(); app.UseRateLimiter(); app.UseEventStoreHttpHostSecurity(); app.UseAuthorization(); app.UseRetiredProjectionNotificationRefusal();`, whereas `docs/guides/upgrade-path.md:62-68` omits `app.UseRateLimiter();`. A package consumer following the guide verbatim leaves the rate limiter registered by `AddEventStore()` inactive.
+  - **Fix:** Add `app.UseRateLimiter();` between `app.UseAuthentication();` and `app.UseEventStoreHttpHostSecurity();` in `docs/guides/upgrade-path.md:63-64`.
+- [x] [Review][Patch] `NativeDispatchDiagnosticsTests` keeps stringly-typed private reflection on `InvokeNativeAsync` despite `InternalsVisibleTo` [tests/Hexalith.EventStore.Server.Tests/Routing/NativeDispatchDiagnosticsTests.cs:190-195]
+  - **Severity / Sources:** `medium` (`blind-hunter`)
+  - **Evidence:** `Hexalith.EventStore.ServiceDefaults.csproj:9` already declares `<InternalsVisibleTo Include="Hexalith.EventStore.Server.Tests" />`, yet `NativeDispatchDiagnosticsTests.cs:190-195` still binds `TechnicalHttpRouteCatalogReceiver.InvokeNativeAsync` via `GetMethod(..., BindingFlags.NonPublic)!.CreateDelegate<...>()`, preserving the exact compile-clean/runtime-fail blind spot that broke 5 CI tests on `main` after PR #421.
+  - **Fix:** Change `InvokeNativeAsync` in `src/Hexalith.EventStore.ServiceDefaults/Routing/TechnicalHttpRouteCatalogReceiver.cs:339` from `private` to `internal` (no public API change) and invoke `receiver.InvokeNativeAsync(context, next, endpoint, native)` directly in `NativeDispatchDiagnosticsTests.cs`.
+- [x] [Review][Defer] Deferred-work ledger retains two pre-existing superseded projection-callback DTO binding entries and new QA-4 entry omits its finding ID prefix [_bmad-output/initiative-eventstore/deferred-work.md:7170-7220] — deferred: pre-existing ledger entries / agent tracking ledger hygiene (missing `status: open` claim refuted by surrounding open entries in this section). Recorded in `deferred-work.md`.
+
+**Rejected (Post-merge local correction review — 2026-12-05):**
+
+- `blind-hunter` (F6), missing quota-exhaustion coverage in `ETagActorIntegrationTests` and `MvcFallback_RefusesMalformedBodyWithoutEarlyMiddleware`: `low`. `ProjectionSubscriptionMetadataTests` already exercises the identical `AddEventStore()` `GlobalLimiter` + security middleware order as `Program.cs`, and `MvcFallback` isolates the MVC filter without early middleware; adding extra test fixtures adds complexity without covering a distinct code path.
+- `blind-hunter` (F9), `Stopwatch.GetTimestamp()` placed after `budget.CancelAfter()` and blackhole catch accepting `DaprException` in `SignalRDaprDistributionRuntimeProofTests.cs:401-417`: `low`. Microsecond timestamp offset against a 500 ms scheduling allowance is negligible, and both sidecars are verified healthy immediately before and after the fault; tightening the pre-existing catch adds test parameter complexity/brittleness.
+- `blind-hunter` (F10), incomplete Allman brace normalization across pre-existing declarations/blocks in `ProjectionChangeNotifierOptionsTests.cs`, `ETagActorIntegrationTests.cs`, and `DaprProjectionChangeNotifierTests.cs`: `low`. Unchanged pre-existing formatting outside PR #421's touched declarations (`NotifyProjectionChangedAsync_DirectTransport_CanonicalizesTenantForActorAndBroadcast` was not touched in PR #421); widening edits adds noise without functional benefit.
+- `blind-hunter` (F12), inaccurate parity claims and run-by-run log bulk in `story-internal-and-domain-service-trust-boundary-plan.md`: rejected per triage rule (fix edits the spec under review); the underlying code and documentation discrepancies are already tracked in the `[DisableRateLimiting]` and `upgrade-path.md` patches above.
+
 ## Implementation Notes
 
 Review loop 1 re-derivation (2026-10-07). The loop-0 derivation was restored from its out-of-tree backup as the KEEP baseline, then amended for BS-A/BS-B/BS-C and P-1…P-18.
@@ -647,6 +674,26 @@ and [HTTP delivery adapter](https://github.com/dapr/dapr/blob/v1.18.7/pkg/runtim
 | QR-9 | medium | patch | The TestServer, WebApplicationFactory and native fixtures can all refuse through the pre-CloudEvents guard or finite receiver. The package metadata test does not exercise the MVC filter's behavior independently. |
 | QR-10 | low | patch | Legacy component and audience overrides do not affect Direct delivery, but the retained options validator still rejects empty configured values. State that operators can remove the overrides to use their defaults. |
 | QR-11 | low | patch | The changed notifier declaration has a same-line brace, contrary to the repository's Allman convention. |
+
+### Quick review after PR #421 merged
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QA-1 | medium | patch | The private native dispatch signature dropped the projection callback parameter, but `NativeDispatchDiagnosticsTests` still binds a five-argument delegate. All five cases failed before their assertions locally and in the PR's blocking CI. Match the retained native signature without changing any assertions. |
+| QA-2 | medium | patch | R5/R8, QM-1. The stock and package-composed gateway can apply the global limiter before retiring the callback. With the verified sidecar quota exhausted, the package host returned `429` instead of empty `404`. Exempt only the exact retired action from rate limiting, retaining channel authorization and quota enforcement for active callbacks. |
+| QA-3 | medium | patch | QR-2. The upgrade sample omitted `UseEventStoreHttpHostSecurity()`, which the startup inventory from `AddEventStore()` requires. The package-composition test now keeps that inventory enabled and follows the documented order. |
+| QA-4 | medium | defer | The previous retired-transport qualification compared a real projection query and its strong ETag across two product gateways. Current evidence proves only single-gateway Direct query readback and separate two-sidecar persistence. A supported multi-replica composition proof belongs to distribution qualification (Story 2.13), outside the approved Direct-only trust-boundary change. |
+| QA-5 | medium | patch | QR-4. The outage fixture requested cancellation at two seconds but accepted failures up to its five-second harness deadline. Keep the two-second budget and assert completion with an explicit 500 ms scheduling allowance. |
+| QA-6 | low | patch | New or changed test declarations added same-line opening braces in the options, ETag, and notifier suites. Apply the repository's Allman convention to those declarations only. |
+
+### Resumed post-merge quick review
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QB-1 | medium | patch | R8 and QM-1. Global limiter cache keys did not distinguish an exemption from an ordinary consumer partition. Both chains now separate exemptions from caller-derived identities. |
+| QB-2 | medium | patch | R5/R8. The package limiter test covered missing credentials but not conflicts. The exact retired action now selects only channel authentication, avoiding bearer audit body parsing. The package and gateway tests check both conflict types, the anonymous quota, and unchanged freshness. |
+| QB-3 | medium | patch | The outage test verified the new persisted version only through the second sidecar. It now independently reads the new version through both sidecars and compares the ETags. This is state-store evidence, not gateway query parity. |
+| QB-4 | low | patch | New conditional blocks in the options, ETag, and notifier tests used same-line braces. The touched blocks now follow Allman style. |
 
 ## Plan Change Log
 
@@ -1152,6 +1199,130 @@ build had zero warnings and errors. The isolated feed validated 14 packages,
 13 package-only consumers and one tool consumer. The commands and counts
 above summarize the local run. This evidence is not hosted CI on the PR
 candidate, so the approval gate remains open.
+
+### Post-merge CI and local correction
+
+[PR #421](https://github.com/Hexalith/Hexalith.EventStore/pull/421) merged head
+`360ee10fee1e65aa14393fe05405ba10f640d654` at
+`148b89c79789e6139735edefef39b72a5dd9518e`. The
+[PR build-and-test lane](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47505396601/job/145628416904)
+and the [main build-and-test lane](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47508750142/job/145639013760)
+on `67c5bb9bd1e503534ae31835d255b519c7de4c90` both failed on the same five
+`NativeDispatchDiagnosticsTests` cases. The separate
+[payload protection lane](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47508749900/job/145638929144)
+failed on two migrated Story 8 artifact paths, and the retained
+[Phase 4 fixture job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47508749927/job/145638929205)
+found no tests after retirement of the custom tooling. Neither is caused by
+the Direct-only change. The local corrections below are on
+`67c5bb9bd1e503534ae31835d255b519c7de4c90` and have no hosted CI or approval.
+
+In disposable `run-with-temp` checkouts, `aspire start --isolated --non-interactive --nologo --apphost "$apphost" --format Json`,
+`aspire wait eventstore --status healthy --timeout 45 --non-interactive --nologo --apphost "$apphost"`,
+and the exact-path `aspire stop --apphost "$apphost" --non-interactive --nologo` succeeded before source edits.
+The focused unpatched Debug run of `Routing.NativeDispatchDiagnosticsTests`
+reproduced 5 failed and 2 passed. The new package-host test reproduced `429`
+instead of `404` on the unpatched controller with the production limiter and
+startup authorization inventory active.
+
+```bash
+dotnet build Hexalith.EventStore.slnx --configuration Release -warnaserror -m:1 \
+  -p:UseHexalithProjectReferences=false --verbosity quiet
+project=Hexalith.EventStore.Server.Tests
+dotnet "tests/$project/bin/Release/net11.0/$project.dll" \
+  -class "$project.Routing.NativeDispatchDiagnosticsTests" \
+  -class "$project.Controllers.ProjectionSubscriptionMetadataTests"
+# Release build: zero warnings and errors. Focused Release tests: 12 passed, 0 failed, 0 skipped.
+```
+
+The same package fixture now reaches the normal startup inventory, denies a
+missing channel credential, returns the active subscription's normal `429`,
+and returns empty `404` with no `Retry-After` or CloudEvents entry for the
+retired route. No production authorization policy or active callback quota
+changed.
+
+The Debug projects below were built with
+`dotnet build "tests/$project/$project.csproj" -c Debug -m:1 -p:UseHexalithProjectReferences=true --verbosity quiet`
+and invoked with `dotnet "tests/$project/bin/Debug/net11.0/$project.dll"` and the
+following selectors. Each has zero failures or skips.
+
+- **Server.Tests — 586.** The class filters in **Direct-only follow-up verification** plus
+  `Authentication.ProductionAuthorityAuthenticationTests`, `Authentication.EventStoreRateLimitPartitionTests`,
+  `Authentication.ActorCallbackRateLimitPartitionTests`, `Configuration.EventStoreWorkloadRateLimitTests`,
+  `Configuration.CustomHostActorCallbackRateLimitTests`, and `Routing.NativeDispatchDiagnosticsTests`.
+- **DomainService.Tests — 127.** `DomainServiceTrustBoundaryTests` and `DomainServiceTrustedEffectAssertionHandlerTests`.
+- **ProviderVerification.Tests — 13.** `RealKestrelPactTests`.
+- **AppHost.Tests — 18.** `Configuration.AppHostTrustBoundaryModelTests`,
+  `Configuration.AppHostAuthenticationModelTests`, and `Configuration.AspireSecurityResourceNamingTests`.
+- **QueryRouting.Tests — 17.** Entire assembly.
+- **Server.LiveSidecar.Tests — 9.** `Integration.NativeActorCatalogLiveTests` with
+  `EVENTSTORE_DAPR_RUNTIME_PROFILE=original`, tools from `python3 -B tools/prepare-route-catalog-tools.py`,
+  and separately owned Redis, placement, and scheduler.
+- **IntegrationTests — 22.** `Helpers.DaprInvocationReadinessProbeTests` and
+  `Security.PrivateAuthenticationInfrastructureTests` (15), followed by
+  `ContractTests.SignalRDaprDistributionRuntimeProofTests` (5) with the same owned
+  Dapr 1.18.7 infrastructure. That selection proves bounded failure from both sidecars
+  and persisted readback after faults and restart. It does not prove two-gateway query parity.
+  The Dapr 1.19.1 composed fixture passed the remaining two using `-method`
+  `ContractTests.SignalRDaprProjectionDispatchProofTests.IncrementCounter_DirectNotification_EmitsScopedHintWithPersistedReadback`
+  and `ContractTests.PubSubDeliveryProofTests.PubSubDelivery_CommandPublished_SubscriberReceivesCloudEvent`,
+  each qualified by the test assembly namespace.
+
+The published-package compatibility smoke build also passed with zero warnings
+and errors using `dotnet build src/Hexalith.EventStore/Hexalith.EventStore.csproj -c Debug -m:1 --artifacts-path "$TMPDIR/published" -p:HexalithUsePublishedSdkForHostedTests=true -p:UseHexalithProjectReferences=false --verbosity quiet`.
+
+After the Release build above, the disposable candidate package gate passed:
+
+```bash
+python3 scripts/pack-release-packages.py "$TMPDIR/nupkgs" 0.0.0-ci-test
+python3 scripts/validate-nuget-packages.py "$TMPDIR/nupkgs"
+python3 scripts/validate-consumer-package-references.py "$TMPDIR/nupkgs"
+git diff --check
+```
+
+The synthetic `999.0.0-ci-test` feed validated 14 packages, 13 isolated package
+consumers, and one isolated tool consumer. No package was published. Story 5.5
+remains `in-review` pending required green CI and maintainer PR approval or merge
+for the exact correction candidate.
+
+### Resumed quick-review verification
+
+The local candidate was verified against base
+`67c5bb9bd1e503534ae31835d255b519c7de4c90`. Before the additional
+corrections, the isolated AppHost started, reported `eventstore` healthy,
+and stopped by exact AppHost path. No shared AppHost was changed.
+
+The disposable Debug source-reference builds used
+`dotnet build "tests/$project/$project.csproj" -c Debug -m:1 -p:UseHexalithProjectReferences=true --verbosity quiet`.
+The xUnit assembly invocations used the same class selectors as
+**Post-merge CI and local correction**. Server.Tests passed 588/588, including
+the tracked-content secret scan and both new channel credential-conflict cases.
+DomainService.Tests passed 127/127 and ProviderVerification.Tests passed 13/13.
+IntegrationTests passed 15/15 readiness/private-infrastructure cases, 5/5
+runtime distribution cases on pinned Dapr 1.18.7, and both composed Direct
+notification and domain-event pub/sub methods on the private Dapr 1.19.1
+topology. The two outage modes now prove that both sidecars read the new
+version and agree on its changed ETag after recovery.
+The pinned native actor/catalog selection passed 9/9 on one full rerun.
+The first attempt was 8/9 because Dapr 1.18.7 could not connect to the
+test's private Redis port in the declarative in-memory case. The retry
+used the same selection and runtime without changing or skipping any test.
+The selected Debug lanes finished with 759 passing results and no skips.
+
+The disposable Release solution build used the same command recorded above
+and finished with zero warnings and errors. The exact final test source passed
+12/12 focused Server cases, 18/18 AppHost cases, and 17/17 QueryRouting cases
+using the recorded selectors. The earlier run of the same product source
+also passed the Release package gate for 14 packages, 13 isolated package
+consumers, and one tool consumer. The only intervening changes generated
+test credential markers at runtime. No package was published.
+
+[PR #422](https://github.com/Hexalith/Hexalith.EventStore/pull/422) is open
+at `be63768a243dc3859e4f3ca3bd3b0a59a811be13`. Its
+[build-and-test check](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47510307172/job/145643801281)
+passed, but the PR changes only the native diagnostic test file. It does not
+contain or verify this gateway correction. Keep the story in review until
+the exact candidate has green required checks and maintainer PR approval or
+merge.
 
 ## Migrated epic acceptance criteria
 

@@ -1,3 +1,5 @@
+using System.Reflection;
+
 using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
@@ -11,22 +13,30 @@ namespace Hexalith.EventStore.Extensions;
 /// <summary>Supports the retired projection notification endpoint in package-composed gateway hosts.</summary>
 public static class ProjectionNotificationEndpointExtensions
 {
+    private static readonly MethodInfo? _retiredMethod =
+        typeof(ProjectionNotificationController).GetMethod(nameof(ProjectionNotificationController.OnProjectionChanged));
+
+    /// <summary>Determines whether the routed HTTP request targets the exact retired projection notification action.</summary>
+    /// <param name="context">The routed HTTP request context.</param>
+    /// <returns><see langword="true"/> when the request targets <see cref="ProjectionNotificationController.OnProjectionChanged"/>; otherwise, <see langword="false"/>.</returns>
+    internal static bool IsRetiredProjectionNotificationRequest(HttpContext context) =>
+        HttpMethods.IsPost(context.Request.Method)
+        && context.GetEndpoint() is RouteEndpoint endpoint
+        && endpoint.RoutePattern.RawText == "projections/changed"
+        && endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } action
+        && action.ControllerTypeInfo.AsType() == typeof(ProjectionNotificationController)
+        && action.MethodInfo == _retiredMethod
+        && DevelopmentTechnicalHttpTransport.ExecutesAction(endpoint.RequestDelegate, action);
+
     /// <summary>Refuses authorized deliveries to the retired projection notification action without reading the request body.</summary>
     /// <param name="app">The gateway application.</param>
     /// <remarks>Call after routing, authentication, and authorization, and before CloudEvents or other body-processing middleware.</remarks>
     public static void UseRetiredProjectionNotificationRefusal(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        var retiredMethod = typeof(ProjectionNotificationController).GetMethod(nameof(ProjectionNotificationController.OnProjectionChanged));
         app.Use(async (context, next) =>
         {
-            if (HttpMethods.IsPost(context.Request.Method)
-                && context.GetEndpoint() is RouteEndpoint endpoint
-                && endpoint.RoutePattern.RawText == "projections/changed"
-                && endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } action
-                && action.ControllerTypeInfo.AsType() == typeof(ProjectionNotificationController)
-                && action.MethodInfo == retiredMethod
-                && DevelopmentTechnicalHttpTransport.ExecutesAction(endpoint.RequestDelegate, action)
+            if (IsRetiredProjectionNotificationRequest(context)
                 && (await context.AuthenticateAsync(EventStoreWorkloadAuthenticationDefaults.SidecarChannelScheme).ConfigureAwait(false)).Succeeded)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;

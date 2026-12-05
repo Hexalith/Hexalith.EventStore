@@ -7214,3 +7214,11 @@ status: open
   evidence: QH-4. The notifier rejects canonicalizable mixed-case tenants and permits the reserved partition through its topic and Direct actor paths. Verify one canonical topic, actor and group, and no effect for invalid or reserved tenants.
   status: done 2026-12-04
   resolution: Both notifier overloads use the shared public tenant canonicalizer before any transport effects. Direct and PubSub tests cover canonical routing and zero effects on denied input.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: Restore the real two-gateway persisted projection query comparison under an approved multi-replica composition in Story 2.13's distribution qualification.
+  evidence: The withdrawn Dapr projection-notification test compared the same projection-backed Counter value and strong ETag on two gateways. The supported Direct test verifies a single gateway, and the two-sidecar recovery suite verifies state-store readback, not a second public projection query.
+
+## Deferred from: code review of story-internal-and-domain-service-trust-boundary-plan.md (2026-12-05)
+
+- Deferred-work ledger hygiene (`_bmad-output/initiative-eventstore/deferred-work.md:7170-7220`): close or sweep the two pre-existing superseded projection-callback DTO binding items at lines 7170-7176 now that `POST /projections/changed` is retired before body reading/binding, and optionally prefix the QA-4 entry at line 7220 with `QA-4.` for consistency.

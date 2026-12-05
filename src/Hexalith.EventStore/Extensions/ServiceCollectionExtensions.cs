@@ -79,8 +79,8 @@ public static class EventStoreServiceCollectionExtensions {
 
         // Composite policy scheme (FR28): a request presenting a workload assertion is authenticated only by the
         // DaprInternal workload scheme — the Dapr app-channel token plus a short-lived assertion from the trusted
-        // JWT issuer naming an allow-listed caller and its granted operations. Every other request uses the user
-        // JwtBearer scheme. A sidecar channel token selects its own scheme only when no bearer token is present;
+        // JWT issuer naming an allow-listed caller and its granted operations. Except at the retired channel-only
+        // callback, a sidecar channel token selects its own scheme only when no bearer token is present;
         // a valid channel token proves the channel, never a workload or human authority. The plaintext
         // dapr-caller-app-id header never selects a scheme or mints claims, and
         // the DaprInternal principal carries no tenant, permission, or global-administrator claim.
@@ -91,12 +91,21 @@ public static class EventStoreServiceCollectionExtensions {
             })
             .AddPolicyScheme(HexalithPolicyScheme, HexalithPolicyScheme, policyOptions =>
                 policyOptions.ForwardDefaultSelector = context =>
-                    context.Request.Headers.ContainsKey(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName)
+                {
+                    // This action accepts only the channel scheme. Let it reject credential conflicts
+                    // without sending a retired callback body through bearer-token audit parsing.
+                    if (ProjectionNotificationEndpointExtensions.IsRetiredProjectionNotificationRequest(context))
+                    {
+                        return EventStoreWorkloadAuthenticationDefaults.SidecarChannelScheme;
+                    }
+
+                    return context.Request.Headers.ContainsKey(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName)
                         ? DaprInternalAuthenticationOptions.SchemeName
                         : context.Request.Headers.ContainsKey(DaprAppChannelToken.HeaderName)
                             && !context.Request.Headers.ContainsKey("Authorization")
                             ? EventStoreWorkloadAuthenticationDefaults.SidecarChannelScheme
-                            : JwtBearerDefaults.AuthenticationScheme)
+                            : JwtBearerDefaults.AuthenticationScheme;
+                })
             .AddJwtBearer()
             .AddEventStoreWorkloadScheme(
                 DaprInternalAuthenticationOptions.SchemeName,
@@ -221,13 +230,21 @@ public static class EventStoreServiceCollectionExtensions {
 
             // Per-tenant limiter; verified internal callers have separate bounded partitions because they carry
             // no human tenant claim. Unverified traffic remains in the anonymous partition.
-            var tenantLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Actor, string Identity)>(context => {
+            // Exemptions have a separate cache-key namespace from all caller-derived identities.
+            var tenantLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context => {
                 // Health endpoints must never be rate limited (H2)
                 string path = context.Request.Path.Value ?? string.Empty;
                 if (path.Equals("/health", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/alive", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/ready", StringComparison.OrdinalIgnoreCase)) {
-                    return RateLimitPartition.GetNoLimiter((Actor: false, Identity: "__health"));
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__health"));
+                }
+
+                // Channel-verified deliveries to the retired projection callback must not become retryable
+                // or consume the shared sidecar quota; unauthenticated traffic remains in the anonymous bucket.
+                if (EventStoreRateLimitPartition.IsVerifiedRetiredProjectionNotification(context))
+                {
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__retired_projection_notification"));
                 }
 
                 // Use eventstore:tenant claim set by EventStoreClaimsTransformation (H1), then verified internal identity.
@@ -252,7 +269,7 @@ public static class EventStoreServiceCollectionExtensions {
                     : rateLimitOptions.PermitLimit;
 
                 // Keep raw configuration lookup identities, but never let public claims alias an actor's cache key.
-                return RateLimitPartition.GetSlidingWindowLimiter((Actor: actorKey is not null, Identity: tenantId), _ =>
+                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorKey is not null, Identity: tenantId), _ =>
                     new SlidingWindowRateLimiterOptions {
                         PermitLimit = permitLimit,
                         Window = TimeSpan.FromSeconds(rateLimitOptions.WindowSeconds),
@@ -263,13 +280,18 @@ public static class EventStoreServiceCollectionExtensions {
             });
 
             // Per-consumer limiter keyed by human JWT subject or verified workload identity.
-            var consumerLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Actor, string Identity)>(context => {
+            var consumerLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context => {
                 // Health endpoints must never be rate limited (same exemption as per-tenant)
                 string path = context.Request.Path.Value ?? string.Empty;
                 if (path.Equals("/health", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/alive", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/ready", StringComparison.OrdinalIgnoreCase)) {
-                    return RateLimitPartition.GetNoLimiter((Actor: false, Identity: "__health"));
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__health"));
+                }
+
+                if (EventStoreRateLimitPartition.IsVerifiedRetiredProjectionNotification(context))
+                {
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__retired_projection_notification"));
                 }
 
                 // Human consumer identity comes from JWT "sub"; verified internal identities have their own
@@ -290,7 +312,7 @@ public static class EventStoreServiceCollectionExtensions {
                     ? consumerLimit
                     : rateLimitOptions.ConsumerPermitLimit;
 
-                return RateLimitPartition.GetSlidingWindowLimiter((Actor: actorKey is not null, Identity: consumerId), _ =>
+                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorKey is not null, Identity: consumerId), _ =>
                     new SlidingWindowRateLimiterOptions {
                         PermitLimit = permitLimit,
                         Window = TimeSpan.FromSeconds(rateLimitOptions.ConsumerWindowSeconds),

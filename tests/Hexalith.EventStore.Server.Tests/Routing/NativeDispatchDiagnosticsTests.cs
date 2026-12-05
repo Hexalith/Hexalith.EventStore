@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Reflection;
 
 using Dapr.Actors.Runtime;
 
@@ -185,14 +184,12 @@ public sealed class NativeDispatchDiagnosticsTests
             if (outcome == "actor-error-header") callback.Response.Headers["X-Daprerrorresponseheader"] = "private-actor-error";
             callback.Response.StatusCode = 204;
         };
-        // Exercise the exact private production await seam without adding a public test API
+        // Exercise the exact internal production await seam without adding a public test API
         // or making the real Dapr actor runtime contact a sidecar.
         var receiver = fixture.App.Services.GetRequiredService<TechnicalHttpRouteCatalogReceiver>();
-        var invoke = typeof(TechnicalHttpRouteCatalogReceiver).GetMethod("InvokeNativeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .CreateDelegate<Func<HttpContext, RequestDelegate, RouteEndpoint, RouteCatalogNativeActorTransport?, RouteCatalogDaprCallbackTransport?, Task>>(receiver);
         try
         {
-            Task pending = invoke(context, next, endpoint, native, null);
+            Task pending = receiver.InvokeNativeAsync(context, next, endpoint, native);
             if (outcome == "acquisition")
             {
                 CommandDispatchDiagnosticsTests.AssertOpen(log, "NativeAcquire");

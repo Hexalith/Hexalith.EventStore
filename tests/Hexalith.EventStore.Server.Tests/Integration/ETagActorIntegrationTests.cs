@@ -2,7 +2,9 @@
 extern alias eventstore;
 
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 
 using Dapr.Actors;
 using Dapr.Actors.Client;
@@ -274,7 +276,8 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
     [InlineData("application/cloudevents+json", "{")]
     [InlineData("application/cloudevents+json", """{"data":{"projectionType":"order-list","tenantId":"AcMe"},"data_base64":"invalid"}""")]
     [InlineData("text/plain", "retired-body-marker")]
-    public async Task RetiredCallback_RefusesBeforeReadingOrBindingMalformedBody(string mediaType, string body) {
+    public async Task RetiredCallback_RefusesBeforeReadingOrBindingMalformedBody(string mediaType, string body)
+    {
         string initialETag = await _factory.FakeETagActor.RegenerateAsync();
         int baseline = _factory.FakeETagActor.RegenerateCount;
         using var content = new StringContent(body, System.Text.Encoding.UTF8, mediaType);
@@ -292,7 +295,8 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
     [InlineData(false, "AcMe")]
     [InlineData(true, "AcMe")]
     [InlineData(true, "sYsTeM")]
-    public async Task RetiredCallback_RefusesEvenWellFormedLegacyDeliveries(bool signed, string tenant) {
+    public async Task RetiredCallback_RefusesEvenWellFormedLegacyDeliveries(bool signed, string tenant)
+    {
         ArgumentNullException.ThrowIfNull(tenant);
         string initialETag = await _factory.FakeETagActor.RegenerateAsync();
         int baseline = _factory.FakeETagActor.RegenerateCount;
@@ -322,7 +326,10 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
     [InlineData("missing", WorkloadAuthenticationReasons.ChannelTokenMissing)]
     [InlineData("wrong", WorkloadAuthenticationReasons.ChannelTokenInvalid)]
     [InlineData("duplicate", WorkloadAuthenticationReasons.ChannelTokenDuplicate)]
-    public async Task RetiredCallback_StillRequiresOneValidChannelCredential(string scenario, string expectedReason) {
+    [InlineData("bearer-conflict", WorkloadAuthenticationReasons.CredentialConflict)]
+    [InlineData("workload-conflict", WorkloadAuthenticationReasons.CredentialConflict)]
+    public async Task RetiredCallback_StillRequiresOneValidChannelCredential(string scenario, string expectedReason)
+    {
         const string correlationId = "story-5-5-etag-callback";
         string initialETag = await _factory.FakeETagActor.RegenerateAsync();
         int baseline = _factory.FakeETagActor.RegenerateCount;
@@ -331,11 +338,26 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
             Content = new StringContent("{", System.Text.Encoding.UTF8, "application/cloudevents+json"),
         };
         request.Headers.Add("X-Correlation-ID", correlationId);
-        if (scenario == "wrong") {
+        if (scenario == "wrong")
+        {
             request.Headers.Add(DaprAppChannelToken.HeaderName, "wrong-channel-marker");
         }
-        else if (scenario == "duplicate") {
+        else if (scenario == "duplicate")
+        {
             request.Headers.Add(DaprAppChannelToken.HeaderName, [ChannelToken, ChannelToken]);
+        }
+        else if (scenario is "bearer-conflict" or "workload-conflict")
+        {
+            request.Headers.Add(DaprAppChannelToken.HeaderName, ChannelToken);
+            string marker = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            if (scenario == "bearer-conflict")
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", marker);
+            }
+            else
+            {
+                request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, marker);
+            }
         }
 
         using HttpResponseMessage response = await client.SendAsync(request);
@@ -348,9 +370,11 @@ public class ETagActorIntegrationTests : IClassFixture<ETagActorIntegrationTests
         denial.ShouldContain($"Reason={expectedReason}", Case.Sensitive, scenario);
         denial.ShouldContain($"CorrelationId={correlationId}", Case.Sensitive, scenario);
         _factory.Logs.Messages.ShouldAllBe(message => !message.Contains(ChannelToken, StringComparison.Ordinal), scenario);
+        _factory.Logs.Messages.ShouldNotContain(static message => message.Contains("SecurityEvent=AuthenticationFailed", StringComparison.Ordinal));
     }
 
-    private async Task AssertFreshnessUnchangedAsync(string initialETag, int baseline) {
+    private async Task AssertFreshnessUnchangedAsync(string initialETag, int baseline)
+    {
         _factory.FakeETagActor.RegenerateCount.ShouldBe(baseline);
         (await _factory.FakeETagActor.GetCurrentETagAsync()).ShouldBe(initialETag);
         _factory.MockProxyFactory.ReceivedCalls().ShouldBeEmpty();

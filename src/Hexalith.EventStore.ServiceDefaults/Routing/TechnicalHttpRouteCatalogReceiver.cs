@@ -336,7 +336,13 @@ public sealed class TechnicalHttpRouteCatalogReceiver
             .Distinct().OrderBy(grant => grant.Method, StringComparer.Ordinal).ThenBy(grant => grant.Verbs, StringComparer.Ordinal).ToArray();
     }
 
-    private async Task InvokeNativeAsync(HttpContext context, RequestDelegate next, RouteEndpoint endpoint,
+    /// <summary>Executes the native actor dispatch seam for an accepted catalog route.</summary>
+    /// <param name="context">The routed HTTP context.</param>
+    /// <param name="next">The downstream callback delegate.</param>
+    /// <param name="endpoint">The selected route endpoint.</param>
+    /// <param name="native">The native actor transport descriptor.</param>
+    /// <returns>A task representing the asynchronous dispatch operation.</returns>
+    internal async Task InvokeNativeAsync(HttpContext context, RequestDelegate next, RouteEndpoint endpoint,
         RouteCatalogNativeActorTransport native)
     {
         DispatchDiagnostics? diagnostics = DispatchDiagnostics.Create<TechnicalHttpRouteCatalogReceiver>(context.RequestServices, context.RequestAborted);
