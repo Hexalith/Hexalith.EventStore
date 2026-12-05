@@ -148,8 +148,10 @@ public partial class QueriesController : ControllerBase {
         }
 
         QueryCallerAuthority? ownerAuthority = null;
+        string? forwardedScope = ForwardedOwnerQueryCaller.Scope(configuration, caller, query);
         if (request.OriginatingQuery is not null || request.OriginatingAssertion is not null)
         {
+            if (forwardedScope is not null || Request.Headers.ContainsKey("Authorization")) return Forbid();
             if (request.OriginatingQuery is not { CallerAuthority.Origin: "authenticated-caller" or "delegated-owner-query" } original
                 || original.TenantId != query.Tenant || original.UserId != request.PrincipalId || assertionValidator is null)
                 return Forbid();
@@ -172,6 +174,15 @@ public partial class QueriesController : ControllerBase {
             };
         }
 
+        else if (forwardedScope is not null || Request.Headers.ContainsKey("Authorization"))
+        {
+            if (catalogAuthority is null || forwardedScope is null ||
+                string.IsNullOrWhiteSpace(configuration?[ForwardedOwnerQueryCaller.AudienceKey])) return Forbid();
+            ownerAuthority = await ForwardedOwnerQueryCaller.AuthenticateAsync(HttpContext, request, forwardedScope)
+                .ConfigureAwait(false);
+            if (ownerAuthority is null) return Forbid();
+        }
+
         string correlationId = HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString()
             ?? Guid.NewGuid().ToString();
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(query.Payload.Value);
@@ -184,14 +195,22 @@ public partial class QueriesController : ControllerBase {
             Audience: ownerAuthority is not null && workloadOptions?.Get(DaprInternalAuthenticationOptions.SchemeName).Audience is { Length: > 0 } audience
                 ? [audience.Trim()] : null) { CallerAuthority = ownerAuthority };
         if (query.QueryType == Hexalith.EventStore.Contracts.Projections.InspectProjectionCurrentQuery.QueryType)
-            return await InspectProjectionCurrentAsync(request, ownerAuthority, correlationId, cancellationToken).ConfigureAwait(false);
+            return request.OriginatingQuery is null && ownerAuthority is not null
+                ? Forbid()
+                : await InspectProjectionCurrentAsync(request, ownerAuthority, correlationId, cancellationToken).ConfigureAwait(false);
         var catalogLease = catalogAuthority is null ? null : await catalogAuthority.AcquireAsync(cancellationToken).ConfigureAwait(false);
         await using var catalogRelease = new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogLeaseReleaser(catalogLease).ConfigureAwait(false);
+        if (request.OriginatingQuery is null && ownerAuthority is not null && catalogLease?.Snapshot.Envelope.SchemaVersion != 3)
+            return Forbid();
         bool hadPriorAdmission = HttpContext.Items.TryGetValue(BoundOwnerCatalogAdmissionKey, out object? priorAdmission);
         if (catalogLease?.Snapshot.Envelope.SchemaVersion == 3)
         {
             if (RouteCatalogSurfacePolicy.Surface(User) != "service") return Forbid();
-            _ = catalogLease.Snapshot.Resolve("query", query.Tenant, query.Domain, query.QueryType);
+            var selected = catalogLease.Snapshot.Resolve("query", query.Tenant, query.Domain, query.QueryType);
+            if (request.OriginatingQuery is null && ownerAuthority is not null &&
+                (selected.Declaration.Execution?.RequiresDelegatedContext != true ||
+                 !catalogLease.Snapshot.Envelope.Operations!.Any(operation => operation.RouteId == selected.Declaration.RouteId && operation.Ingress == "internal")))
+                return Forbid();
             HttpContext.Items[BoundOwnerCatalogAdmissionKey] = (HttpContext, submitted, User, HttpContext.GetEndpoint(),
                 SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(submitted)), catalogLease.Snapshot.RootDigest, catalogLease.Snapshot.Epoch);
         }

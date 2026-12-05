@@ -107,6 +107,7 @@ public static class EventStoreServiceCollectionExtensions {
                             : JwtBearerDefaults.AuthenticationScheme;
                 })
             .AddJwtBearer()
+            .AddJwtBearer(ForwardedOwnerQueryCaller.Scheme, static _ => { })
             .AddEventStoreWorkloadScheme(
                 DaprInternalAuthenticationOptions.SchemeName,
                 "Authentication:DaprInternal",
