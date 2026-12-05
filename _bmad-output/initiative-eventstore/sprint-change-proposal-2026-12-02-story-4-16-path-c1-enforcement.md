@@ -1,14 +1,16 @@
 ---
 title: 'Story 4.16 Path C1 append and erasure enforcement'
-status: draft
+status: approved
 date: '2026-12-02'
+approved: '2026-12-05'
+approval: 'Owner (Administrator) adopted the two Path C1 enforcement requirements and required all Platform and Lifecycle decisions to comply with Dapr architecture and best practices. Selects no verifier, qualifies no profile, and holds AD-5/AD-24/AD-26/AD-34, exception register, Story 3.17 inventory, and Story 4.16 frozen contract reconciliation pending Platform and Lifecycle agreement.'
 story: 4-16-append-write-once-conformance-through-enforced-envelope
 decisions: [AD-5, AD-34]
 ---
 
 # Story 4.16 Path C1 enforcement amendment
 
-**Decision requested.** Keep the approved threat boundary and require Platform to enforce two distinct guarantees at PostgreSQL commit. An append must be inseparable from its revision advance, and erasure must be authorized independently of caller-writable actor state. Approval would adopt these requirements, not select a verifier implementation or qualify a profile.
+**Owner decision (approved 2026-12-05).** Keep the approved threat boundary and require Platform to enforce two distinct guarantees at PostgreSQL commit: an append must be inseparable from its revision advance, and erasure must be authorized independently of caller-writable actor state. All Platform and Lifecycle design decisions must comply with Dapr architecture and best practices. This approval adopts these requirements only; it does not select a verifier implementation, qualify a profile, or reconcile AD-5/AD-24/AD-26/AD-34, the exception register, Story 3.17 inventory, or Story 4.16's frozen contract until Platform and Lifecycle reach agreement.
 
 The current candidate checks revision CAS when metadata is written but does not bind every event insert to that transition. The erasure guard trusts progress writable under the same Dapr identity that it is meant to constrain. Per-app DB roles keep that identity from altering the trigger or reaching another application's store, but they do not distinguish authorized erasure from other mutations by the same identity. [Story 4.16 verification](tickets/epic-operators-can-trust-command-and-event-integrity/tickets/story-append-write-once-conformance-through-enforced-envelope-plan.md#2026-12-02--group-1-follow-up) · [Approved Path C1](sprint-change-proposal-2026-11-29-readiness-decisions.md#capability-path-supersession--path-c1-selected-2026-11-29)
 
