@@ -10,6 +10,8 @@ namespace Hexalith.EventStore.PayloadProtection.Tests;
 /// <summary>Third authority profile binding, reader capability, V2 lifecycle through unchanged callers and mixed-reader refusals.</summary>
 public sealed class KeyRecordAuthorityTests
 {
+    private const string RetainedArtifactDirectory = "_bmad-output/implementation-artifacts";
+    private const string ArchivedArtifactDirectory = "_bmad-output/initiative-eventstore/archive-v6/implementation";
     private const string V1Address = "pp-keys/kek-v1/key.pem";
     private const string V2Address = "pp-keys/kek-v2/key.pem";
     private const string Outside = "pp-keys/kek-v3/key.pem";
@@ -18,7 +20,7 @@ public sealed class KeyRecordAuthorityTests
     [Fact]
     public void ConstantsBindTheExactApprovedSupplementEffectiveDigestAndPairedFrozenIntent()
     {
-        byte[] amendment = Artifact("spec-8-12-dapr-kubernetes-cryptography-amendment.md");
+        byte[] amendment = Artifact(ArchivedArtifactDirectory, "spec-8-12-dapr-kubernetes-cryptography-amendment.md");
         string normative = Convert.ToHexStringLower(SHA256.HashData(Between(amendment, "<!-- HX-PP-DAPR-K8S-BEGIN -->\n", "<!-- HX-PP-DAPR-K8S-END -->\n")));
         normative.ShouldBe(PayloadProtectionAuthorityProfile.DaprKubernetesCryptoSupplementDigest);
         byte[] preimage = [.. "HXPA"u8, 0x03, .. Convert.FromHexString(PayloadProtectionStateKeys.AuthorityDigest), .. Convert.FromHexString(normative)];
@@ -30,7 +32,7 @@ public sealed class KeyRecordAuthorityTests
         text.ShouldContain("candidate_normative_sha256: '" + normative + "'");
         text.ShouldContain("proposed_effective_authority_sha256: '" + Kubernetes.Digest + "'");
         text.ShouldContain("predecessor_effective_authority_sha256: '" + PayloadProtectionStateKeys.AuthorityDigest + "'");
-        byte[] spec = Artifact("spec-8-12-dapr-kubernetes-cryptography.md");
+        byte[] spec = Artifact(RetainedArtifactDirectory, "spec-8-12-dapr-kubernetes-cryptography.md");
         byte[] frozen = Block(spec, "<frozen-after-approval", "</frozen-after-approval>");
         text.ShouldContain("paired_spec_frozen_intent_sha256: '" + Convert.ToHexStringLower(SHA256.HashData(frozen)) + "'");
     }
@@ -84,12 +86,12 @@ public sealed class KeyRecordAuthorityTests
     [Fact]
     public void PredecessorApprovalsAndProfilesAreByteUnchanged()
     {
-        byte[] baseRange = Between(Artifact("spec-shared-payload-protection-engine.md"), "<!-- HX-PP-V2-NORMATIVE-BEGIN -->\n", "<!-- HX-PP-V2-NORMATIVE-END -->\n");
+        byte[] baseRange = Between(Artifact(RetainedArtifactDirectory, "spec-shared-payload-protection-engine.md"), "<!-- HX-PP-V2-NORMATIVE-BEGIN -->\n", "<!-- HX-PP-V2-NORMATIVE-END -->\n");
         Convert.ToHexStringLower(SHA256.HashData(baseRange)).ShouldBe("de9ba8866fd98a480629890ee2b89a492fbad96d4d5a927388e6aaa0fdd72b4e");
-        byte[] lifecycle = SHA256.HashData(Between(Artifact("spec-8-5-lifecycle-protocol-amendment.md"), "<!-- HX-PP-LIFECYCLE-AMENDMENT-BEGIN -->\n", "<!-- HX-PP-LIFECYCLE-AMENDMENT-END -->\n"));
+        byte[] lifecycle = SHA256.HashData(Between(Artifact(ArchivedArtifactDirectory, "spec-8-5-lifecycle-protocol-amendment.md"), "<!-- HX-PP-LIFECYCLE-AMENDMENT-BEGIN -->\n", "<!-- HX-PP-LIFECYCLE-AMENDMENT-END -->\n"));
         Convert.ToHexStringLower(lifecycle).ShouldBe("a853201a6df1e8e88730a40a582b87e20c5e5cf7a223f01ca905e9c9ee7df94d");
         Convert.ToHexStringLower(SHA256.HashData([.. "HXPA"u8, 0x01, .. SHA256.HashData(baseRange), .. lifecycle])).ShouldBe(PayloadProtectionStateKeys.AuthorityDigest);
-        byte[] onPremises = SHA256.HashData(Between(Artifact("spec-8-7-on-premises-backend-amendment.md"), "<!-- HX-PP-ONPREM-CANDIDATE-BEGIN -->\n", "<!-- HX-PP-ONPREM-CANDIDATE-END -->\n"));
+        byte[] onPremises = SHA256.HashData(Between(Artifact(ArchivedArtifactDirectory, "spec-8-7-on-premises-backend-amendment.md"), "<!-- HX-PP-ONPREM-CANDIDATE-BEGIN -->\n", "<!-- HX-PP-ONPREM-CANDIDATE-END -->\n"));
         Convert.ToHexStringLower(onPremises).ShouldBe("43fc3400f9e01662eac5ad945407711d0d24a744685e92cef203c2162106e2d3");
         Convert.ToHexStringLower(SHA256.HashData([.. "HXPA"u8, 0x02, .. Convert.FromHexString(PayloadProtectionStateKeys.AuthorityDigest), .. onPremises]))
             .ShouldBe(PayloadProtectionAuthorityProfile.PlatformCustody.Digest);
@@ -280,9 +282,9 @@ public sealed class KeyRecordAuthorityTests
     private static DaprCryptographyPayloadProtectionBackend Backend(DaprCryptoTestSidecar sidecar, string current, params string[] retained)
         => new(sidecar.Transport, new(sidecar.Component, current, retained));
 
-    private static byte[] Artifact(string name)
+    private static byte[] Artifact(string directory, string name)
     {
-        byte[] bytes = File.ReadAllBytes(Path.Combine(Root(), "_bmad-output", "implementation-artifacts", name));
+        byte[] bytes = File.ReadAllBytes(Path.Combine(Root(), directory, name));
         bytes.ShouldNotContain((byte)'\r'); bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]).ShouldBeFalse();
         return bytes;
     }
