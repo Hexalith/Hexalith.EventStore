@@ -75,7 +75,7 @@ def offline(output: Path) -> None:
                         "test_route_catalog_ci_tools.py", "test_published_runtime_archives.py",
                         "test_qualify_internal_actor_admission.py", "test_actor_admission_diagnostics.py",
                         "test_dapr_broker_execution_profile.py", "test_profile_bridge_build.py",
-                        "test_managed_product_fixtures.py"):
+                        "test_managed_product_fixtures.py", "test_install_dapr_1193_tools.py"):
             run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/tests", "-p", pattern,
                 environment=environment)
         packages = scratch / "packages"
@@ -114,9 +114,9 @@ def integration(output: Path) -> None:
     retained_runtime = json.loads((ROOT / "deploy/dapr/qualification/runtime-lock.json").read_text())["runtime"]["version"]
     test("Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests", output / "payload-lifecycle", 31,
          environment={**environment, "DAPR_RUNTIME_VERSION": retained_runtime})
-    profile = "deploy/dapr/qualification/runtime-lock-1.19.1.json"
+    profile = "deploy/dapr/qualification/runtime-lock-1.19.3.json"
     destination = Path(os.environ["TMPDIR"]) / "kubernetes-crypto-tools"
-    run(sys.executable, "tools/install-dapr-qualification-tools.py", "--profile", profile, "--destination", str(destination))
+    run(sys.executable, "tools/install-dapr-1193-tools.py", "--profile", profile, "--destination", str(destination))
     # Fetch the pinned kind executable only inside this owned fixture directory.
     run("curl", "--fail", "--location", "--silent", "--show-error", "--output", str(destination / "kind"),
         "https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64")
@@ -126,7 +126,7 @@ def integration(output: Path) -> None:
     run("docker", "pull", KIND_IMAGE)
     environment.update(QUALIFICATION_DAPRD=str(destination / "runtime/daprd"), HEXALITH_PP_KIND=str(destination / "kind"))
     try:
-        test("Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests", output / "kubernetes-crypto", 14,
+        test("Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests", output / "kubernetes-crypto", 15,
              "--filter-trait", "Lane=KubernetesCrypto", "--explicit", "only", environment=environment)
     finally:
         clusters = subprocess.check_output([str(destination / "kind"), "get", "clusters"], text=True, env=environment)

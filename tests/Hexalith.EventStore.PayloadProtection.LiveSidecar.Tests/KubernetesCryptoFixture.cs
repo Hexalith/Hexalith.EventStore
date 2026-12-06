@@ -14,7 +14,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests;
 
-/// <summary>Owns one disposable kind cluster, lock-verified daprd 1.19.1, PostgreSQL v2 state and runtime-generated RSA-3072 Secrets.</summary>
+/// <summary>Owns one disposable kind cluster, lock-verified daprd 1.19.3, PostgreSQL v2 state and runtime-generated RSA-3072 Secrets.</summary>
 /// <remarks>
 /// Nothing is allocated until an explicit Kubernetes lane test calls <see cref="StartAsync"/>, so other lanes never touch Docker or kind.
 /// The process's ambient kube context is never read: kind writes only the lane kubeconfig, kubectl runs inside the owned node, and the
@@ -343,18 +343,18 @@ public sealed class KubernetesCryptoFixture : IAsyncLifetime
     private async ValueTask VerifyToolsAsync(CancellationToken token)
     {
         string root = RepositoryRoot();
-        using JsonDocument runtimeLock = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(root, "deploy", "dapr", "qualification", "runtime-lock-1.19.1.json"), token));
+        using JsonDocument runtimeLock = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(root, "deploy", "dapr", "qualification", "runtime-lock-1.19.3.json"), token));
         JsonElement runtime = runtimeLock.RootElement.GetProperty("runtime");
-        if (runtime.GetProperty("version").GetString() != "1.19.1") { throw new InvalidOperationException("The runtime lock does not select daprd 1.19.1."); }
+        if (runtime.GetProperty("version").GetString() != "1.19.3") { throw new InvalidOperationException("The runtime lock does not select daprd 1.19.3."); }
         _daprd = Environment.GetEnvironmentVariable("QUALIFICATION_DAPRD") is { Length: > 0 } configured ? configured
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dapr", "bin", "daprd");
         await using (FileStream binary = File.OpenRead(_daprd))
         {
             if (Convert.ToHexStringLower(await SHA256.HashDataAsync(binary, token)) != runtime.GetProperty("binarySha256").GetString())
-            { throw new InvalidOperationException("The daprd binary does not match the 1.19.1 runtime lock."); }
+            { throw new InvalidOperationException("The daprd binary does not match the 1.19.3 runtime lock."); }
         }
 
-        if ((await RunAsync(_daprd, ["--version"], token: token)).Trim() != "1.19.1") { throw new InvalidOperationException("The lane requires daprd 1.19.1."); }
+        if ((await RunAsync(_daprd, ["--version"], token: token)).Trim() != "1.19.3") { throw new InvalidOperationException("The lane requires daprd 1.19.3."); }
         string kind = await RunAsync(Kind(), ["version"], token: token, kind: true);
         if (!kind.StartsWith("kind " + KindVersion + " ", StringComparison.Ordinal)) { throw new InvalidOperationException("The lane requires kind " + KindVersion + "."); }
         if ((await RunAsync(Kind(), ["get", "clusters"], token: token, kind: true)).Split('\n').Any(line => line.Trim() == _cluster))

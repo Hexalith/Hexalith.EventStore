@@ -1,0 +1,338 @@
+{
+  "schemaVersion": 1,
+  "purpose": "non-authorizing disposable candidate qualification",
+  "target": "self-hosted-kubernetes",
+  "executionStage": "local-docker-first-stage",
+  "productionEligible": false,
+  "selectedBroker": null,
+  "runtime": {
+    "version": "1.19.3",
+    "minimum": "1.18.3",
+    "cliVersion": "1.19.1",
+    "componentsVersion": "1.19.3",
+    "sources": [
+      {
+        "repository": "dapr/dapr",
+        "tag": "v1.19.3",
+        "commit": "e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70"
+      },
+      {
+        "repository": "dapr/components-contrib",
+        "tag": "v1.19.3",
+        "commit": "19e249c945dbbbd187a86ff7b23cd214ba1e1258"
+      },
+      {
+        "repository": "dapr/cli",
+        "tag": "v1.19.1",
+        "commit": "e6263a6e5e6aa63b73ae24ea76a685d074c21d96"
+      }
+    ],
+    "binarySha256": "eecfb131d22f815492a2e485bc07a2e90031d24dc73c99072d78686618c9ca85",
+    "cliSha256": "b651f5fcfe0b261ca6b26058dde31927efc8e17b12267d6743bdbeddca09bafd",
+    "archives": {
+      "daprd": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/daprd_linux_amd64.tar.gz",
+        "sha256": "11b76f0f4795f49fab54fdab46c991169068541c610d7c7f9280e39a6dbe3b23",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/daprd_linux_amd64.tar.gz.sha256"
+      },
+      "dapr": {
+        "url": "https://github.com/dapr/cli/releases/download/v1.19.1/dapr_linux_amd64.tar.gz",
+        "sha256": "6e9a339d261e430e5914909cc4443572573c197c174c3e14504c34116831de3b",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/dapr_linux_amd64.tar.gz.sha256"
+      },
+      "placement": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/placement_linux_amd64.tar.gz",
+        "sha256": "34f7d2d76d406b6d6729ba8db0ccde20d27ff0124eb1067ba8fc305ab186791a",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/placement_linux_amd64.tar.gz.sha256"
+      },
+      "scheduler": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/scheduler_linux_amd64.tar.gz",
+        "sha256": "8f0bbd0f0b95f6f215591d7f704dd07beac96f0491fb1247a7f0e0b7541e7ade",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/scheduler_linux_amd64.tar.gz.sha256"
+      },
+      "sentry": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/sentry_linux_amd64.tar.gz",
+        "sha256": "469790916ef5a361443eb11056b16e8f5da8cd9b9a159ab34b5fa05ea24857c5",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/sentry_linux_amd64.tar.gz.sha256"
+      },
+      "daprd-arm64": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/daprd_linux_arm64.tar.gz",
+        "sha256": "c9072453b4426d7c2b9d12428938108df8cecf1c6e41dd25217aef0d70e51912",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/daprd_linux_arm64.tar.gz.sha256"
+      },
+      "dapr-arm64": {
+        "url": "https://github.com/dapr/cli/releases/download/v1.19.1/dapr_linux_arm64.tar.gz",
+        "sha256": "b28bfa9a6aa6748e082bfcf97534fef68cae32a05f19c0b5c0dba8a70182a3d7",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/dapr_linux_arm64.tar.gz.sha256"
+      },
+      "placement-arm64": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/placement_linux_arm64.tar.gz",
+        "sha256": "3363733736692a89454e2fdae98f52d6d525c560d56e87a34390edf199806f22",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/placement_linux_arm64.tar.gz.sha256"
+      },
+      "scheduler-arm64": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/scheduler_linux_arm64.tar.gz",
+        "sha256": "9af52c8a38158f5ec6ca62f9e5c8c8bb7256877321bf02427a2355b25d101059",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/scheduler_linux_arm64.tar.gz.sha256"
+      },
+      "sentry-arm64": {
+        "url": "https://github.com/dapr/dapr/releases/download/v1.19.3/sentry_linux_arm64.tar.gz",
+        "sha256": "39004eedb6ef24b5ffe7dd8f15319c7920633494cccec5e6d8c6c9c11df7c725",
+        "checksumPath": "deploy/dapr/qualification/public-identities/1.19.3/sentry_linux_arm64.tar.gz.sha256"
+      }
+    }
+  },
+  "images": {
+    "daprd": {
+      "version": "1.19.3",
+      "reference": "ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-daprd.manifest.json",
+        "sha256": "7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:54bcf300693111d909df675e07effec4a69e7d72fdf225db89ad321ea3439dda",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-daprd-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:c4a2ed5f4f81d7c7d62199a18dd8a74cb895b2e22e9e7bd84374da09d90bb5e2",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-daprd-arm64.manifest.json"
+        }
+      }
+    },
+    "operator": {
+      "version": "1.19.3",
+      "reference": "ghcr.io/dapr/operator@sha256:040337954ce567b0161456c1fbc4635de4ce94f2357ef8fbfbca3b4dd7563850",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-operator.manifest.json",
+        "sha256": "040337954ce567b0161456c1fbc4635de4ce94f2357ef8fbfbca3b4dd7563850"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:491d744c1579315d4131e19391fc34bfc0c65dad70f60b9670f0659764dba5de",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-operator-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:594998cb9c75b6178feed9b40753a7e101834ebde14eb061a19ee6b5b0548e72",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-operator-arm64.manifest.json"
+        }
+      }
+    },
+    "injector": {
+      "version": "1.19.3",
+      "reference": "ghcr.io/dapr/injector@sha256:382be985e86cdac789e33fb1c041e2bbf660e7211f255c7dd4b1679fce1cd388",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-injector.manifest.json",
+        "sha256": "382be985e86cdac789e33fb1c041e2bbf660e7211f255c7dd4b1679fce1cd388"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:c90845835f0bc690aef4d5cc0627af56809a5590f2e0111a479174e7fc6fe24d",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-injector-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:57c8e390853addf0f70d663bd1edd25f1c84fe7e6e2bc86fc2e5da5ec327e096",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-injector-arm64.manifest.json"
+        }
+      }
+    },
+    "sentry": {
+      "version": "1.19.3",
+      "reference": "ghcr.io/dapr/sentry@sha256:b707753f07eb091e98b607384662f2c9a4fbe9b8923ea9840e06944e9b135b0d",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-sentry.manifest.json",
+        "sha256": "b707753f07eb091e98b607384662f2c9a4fbe9b8923ea9840e06944e9b135b0d"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:845253cc2c889366f830b7dc84e6f4cc1df265e370fd3f299cac655e539495c2",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-sentry-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:f04e0424100ed34f4649dd361d7ec48b20ad6bf30fb82c5e43c942181edc9454",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-sentry-arm64.manifest.json"
+        }
+      },
+      "binarySha256": "767813709455d7de46a07b4cb08e00ec3b0cb8fa719e383390b044654304c141"
+    },
+    "placement": {
+      "version": "1.19.3",
+      "reference": "ghcr.io/dapr/placement@sha256:5f69b6068fa77c01be1978632924b782fde46b2464030ac290e32cc75b0dc1ac",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-placement.manifest.json",
+        "sha256": "5f69b6068fa77c01be1978632924b782fde46b2464030ac290e32cc75b0dc1ac"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:06572aa2597aa809bef97028e4ac3e070724d4abc7fae6a47dcea16868e30eef",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-placement-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:5fe1d241cb555b35bac948937d800f63f4fded858a4b8cb4e72ed0909e619aa8",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-placement-arm64.manifest.json"
+        }
+      },
+      "binarySha256": "b9afea5d0bee785941693e8365d40301dd1abb2b3c4c19e18476f8a93ee2e05c"
+    },
+    "scheduler": {
+      "version": "1.19.3",
+      "reference": "ghcr.io/dapr/scheduler@sha256:278b2fe97d4b347582a44d4a47e80ee7479b84ef357d267bb98c826ca7fcc18c",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-scheduler.manifest.json",
+        "sha256": "278b2fe97d4b347582a44d4a47e80ee7479b84ef357d267bb98c826ca7fcc18c"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:0eecaa51601c8ceae6be2c34ebd5526c000e3a884622429d15aea1bc1900425b",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-scheduler-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:78e5e2dacb74dbd458cd49b86ad09b48856533f1b14cb017398080cdb60bb4e0",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-scheduler-arm64.manifest.json"
+        }
+      },
+      "binarySha256": "e94f65d56f687d0a821652e4ec7b27f1a7ce0a287aad11353541286e41109a1c"
+    },
+    "rabbitmq": {
+      "version": "4.3.6-management",
+      "reference": "docker.io/library/rabbitmq@sha256:54cb013d76cd1fd6c0a0708f34062ad61c452bb6f016b434c6c33f1a765d2b58",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/library-rabbitmq-4.3.6-management.manifest.json",
+        "sha256": "54cb013d76cd1fd6c0a0708f34062ad61c452bb6f016b434c6c33f1a765d2b58"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:2b0728651f6867d6421311165b94f7c9b8e9b8390045df1f0cb6b52f128d451a",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/library-rabbitmq-4.3.6-management-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:de03afc2c596b635196692c18425149f1e85d13ba8c1990c1a78684f693dc459",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/library-rabbitmq-4.3.6-management-arm64.manifest.json"
+        }
+      }
+    },
+    "kafka": {
+      "version": "4.3.1",
+      "reference": "docker.io/apache/kafka@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837",
+      "manifest": {
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/apache-kafka-4.3.1.manifest.json",
+        "sha256": "77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837"
+      },
+      "children": {
+        "amd64": {
+          "digest": "sha256:ccd1314e47ec76909e01f86308b4dcf2064f19f7c89759234322314b0e319e26",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/apache-kafka-4.3.1-amd64.manifest.json"
+        },
+        "arm64": {
+          "digest": "sha256:c2b5172ab20d66381ec1729796a410fd611135821994526d4d42d2f256054af3",
+          "path": "deploy/dapr/qualification/public-identities/1.19.3/apache-kafka-4.3.1-arm64.manifest.json"
+        }
+      }
+    }
+  },
+  "openbao": {
+    "version": "2.6.2",
+    "reference": "quay.io/openbao/openbao@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641",
+    "manifest": {
+      "path": "deploy/dapr/qualification/public-identities/1.19.3/openbao-openbao-2.6.2.manifest.json",
+      "sha256": "11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641"
+    },
+    "children": {
+      "amd64": {
+        "digest": "sha256:e29524ba7c3f20d01f562c481e3eccbad6c91df45a2f2531433da4951e408cff",
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/openbao-openbao-2.6.2-amd64.manifest.json"
+      },
+      "arm64": {
+        "digest": "sha256:c3c4bcd0ecf54fd5256881e85f3c0dba97d540e024da3c18504e5f1fce1e981a",
+        "path": "deploy/dapr/qualification/public-identities/1.19.3/openbao-openbao-2.6.2-arm64.manifest.json"
+      }
+    }
+  },
+  "topics": [
+    "qualification.events",
+    "qualification.poison",
+    "qualification.quarantine",
+    "qualification.failed-diversion",
+    "qualification.quarantine-denied",
+    "qualification.expiry",
+    "qualification.backpressure",
+    "qualification.missing-binding"
+  ],
+  "requiredScenarios": [
+    "crash-redelivery",
+    "broker-restart",
+    "durable-quarantine",
+    "failed-diversion",
+    "retention-expiry",
+    "stable-id-deduplication",
+    "app-topic-scopes",
+    "tls-negative",
+    "missing-secret",
+    "secret-rotation",
+    "cancellation-backpressure",
+    "missing-bindings"
+  ],
+  "inputs": {
+    "deploy/dapr/qualification/kafka.yaml": "1fd1e9b139f40b15c1684be588a65ededfb7c245b8698b61325c14f60ae560e6",
+    "deploy/dapr/qualification/public-identities/1.19.3/apache-kafka-4.3.1-amd64.manifest.json": "ccd1314e47ec76909e01f86308b4dcf2064f19f7c89759234322314b0e319e26",
+    "deploy/dapr/qualification/public-identities/1.19.3/apache-kafka-4.3.1-arm64.manifest.json": "c2b5172ab20d66381ec1729796a410fd611135821994526d4d42d2f256054af3",
+    "deploy/dapr/qualification/public-identities/1.19.3/apache-kafka-4.3.1.manifest.json": "77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-1.19.3.tgz": "9ed6cc11de044e234f47f25860ecd610b9bcc663b0388fc49412a84698ff7d23",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-dapr-go.mod": "248c6f90768054688c535e262e1caca3ca9586b86d5f7e9d3c0ff16b27f69305",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-daprd-amd64.manifest.json": "54bcf300693111d909df675e07effec4a69e7d72fdf225db89ad321ea3439dda",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-daprd-arm64.manifest.json": "c4a2ed5f4f81d7c7d62199a18dd8a74cb895b2e22e9e7bd84374da09d90bb5e2",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-daprd.manifest.json": "7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-injector-amd64.manifest.json": "c90845835f0bc690aef4d5cc0627af56809a5590f2e0111a479174e7fc6fe24d",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-injector-arm64.manifest.json": "57c8e390853addf0f70d663bd1edd25f1c84fe7e6e2bc86fc2e5da5ec327e096",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-injector.manifest.json": "382be985e86cdac789e33fb1c041e2bbf660e7211f255c7dd4b1679fce1cd388",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-operator-amd64.manifest.json": "491d744c1579315d4131e19391fc34bfc0c65dad70f60b9670f0659764dba5de",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-operator-arm64.manifest.json": "594998cb9c75b6178feed9b40753a7e101834ebde14eb061a19ee6b5b0548e72",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-operator.manifest.json": "040337954ce567b0161456c1fbc4635de4ce94f2357ef8fbfbca3b4dd7563850",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-placement-amd64.manifest.json": "06572aa2597aa809bef97028e4ac3e070724d4abc7fae6a47dcea16868e30eef",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-placement-arm64.manifest.json": "5fe1d241cb555b35bac948937d800f63f4fded858a4b8cb4e72ed0909e619aa8",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-placement.manifest.json": "5f69b6068fa77c01be1978632924b782fde46b2464030ac290e32cc75b0dc1ac",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-scheduler-amd64.manifest.json": "0eecaa51601c8ceae6be2c34ebd5526c000e3a884622429d15aea1bc1900425b",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-scheduler-arm64.manifest.json": "78e5e2dacb74dbd458cd49b86ad09b48856533f1b14cb017398080cdb60bb4e0",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-scheduler.manifest.json": "278b2fe97d4b347582a44d4a47e80ee7479b84ef357d267bb98c826ca7fcc18c",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-sentry-amd64.manifest.json": "845253cc2c889366f830b7dc84e6f4cc1df265e370fd3f299cac655e539495c2",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-sentry-arm64.manifest.json": "f04e0424100ed34f4649dd361d7ec48b20ad6bf30fb82c5e43c942181edc9454",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr-sentry.manifest.json": "b707753f07eb091e98b607384662f2c9a4fbe9b8923ea9840e06944e9b135b0d",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr_linux_amd64.tar.gz.sha256": "54d66b0a8ab060a976319f3144746498296a985d2fef52df1755b5869d3bece4",
+    "deploy/dapr/qualification/public-identities/1.19.3/dapr_linux_arm64.tar.gz.sha256": "e6fef2177e5efd4113e1c5bbed80eeb9559edb38289c364cc5cd3e9f58ea2aa7",
+    "deploy/dapr/qualification/public-identities/1.19.3/daprd_linux_amd64.tar.gz.sha256": "471c9aae8bcb5586c31aa8b89fd127f94ccf721c81a10a5fd88fb24c93964038",
+    "deploy/dapr/qualification/public-identities/1.19.3/daprd_linux_arm64.tar.gz.sha256": "094f7248426d671a2dcabb2fc5ae331bd38b137a01ad203ecf9f33ecb4b8d6b5",
+    "deploy/dapr/qualification/public-identities/1.19.3/library-rabbitmq-4.3.6-management-amd64.manifest.json": "2b0728651f6867d6421311165b94f7c9b8e9b8390045df1f0cb6b52f128d451a",
+    "deploy/dapr/qualification/public-identities/1.19.3/library-rabbitmq-4.3.6-management-arm64.manifest.json": "de03afc2c596b635196692c18425149f1e85d13ba8c1990c1a78684f693dc459",
+    "deploy/dapr/qualification/public-identities/1.19.3/library-rabbitmq-4.3.6-management.manifest.json": "54cb013d76cd1fd6c0a0708f34062ad61c452bb6f016b434c6c33f1a765d2b58",
+    "deploy/dapr/qualification/public-identities/1.19.3/openbao-openbao-2.6.2-amd64.manifest.json": "e29524ba7c3f20d01f562c481e3eccbad6c91df45a2f2531433da4951e408cff",
+    "deploy/dapr/qualification/public-identities/1.19.3/openbao-openbao-2.6.2-arm64.manifest.json": "c3c4bcd0ecf54fd5256881e85f3c0dba97d540e024da3c18504e5f1fce1e981a",
+    "deploy/dapr/qualification/public-identities/1.19.3/openbao-openbao-2.6.2.manifest.json": "11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641",
+    "deploy/dapr/qualification/public-identities/1.19.3/placement_linux_amd64.tar.gz.sha256": "a5f583c79fd5ece6b44ae802959f243dc2dfc11e81894f67e793b48def82cecb",
+    "deploy/dapr/qualification/public-identities/1.19.3/placement_linux_arm64.tar.gz.sha256": "7ad5d793fd5d525ceffabbad4fa0c8e22515ccae855e9d19efcbfcbc79f8908b",
+    "deploy/dapr/qualification/public-identities/1.19.3/scheduler_linux_amd64.tar.gz.sha256": "a9f86e36b03e69481f11aeced94f7848d102ee69121c45979176cb6ee09439f6",
+    "deploy/dapr/qualification/public-identities/1.19.3/scheduler_linux_arm64.tar.gz.sha256": "da55063c1da3c9349651a328a6beb414830845801aa6fcdf704211b92e16b745",
+    "deploy/dapr/qualification/public-identities/1.19.3/sentry_linux_amd64.tar.gz.sha256": "6531c15338a67ec6c5902e1b395523b76bcd774dcf8940469f44a0e849b5778c",
+    "deploy/dapr/qualification/public-identities/1.19.3/sentry_linux_arm64.tar.gz.sha256": "8ce9dd76393ae52079625841a463e02f755185a58f5ebb4e02bea60e7a5e166c",
+    "deploy/dapr/qualification/rabbitmq.yaml": "c5ffe100825ceb25fe10b1b1192dab2e150b9c88b2a3450f612168b4b95d90cf",
+    "deploy/dapr/qualification/subscriptions.yaml": "55981fed2d78738ae730a9a1845a5070b415e4fe46b2cc43534357b8306ac971"
+  },
+  "authority": {
+    "ad26": null,
+    "publicationRecord": null,
+    "canonicalProfile": null,
+    "kubernetesRehearsal": null
+  },
+  "limitations": [
+    "Single-node disposable broker: no HA, production retention, capacity or restore claim.",
+    "Local Docker does not establish Kubernetes or production-path proof.",
+    "Runtime minor changes require broker requalification and Story 4.16 envelope re-proof.",
+    "Candidate intake only. Existing qualification tools require separate explicit profile admission before execution."
+  ],
+  "chart": {
+    "path": "deploy/dapr/qualification/public-identities/1.19.3/dapr-1.19.3.tgz",
+    "sha256": "9ed6cc11de044e234f47f25860ecd610b9bcc663b0388fc49412a84698ff7d23",
+    "version": "1.19.3",
+    "appVersion": "1.19.3"
+  }
+}

@@ -763,7 +763,17 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             "deploy/dapr/qualification/public-identities/builds-v6.12.2/hexalith-package-publication.v1.json": "d007b6dd2cdfa6885ab45642bb1eb9cb8252cd1f374604b04d1c841ef5d27dac",
         }
         actual_locks = sorted((ROOT / "deploy" / "dapr" / "qualification").glob("runtime-lock*.json"))
-        self.assertEqual(7, len(actual_locks))
+        expected_lock_names = [
+            "runtime-lock-1.19.1-platform-config-v1.json",
+            "runtime-lock-1.19.1.json",
+            "runtime-lock-1.19.2-kafka-only-v1.json",
+            "runtime-lock-1.19.2-kafka-only-v2.json",
+            "runtime-lock-1.19.2-platform-config-v1.json",
+            "runtime-lock-1.19.2.json",
+            "runtime-lock-1.19.3.json",
+            "runtime-lock.json",
+        ]
+        self.assertEqual(expected_lock_names, [p.name for p in actual_locks])
         for relpath, expected_sha in expected_frozen_sha256.items():
             target = ROOT / relpath
             self.assertTrue(target.is_file(), f"Missing frozen file: {relpath}")

@@ -1,10 +1,10 @@
 name: Payload Protection Kubernetes Crypto
 
 # Story 8.12 opt-in qualification lane for the DaprKubernetesCrypto profile (crypto.dapr.kubernetes.secrets/v1, Alpha posture accepted
-# for this profile only). It owns a disposable kind cluster and a self-hosted daprd 1.19.1 verified against the runtime lock, with
-# runtime-generated RSA-3072 Secrets and a per-run sidecar API token. The backend calls the generated Dapr.Protos client (amendment
-# revision 4, SDK 1.19.1), so Denied, Unavailable and ConsistencyMismatch are each proven. Existing lanes and their 1.18.7 pins are unchanged. Passing
-# authorizes only the bounded Story 8.7 handoff; it is not a release, deployment, readiness or G5 gate.
+# for this profile only). It owns a disposable kind cluster and a self-hosted daprd 1.19.3 verified against the runtime lock, with
+# runtime-generated RSA-3072 Secrets and a per-run sidecar API token. The backend calls the generated Dapr.Protos client (SDK 1.19.1),
+# so Denied, Unavailable and ConsistencyMismatch are each proven. Existing historical locks remain unchanged. Passing authorizes only
+# the isolated lane result; it is not a release, deployment, readiness or G5 gate.
 on:
   workflow_dispatch:
 
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  QUALIFICATION_PROFILE: deploy/dapr/qualification/runtime-lock-1.19.1.json
+  QUALIFICATION_PROFILE: deploy/dapr/qualification/runtime-lock-1.19.3.json
   KIND_VERSION: 'v0.31.0'
   KIND_SHA256: 'eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa'
   KIND_NODE_IMAGE: 'kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f'
@@ -41,8 +41,8 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Install lock-verified daprd 1.19.1
-        run: python3 -B tools/install-dapr-qualification-tools.py --profile "$QUALIFICATION_PROFILE" --destination "$RUNNER_TEMP/kubernetes-crypto-tools"
+      - name: Install lock-verified daprd 1.19.3
+        run: python3 -B tools/install-dapr-1193-tools.py --profile "$QUALIFICATION_PROFILE" --destination "$RUNNER_TEMP/kubernetes-crypto-tools"
 
       - name: Install pinned kind
         run: |
@@ -80,7 +80,7 @@ jobs:
           dotnet test --project tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.csproj
           --no-build --configuration Release
           --filter-trait Lane=KubernetesCrypto --explicit only
-          --minimum-expected-tests 14 --fail-skips on
+          --minimum-expected-tests 15 --fail-skips on
           --results-directory TestResults/Hexalith.EventStore.PayloadProtection.KubernetesCrypto
           --report-xunit-trx --report-xunit-trx-filename payload-protection-kubernetes-crypto-results.trx
           -p:UseHexalithProjectReferences=false
