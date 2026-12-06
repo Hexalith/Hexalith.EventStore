@@ -2,6 +2,7 @@ extern alias eventstore;
 
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -10,6 +11,7 @@ using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Registration;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Effects;
+using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.HealthChecks;
@@ -54,7 +56,7 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
     private const string TrustedEffectsRoute = "/api/v1/trusted-effects";
     private const string CommandsRoute = "/api/v1/commands";
 
-    /// <summary>Only a bound platform command may carry a separate human bearer beside its workload assertion.</summary>
+    /// <summary>The bound platform command keeps its separate workload and human credential checks.</summary>
     [Theory]
     [InlineData("/api/v1/commands/bound/workload", "platform:global-administrators", HttpStatusCode.Forbidden)]
     [InlineData("/api/v1/commands/bound/workload", "tenant-a", HttpStatusCode.Unauthorized)]
@@ -79,6 +81,74 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
 
         response.StatusCode.ShouldBe(expectedStatus);
         _factory.CommandRouter.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    /// <summary>Signed owner-query requests with absent, mismatched, or out-of-scope human proof cannot dispatch.</summary>
+    [Theory]
+    [InlineData("missing-bearer")]
+    [InlineData("wrong-actor")]
+    [InlineData("wrong-tenant")]
+    [InlineData("mixed-provenance")]
+    [InlineData("unconfigured-domain")]
+    public async Task BoundOwnerQueryRejectsInvalidHumanProofWithoutDispatchAsync(string scenario)
+    {
+        const string OwnerDomain = "owners";
+        const string OwnerQuery = "ResolveOwner";
+        const string ForwardedAudience = "owner-query-human";
+        const string Actor = "actor-a";
+        using RSA key = RSA.Create(2048);
+        MediatR.IMediator mediator = Substitute.For<MediatR.IMediator>();
+        await using var factory = _factory.WithWebHostBuilder(builder =>
+        {
+            _ = builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [ForwardedOwnerQueryCaller.AudienceKey] = ForwardedAudience,
+                [$"Authentication:BoundOwnerQuery:ForwardedHumanQueries:{AllowedCaller}:{OwnerDomain}:{OwnerQuery}"] = "tenant",
+                [$"Authentication:BoundOwnerQuery:AllowedQueries:{AllowedCaller}"] = OwnerQuery,
+                [$"Authentication:BoundStreamRead:PublicKeys:{AllowedCaller}"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
+            }));
+            _ = builder.ConfigureTestServices(services => services.Replace(ServiceDescriptor.Singleton(mediator)));
+        });
+        using HttpClient client = factory.CreateClient();
+        mediator.ClearReceivedCalls();
+
+        var bound = new BoundOwnerQueryRequest(new SubmitQueryRequest("tenant-a",
+            scenario == "unconfigured-domain" ? "other-owner" : OwnerDomain, "aggregate-a", OwnerQuery,
+            Payload: JsonSerializer.SerializeToElement(new { selector = "one" })), Actor)
+        {
+            OriginatingAssertion = scenario == "mixed-provenance" ? "unexpected-originating-assertion" : null,
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/queries/owner-authority/workload")
+        {
+            Content = JsonContent.Create(bound),
+        };
+        AddInternalHeaders(request, WorkloadAssertionTestTokens.Create(Audience, AllowedCaller,
+            [EventStoreWorkloadOperations.GatewayOwnerAuthorityQuery]), includeChannelToken: true);
+        request.Headers.Add(BoundOwnerQueryProof.HeaderName, BoundOwnerQueryProof.Issue(bound, AllowedCaller,
+            Convert.ToBase64String(key.ExportPkcs8PrivateKey()), DateTimeOffset.UtcNow));
+        if (scenario != "missing-bearer")
+        {
+            string bearer = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler().CreateToken(new Microsoft.IdentityModel.Tokens.SecurityTokenDescriptor
+            {
+                Issuer = WorkloadAssertionTestTokens.Issuer,
+                Audience = ForwardedAudience,
+                Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    ["sub"] = scenario == "wrong-actor" ? "actor-b" : Actor,
+                    ["eventstore:surface"] = "ui",
+                    ["eventstore:tenant"] = scenario == "wrong-tenant" ? "tenant-b" : "tenant-a",
+                },
+                SigningCredentials = new Microsoft.IdentityModel.Tokens.SigningCredentials(
+                    new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(Encoding.UTF8.GetBytes(AuthenticationTestEnvironment.SigningKey)),
+                    Microsoft.IdentityModel.Tokens.SecurityAlgorithms.HmacSha256),
+            });
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
+        }
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        mediator.ReceivedCalls().ShouldBeEmpty();
     }
 
     /// <summary>Every workload gateway route admits only its signed operation through the real middleware.</summary>

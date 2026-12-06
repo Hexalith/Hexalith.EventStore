@@ -36,6 +36,9 @@ public sealed class ForwardedOwnerQueryCallerTests
     [InlineData("service")]
     [InlineData("delegated")]
     [InlineData("duplicate-tenant")]
+    [InlineData("tenants")]
+    [InlineData("tenant_id")]
+    [InlineData("tid")]
     [InlineData("missing")]
     [InlineData("invalid-scope")]
     public async Task ReauthenticatesOnlyTheExactUnprivilegedHuman(string scenario)
@@ -52,6 +55,7 @@ public sealed class ForwardedOwnerQueryCallerTests
             SigningKey = SigningKey,
         }));
         builder.Services.AddSingleton<IConfigureOptions<JwtBearerOptions>, ConfigureJwtBearerOptions>();
+        builder.Services.AddTransient<IClaimsTransformation, EventStoreClaimsTransformation>();
         builder.Services.AddAuthentication().AddJwtBearer().AddJwtBearer(ForwardedOwnerQueryCaller.Scheme, static _ => { });
         await using WebApplication app = builder.Build();
         await using AsyncServiceScope services = app.Services.CreateAsyncScope();
@@ -64,6 +68,11 @@ public sealed class ForwardedOwnerQueryCallerTests
             new("eventstore:tenant", scenario == "wrong-tenant" ? "tenant-b" : "tenant-a"),
             new("eventstore:permission", "permission-that-must-not-be-forwarded"),
         ];
+        bool tenantAlias = scenario is "tenants" or "tenant_id" or "tid";
+        if (tenantAlias)
+        {
+            claims = [claims[0], claims[1], new(scenario, "tenant-a")];
+        }
         if (scenario == "delegated") claims = [.. claims, new("act", "{\"sub\":\"delegator\"}")];
         if (scenario == "duplicate-tenant") claims = [.. claims, new("eventstore:tenant", "TENANT-A")];
         DateTime now = DateTime.UtcNow;
@@ -85,6 +94,13 @@ public sealed class ForwardedOwnerQueryCallerTests
         bool tenantScope = scenario == "valid-tenant";
         var query = new SubmitQueryRequest(tenantScope ? "tenant-a" : "system", "owners", "tenant-a", "ResolveOwner");
         var request = new BoundOwnerQueryRequest(query, "actor-a");
+        if (tenantAlias)
+        {
+            AuthenticateResult bearer = await context.AuthenticateAsync(ForwardedOwnerQueryCaller.Scheme);
+            bearer.Succeeded.ShouldBeTrue();
+            bearer.Principal.ShouldNotBeNull().Identities.Single(identity => !identity.IsAuthenticated)
+                .FindFirst("eventstore:tenant").ShouldNotBeNull().Value.ShouldBe("tenant-a");
+        }
         QueryCallerAuthority? authority = await ForwardedOwnerQueryCaller.AuthenticateAsync(context, request,
             tenantScope || scenario == "invalid-scope" ? "tenant" : "tenant-subject");
 
