@@ -157,7 +157,7 @@ The Release solution build completed with zero warnings and errors. The reposito
 - `git merge-base --is-ancestor a318c0d8ff045ed2721a7eec3749d0af60ba3d15 v6.0.0` exited `0`, confirming that [v6.0.0](https://github.com/Hexalith/Hexalith.EventStore/releases/tag/v6.0.0) contains the implementation.
 - `gh api repos/Hexalith/Hexalith.EventStore/commits/a318c0d8ff045ed2721a7eec3749d0af60ba3d15/pulls` returned `[]`. No associated GitHub PR, PR approval, or PR merge was found.
 - **Retrospective approval (2026-12-06):** The user identified themselves as the maintainer and explicitly approved the shipped Story 2.19 implementation at `a318c0d8ff045ed2721a7eec3749d0af60ba3d15` in the task conversation. This records the decision outside GitHub. It does not establish a GitHub PR approval or merge, so the existing PR gate remains open and Story 2.19 stays `in-review`.
-- **Proposed closeout:** The [one-time closure exception](../../../sprint-change-proposal-2026-12-06-story-2-19-closure-exception.md) is pending maintainer adoption through a GitHub PR. It does not change the story's status before adoption.
+- **Closure exception:** The [maintainer recorded adoption](https://github.com/Hexalith/Hexalith.EventStore/pull/423#issuecomment-7455609094) of the [one-time closure exception](../../../sprint-change-proposal-2026-12-06-story-2-19-closure-exception.md). [PR #423](https://github.com/Hexalith/Hexalith.EventStore/pull/423) merged on 2026-12-06 at `15881c451fc6b644e6f2e60f063a6ba750b262dd`. At verification, the [required checks](https://github.com/Hexalith/Hexalith.EventStore/pull/423/checks) on final PR head `9818b6a779e189f27c65c5a9c10e3a0c1799dbc4` were still queued. Keep `in-review` until those checks pass.
 
 ## Migrated epic acceptance criteria
 
