@@ -3,6 +3,9 @@ title: 'Story 2.19: Classify And Redact Query Adapter Failures'
 type: bugfix
 created: '2026-11-29'
 status: in-review
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 baseline_commit: 6878cb883dcc8b4f885d7168697737d0c3e5ab98
 route: dispatch
 review_loop_iteration: 0
@@ -120,7 +123,7 @@ v6_key: 2-19-classify-and-redact-query-adapter-failures
 - Build and run `tests/Hexalith.EventStore.Server.Tests`, `QueryRouting.Tests`, `DomainService.Tests`, `Contracts.Tests`, and `RestApi.Generators.Tests` (Release `net11.0` assemblies directly) -- expected: 0 failed.
 - `bash scripts/check-committed-files.sh` and `git diff --check` -- expected: pass, no forbidden evidence files.
 
-**Local results (2026-11-29):** Checked the working tree based on `6878cb883dcc8b4f885d7168697737d0c3e5ab98`. The isolated Aspire baseline reached healthy before testing. The implementation is awaiting GitHub CI, maintainer PR approval, and merge.
+**Local results (2026-11-29):** Checked the working tree based on `6878cb883dcc8b4f885d7168697737d0c3e5ab98`. The isolated Aspire baseline reached healthy before testing.
 
 - `dotnet build Hexalith.EventStore.slnx -c Release -warnaserror` passed with 0 warnings and 0 errors.
 - The focused Server run passed 194/194 cases with no skips. It covered the adapter matrix through the HTTP exception middleware, structured log redaction, safe denial, Dapr adapter normalization, and OpenAPI error-reference parity.
@@ -146,8 +149,15 @@ v6_key: 2-19-classify-and-redact-query-adapter-failures
 | RestApi.Generators.Tests | 322 | 0 | 0 |
 | QueryRouting.Tests | 17 | 0 | 0 |
 
-The Release solution build completed with zero warnings and errors. The repository checks passed. All query acceptance cases and error-reference parity ran with zero skips in the focused lanes. The full Server and DomainService reruns cleared the earlier local-fixture and timing failures. The 36 full-suite skips are existing ATDD, live-service, and release-inventory cases. Logs are under `.artifacts/story-2-19-final-*.log`. GitHub CI and maintainer approval remain pending.
+The Release solution build completed with zero warnings and errors. The repository checks passed. All query acceptance cases and error-reference parity ran with zero skips in the focused lanes. The full Server and DomainService reruns cleared the earlier local-fixture and timing failures. The 36 full-suite skips are existing ATDD, live-service, and release-inventory cases. Logs are under `.artifacts/story-2-19-final-*.log`.
 
+**Hosted CI, release, and approval (verified 2026-12-06):**
+
+- The [CI run](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/46368785824) was triggered by a push to `main` and passed on implementation commit `a318c0d8ff045ed2721a7eec3749d0af60ba3d15`. The [build-and-test job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/46368785824/job/141680543490) concluded `success`. The counts above are from local verification, not hosted CI.
+- `git merge-base --is-ancestor a318c0d8ff045ed2721a7eec3749d0af60ba3d15 v6.0.0` exited `0`, confirming that [v6.0.0](https://github.com/Hexalith/Hexalith.EventStore/releases/tag/v6.0.0) contains the implementation.
+- `gh api repos/Hexalith/Hexalith.EventStore/commits/a318c0d8ff045ed2721a7eec3749d0af60ba3d15/pulls` returned `[]`. No associated GitHub PR, PR approval, or PR merge was found.
+- **Retrospective approval (2026-12-06):** The user identified themselves as the maintainer and explicitly approved the shipped Story 2.19 implementation at `a318c0d8ff045ed2721a7eec3749d0af60ba3d15` in the task conversation. This records the decision outside GitHub. It does not establish a GitHub PR approval or merge, so the existing PR gate remains open and Story 2.19 stays `in-review`.
+- **Proposed closeout:** The [one-time closure exception](../../../sprint-change-proposal-2026-12-06-story-2-19-closure-exception.md) is pending maintainer adoption through a GitHub PR. It does not change the story's status before adoption.
 
 ## Migrated epic acceptance criteria
 
