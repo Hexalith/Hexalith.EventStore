@@ -35,7 +35,6 @@ internal static class QueryAdapterFailureClassifier
             (_, QueryAdapterFailureReason.InvalidEnvelope) => (StatusCodes.Status400BadRequest, QueryProblemReasonCodes.MalformedRequest, sentinel, sentinel),
             (_, QueryAdapterFailureReason.MissingProjectionState) => (StatusCodes.Status404NotFound, QueryProblemReasonCodes.ProjectionMissing, sentinel, sentinel),
             (_, QueryAdapterFailureReason.UnsupportedQueryType or QueryAdapterFailureReason.UnknownQueryType) => (StatusCodes.Status501NotImplemented, QueryProblemReasonCodes.NotImplemented, sentinel, sentinel),
-            (_, QueryAdapterFailureReason.SafeDenialForbidden or QueryAdapterFailureReason.SafeDenialMissingProjectionState) => (StatusCodes.Status500InternalServerError, QueryProblemReasonCodes.InternalError, null, sentinel),
             (_, not null) => (StatusCodes.Status500InternalServerError, QueryProblemReasonCodes.InternalError, sentinel, sentinel),
             _ when errorMessage is not null && _legacyNotFound.Contains(errorMessage) => (StatusCodes.Status404NotFound, QueryProblemReasonCodes.ProjectionMissing, null, "legacy-not-found"),
             _ when errorMessage is not null && _legacyNotImplemented.Contains(errorMessage) => (StatusCodes.Status501NotImplemented, QueryProblemReasonCodes.NotImplemented, null, "legacy-not-implemented"),
@@ -90,8 +89,6 @@ internal static class QueryAdapterFailureClassifier
             QueryAdapterFailureReason.SerializationFailure => QueryAdapterFailureReason.SerializationFailure,
             QueryAdapterFailureReason.QueryExecutionFailure => QueryAdapterFailureReason.QueryExecutionFailure,
             QueryAdapterFailureReason.ReadModelUnavailable => QueryAdapterFailureReason.ReadModelUnavailable,
-            QueryAdapterFailureReason.SafeDenialForbidden => QueryAdapterFailureReason.SafeDenialForbidden,
-            QueryAdapterFailureReason.SafeDenialMissingProjectionState => QueryAdapterFailureReason.SafeDenialMissingProjectionState,
             _ => null,
         };
     }

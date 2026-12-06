@@ -322,17 +322,36 @@ public class SafeDenialQueryRouterTests {
         result.ShouldBe(forbiddenResult);
     }
 
-    // The Forbidden/MissingProjectionState sentinel comparison must be StringComparison.Ordinal
-    // (case-sensitive), matching DaprTenantQueryService and the exact-casing constants the actor
-    // always emits. A differently-cased ErrorMessage is a distinct value under Ordinal and must
-    // NOT be unified -- this test would fail if the comparison ever regressed to
-    // OrdinalIgnoreCase, since a differently-cased value would then be treated as a match.
+    // Forbidden matches case-insensitively (aligned with QueryAdapterFailureClassifier) so
+    // lowercase/uppercase variants on an opted-in route cannot bypass safe-denial unification and
+    // leak HTTP 403 + tenantId from SubmitQueryHandler. Trailing whitespace remains un-unified.
     [Theory]
     [InlineData("forbidden")]
     [InlineData("FORBIDDEN")]
-    [InlineData("Forbidden ")]
-    public async Task RouteQueryAsync_DifferentlyCasedForbiddenSentinel_OptedInRoute_IsNotUnified(string differentlyCasedErrorMessage) {
-        var failureResult = new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: differentlyCasedErrorMessage);
+    public async Task RouteQueryAsync_CaseVariantForbiddenSentinel_OptedInRoute_IsUnified(string caseVariantErrorMessage) {
+        var entries = new List<LogEntry>();
+        var failureResult = new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: caseVariantErrorMessage);
+        IQueryRouter inner = Substitute.For<IQueryRouter>();
+        _ = inner.RouteQueryAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(failureResult);
+        var sut = new SafeDenialQueryRouter(
+            inner,
+            new SafeDenialQueryRouteRegistry([("orders", "list-orders")]),
+            new TestLogger<SafeDenialQueryRouter>(entries));
+
+        QueryRouterResult result = await sut.RouteQueryAsync(CreateQuery());
+
+        result.Success.ShouldBeFalse();
+        result.NotFound.ShouldBeTrue();
+        result.Payload.ShouldBeNull();
+        result.ErrorMessage.ShouldBeNull();
+        LogEntry unified = entries.ShouldHaveSingleItem();
+        unified.EventId.Id.ShouldBe(1220);
+        unified.Message.ShouldContain(QueryAdapterFailureReason.SafeDenialForbidden);
+    }
+
+    [Fact]
+    public async Task RouteQueryAsync_TrailingWhitespaceForbiddenSentinel_OptedInRoute_IsNotUnified() {
+        var failureResult = new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: "Forbidden ");
         IQueryRouter inner = Substitute.For<IQueryRouter>();
         _ = inner.RouteQueryAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(failureResult);
         SafeDenialQueryRouter sut = CreateSut(inner, ("orders", "list-orders"));
@@ -340,6 +359,32 @@ public class SafeDenialQueryRouterTests {
         QueryRouterResult result = await sut.RouteQueryAsync(CreateQuery());
 
         result.ShouldBe(failureResult);
+    }
+
+    [Theory]
+    [InlineData(QueryAdapterFailureReason.MissingProjectionState + ": protected detail")]
+    [InlineData("Tenant not found")]
+    [InlineData("No projection state available")]
+    [InlineData("Not found")]
+    public async Task RouteQueryAsync_ClassifierNotFoundFailure_OptedInRoute_IsUnified(string notFoundErrorMessage) {
+        var entries = new List<LogEntry>();
+        var failureResult = new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: notFoundErrorMessage);
+        IQueryRouter inner = Substitute.For<IQueryRouter>();
+        _ = inner.RouteQueryAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(failureResult);
+        var sut = new SafeDenialQueryRouter(
+            inner,
+            new SafeDenialQueryRouteRegistry([("orders", "list-orders")]),
+            new TestLogger<SafeDenialQueryRouter>(entries));
+
+        QueryRouterResult result = await sut.RouteQueryAsync(CreateQuery());
+
+        result.Success.ShouldBeFalse();
+        result.NotFound.ShouldBeTrue();
+        result.Payload.ShouldBeNull();
+        result.ErrorMessage.ShouldBeNull();
+        LogEntry unified = entries.ShouldHaveSingleItem();
+        unified.EventId.Id.ShouldBe(1220);
+        unified.Message.ShouldContain(QueryAdapterFailureReason.SafeDenialMissingProjectionState);
     }
 
     [Theory]

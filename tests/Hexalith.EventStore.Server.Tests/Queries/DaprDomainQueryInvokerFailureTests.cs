@@ -14,6 +14,7 @@ public sealed class DaprDomainQueryInvokerFailureTests
 {
     [Theory]
     [InlineData("invalid-envelope", QueryAdapterFailureReason.InvalidEnvelope)]
+    [InlineData("invalid-envelope: protected-remote-marker", QueryAdapterFailureReason.InvalidEnvelope)]
     [InlineData("invalid-cursor: protected-remote-marker", QueryAdapterFailureReason.InvalidCursor)]
     [InlineData("invalid-page: protected-remote-marker", QueryAdapterFailureReason.InvalidPage)]
     public async Task BadRequestNormalizesClientInputFailure(string message, string reason)
@@ -58,6 +59,9 @@ public sealed class DaprDomainQueryInvokerFailureTests
     [InlineData(400, "{\"success\":true,\"errorMessage\":\"invalid-envelope: protected-remote-marker\"}")]
     [InlineData(400, "{\"success\":true,\"errorMessage\":\"invalid-page\"}")]
     [InlineData(400, "{\"success\":false,\"errorMessage\":\"unsupported-query-type: protected-remote-marker\"}")]
+    [InlineData(400, "{\"success\":false,\"errorMessage\":\"Forbidden\"}")]
+    [InlineData(400, "{\"success\":false,\"errorMessage\":\"Tenant not found\"}")]
+    [InlineData(400, "null")]
     [InlineData(400, "not-json")]
     [InlineData(200, "not-json")]
     [InlineData(503, "private remote detail")]

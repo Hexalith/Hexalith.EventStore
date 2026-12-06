@@ -26,6 +26,13 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
         string correlationId = httpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString()
             ?? queryFailure.CorrelationId;
 
+        int statusCode = queryFailure.StatusCode is StatusCodes.Status400BadRequest
+            or StatusCodes.Status403Forbidden
+            or StatusCodes.Status404NotFound
+            or StatusCodes.Status501NotImplemented
+            ? queryFailure.StatusCode
+            : StatusCodes.Status500InternalServerError;
+
         logger.LogWarning(
             "Query failed with mapped HTTP status: CorrelationId={CorrelationId}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, QueryType={QueryType}, StatusCode={StatusCode}",
             correlationId,
@@ -33,16 +40,16 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
             queryFailure.Domain,
             queryFailure.AggregateId,
             queryFailure.QueryType,
-            queryFailure.StatusCode);
+            statusCode);
 
-        string reasonCode = GetSafeReasonCode(queryFailure.StatusCode, queryFailure.ReasonCode);
+        string reasonCode = GetSafeReasonCode(statusCode, queryFailure.ReasonCode);
         string detail = QueryAdapterFailureClassifier.GetSafeDetail(
-            queryFailure.StatusCode, reasonCode, queryFailure.AdapterFailureReason);
+            statusCode, reasonCode, queryFailure.AdapterFailureReason);
 
         var problemDetails = new ProblemDetails {
-            Status = queryFailure.StatusCode,
-            Title = GetTitle(queryFailure.StatusCode),
-            Type = GetProblemTypeUri(queryFailure.StatusCode),
+            Status = statusCode,
+            Title = GetTitle(statusCode),
+            Type = GetProblemTypeUri(statusCode),
             Detail = detail,
             Instance = httpContext.Request.Path,
             Extensions =
@@ -52,7 +59,7 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
             },
         };
 
-        if (queryFailure.StatusCode == StatusCodes.Status500InternalServerError) {
+        if (statusCode == StatusCodes.Status500InternalServerError) {
             problemDetails.Extensions[GatewayProblemDetailsExtensions.RetryAfter] = "30";
             problemDetails.Extensions[GatewayProblemDetailsExtensions.Degradation] = "projection-query-unavailable";
             problemDetails.Extensions[GatewayProblemDetailsExtensions.Reason] =
@@ -60,7 +67,7 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
             httpContext.Response.Headers.RetryAfter = "30";
         }
 
-        if (queryFailure.StatusCode == StatusCodes.Status403Forbidden) {
+        if (statusCode == StatusCodes.Status403Forbidden) {
             problemDetails.Extensions[GatewayProblemDetailsExtensions.TenantId] = queryFailure.Tenant;
         }
 
@@ -71,7 +78,7 @@ public class QueryExecutionFailedExceptionHandler(ILogger<QueryExecutionFailedEx
                 : QueryAdapterFailureReason.InvalidCursor;
         }
 
-        httpContext.Response.StatusCode = queryFailure.StatusCode;
+        httpContext.Response.StatusCode = statusCode;
         await httpContext.Response.WriteAsJsonAsync(problemDetails, (JsonSerializerOptions?)null, ProblemJsonContentType, cancellationToken).ConfigureAwait(false);
         return true;
     }
