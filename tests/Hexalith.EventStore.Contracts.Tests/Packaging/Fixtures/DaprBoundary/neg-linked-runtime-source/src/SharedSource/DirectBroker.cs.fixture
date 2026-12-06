@@ -1,0 +1,8 @@
+using Confluent.Kafka;
+
+namespace SharedSource;
+
+public sealed class DirectBroker
+{
+    public static string Name => nameof(ProducerConfig);
+}

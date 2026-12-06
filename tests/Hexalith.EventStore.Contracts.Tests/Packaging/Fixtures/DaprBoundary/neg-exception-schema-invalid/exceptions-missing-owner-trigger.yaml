@@ -1,0 +1,17 @@
+schema_version: 1
+updated: '2026-12-06'
+status: partial-unresolved
+conformance_status: partial-unresolved
+accepted_exceptions:
+  - id: synthetic-missing-fields
+    disposition: accepted-scoped-exception
+    accepted: '2026-12-06'
+    owner_story: fixture-story
+    operations: [op-a]
+    missing_guarantees: [gap-a]
+    allowed_paths: [src/ValidDaprService/ValidDaprService.csproj]
+    isolated_adapter: Isolated
+    credential_boundary: None
+    not_granted: [No expansion]
+    guard_handoff: 3-17-dapr-boundary-inventory-and-enforcement
+unresolved: []

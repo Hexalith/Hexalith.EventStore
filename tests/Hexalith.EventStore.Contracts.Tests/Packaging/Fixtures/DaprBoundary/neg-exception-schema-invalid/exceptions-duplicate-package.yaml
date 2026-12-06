@@ -1,0 +1,24 @@
+schema_version: 1
+updated: '2026-12-06'
+status: partial-unresolved
+conformance_status: partial-unresolved
+accepted_exceptions:
+  - id: synthetic-dup-package
+    disposition: accepted-scoped-exception
+    accepted: '2026-12-06'
+    owner: Fixture owner
+    owner_story: fixture-story
+    decision: Duplicate package pin must be rejected so a second entry cannot mask a stale pin
+    operations: [op-a]
+    missing_guarantees: [gap-a]
+    allowed_paths: [src/ValidDaprService/ValidDaprService.csproj]
+    allowed_packages:
+      - { id: Azure.Core, version: '1.64.0' }
+      - { id: Azure.Core, version: '1.65.0' }
+    isolated_adapter: Isolated
+    credential_boundary: None
+    not_granted: [No expansion]
+    evidence: fixture-evidence
+    guard_handoff: 3-17-dapr-boundary-inventory-and-enforcement
+    review_removal_trigger: Review on next runtime release.
+unresolved: []

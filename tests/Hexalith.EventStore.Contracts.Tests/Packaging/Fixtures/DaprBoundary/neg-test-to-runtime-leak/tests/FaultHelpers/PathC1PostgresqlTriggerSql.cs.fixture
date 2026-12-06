@@ -1,0 +1,6 @@
+namespace FaultHelpers;
+
+public static class PathC1PostgresqlTriggerSql
+{
+    public const string Sql = "CREATE TRIGGER test_only BEFORE UPDATE ON state FOR EACH ROW EXECUTE FUNCTION noop();";
+}

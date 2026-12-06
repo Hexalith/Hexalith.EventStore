@@ -1,0 +1,23 @@
+schema_version: 1
+updated: '2026-12-06'
+status: partial-unresolved
+conformance_status: partial-unresolved
+surprise_top_level_key: forbidden
+accepted_exceptions:
+  - id: synthetic-unknown
+    disposition: accepted-scoped-exception
+    accepted: '2026-12-06'
+    owner: Fixture owner
+    owner_story: fixture-story
+    decision: Contains unknown entry field
+    unexpected_entry_flag: true
+    operations: [op-a]
+    missing_guarantees: [gap-a]
+    allowed_paths: [src/ValidDaprService/ValidDaprService.csproj]
+    isolated_adapter: Isolated
+    credential_boundary: None
+    not_granted: [No expansion]
+    evidence: fixture-evidence
+    guard_handoff: 3-17-dapr-boundary-inventory-and-enforcement
+    review_removal_trigger: Review on next runtime release.
+unresolved: []

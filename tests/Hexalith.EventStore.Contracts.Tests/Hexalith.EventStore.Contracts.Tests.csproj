@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <None Update="Deployment/Fixtures/*" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Packaging/Fixtures/DaprBoundary/**" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Routing/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Security/Fixtures/PayloadProtectionV2/**/*.json"
           CopyToOutputDirectory="PreserveNewest"

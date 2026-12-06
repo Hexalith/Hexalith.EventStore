@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "libraries": {
+    "Dapr.Client/1.19.1": {
+      "type": "package"
+    },
+    "Npgsql/9.0.0": {
+      "type": "package"
+    }
+  }
+}

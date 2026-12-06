@@ -1,0 +1,8 @@
+using Dapr.Actors.Runtime;
+
+namespace ValidDaprService;
+
+public sealed class ValidActor(ActorHost host) : Actor(host)
+{
+    public Task SaveAsync(string key, string value) => StateManager.SetStateAsync(key, value);
+}
