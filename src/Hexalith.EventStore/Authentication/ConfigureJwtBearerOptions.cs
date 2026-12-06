@@ -19,7 +19,12 @@ namespace Hexalith.EventStore.Authentication;
 /// </summary>
 public class ConfigureJwtBearerOptions(
     IOptions<EventStoreAuthenticationOptions> authOptions,
-    ILoggerFactory loggerFactory) : IConfigureNamedOptions<JwtBearerOptions> {
+    ILoggerFactory loggerFactory,
+    IConfiguration? configuration) : IConfigureNamedOptions<JwtBearerOptions> {
+    /// <summary>Preserves the standalone human JWT configuration contract.</summary>
+    public ConfigureJwtBearerOptions(IOptions<EventStoreAuthenticationOptions> authOptions, ILoggerFactory loggerFactory)
+        : this(authOptions, loggerFactory, null) { }
+
     private const string RequestAuditMetadataKey = "AuthFailureRequestAuditMetadata";
     private readonly ILogger _logger = loggerFactory.CreateLogger<ConfigureJwtBearerOptions>();
 
@@ -31,6 +36,19 @@ public class ConfigureJwtBearerOptions(
 
     public void Configure(string? name, JwtBearerOptions options) {
         ArgumentNullException.ThrowIfNull(options);
+
+        if (name == ForwardedOwnerQueryCaller.Scheme)
+        {
+            string? audience = configuration?[ForwardedOwnerQueryCaller.AudienceKey];
+            if (!string.IsNullOrWhiteSpace(audience))
+            {
+                // Only the explicitly invoked owner-query scheme accepts this audience.
+                JwtBearerAuthenticationContract.Configure(options, authOptions.Value with { Audience = audience, ValidAudiences = [] });
+                options.SaveToken = false;
+                options.IncludeErrorDetails = false;
+            }
+            return;
+        }
 
         if (name != JwtBearerDefaults.AuthenticationScheme) {
             return;
