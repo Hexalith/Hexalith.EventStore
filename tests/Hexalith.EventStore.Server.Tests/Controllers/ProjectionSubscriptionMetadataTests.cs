@@ -23,11 +23,13 @@ namespace Hexalith.EventStore.Server.Tests.Controllers;
 
 public sealed class ProjectionSubscriptionMetadataTests
 {
-    [Fact]
-    public async Task PackageComposition_RefusesOnlyTheAuthorizedRetiredActionBeforeCloudEvents()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PackageComposition_RefusesOnlyTheAuthorizedRetiredActionBeforeCloudEvents(bool tenantQuotaBinds)
     {
         string channelToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await using WebApplication app = BuildCallbackHost(channelToken, useGatewaySecurity: true);
+        await using WebApplication app = BuildCallbackHost(channelToken, useGatewaySecurity: true, tenantQuotaBinds);
         int cloudEventsEntries = 0;
         app.UseRouting();
         app.UseAuthentication();
@@ -181,7 +183,7 @@ public sealed class ProjectionSubscriptionMetadataTests
         only.GetProperty("topic").GetString().ShouldBe("domain-event");
     }
 
-    private static WebApplication BuildCallbackHost(string channelToken, bool useGatewaySecurity = false)
+    private static WebApplication BuildCallbackHost(string channelToken, bool useGatewaySecurity = false, bool tenantQuotaBinds = true)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -201,8 +203,8 @@ public sealed class ProjectionSubscriptionMetadataTests
                 ["Authentication:JwtBearer:Audience"] = "hexalith-eventstore",
                 ["Authentication:JwtBearer:SigningKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
                 ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
-                ["EventStore:RateLimiting:PermitLimit"] = "1",
-                ["EventStore:RateLimiting:ConsumerPermitLimit"] = "1",
+                ["EventStore:RateLimiting:PermitLimit"] = tenantQuotaBinds ? "1" : "10",
+                ["EventStore:RateLimiting:ConsumerPermitLimit"] = tenantQuotaBinds ? "10" : "1",
                 ["EventStore:RateLimiting:SegmentsPerWindow"] = "1",
                 ["EventStore:RateLimiting:ConsumerSegmentsPerWindow"] = "1",
                 ["EventStore:RateLimiting:ConsumerWindowSeconds"] = "60",

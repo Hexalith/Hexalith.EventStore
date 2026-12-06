@@ -695,6 +695,14 @@ and [HTTP delivery adapter](https://github.com/dapr/dapr/blob/v1.18.7/pkg/runtim
 | QB-3 | medium | patch | The outage test verified the new persisted version only through the second sidecar. It now independently reads the new version through both sidecars and compares the ETags. This is state-store evidence, not gateway query parity. |
 | QB-4 | low | patch | New conditional blocks in the options, ETag, and notifier tests used same-line braces. The touched blocks now follow Allman style. |
 
+### Gateway correction closure review
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QC-1 | medium | patch | R5/R8, QR-2. The existing gateway composition and provider checks call the public guard from friend assemblies. Add a non-friend build to the existing Gateway package consumer probe so a public API regression fails the package gate. |
+| QC-2 | medium | patch | R5/R8, QB-2. Both conflict cases check a fake ETag actor in the gateway tests. Extend the real native-sidecar denial matrix to cover both conflicts and verify unchanged freshness after actor deactivation and readback. |
+| QC-3 | low | patch | The changed tenant and consumer limiter declarations retained same-line opening braces. Bring both touched declarations into Allman style without changing limiter logic. |
+
 ## Plan Change Log
 
 - Review loop 3 — QR-1 and QR-2 exposed startup and package-composition gaps in the Direct-only withdrawal. QR-3 removes the stale runtime binding with the rest of the migration. QR-4 restores independent provider assertions. QR-5 keeps candidate Release and hosted checks distinct. KEEP the verified Direct command-to-scoped-hint and persisted readback path, authenticated stale delivery refusal, public controller and DTO signatures, unrelated domain-event pub/sub, Redis backplane availability, and the existing branch and working-tree changes. No pre-existing changes were reverted.
@@ -1316,13 +1324,74 @@ also passed the Release package gate for 14 packages, 13 isolated package
 consumers, and one tool consumer. The only intervening changes generated
 test credential markers at runtime. No package was published.
 
-[PR #422](https://github.com/Hexalith/Hexalith.EventStore/pull/422) is open
+[PR #422](https://github.com/Hexalith/Hexalith.EventStore/pull/422) was open
 at `be63768a243dc3859e4f3ca3bd3b0a59a811be13`. Its
 [build-and-test check](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47510307172/job/145643801281)
 passed, but the PR changes only the native diagnostic test file. It does not
 contain or verify this gateway correction. Keep the story in review until
 the exact candidate has green required checks and maintainer PR approval or
 merge.
+
+### Gateway correction closure verification
+
+The gateway correction is already on `main` at
+[`cedd56d543c24930805385d320f04f148c41ee46`](https://github.com/Hexalith/Hexalith.EventStore/commit/cedd56d543c24930805385d320f04f148c41ee46).
+GitHub lists no Actions runs or associated pull requests for that exact SHA.
+[PR #422](https://github.com/Hexalith/Hexalith.EventStore/pull/422) subsequently
+closed without merging. [CI run 47519016269](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47519016269)
+passed on descendant `e8ca5208013304df72fa1ec56b46830cc3138bc4`, which is
+coverage of the integrated correction but not exact-commit or PR evidence.
+
+The closure candidate adds an independently compiled Gateway package consumer
+and expands the real-sidecar persisted freshness and gateway quota tests. The
+[blocking test report on current main](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47626561516/job/146009249738)
+also identified a fixed fixture signing key in `ForwardedOwnerQueryCallerTests`.
+Generate that key at test runtime without changing the authentication tests'
+expectations or the scanner. No production authorization or rate-limit logic
+changes in this follow-up.
+
+The local candidate was tested in disposable checkouts of
+`6f47954c918c4987ef14696fab6a4a78871e7686`. The isolated AppHost reported
+`eventstore` healthy and was stopped by its exact path before source edits.
+Release built with zero warnings and errors. The gateway, ETag, diagnostic,
+forwarded-owner, and tracked-secret tests passed 367/367, with no skips.
+The synthetic feed contained all 14 packages. The independent package-only
+Gateway consumer compiled with zero warnings and errors.
+
+```bash
+dotnet build Hexalith.EventStore.slnx --configuration Release -warnaserror -m:1 \
+  -p:UseHexalithProjectReferences=false --verbosity quiet
+project=Hexalith.EventStore.Server.Tests
+dotnet "tests/$project/bin/Release/net11.0/$project.dll" \
+  -class "$project.Controllers.ProjectionSubscriptionMetadataTests" \
+  -class "$project.Security.SecretsProtectionTests" \
+  -class "$project.Authentication.ForwardedOwnerQueryCallerTests" \
+  -class "$project.Integration.ETagActorIntegrationTests" \
+  -class "$project.Routing.NativeDispatchDiagnosticsTests"
+python3 -B scripts/pack-release-packages.py "$TMPDIR/nupkgs" 0.0.0-ci-test --no-build
+python3 -B scripts/validate-consumer-package-references.py "$TMPDIR/nupkgs" \
+  --package Hexalith.EventStore.Gateway
+git diff --check
+```
+
+The pinned Dapr 1.18.7 native-catalog suite passed 9/9 with no skips. Both
+credential-conflict cases returned `401`, then actor deactivation and readback
+showed unchanged persisted ETags. The package tooling suite passed 5/5.
+
+```bash
+project=Hexalith.EventStore.Server.LiveSidecar.Tests
+dotnet build "tests/$project/$project.csproj" -c Debug -m:1 \
+  -p:UseHexalithProjectReferences=true --verbosity quiet
+python3 -B tools/prepare-route-catalog-tools.py
+# With the emitted tool paths and owned placement and scheduler ports:
+EVENTSTORE_DAPR_RUNTIME_PROFILE=original \
+  dotnet "tests/$project/bin/Debug/net11.0/$project.dll" \
+    -class "$project.Integration.NativeActorCatalogLiveTests"
+run-with-temp python3 -B -m unittest discover -s tools/tests -p test_package_consumer_environment.py
+```
+
+The replacement PR, its required green checks on the exact candidate SHA,
+and explicit maintainer approval or merge are still required for `done`.
 
 ## Migrated epic acceptance criteria
 

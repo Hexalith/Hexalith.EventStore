@@ -323,7 +323,11 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
                     [EventStoreWorkloadAuthenticationDefaults.ProjectionTypeBindingClaimType] = "counter",
                     [EventStoreWorkloadAuthenticationDefaults.TopicBindingClaimType] = "tenant-a.counter.projection-changed",
                 }), TestContext.Current.CancellationToken)).ShouldNotBeNull();
-            foreach (string failure in new[] { "missing-channel", "invalid-channel", "duplicate-channel", "missing-provenance", "wrong-tenant", "wrong-projection" })
+            foreach (string failure in new[]
+            {
+                "missing-channel", "invalid-channel", "duplicate-channel", "bearer-conflict", "workload-conflict",
+                "missing-provenance", "wrong-tenant", "wrong-projection",
+            })
             {
                 var notification = new ProjectionChangedNotification(failure == "wrong-projection" ? "greeting" : "counter", failure == "wrong-tenant" ? "tenant-b" : "tenant-a")
                     { Provenance = failure == "missing-provenance" ? null : provenance };
@@ -333,8 +337,17 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
                 using var invalid = new HttpRequestMessage(HttpMethod.Post, "/projections/changed") { Content = JsonContent.Create(notification) };
                 if (failure != "missing-channel") invalid.Headers.Add("dapr-api-token", failure == "invalid-channel" ? "invalid" : appToken);
                 if (failure == "duplicate-channel") invalid.Headers.Add("dapr-api-token", appToken);
+                if (failure == "bearer-conflict")
+                {
+                    invalid.Headers.Authorization = new AuthenticationHeaderValue("Bearer", provenance);
+                }
+                if (failure == "workload-conflict")
+                {
+                    invalid.Headers.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, provenance);
+                }
                 using var denied = await direct.SendAsync(invalid, TestContext.Current.CancellationToken);
-                denied.StatusCode.ShouldBe(failure.EndsWith("channel", StringComparison.Ordinal) ? HttpStatusCode.Unauthorized : HttpStatusCode.NotFound);
+                denied.StatusCode.ShouldBe(failure is "missing-channel" or "invalid-channel" or "duplicate-channel" or "bearer-conflict" or "workload-conflict"
+                    ? HttpStatusCode.Unauthorized : HttpStatusCode.NotFound);
                 (await denied.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty();
                 using var deactivateTarget = new HttpRequestMessage(HttpMethod.Delete, $"/actors/ETagActor/{targetId}");
                 deactivateTarget.Headers.Add("dapr-api-token", appToken);
