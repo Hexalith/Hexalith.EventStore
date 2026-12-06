@@ -95,7 +95,10 @@ def write_consumer_project(
     )
     framework_reference = (
         '<FrameworkReference Include="Microsoft.AspNetCore.App" />'
-        if package_id in {"Hexalith.EventStore.Client", "Hexalith.EventStore.DomainService", "Hexalith.EventStore.Server"}
+        if package_id in {
+            "Hexalith.EventStore.Client", "Hexalith.EventStore.DomainService",
+            "Hexalith.EventStore.Gateway", "Hexalith.EventStore.Server",
+        }
         else ""
     )
     project_path = consumer_dir / "PackageConsumer.csproj"
@@ -118,6 +121,14 @@ def write_consumer_project(
         encoding="utf-8",
     )
     probes = {
+        "Hexalith.EventStore.Gateway": textwrap.dedent("""\
+            using Hexalith.EventStore.Extensions;
+            using Microsoft.AspNetCore.Builder;
+
+            // Compile the documented gateway guard against the candidate package without friend access.
+            await using WebApplication app = WebApplication.CreateSlimBuilder().Build();
+            app.UseRetiredProjectionNotificationRefusal();
+            """),
         "Hexalith.EventStore.RestApi.Generators": textwrap.dedent("""\
             using Hexalith.EventStore.Contracts.Rest;
 

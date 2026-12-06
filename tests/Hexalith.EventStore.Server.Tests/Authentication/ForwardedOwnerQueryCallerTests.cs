@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 
 using Hexalith.EventStore.Authentication;
@@ -23,7 +24,6 @@ public sealed class ForwardedOwnerQueryCallerTests
     private const string Issuer = "https://identity.test/";
     private const string HumanAudience = "eventstore-human";
     private const string ForwardedAudience = "chatbot-human";
-    private const string SigningKey = "fixture-key-used-only-for-the-owner-query-validation-tests";
 
     [Theory]
     [InlineData("valid-subject")]
@@ -43,6 +43,7 @@ public sealed class ForwardedOwnerQueryCallerTests
     [InlineData("invalid-scope")]
     public async Task ReauthenticatesOnlyTheExactUnprivilegedHuman(string scenario)
     {
+        string signingKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -52,7 +53,7 @@ public sealed class ForwardedOwnerQueryCallerTests
         {
             Issuer = Issuer,
             Audience = HumanAudience,
-            SigningKey = SigningKey,
+            SigningKey = signingKey,
         }));
         builder.Services.AddSingleton<IConfigureOptions<JwtBearerOptions>, ConfigureJwtBearerOptions>();
         builder.Services.AddTransient<IClaimsTransformation, EventStoreClaimsTransformation>();
@@ -86,7 +87,7 @@ public sealed class ForwardedOwnerQueryCallerTests
                 IssuedAt = now.AddMinutes(-10),
                 NotBefore = now.AddMinutes(-10),
                 Expires = scenario == "expired" ? now.AddMinutes(-5) : now.AddMinutes(5),
-                SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)), SecurityAlgorithms.HmacSha256),
+                SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)), SecurityAlgorithms.HmacSha256),
             });
             context.Request.Headers.Authorization = $"Bearer {token}";
         }

@@ -232,7 +232,8 @@ public static class EventStoreServiceCollectionExtensions {
             // Per-tenant limiter; verified internal callers have separate bounded partitions because they carry
             // no human tenant claim. Unverified traffic remains in the anonymous partition.
             // Exemptions have a separate cache-key namespace from all caller-derived identities.
-            var tenantLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context => {
+            var tenantLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context =>
+            {
                 // Health endpoints must never be rate limited (H2)
                 string path = context.Request.Path.Value ?? string.Empty;
                 if (path.Equals("/health", StringComparison.OrdinalIgnoreCase) ||
@@ -281,7 +282,8 @@ public static class EventStoreServiceCollectionExtensions {
             });
 
             // Per-consumer limiter keyed by human JWT subject or verified workload identity.
-            var consumerLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context => {
+            var consumerLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context =>
+            {
                 // Health endpoints must never be rate limited (same exemption as per-tenant)
                 string path = context.Request.Path.Value ?? string.Empty;
                 if (path.Equals("/health", StringComparison.OrdinalIgnoreCase) ||
