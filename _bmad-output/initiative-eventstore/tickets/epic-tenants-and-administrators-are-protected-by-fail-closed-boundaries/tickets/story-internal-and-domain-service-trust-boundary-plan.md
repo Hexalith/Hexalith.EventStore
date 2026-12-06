@@ -1408,6 +1408,33 @@ dotnet build "tests/$project/$project.csproj" -c Release -warnaserror -m:1 \
 dotnet "tests/$project/bin/Release/net11.0/$project.dll"
 ```
 
+The [required hosted build-and-test job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292569/job/146040129562)
+passed on the PR head. Its Server TRX confirms 8,976 passed, zero failed,
+and 25 not executed. The tracked reusable-content scan passed.
+
+Six of seven required checks passed on that head. The
+[required live-sidecar job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292353/job/146040128513)
+reported 367 passed, one failed, and four not executed. The sole failure,
+`ProjectionExpiryAndScratchRecoveryLiveTests.UnqualifiedRedisTransactionRefusesSuccessForBothDeadlineAndLegacyPartialExecution`,
+was reproduced at the same line and with the same `ArgumentNullException`
+on unchanged base `6f47954c918c4987ef14696fab6a4a78871e7686` using Dapr
+1.19.3. The test assumes a rejected Redis transaction persists a partial
+write. [Dapr 1.19.2](https://github.com/dapr/dapr/releases/tag/v1.19.2#state-stores-did-not-enforce-etags-and-first-write-consistently)
+made standalone Redis reject that transaction atomically, and the base
+workflow moved from 1.18.2 to 1.19.3 before this PR. No Story 5.5 case failed.
+An unchanged hosted retry would exercise the same provider mismatch.
+
+```bash
+project=Hexalith.EventStore.Server.LiveSidecar.Tests
+dotnet build "tests/$project/$project.csproj" -c Release -warnaserror -m:1 \
+  -p:UseHexalithProjectReferences=false --verbosity quiet
+EVENTSTORE_TEST_DAPRD_PATH=/home/administrator/.dapr/bin/daprd \
+  EVENTSTORE_TEST_REDIS_PORT=6379 EVENTSTORE_TEST_PLACEMENT_PORT=50005 \
+  EVENTSTORE_TEST_SCHEDULER_PORT=50006 \
+  dotnet "tests/$project/bin/Release/net11.0/$project.dll" \
+    -method "$project.Integration.ProjectionExpiryAndScratchRecoveryLiveTests.UnqualifiedRedisTransactionRefusesSuccessForBothDeadlineAndLegacyPartialExecution"
+```
+
 The [non-required legacy Phase 4 fixture job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292378/job/146040128287)
 still finds zero tests, as on the preceding `main` run. The separate
 [non-required payload lifecycle job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292250/job/146040128972)

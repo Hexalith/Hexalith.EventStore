@@ -1,5 +1,5 @@
-// Approved Dapr Kubernetes cryptography supplement: 3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd; sections 2-8.
-// Profile authority: 5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204.
+// Approved Dapr Kubernetes cryptography supplement: 0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a; sections 2-8.
+// Profile authority: 4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5.
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Security.Cryptography;
@@ -9,10 +9,10 @@ using Hexalith.EventStore.Contracts.Security;
 
 namespace Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests;
 
-/// <summary>Owned kind + daprd 1.19.1 qualification of the stock crypto.dapr.kubernetes.secrets component, asserted through the Dapr state boundary.</summary>
+/// <summary>Owned kind + daprd 1.19.3 qualification of the stock crypto.dapr.kubernetes.secrets component, asserted through the Dapr state boundary.</summary>
 /// <remarks>Explicit tests run only in the opt-in Kubernetes cryptography lane (<c>--filter-trait Lane=KubernetesCrypto --explicit only</c>).
 /// The generated gRPC transport surfaces each call's status: a missing or wrong API token is Denied, a stopped sidecar is Unavailable, and
-/// daprd 1.19.1 reports a Kubernetes 403 (denied ServiceAccount or ungranted Secret), a missing Secret and a tampered envelope as Internal,
+/// daprd 1.19.3 reports a Kubernetes 403 (denied ServiceAccount or ungranted Secret), a missing Secret and a tampered envelope as Internal,
 /// which amendment section 7 maps to ConsistencyMismatch.</remarks>
 [Trait("Lane", "KubernetesCrypto")]
 public sealed class PayloadProtectionKubernetesCryptoLiveTests(KubernetesCryptoFixture fixture) : IClassFixture<KubernetesCryptoFixture>
@@ -249,7 +249,7 @@ public sealed class PayloadProtectionKubernetesCryptoLiveTests(KubernetesCryptoF
         using PayloadBackendResult wrapped = await granted.WrapAsync("01J00000000000000000000909", dek, token);
         byte[] envelope = wrapped.TakeBytes();
         var denied = new DaprCryptographyPayloadProtectionBackend(fixture.Transport, new(KubernetesCryptoFixture.DeniedComponent, fixture.V1, []));
-        // daprd 1.19.1 reports the Kubernetes 403 as Internal, so a denied ServiceAccount stays ConsistencyMismatch with one attempt per call.
+        // daprd 1.19.3 reports the Kubernetes 403 as Internal, so a denied ServiceAccount stays ConsistencyMismatch with one attempt per call.
         (await AssertFailureAsync(denied, envelope, fixture.V1, PayloadBackendFailure.ConsistencyMismatch, token)).ShouldBe([1, 1, 1]);
         // The restricted ServiceAccount may get only the named Secrets: an existing but unnamed Secret is refused by RBAC.
         (await AssertFailureAsync(Backend(fixture.Ungranted, fixture.V1), envelope, fixture.Ungranted, PayloadBackendFailure.ConsistencyMismatch, token))

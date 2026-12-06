@@ -10,12 +10,15 @@ planning_change_approval_source: 'Interactive project owner: continue and approv
 planning_change_proposal_sha256: 4b618adbca7c6802e41b6da40dac6b8d085ab81875921d6bb1293d9ec3dccd68
 successor_planning_intent_id: S87-DAPR-K8S-20261108
 successor_planning_intent_sha256: 16e9e8b72f48725d41737da860e7a92a3e8ac236549e4cd7cd132bfe87a88c81
-successor_normative_status: qualified-owned-kind-revision-4-sdk-1.19.1-platform-gated
+successor_normative_status: qualified-owned-kind-revision-5-runtime-1.19.3-sdk-1.19.1-platform-gated
+successor_runtime_approval_date: '2026-12-06'
+successor_runtime_approval_source: 'Interactive project owner: ratify 1.19.3'
+successor_runtime_version: 1.19.3
 successor_sdk_approval_date: '2026-11-12'
 successor_sdk_approval_source: 'Interactive project owner: approve 1.19.1'
 successor_sdk_version: 1.19.1
-successor_normative_sha256: 3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd
-successor_effective_authority_sha256: 5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204
+successor_normative_sha256: 0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a
+successor_effective_authority_sha256: 4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5
 predecessor_frozen_intent_disposition: historical-openbao-phase-retained
 approval_date: '2026-11-07'
 approval_source: 'Interactive project owner: approve and stop'
@@ -102,7 +105,7 @@ Paths below are relative to `src/` unless prefixed with `tests/`.
 - [x] `src/Hexalith.EventStore.PayloadProtection/DaprPayloadProtectionBackend.cs`, `PayloadProtectionAuthorityProfile.cs` — implement neutral transport and closed authority selection; preserve existing/Azure authority. Thread the preset through state, leases, reservation, deployment, reconciliation and restore-fence validation without migrating existing roots.
 - [x] `src/Hexalith.EventStore.PayloadProtection/PayloadProtectionServiceCollectionExtensions.cs` — implement first-phase closed options/startup validation; preserve Server's default registration and interaction semantics. Enabled registration deliberately fails before hosted services while prerequisite admission is unavailable.
 - [x] `_bmad-output/initiative-eventstore/sprint-change-proposal-2026-11-08.md` — apply the approved Dapr/Kubernetes planning direction and record the separately identified successor intent while preserving original frozen bytes, baseline and first-phase evidence.
-- [x] Story 8.12 — approve its exact successor spec/supplement and qualify the built-in Kubernetes/gRPC backend plus versioned wrapped-key records. Revision 4 and fresh SDK 1.19.1 owned-kind results satisfy the bounded EventStore handoff; Platform target and host/state/fleet/restore prerequisites still precede Server admission/wiring.
+- [x] Story 8.12 — approve its exact successor spec/supplement and qualify the built-in Kubernetes/gRPC backend plus versioned wrapped-key records. Revision 5 (runtime 1.19.3 / components-contrib 1.19.3 / SDK 1.19.1, normative `0c1bc65c…`, effective `42635525…`) and fresh owned-kind results satisfy the bounded EventStore handoff; Platform target and host/state/fleet/restore prerequisites still precede Server admission/wiring.
 - [ ] Story 3.21 / Builds — accept an exact qualified runtime, CLI and SDK tuple with the required runtime regressions, adoption, and reseal evidence. The bounded 8.12 qualification is on runtime/CLI/SDK 1.19.1. D5 admits runtime 1.19.2 to Story 3.21 candidate intake. Complete the state/fleet/restore prerequisites independently and retain the completed capacity/index/erasure-memory evidence.
 - [x] `tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/` — extend the isolated PF-02 evidence for the existing daprd 1.19.1/PostgreSQL v2 fixture. Run two simultaneous sidecars with distinct app IDs and the same fixed component-name key prefix. Verify immediate cross-app strong reads and ETags, then a successful ETag transaction and the persisted rollback of a stale transaction with a companion write. Exercise the existing capability probe on this profile. See [local verification](#isolated-two-app-pf-02-verification--2026-11-26).
 - [ ] `src/Hexalith.EventStore.PayloadProtection/PayloadProtectionServiceCollectionExtensions.cs`, `src/Hexalith.EventStore.Server/Configuration/` — after qualified backend/capacity/state/fleet evidence exists, finish enabled host admission and exactly-one engine replacement for each approved write mode.

@@ -1,5 +1,5 @@
-// Approved Dapr Kubernetes cryptography supplement: 3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd; sections 4-6.
-// Profile authority: 5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204.
+// Approved Dapr Kubernetes cryptography supplement: 0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a; sections 4-6.
+// Profile authority: 4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5.
 using System.Security.Cryptography;
 using System.Text;
 using Grpc.Core;
@@ -25,7 +25,7 @@ public sealed class KeyRecordAuthorityTests
         normative.ShouldBe(PayloadProtectionAuthorityProfile.DaprKubernetesCryptoSupplementDigest);
         byte[] preimage = [.. "HXPA"u8, 0x03, .. Convert.FromHexString(PayloadProtectionStateKeys.AuthorityDigest), .. Convert.FromHexString(normative)];
         Convert.ToHexStringLower(SHA256.HashData(preimage)).ShouldBe(PayloadProtectionAuthorityProfile.DaprKubernetesCryptoDigest);
-        Kubernetes.Digest.ShouldBe("5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204");
+        Kubernetes.Digest.ShouldBe("4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5");
         Kubernetes.KeyRecordSchemaVersion.ShouldBe(2);
         string text = Encoding.UTF8.GetString(amendment);
         text.ShouldContain("status: 'approved-authorized'");
@@ -60,6 +60,35 @@ public sealed class KeyRecordAuthorityTests
             string currentJson = Encoding.UTF8.GetString(current.Bytes.Span);
             currentJson.ShouldContain(Kubernetes.Digest);
             byte[] previous = Encoding.UTF8.GetBytes(currentJson.Replace(Kubernetes.Digest, revisionThree, StringComparison.Ordinal));
+            byte[] unchanged = previous.ToArray();
+            Should.Throw<PayloadProtectionFormatException>(() => PayloadProtectionStateCodec.Decode<T>(previous, Kubernetes));
+            previous.ShouldBe(unchanged);
+        }
+    }
+
+    [Fact]
+    public async Task RevisionFourFenceDeploymentAndCapabilityBytesAreRefusedWithoutRestamping()
+    {
+        const string revisionFour = "5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204";
+        KubernetesCryptoTestEnvironment env = await KubernetesCryptoTestEnvironment.CreateAsync();
+        string root = KubernetesCryptoTestEnvironment.Root;
+        PayloadProtectionStateValue<FenceV1> fence = (await env.Store.ReadAsync<FenceV1>(PayloadProtectionStateKeys.Fence(root)))!;
+        PayloadProtectionStateValue<DeploymentGenerationV1> deployment = (await env.Store.ReadAsync<DeploymentGenerationV1>(PayloadProtectionStateKeys.Deployment(root)))!;
+        PayloadProtectionStateValue<CapabilityLeaseV1> capability = (await env.Store.ReadAsync<CapabilityLeaseV1>(
+            PayloadProtectionStateKeys.Capability(root, deployment.Value.Generation, env.Leases.InstanceId)))!;
+        int commits = env.Store.Commits;
+
+        AssertRefused(fence);
+        AssertRefused(deployment);
+        AssertRefused(capability);
+        Should.Throw<PayloadProtectionFormatException>(() => Kubernetes.Require(revisionFour));
+        env.Store.Commits.ShouldBe(commits);
+
+        static void AssertRefused<T>(PayloadProtectionStateValue<T> current) where T : class
+        {
+            string currentJson = Encoding.UTF8.GetString(current.Bytes.Span);
+            currentJson.ShouldContain(Kubernetes.Digest);
+            byte[] previous = Encoding.UTF8.GetBytes(currentJson.Replace(Kubernetes.Digest, revisionFour, StringComparison.Ordinal));
             byte[] unchanged = previous.ToArray();
             Should.Throw<PayloadProtectionFormatException>(() => PayloadProtectionStateCodec.Decode<T>(previous, Kubernetes));
             previous.ShouldBe(unchanged);

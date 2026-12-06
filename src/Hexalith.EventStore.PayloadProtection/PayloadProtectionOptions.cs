@@ -1,6 +1,6 @@
 // Approved on-premises supplement: 43fc3400f9e01662eac5ad945407711d0d24a744685e92cef203c2162106e2d3; sections 1-7.
 // Base authority: de9ba8866fd98a480629890ee2b89a492fbad96d4d5a927388e6aaa0fdd72b4e, sections 5.2-5.3; on-premises supplement sections 1-2, 6-7.
-// Approved Dapr Kubernetes cryptography supplement: 3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd; sections 1, 4 and 6.
+// Approved Dapr Kubernetes cryptography supplement: 0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a; sections 1, 4 and 6.
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 

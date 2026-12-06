@@ -1,4 +1,4 @@
-// Approved Dapr Kubernetes cryptography supplement: 3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd; sections 2-4 and 7.
+// Approved Dapr Kubernetes cryptography supplement: 0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a; sections 2-4 and 7.
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -533,7 +533,7 @@ public sealed class DaprCryptographyBackendTests
     [InlineData("DaprKubernetesCrypto:RetainedKeys", "pp-keys/kek-v0/key.pem")]
     [InlineData("Backend", "DaprKubernetes")]
     [InlineData("AzureKeyVault", Canary)]
-    [InlineData("AuthorityDigest", "5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204")]
+    [InlineData("AuthorityDigest", "4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5")]
     public void ClosedOptionsRejectUnknownProviderPrivateAndNoncanonicalSettings(string field, string value)
     {
         Should.Throw<InvalidOperationException>(() => PayloadProtectionOptions.Load(Configuration((field, value)))).Message

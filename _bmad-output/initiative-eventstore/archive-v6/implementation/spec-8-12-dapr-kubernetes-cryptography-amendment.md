@@ -4,15 +4,18 @@ type: 'architecture-amendment-candidate'
 created: '2026-11-10'
 status: 'approved-authorized'
 implementation_authorized: true
-approval_date: '2026-11-12'
-approval_source: 'Interactive project owner: approve 1.19.1'
-revision: 4
-revision_reason: 'Story 8.7 owner-approved Dapr.Client and Dapr.Protos 1.19.1 input; generated gRPC transport and wire contract unchanged'
-previous_approval_source: 'Interactive project owner: Option A, approve revision 3 as drafted'
+approval_date: '2026-12-06'
+approval_source: 'Interactive project owner: ratify 1.19.3'
+revision: 5
+revision_reason: 'Owner-ratified Dapr runtime 1.19.3 (components-contrib 1.19.3, runtime-lock-1.19.3.json); SDK 1.19.1 generated gRPC transport and wire contract unchanged'
+previous_approval_source: 'Interactive project owner: approve 1.19.1'
+revision_3_approval_source: 'Interactive project owner: Option A, approve revision 3 as drafted'
 revision_2_approval_source: 'Interactive project owner: Approve revision 2'
-previous_normative_sha256: '14eb081c36c1122b337c75ee1d341afc7db0a01ea107ed83596817ddcfd33881'
+previous_normative_sha256: '3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd'
+revision_3_normative_sha256: '14eb081c36c1122b337c75ee1d341afc7db0a01ea107ed83596817ddcfd33881'
 revision_2_normative_sha256: 'e31a6b1d147f9e71bcbad97edc39d556e384fa587fdbdd391ce7e290ecff3034'
-previous_effective_authority_sha256: '29ec85464835a52d3e4548826b1a5495ceb85e70007e1cbefdea042f852d8c44'
+previous_effective_authority_sha256: '5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204'
+revision_3_effective_authority_sha256: '29ec85464835a52d3e4548826b1a5495ceb85e70007e1cbefdea042f852d8c44'
 revision_2_effective_authority_sha256: '2c7c509921cf611cae5ec394c9ba093951d9e3693e8740f9a5894b6df915c20d'
 revision_1_approval_source: 'Interactive project owner: Approve and continue (revision 1)'
 revision_1_normative_sha256: '2289212dd2076ebd4a7a6b155f59d2bc05d3da14bff49430c1877c83ea1f0fb0'
@@ -21,8 +24,8 @@ approval_assurance: 'single-maintainer-attested'
 alpha_posture_decision: 'accepted-for-this-profile-only'
 alpha_posture_decision_date: '2026-11-10'
 predecessor_effective_authority_sha256: 'eb45653553efe53ba83e6dd6c9796b47dfb6fb0bba0628ff95f6bc1b96b054c9'
-candidate_normative_sha256: '3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd'
-proposed_effective_authority_sha256: '5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204'
+candidate_normative_sha256: '0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a'
+proposed_effective_authority_sha256: '4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5'
 paired_spec_frozen_intent_sha256: 'b36bbe08191d0db7bf319f920f8025a3c820e2f27bb0fc5dd3842207321bfee1'
 ---
 
@@ -45,7 +48,7 @@ This supplement adds one selectable backend profile, named `DaprKubernetesCrypto
 
 ## 2. Component, runtime and API
 
-- **Component.** The only selected component is `crypto.dapr.kubernetes.secrets`, version `v1`, from the component-inclusive Dapr runtime **1.19.1** (components-contrib **1.19.0**). Its archives and SHA-256 values are those in `deploy/dapr/qualification/runtime-lock-1.19.1.json`. The component's `defaultNamespace` metadata must be unset, so every key name carries its namespace.
+- **Component.** The only selected component is `crypto.dapr.kubernetes.secrets`, version `v1`, from the component-inclusive Dapr runtime **1.19.3** (components-contrib **1.19.3**). Its archives and SHA-256 values are those in `deploy/dapr/qualification/runtime-lock-1.19.3.json`. The component's `defaultNamespace` metadata must be unset, so every key name carries its namespace.
 - **Alpha posture.** The cryptography API and this component are Alpha. The owner accepted that posture on 2026-11-10 for this profile only. It is a recorded limitation, not a readiness claim.
 - **Client calls.** EventStore calls only the generated gRPC client of `Dapr.Protos` **1.19.1**, the package `Dapr.Client` 1.19.1 already depends on. It calls no `Dapr.Client` cryptography method and starts no background task:
   - `EncryptAlpha1`, with the component name, the key address as key name, key wrap `RSA-OAEP-256`, data cipher `aes-gcm` and `omitDecryptionKeyName` set. This is the request that `Dapr.Client` 1.19.1 `EncryptAsync` sends.
@@ -147,7 +150,7 @@ Dapr Encrypt and Decrypt have no provider-side mutation, so no native mutation e
 
 EventStore owns one isolated lane:
 - **Cluster:** a disposable kind cluster (kind 0.31.0, pinned node image) that the lane creates and deletes. The process's ambient kube context and every shared cluster are refused.
-- **Runtime:** self-hosted daprd 1.19.1, verified against the runtime lock, with the component's `kubeconfigPath` set to the lane's own kubeconfig. Restricted cases use a ServiceAccount kubeconfig whose Role grants only `get` on the named Secrets.
+- **Runtime:** self-hosted daprd 1.19.3, verified against the runtime lock, with the component's `kubeconfigPath` set to the lane's own kubeconfig. Restricted cases use a ServiceAccount kubeconfig whose Role grants only `get` on the named Secrets.
 - **Keys:** RSA-3072 keys generated per run and never committed.
 - **State:** PostgreSQL v2 state, as in the existing lifecycle lane.
 
@@ -247,3 +250,15 @@ Only the four current SDK version references in the section 2 client-calls bulle
 The assurance is `single-maintainer-attested`. Code constants and their bound checks move to revision 4; roots, fences, deployments and leases bound to revision 3 are refused and never restamped. No stored-root migration is authorized. Fresh source/unit and isolated-kind qualification must identify SDK 1.19.1; earlier 1.19.0 results remain historical. Platform custody/cluster, state/fleet/restore/history, Server activation, release and G5 gates remain open.
 
 Revision 4 local verification on 2026-11-12 passed 1,245 core unit tests and all 14 selected isolated-kind crypto cases, with zero failures/skips. The live lane resolved `Dapr.Client/1.19.1` and `Dapr.Protos/1.19.1` and used the lock-verified daprd 1.19.1 binary. No lane cluster or container survived. Commands and limits are recorded in the Story 8.7 SDK approval entry; these results qualify the bounded local handoff only, not the Platform target or Server activation.
+
+## Revision 5 — 2026-12-06 (approved runtime 1.19.3)
+
+At EventStore HEAD `e0ccb00a6`, the interactive project owner answered **"ratify 1.19.3"** after verified `deploy/dapr/qualification/runtime-lock-1.19.3.json` (`SHA-256: b84a92a4d1ce0655ddd7357c1923ff33d28e0f423856e18c6232f20f41037402`) and passing live `daprd 1.19.3` runs. This authorizes updating the section 2 component runtime/components-contrib/lock reference and section 8 lane runtime to Dapr **1.19.3** (components-contrib **1.19.3**, `dapr/dapr@e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70`, `dapr/components-contrib@19e249c945dbbbd187a86ff7b23cd214ba1e1258`, `daprd` binary SHA-256 `eecfb131d22f815492a2e485bc07a2e90031d24dc73c99072d78686618c9ca85`). `Dapr.Client` and `Dapr.Protos` stay on **1.19.1**, generated `EncryptAlpha1`/`DecryptAlpha1` transport, request fields, addresses, record schemas, bounds, reader capabilities, failure rules and qualification requirements are unchanged.
+
+| Digest | Revision 4 (historical) | Revision 5 (approved) |
+|---|---|---|
+| Normative | `3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd` | `0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a` |
+| Effective authority | `5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204` | `4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5` |
+| Paired frozen intent | `b36bbe08191d0db7bf319f920f8025a3c820e2f27bb0fc5dd3842207321bfee1` | unchanged |
+
+The assurance is `single-maintainer-attested`. Code constants and bound checks move to revision 5; roots, fences, deployments and leases bound to revision 4 (`5d11b464…`) or earlier are refused and never restamped. No stored-root migration is authorized. Platform custody/cluster, Story 3.21 Phase B, Story 4.16 Path C1, target PF-02/fleet/restore/history, Server activation, release and G5 gates remain open.

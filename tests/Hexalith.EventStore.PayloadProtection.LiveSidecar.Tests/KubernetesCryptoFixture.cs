@@ -1,5 +1,5 @@
-// Approved Dapr Kubernetes cryptography supplement: 3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd; section 8.
-// Profile authority: 5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204.
+// Approved Dapr Kubernetes cryptography supplement: 0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a; section 8.
+// Profile authority: 4263552511dfa994131b17cfe14d070bfd57a90b5e52123e426b49fa0e7b80f5.
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
