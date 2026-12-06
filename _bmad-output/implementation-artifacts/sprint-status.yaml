@@ -1,5 +1,5 @@
 # generated: 2026-07-05T20:01:46+02:00
-# last_updated: 2026-12-04
+# last_updated: 2026-12-06
 # project: eventstore
 # project_key: NOKEY
 # tracking_system: file-system
@@ -43,7 +43,7 @@
 # - Retrospective appends its action items to action_items; sprint-status surfaces open ones
 
 generated: '2026-07-05T20:01:46+02:00'
-last_updated: 2026-12-04
+last_updated: 2026-12-06
 project: eventstore
 project_key: NOKEY
 tracking_system: file-system
@@ -111,7 +111,7 @@ development_status:
   # 2 existing deferrals kept, 20 rejected. 2bd75f6b2 is green in CI 43531295585.
   2-17-generated-code-and-generator-build-quality: done
   2-18-bind-conditional-queries-to-the-returned-representation: done
-  2-19-classify-and-redact-query-adapter-failures: review
+  2-19-classify-and-redact-query-adapter-failures: done
   # Added 2026-11-29 (sprint-change-proposal-2026-11-29-readiness-decisions.md): OR21 gateway GET correlation fallback retirement under NFR12.
   2-20-retire-gateway-command-status-correlation-fallback: review
   epic-2-retrospective: done

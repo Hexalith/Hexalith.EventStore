@@ -38,6 +38,7 @@ public class QueryProblemDetailsTests {
     [InlineData(QueryAdapterFailureReason.MissingProjectionState, false, 404, ProblemTypeUris.NotFound, QueryProblemReasonCodes.ProjectionMissing, "The requested resource was not found.", QueryAdapterFailureReason.MissingProjectionState)]
     [InlineData(QueryAdapterFailureReason.MissingProjectionState + ": " + PrivateMarker, false, 404, ProblemTypeUris.NotFound, QueryProblemReasonCodes.ProjectionMissing, "The requested resource was not found.", QueryAdapterFailureReason.MissingProjectionState)]
     [InlineData("invalid-envelope: " + PrivateMarker, false, 400, ProblemTypeUris.BadRequest, QueryProblemReasonCodes.MalformedRequest, "The supplied query request is invalid.", "invalid-envelope", null, "validated-query-correlation")]
+    [InlineData(QueryAdapterFailureReason.MissingProjectionState, false, 404, ProblemTypeUris.NotFound, QueryProblemReasonCodes.ProjectionMissing, "The requested resource was not found.", QueryAdapterFailureReason.MissingProjectionState, null, "validated-not-found-correlation")]
     [InlineData("Forbidden: " + PrivateMarker, true, 404, ProblemTypeUris.NotFound, QueryProblemReasonCodes.ProjectionMissing, "The requested resource was not found.", QueryAdapterFailureReason.MissingProjectionState)]
     [InlineData("unsupported-query-type: " + PrivateMarker, false, 501, ProblemTypeUris.NotImplemented, QueryProblemReasonCodes.NotImplemented, "The requested operation is not yet implemented.", "unsupported-query-type")]
     [InlineData("unknown-query-type: " + PrivateMarker, false, 501, ProblemTypeUris.NotImplemented, QueryProblemReasonCodes.NotImplemented, "The requested operation is not yet implemented.", "unknown-query-type")]
@@ -55,6 +56,10 @@ public class QueryProblemDetailsTests {
     [InlineData("Tenant not found: " + PrivateMarker, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
     [InlineData("Not implemented: " + PrivateMarker, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
     [InlineData("Forbidden: " + PrivateMarker, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
+    [InlineData(QueryAdapterFailureReason.SafeDenialForbidden, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
+    [InlineData(QueryAdapterFailureReason.SafeDenialForbidden + ": " + PrivateMarker, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
+    [InlineData(QueryAdapterFailureReason.SafeDenialMissingProjectionState, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
+    [InlineData(QueryAdapterFailureReason.SafeDenialMissingProjectionState + ": " + PrivateMarker, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
     [InlineData(null, false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
     [InlineData("   ", false, 500, ProblemTypeUris.InternalServerError, QueryProblemReasonCodes.InternalError, "Projection query execution failed.", "unknown-adapter-failure")]
     public async Task SubmitQueryFailure_ReturnsSafeProblemDetailsAndStructuredLogs(
@@ -138,6 +143,12 @@ public class QueryProblemDetailsTests {
             GetExtensionString(problem, GatewayProblemDetailsExtensions.Reason)
                 .ShouldBe("Projection query could not be completed safely. Retry after the advised interval.");
         }
+        else
+        {
+            response.Headers.RetryAfter.ShouldBeNull();
+            problem.Extensions.ContainsKey(GatewayProblemDetailsExtensions.RetryAfter).ShouldBeFalse();
+            problem.Extensions.ContainsKey(GatewayProblemDetailsExtensions.Degradation).ShouldBeFalse();
+        }
 
         var failureLog = logs.Entries.Single(entry => entry.EventId.Id == 1211);
         failureLog.Properties.Single(property => property.Key == "ErrorMessage").Value.ShouldBe(logToken);
@@ -157,15 +168,22 @@ public class QueryProblemDetailsTests {
     [InlineData(400, QueryProblemReasonCodes.MalformedRequest, ProblemTypeUris.BadRequest, "The supplied query request is invalid.")]
     [InlineData(400, PrivateMarker, ProblemTypeUris.BadRequest, "The supplied query request is invalid.", QueryProblemReasonCodes.MalformedRequest)]
     [InlineData(400, QueryProblemReasonCodes.UnsupportedFilter, ProblemTypeUris.BadRequest, "The supplied query request is invalid.")]
+    [InlineData(400, QueryProblemReasonCodes.UnsupportedSearch, ProblemTypeUris.BadRequest, "The supplied query request is invalid.")]
+    [InlineData(400, QueryProblemReasonCodes.UnsupportedOrder, ProblemTypeUris.BadRequest, "The supplied query request is invalid.")]
     [InlineData(400, QueryProblemReasonCodes.ProjectionStale, ProblemTypeUris.BadRequest, "Projection freshness could not be verified for this query response.")]
     [InlineData(403, AuthorizationFailureReasonExtensions.InsufficientPermission, ProblemTypeUris.Forbidden, "Forbidden")]
+    [InlineData(403, PrivateMarker, ProblemTypeUris.Forbidden, "Forbidden", AuthorizationFailureReasonExtensions.InsufficientPermission)]
     [InlineData(404, null, ProblemTypeUris.NotFound, "The requested resource was not found.", QueryProblemReasonCodes.ProjectionMissing, "Not Found")]
     [InlineData(404, QueryProblemReasonCodes.InvalidPage, ProblemTypeUris.NotFound, "The requested resource was not found.", QueryProblemReasonCodes.ProjectionMissing, "Not Found")]
     [InlineData(501, QueryProblemReasonCodes.NotImplemented, ProblemTypeUris.NotImplemented, "The requested operation is not yet implemented.")]
+    [InlineData(501, PrivateMarker, ProblemTypeUris.NotImplemented, "The requested operation is not yet implemented.", QueryProblemReasonCodes.NotImplemented)]
     [InlineData(500, QueryProblemReasonCodes.InternalError, ProblemTypeUris.InternalServerError, "Projection query execution failed.")]
     [InlineData(500, QueryProblemReasonCodes.MalformedProjectionResponse, ProblemTypeUris.InternalServerError, "Projection query execution failed.")]
+    [InlineData(500, PrivateMarker, ProblemTypeUris.InternalServerError, "Projection query execution failed.", QueryProblemReasonCodes.InternalError)]
+    [InlineData(503, QueryProblemReasonCodes.ProjectionTimeout, ProblemTypeUris.InternalServerError, "Projection query execution failed.", QueryProblemReasonCodes.InternalError, "Query Failed", 500)]
+    [InlineData(502, PrivateMarker, ProblemTypeUris.InternalServerError, "Projection query execution failed.", QueryProblemReasonCodes.InternalError, "Query Failed", 500)]
     public async Task QueryExecutionFailedExceptionHandler_DirectException_SerializesOnlySafeProblemDetails(
-        int status, string? reasonCode, string type, string detail, string? expectedReasonCode = null, string? title = null)
+        int status, string? reasonCode, string type, string detail, string? expectedReasonCode = null, string? title = null, int? expectedStatus = null)
     {
         using var logs = new CapturingLoggerProvider();
         using ILoggerFactory loggerFactory = LoggerFactory.Create(builder => builder.AddProvider(logs));
@@ -180,8 +198,10 @@ public class QueryProblemDetailsTests {
         (await handler.TryHandleAsync(context, failure, CancellationToken.None)).ShouldBeTrue();
 
         ProblemDetails problem = await ReadProblemDetailsAsync(context);
-        context.Response.StatusCode.ShouldBe(status);
-        problem.Status.ShouldBe(status);
+        int resolvedStatus = expectedStatus ?? status;
+        string resolvedReasonCode = expectedReasonCode ?? reasonCode!;
+        context.Response.StatusCode.ShouldBe(resolvedStatus);
+        problem.Status.ShouldBe(resolvedStatus);
         problem.Type.ShouldBe(type);
         problem.Detail.ShouldBe(detail);
         if (title is not null)
@@ -189,8 +209,19 @@ public class QueryProblemDetailsTests {
             problem.Title.ShouldBe(title);
         }
 
-        GetExtensionString(problem, GatewayProblemDetailsExtensions.ReasonCode).ShouldBe(expectedReasonCode ?? reasonCode);
+        GetExtensionString(problem, GatewayProblemDetailsExtensions.ReasonCode).ShouldBe(resolvedReasonCode);
         GetExtensionString(problem, GatewayProblemDetailsExtensions.CorrelationId).ShouldBe("corr-1");
+        if (resolvedStatus == StatusCodes.Status500InternalServerError)
+        {
+            context.Response.Headers.RetryAfter.ToString().ShouldBe("30");
+            GetExtensionString(problem, GatewayProblemDetailsExtensions.RetryAfter).ShouldBe("30");
+            GetExtensionString(problem, GatewayProblemDetailsExtensions.Degradation).ShouldBe("projection-query-unavailable");
+        }
+        else if (resolvedReasonCode != QueryProblemReasonCodes.InvalidPage)
+        {
+            problem.Extensions.ContainsKey(GatewayProblemDetailsExtensions.Reason).ShouldBeFalse();
+        }
+
         JsonSerializer.Serialize(problem).ShouldNotContain(PrivateMarker);
         var entry = logs.Entries.Single();
         entry.Message.ShouldNotContain(PrivateMarker);
