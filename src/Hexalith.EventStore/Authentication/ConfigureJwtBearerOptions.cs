@@ -37,6 +37,16 @@ public class ConfigureJwtBearerOptions(
     public void Configure(string? name, JwtBearerOptions options) {
         ArgumentNullException.ThrowIfNull(options);
 
+        IConfigurationSection? history = configuration?.GetSection(TenantHistoryBearer.Section);
+        if (name == TenantHistoryBearer.Scheme)
+        {
+            if (history?.Exists() == true)
+            {
+                TenantHistoryBearer.Configure(options, history);
+            }
+            return;
+        }
+
         if (name == ForwardedOwnerQueryCaller.Scheme)
         {
             string? audience = configuration?[ForwardedOwnerQueryCaller.AudienceKey];
@@ -57,6 +67,11 @@ public class ConfigureJwtBearerOptions(
         EventStoreAuthenticationOptions authConfig = authOptions.Value;
 
         JwtBearerAuthenticationContract.Configure(options, authConfig);
+
+        if (history?.Exists() == true)
+        {
+            options.ForwardDefaultSelector = TenantHistoryBearer.Select;
+        }
 
         // Configure events for failure logging and ProblemDetails responses
         options.Events = new JwtBearerEvents {
