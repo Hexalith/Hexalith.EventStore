@@ -51,7 +51,6 @@ public sealed class AdminAuthorizationMiddlewareResultHandler : IAuthorizationMi
             return;
         }
 
-        string correlationId = context.Items["CorrelationId"]?.ToString() ?? "unknown";
         StringValues authenticateHeaders = await DiscardSchemeResponseAsync(
             next,
             context,
@@ -67,15 +66,7 @@ public sealed class AdminAuthorizationMiddlewareResultHandler : IAuthorizationMi
             context.Response.Headers[HeaderNames.WWWAuthenticate] = authenticateHeaders;
         }
 
-        context.Response.Headers["X-Correlation-ID"] = correlationId;
-        var problem = new ProblemDetails {
-            Status = context.Response.StatusCode,
-            Title = authorizeResult.Challenged ? "Unauthorized" : "Forbidden",
-            Detail = authorizeResult.Challenged
-                ? "Authentication is required to access this resource."
-                : "The request is not authorized for this resource.",
-            Extensions = { ["correlationId"] = correlationId },
-        };
+        ProblemDetails problem = AdminAuthorizationDenial.Create(context, context.Response.StatusCode);
 
         await JsonSerializer.SerializeAsync(
             context.Response.Body,

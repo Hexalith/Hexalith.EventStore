@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using System.Security.Claims;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
@@ -17,13 +18,6 @@ namespace Hexalith.EventStore.Admin.Server.Tests.Controllers;
 /// <summary>
 /// Verifies the unfiltered dead-letter listing cannot widen a non-admin caller to the global backlog.
 /// </summary>
-/// <remarks>
-/// A request that names a tenant is already checked against the caller's claims by
-/// <see cref="AdminTenantAuthorizationFilter"/>. The uncovered case is the request that names none. The Operator
-/// role is granted by <c>eventstore:permission=command:replay</c> alone and carries no tenant claim requirement,
-/// so resolving an absent scope to "global" hands that caller every tenant's retained dead letters. This was
-/// latent while the backing index was never populated; the operations workload returns real items.
-/// </remarks>
 public sealed class AdminDeadLettersControllerTenantScopeTests {
     private readonly IDeadLetterCommandService _commandService = Substitute.For<IDeadLetterCommandService>();
     private readonly IDeadLetterQueryService _queryService = Substitute.For<IDeadLetterQueryService>();
@@ -43,40 +37,28 @@ public sealed class AdminDeadLettersControllerTenantScopeTests {
             Arg.Any<CancellationToken>());
     }
 
-    /// <summary>Verifies a non-admin caller's own tenant claim still scopes the unfiltered listing.</summary>
+    /// <summary>Verifies a sole grant does not infer a tenant.</summary>
     [Fact]
-    public async Task ListDeadLettersScopesNonAdminCallerToItsTenantClaim() {
-        AdminDeadLettersController controller = CreateController(CreatePrincipal("Operator", "tenant-a"));
-        _ = _queryService
-            .ListDeadLettersAsync("tenant-a", Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(new PagedResult<DeadLetterEntry>([], 0, null));
+    public async Task ListDeadLettersRequiresExplicitTenantEvenWithOneGrant() {
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"user","tenants":"tenant-a","permissions":"command:replay"}""");
+        AdminDeadLettersController controller = CreateController(credential.Principal.ShouldNotBeNull());
 
         IActionResult result = await controller.ListDeadLetters(null);
 
-        _ = result.ShouldBeOfType<OkObjectResult>();
-        _ = await _queryService.Received(1).ListDeadLettersAsync(
-            "tenant-a",
-            Arg.Any<int>(),
-            Arg.Any<string?>(),
-            Arg.Any<CancellationToken>());
+        result.ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        _queryService.ReceivedCalls().ShouldBeEmpty();
     }
 
-    /// <summary>Verifies the Admin role keeps the global listing.</summary>
+    /// <summary>Verifies a global grant does not infer a tenant.</summary>
     [Fact]
-    public async Task ListDeadLettersKeepsGlobalScopeForAdminRole() {
-        AdminDeadLettersController controller = CreateController(CreatePrincipal("Admin", tenant: null));
-        _ = _queryService
-            .ListDeadLettersAsync(Arg.Is((string?)null), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(new PagedResult<DeadLetterEntry>([], 0, null));
+    public async Task ListDeadLettersRequiresExplicitTenantEvenForGlobalAdmin() {
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"user","global_admin":true}""");
+        AdminDeadLettersController controller = CreateController(credential.Principal.ShouldNotBeNull());
 
         IActionResult result = await controller.ListDeadLetters(null);
 
-        _ = result.ShouldBeOfType<OkObjectResult>();
-        _ = await _queryService.Received(1).ListDeadLettersAsync(
-            Arg.Is((string?)null),
-            Arg.Any<int>(),
-            Arg.Any<string?>(),
-            Arg.Any<CancellationToken>());
+        result.ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        _queryService.ReceivedCalls().ShouldBeEmpty();
     }
 
     /// <summary>
@@ -88,15 +70,16 @@ public sealed class AdminDeadLettersControllerTenantScopeTests {
     /// </remarks>
     [Fact]
     public async Task ReadSurfacesMapOperationsRefusalToForbidden() {
-        AdminDeadLettersController controller = CreateController(CreatePrincipal("Admin", tenant: null));
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"user","global_admin":true}""");
+        AdminDeadLettersController controller = CreateController(credential.Principal.ShouldNotBeNull());
         _ = _queryService
             .ListDeadLettersAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns<PagedResult<DeadLetterEntry>>(_ => throw new UnauthorizedAccessException("denied"));
-        _ = _queryService.GetDeadLetterCountAsync(Arg.Any<CancellationToken>())
-            .Returns<int>(_ => throw new UnauthorizedAccessException("denied"));
+        _ = _queryService.GetDeadLetterSummaryAsync("tenant-a", Arg.Any<CancellationToken>())
+            .Returns<DeadLetterSummary>(_ => throw new UnauthorizedAccessException("denied"));
 
-        IActionResult list = await controller.ListDeadLetters(null);
-        IActionResult count = await controller.GetDeadLetterCount();
+        IActionResult list = await controller.ListDeadLetters("tenant-a");
+        IActionResult count = await controller.GetDeadLetterCount(tenantId: "tenant-a");
 
         list.ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
         count.ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);

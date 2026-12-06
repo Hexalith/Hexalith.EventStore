@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Security.Claims;
@@ -32,6 +33,8 @@ public class AdminDeadLettersControllerTests {
 
     [Fact]
     public async Task ListDeadLetters_DelegatesToQueryService() {
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"user","tenants":"tenant-a","permissions":"admin:read"}""");
+        _sut.ControllerContext.HttpContext.User = credential.Principal.ShouldNotBeNull();
         var expected = new PagedResult<DeadLetterEntry>([], 0, null);
         _ = _queryService.ListDeadLettersAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(expected);
@@ -44,6 +47,8 @@ public class AdminDeadLettersControllerTests {
 
     [Fact]
     public async Task ListDeadLetters_RejectsInvalidCursorWithBoundedProblem() {
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"user","tenants":"tenant-a","permissions":"admin:read"}""");
+        _sut.ControllerContext.HttpContext.User = credential.Principal.ShouldNotBeNull();
         _ = _queryService.ListDeadLettersAsync("tenant-a", 100, "stale", Arg.Any<CancellationToken>())
             .Returns(Task.FromException<PagedResult<DeadLetterEntry>>(
                 new HttpRequestException("private cursor information", null, HttpStatusCode.BadRequest)));

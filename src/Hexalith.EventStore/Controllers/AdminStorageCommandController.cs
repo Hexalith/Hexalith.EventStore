@@ -13,6 +13,7 @@ using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.Services;
 
 using Microsoft.AspNetCore.Authorization;
@@ -180,6 +181,11 @@ public sealed class AdminStorageCommandController(
         request = request with { TenantId = canonicalTenant };
         requestOperationId = CreateRequestOperationId(request);
 
+        if (HumanAdminPolicyRequirement.GetRole(User) is not ("Operator" or "Admin")) {
+            return Ok(new AdminOperationResult(false, requestOperationId,
+                "Operator permission is required.", "RejectedUnauthorized"));
+        }
+
         TenantValidationResult tenantResult = await tenantValidator
             .ValidateAsync(User, request.TenantId, ct, request.AggregateId)
             .ConfigureAwait(false);
@@ -188,14 +194,6 @@ public sealed class AdminStorageCommandController(
                 false,
                 requestOperationId,
                 tenantResult.Reason ?? "Tenant access denied.",
-                "RejectedUnauthorized"));
-        }
-
-        if (!HasOperatorOrAdminAccess(User)) {
-            return Ok(new AdminOperationResult(
-                false,
-                requestOperationId,
-                "Operator permission is required.",
                 "RejectedUnauthorized"));
         }
 
@@ -335,16 +333,10 @@ public sealed class AdminStorageCommandController(
         && !string.IsNullOrWhiteSpace(request.Domain)
         && !string.IsNullOrWhiteSpace(request.AggregateId);
 
-    private static bool HasOperatorOrAdminAccess(System.Security.Claims.ClaimsPrincipal user)
-        => GlobalAdministratorHelper.IsGlobalAdministrator(user)
-        || user.HasClaim("eventstore:admin-role", "Operator")
-        || user.HasClaim("eventstore:admin-role", "Admin")
-        || user.HasClaim("eventstore:permission", "command:replay");
-
     private bool HasUnambiguousTenantScope()
         => !Request.Headers.ContainsKey("X-Hexalith-Tenant")
         && !Request.Headers.ContainsKey("X-Hexalith-Scope")
-        && TenantCanonicalizer.TryCanonicalizeGrants(User.FindAll("eventstore:tenant").Select(claim => claim.Value), out _);
+        && HumanClaimsNormalization.ForPrincipal(User).IsValid;
 
     private async Task<AdminOperationResult?> AuthorizePolicyMutationAsync(
         string? tenantId,
@@ -363,6 +355,14 @@ public sealed class AdminStorageCommandController(
                 "Tenant scope or grants are invalid or ambiguous.", "RejectedUnauthorized");
         }
 
+        if (!HasSnapshotPolicyAccess(User)) {
+            return new AdminOperationResult(
+                false,
+                operationId,
+                "Operator permission is required.",
+                "RejectedUnauthorized");
+        }
+
         TenantValidationResult tenantResult = await tenantValidator
             .ValidateAsync(User, safeTenantId, ct, safeAggregateType)
             .ConfigureAwait(false);
@@ -371,14 +371,6 @@ public sealed class AdminStorageCommandController(
                 false,
                 operationId,
                 tenantResult.Reason ?? "Tenant access denied.",
-                "RejectedUnauthorized");
-        }
-
-        if (!HasSnapshotPolicyAccess(User)) {
-            return new AdminOperationResult(
-                false,
-                operationId,
-                "Operator permission is required.",
                 "RejectedUnauthorized");
         }
 
@@ -395,12 +387,17 @@ public sealed class AdminStorageCommandController(
     }
 
     private static bool HasSnapshotPolicyAccess(System.Security.Claims.ClaimsPrincipal user)
-        => GlobalAdministratorHelper.IsGlobalAdministrator(user)
-        || user.HasClaim("eventstore:admin-role", "Operator")
-        || user.HasClaim("eventstore:admin-role", "Admin")
-        || user.HasClaim("eventstore:permission", "admin:*")
-        || user.HasClaim("eventstore:permission", "storage:*")
-        || user.HasClaim("eventstore:permission", "snapshot:policy");
+    {
+        if (HumanAdminPolicyRequirement.GetRole(user) is "Operator" or "Admin")
+        {
+            return true;
+        }
+
+        HumanClaimsAuthority authority = HumanClaimsNormalization.ForPrincipal(user);
+        return authority.IsValid && authority.IsHumanBearer && authority.Tenants.Count > 0
+            && (authority.Permissions.Contains("admin:*") || authority.Permissions.Contains("storage:*")
+                || authority.Permissions.Contains("snapshot:policy"));
+    }
 
     private static string Hash(string value) {
         byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes(value));

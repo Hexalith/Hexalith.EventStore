@@ -269,7 +269,7 @@
           "config": {
             "user.attribute": "global_admin",
             "claim.name": "global_admin",
-            "jsonType.label": "String",
+            "jsonType.label": "boolean",
             "multivalued": "false",
             "id.token.claim": "true",
             "access.token.claim": "true",
@@ -358,7 +358,7 @@
           "config": {
             "user.attribute": "global_admin",
             "claim.name": "global_admin",
-            "jsonType.label": "String",
+            "jsonType.label": "boolean",
             "multivalued": "false",
             "id.token.claim": "true",
             "access.token.claim": "true",
@@ -413,9 +413,9 @@
         }
       ],
       "attributes": {
-        "tenants": ["tenant-a", "tenant-b", "system"],
+        "tenants": ["tenant-a", "tenant-b"],
         "domains": ["orders", "inventory", "counter"],
-        "permissions": ["command:submit", "command:replay", "command:query"],
+        "permissions": ["command:submit", "command:replay", "command:query", "admin:read"],
         "global_admin": ["true"]
       }
     },
@@ -482,7 +482,7 @@
       "attributes": {
         "tenants": ["tenant-a"],
         "domains": ["counter"],
-        "permissions": ["command:query"]
+        "permissions": ["command:query", "admin:read"]
       }
     },
     {

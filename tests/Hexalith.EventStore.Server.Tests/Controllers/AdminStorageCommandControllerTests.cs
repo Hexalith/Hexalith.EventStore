@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using System.Security.Claims;
 
 using Dapr.Actors;
@@ -47,7 +48,7 @@ public class AdminStorageCommandControllerTests {
     [MemberData(nameof(InvalidScopes))]
     public async Task StorageMutation_InvalidOrMixedScope_RejectsBeforeAuthorizationOrState(string operation, string violation)
     {
-        List<Claim> claims = [new("eventstore:tenant", "tenant-a"), new("eventstore:admin-role", "Operator")];
+        List<Claim> claims = [new("eventstore:tenant", "tenant-a"), new("eventstore:permission", "command:replay")];
         if (violation == "invalid-grant")
         {
             claims.Add(new Claim("eventstore:tenant", "system"));
@@ -94,7 +95,7 @@ public class AdminStorageCommandControllerTests {
     {
         (AdminStorageCommandController controller, IActorProxyFactory factory, EventStoreTenantValidator tenantValidator,
             IRbacValidator rbacValidator, DaprClient dapr) = CreateController(CreatePrincipal(
-                new Claim("eventstore:tenant", "TENANT-A"), new Claim("eventstore:admin-role", "Operator")));
+                new Claim("eventstore:tenant", "TENANT-A"), new Claim("eventstore:permission", "command:replay")));
         SetupPolicyIndex(dapr, operation == "delete"
             ? [new SnapshotPolicy("tenant-a", "orders", "OrderAggregate", 100, DateTimeOffset.UtcNow)] : []);
         _ = dapr.GetStateAndETagAsync<List<SnapshotPolicy>>("statestore", Arg.Any<string>(),
@@ -155,7 +156,7 @@ public class AdminStorageCommandControllerTests {
     [Fact]
     public async Task CreateSnapshot_NullRequest_ReturnsRejectedValidationWithoutActorAccess() {
         (AdminStorageCommandController controller, IActorProxyFactory factory, EventStoreTenantValidator tenantValidator, _, _) = CreateController(
-            CreatePrincipal(new Claim("eventstore:admin-role", "Operator")));
+            CreatePrincipal(new Claim("eventstore:permission", "command:replay"), new Claim("eventstore:tenant", "tenant-a")));
 
         ActionResult<AdminOperationResult> result = await controller.CreateSnapshot(null);
 
@@ -175,7 +176,7 @@ public class AdminStorageCommandControllerTests {
         (AdminStorageCommandController controller, _, _, _, DaprClient daprClient) = CreateController(
             CreatePrincipal(
                 new Claim("eventstore:tenant", "tenant-a"),
-                new Claim("eventstore:admin-role", "Operator")));
+                new Claim("eventstore:permission", "command:replay")));
 
         ActionResult<AdminOperationResult> result = await controller.CreateSnapshot(new ManualSnapshotRequest("tenant-a", "orders", "order-1"));
 
@@ -205,7 +206,7 @@ public class AdminStorageCommandControllerTests {
         (AdminStorageCommandController controller, _, _, _, DaprClient daprClient) = CreateController(
             CreatePrincipal(
                 new Claim("eventstore:tenant", "tenant-a"),
-                new Claim("eventstore:admin-role", "Operator")),
+                new Claim("eventstore:permission", "command:replay")),
             actor);
         SetupJobIndex(daprClient, saveResult: false);
 
@@ -220,7 +221,7 @@ public class AdminStorageCommandControllerTests {
     [Fact]
     public async Task SetSnapshotPolicy_TenantDenied_DoesNotReadPolicyState() {
         (AdminStorageCommandController controller, _, EventStoreTenantValidator tenantValidator, _, DaprClient daprClient) = CreateController(
-            CreatePrincipal(new Claim("eventstore:admin-role", "Operator")));
+            CreatePrincipal(new Claim("eventstore:permission", "command:replay"), new Claim("eventstore:tenant", "tenant-a")));
         _ = tenantValidator.ValidateAsync(
                 Arg.Any<ClaimsPrincipal>(),
                 Arg.Any<string>(),
@@ -251,7 +252,7 @@ public class AdminStorageCommandControllerTests {
     [Fact]
     public async Task SetSnapshotPolicy_InvalidRequest_ReturnsRejectedValidationBeforeTenantAuth() {
         (AdminStorageCommandController controller, _, EventStoreTenantValidator tenantValidator, _, DaprClient daprClient) = CreateController(
-            CreatePrincipal(new Claim("eventstore:admin-role", "Operator")));
+            CreatePrincipal(new Claim("eventstore:permission", "command:replay"), new Claim("eventstore:tenant", "tenant-a")));
 
         ActionResult<AdminOperationResult> result = await controller.SetSnapshotPolicy(
             new SnapshotPolicySetRequest("", "orders", "OrderAggregate", 100));
@@ -275,7 +276,7 @@ public class AdminStorageCommandControllerTests {
     [Fact]
     public async Task DeleteSnapshotPolicy_InvalidRequest_ReturnsRejectedValidationBeforeTenantAuth() {
         (AdminStorageCommandController controller, _, EventStoreTenantValidator tenantValidator, _, DaprClient daprClient) = CreateController(
-            CreatePrincipal(new Claim("eventstore:admin-role", "Operator")));
+            CreatePrincipal(new Claim("eventstore:permission", "command:replay"), new Claim("eventstore:tenant", "tenant-a")));
 
         ActionResult<AdminOperationResult> result = await controller.DeleteSnapshotPolicy(
             new SnapshotPolicyDeleteRequest("tenant-a", "", "OrderAggregate"));
@@ -299,7 +300,7 @@ public class AdminStorageCommandControllerTests {
     [Fact]
     public async Task DeleteSnapshotPolicy_MissingPolicy_ReturnsTypedNotFound() {
         (AdminStorageCommandController controller, _, _, _, DaprClient daprClient) = CreateController(
-            CreatePrincipal(new Claim("eventstore:admin-role", "Operator")));
+            CreatePrincipal(new Claim("eventstore:permission", "command:replay"), new Claim("eventstore:tenant", "tenant-a")));
         SetupPolicyIndex(daprClient, []);
 
         ActionResult<AdminOperationResult> result = await controller.DeleteSnapshotPolicy(
@@ -397,7 +398,34 @@ public class AdminStorageCommandControllerTests {
     }
 
     private static ClaimsPrincipal CreatePrincipal(params Claim[] claims)
-        => new(new ClaimsIdentity(claims, "Test"));
+    {
+        var payload = claims.GroupBy(claim => claim.Type, StringComparer.Ordinal).ToDictionary(
+            group => group.Key, group => (object)group.Select(claim => claim.Value).ToArray(), StringComparer.Ordinal);
+        payload["sub"] = "operator";
+        var context = HumanClaimsFixtures.ValidateShapeAsync(System.Text.Json.JsonSerializer.Serialize(payload)).GetAwaiter().GetResult();
+        return context.Result?.Failure is not null
+            ? new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"))
+            : context.Principal.ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData("snapshot")]
+    [InlineData("set")]
+    [InlineData("delete")]
+    public async Task StorageMutation_IncomingAdminRoleDoesNotReachAuthorizationOrState(string operation)
+    {
+        (AdminStorageCommandController controller, IActorProxyFactory factory, EventStoreTenantValidator tenantValidator,
+            IRbacValidator rbacValidator, DaprClient dapr) = CreateController(CreatePrincipal(
+                new Claim("eventstore:tenant", "tenant-a"), new Claim("eventstore:admin-role", "Operator")));
+
+        AdminOperationResult result = ExtractOperation(await InvokeStorageMutation(controller, operation, "tenant-a"));
+
+        result.ErrorCode.ShouldBe("RejectedUnauthorized");
+        tenantValidator.ReceivedCalls().ShouldBeEmpty();
+        rbacValidator.ReceivedCalls().ShouldBeEmpty();
+        factory.ReceivedCalls().ShouldBeEmpty();
+        dapr.ReceivedCalls().ShouldBeEmpty();
+    }
 
     private static AdminOperationResult ExtractOperation(ActionResult<AdminOperationResult> result)
         => result.Result.ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<AdminOperationResult>();

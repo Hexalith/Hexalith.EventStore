@@ -272,7 +272,7 @@ def parse_controller(path: Path) -> list[Action]:
         )
         advertises_413 = any("StatusCodes.Status413PayloadTooLarge" in item for item in attributes)
         tenant_filter = any(
-            attribute_value(item, r"\[ServiceFilter\(typeof\(AdminTenantAuthorizationFilter\)\)\]")
+            attribute_value(item, r"\[ServiceFilter\(typeof\(AdminTenantAuthorizationFilter\)(?:, Order = -2001)?\)\]")
             for item in attributes
         )
         actions.append(

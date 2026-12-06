@@ -7234,3 +7234,15 @@ status: open
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-authenticated-fallback-and-dapr-framework-route-protection-plan.md`
   summary: Prove Story 5.14's D-1 framework-route denials and valid controls on the executable Gateway and Operations hosts with private runtime state.
   evidence: The isolated synthetic app proves the shared HTTP channel boundary and Redis end-state, not these executable host mappings. Gateway status checks and the Operations non-401 POST smoke row do not prove zero handler/actor work or unchanged persisted actor state. Settle with negative and valid controls on the correctly matched methods on both named hosts, using owned infrastructure.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-admin-claims-normalization-plan.md`
+  summary: Classify the existing tenantless Admin Dapr infrastructure diagnostics explicitly.
+  evidence: The component and health/history routes have fixed tenantless operations and role checks. A separate policy decision is needed before changing their scope or catalog admission.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-admin-claims-normalization-plan.md`
+  summary: Prove physical tenant-scope cardinality on direct Gateway snapshot and snapshot-policy mutation bodies.
+  evidence: The existing Gateway guards do not validate body property duplication or a competing tenant query. The Story 7.2 Admin MVC guards establish both before protected work. Settle the direct Gateway behavior with invalid-scope zero-work and valid controls.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-admin-claims-normalization-plan.md`
+  summary: Adapt the Pub/Sub dashboard dead-letter count to the explicit tenant contract.
+  evidence: The pre-existing count request has no selected tenant. Story 7.2 intentionally denies implicit global reads and the dashboard displays N/A. A UI follow-up can send an explicitly selected tenant or remove the unsupported global metric request.

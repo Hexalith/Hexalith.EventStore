@@ -1,12 +1,14 @@
+using Hexalith.EventStore.ServiceDefaults.Authentication;
+
 namespace Hexalith.EventStore.Admin.Server.Authorization;
 
 /// <summary>
-/// Admin-specific JWT claim types.
+/// Canonical claim names used by the Admin API.
 /// </summary>
 public static class AdminClaimTypes {
-    /// <summary>Claim containing the user's admin role (ReadOnly, Operator, Admin).</summary>
-    public const string AdminRole = "eventstore:admin-role";
+    /// <summary>Projection of the validated Admin role, never accepted as JWT authority.</summary>
+    public const string AdminRole = HumanClaimsNormalization.AdminRoleClaimType;
 
     /// <summary>Tenant claim type used for multi-tenant authorization.</summary>
-    public const string Tenant = "eventstore:tenant";
+    public const string Tenant = HumanClaimsNormalization.TenantClaimType;
 }

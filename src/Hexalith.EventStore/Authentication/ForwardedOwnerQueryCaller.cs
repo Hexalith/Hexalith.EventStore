@@ -39,16 +39,12 @@ internal static class ForwardedOwnerQueryCaller
             return null;
 
         AuthenticateResult result = await context.AuthenticateAsync(Scheme).ConfigureAwait(false);
-        // Claims transformation appends an unauthenticated identity with legacy tenant aliases.
-        // This scheme accepts only tenant grants issued in the validated bearer itself.
+        // This scheme accepts only explicit canonical tenant grants from the signed payload.
         if (!result.Succeeded || result.Principal is not { } principal ||
             RouteCatalogSurfacePolicy.Surface(principal) != "ui" ||
             !principal.FindAll("sub").Select(static claim => claim.Value).SequenceEqual([request.PrincipalId], StringComparer.Ordinal) ||
             principal.HasClaim(static claim => claim.Type is "act" or "act.sub" || claim.Type == EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType) ||
-            !TenantCanonicalizer.TryCanonicalizeGrants(principal.Identities.Where(static identity => identity.IsAuthenticated)
-                .SelectMany(static identity => identity.Claims).Where(static claim => claim.Type == EventStoreClaimsTransformation.TenantClaimType)
-                .Select(static claim => claim.Value), out IReadOnlySet<string> tenants) ||
-            !tenants.Contains(canonical))
+            !HumanClaimsNormalization.ForPrincipal(principal).DirectTenants.Contains(canonical))
             return null;
 
         return new QueryCallerAuthority("delegated-owner-query", [], [])

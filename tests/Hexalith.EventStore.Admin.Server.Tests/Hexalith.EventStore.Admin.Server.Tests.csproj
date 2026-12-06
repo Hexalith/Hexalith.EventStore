@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <Compile Include="../Shared/HumanClaimsFixtures.cs" Link="Authentication/HumanClaimsFixtures.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Admin.Server\Hexalith.EventStore.Admin.Server.csproj" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Admin.Server.Host\Hexalith.EventStore.Admin.Server.Host.csproj" Aliases="AdminHostRoot" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Testing\Hexalith.EventStore.Testing.csproj" />

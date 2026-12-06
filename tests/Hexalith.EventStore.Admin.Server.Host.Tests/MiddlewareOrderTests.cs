@@ -38,14 +38,16 @@ public class MiddlewareOrderTests : IClassFixture<MiddlewareOrderTests.AuthTestF
 
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         response.Headers.Contains(CorrelationIdMiddleware.HeaderName).ShouldBeTrue();
-        Guid.TryParse(response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).Single(), out _).ShouldBeTrue();
+        string correlation = response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).Single();
+        correlation.Length.ShouldBe(26);
+        CorrelationIdMiddleware.IsValidIdentifier(correlation).ShouldBeTrue();
     }
 
     [Fact]
     public async Task Authenticated_AdminRole_Returns200() {
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(
             new Claim("sub", "admin-user"),
-            new Claim("global_admin", "true"),
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean),
             new Claim("eventstore:permission", "admin:read")));
         _client.DefaultRequestHeaders.Add("X-Hexalith-Scope", "platform:eventstore-admin");
 

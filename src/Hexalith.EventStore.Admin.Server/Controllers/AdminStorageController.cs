@@ -23,11 +23,11 @@ public class AdminStorageController(
     IStorageCommandService storageCommandService,
     ILogger<AdminStorageController> logger) : ControllerBase {
     /// <summary>
-    /// Gets the storage overview, optionally filtered by tenant.
+    /// Gets the storage overview, for the explicit tenant.
     /// </summary>
     [HttpGet("overview")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(StorageOverview), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -36,9 +36,8 @@ public class AdminStorageController(
         [FromQuery] string? tenantId,
         CancellationToken ct = default) {
         try {
-            string? effectiveTenantId = ResolveTenantScope(tenantId);
             StorageOverview result = await storageQueryService
-                .GetStorageOverviewAsync(effectiveTenantId, ct)
+                .GetStorageOverviewAsync(tenantId, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -55,7 +54,7 @@ public class AdminStorageController(
     /// </summary>
     [HttpGet("hot-streams")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(IReadOnlyList<StreamStorageInfo>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -65,9 +64,8 @@ public class AdminStorageController(
         [FromQuery] int count = 100,
         CancellationToken ct = default) {
         try {
-            string? effectiveTenantId = ResolveTenantScope(tenantId);
             IReadOnlyList<StreamStorageInfo> result = await storageQueryService
-                .GetHotStreamsAsync(effectiveTenantId, count, ct)
+                .GetHotStreamsAsync(tenantId, count, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -80,11 +78,11 @@ public class AdminStorageController(
     }
 
     /// <summary>
-    /// Gets the snapshot policies, optionally filtered by tenant.
+    /// Gets the snapshot policies, for the explicit tenant.
     /// </summary>
     [HttpGet("snapshot-policies")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(IReadOnlyList<SnapshotPolicy>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -93,9 +91,8 @@ public class AdminStorageController(
         [FromQuery] string? tenantId,
         CancellationToken ct = default) {
         try {
-            string? effectiveTenantId = ResolveTenantScope(tenantId);
             IReadOnlyList<SnapshotPolicy> result = await storageQueryService
-                .GetSnapshotPoliciesAsync(effectiveTenantId, ct)
+                .GetSnapshotPoliciesAsync(tenantId, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -112,7 +109,7 @@ public class AdminStorageController(
     /// </summary>
     [HttpGet("compaction-jobs")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(IReadOnlyList<CompactionJob>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -121,9 +118,8 @@ public class AdminStorageController(
         [FromQuery] string? tenantId = null,
         CancellationToken ct = default) {
         try {
-            string? effectiveTenantId = ResolveTenantScope(tenantId);
             IReadOnlyList<CompactionJob> result = await storageQueryService
-                .GetCompactionJobsAsync(effectiveTenantId, ct)
+                .GetCompactionJobsAsync(tenantId, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -140,7 +136,7 @@ public class AdminStorageController(
     /// </summary>
     [HttpPost("{tenantId}/compact")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -169,7 +165,7 @@ public class AdminStorageController(
     /// </summary>
     [HttpPost("{tenantId}/{domain}/{aggregateId}/snapshot")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -198,7 +194,7 @@ public class AdminStorageController(
     /// </summary>
     [HttpPut("{tenantId}/{domain}/{aggregateType}/snapshot-policy")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -228,7 +224,7 @@ public class AdminStorageController(
     /// </summary>
     [HttpDelete("{tenantId}/{domain}/{aggregateType}/snapshot-policy")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -251,18 +247,6 @@ public class AdminStorageController(
         catch (Exception ex) when (ex is not OperationCanceledException) {
             return UnexpectedError(nameof(DeleteSnapshotPolicy), ex);
         }
-    }
-
-    private string? ResolveTenantScope(string? requestedTenantId) {
-        if (requestedTenantId is not null) {
-            return requestedTenantId;
-        }
-
-        if (User.HasClaim(AdminClaimTypes.AdminRole, nameof(Abstractions.Models.Common.AdminRole.Admin))) {
-            return null;
-        }
-
-        return User.FindFirst(AdminClaimTypes.Tenant)?.Value;
     }
 
     private IActionResult MapOperationResult(AdminOperationResult? result) {

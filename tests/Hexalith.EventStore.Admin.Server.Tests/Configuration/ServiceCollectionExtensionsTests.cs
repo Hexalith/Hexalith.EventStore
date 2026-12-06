@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Services;
@@ -145,10 +146,14 @@ public class ServiceCollectionExtensionsTests {
 
         using ServiceProvider provider = services.BuildServiceProvider();
         IAuthorizationService authorization = provider.GetRequiredService<IAuthorizationService>();
-        var authenticated = new System.Security.Claims.ClaimsPrincipal(
-            new System.Security.Claims.ClaimsIdentity(
-                [new System.Security.Claims.Claim(AdminClaimTypes.AdminRole, role)],
-                "Test"));
+        string payload = role switch {
+            "Admin" => """{"sub":"user","global_admin":true}""",
+            "Operator" => """{"sub":"user","tenants":"tenant-a","permissions":"command:replay"}""",
+            "ReadOnly" => """{"sub":"user","tenants":"tenant-a","permissions":"admin:read"}""",
+            _ => """{"sub":"user","eventstore:admin-role":"Admin"}""",
+        };
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync(payload);
+        var authenticated = credential.Principal.ShouldNotBeNull();
         var unauthenticated = new System.Security.Claims.ClaimsPrincipal(
             new System.Security.Claims.ClaimsIdentity(
                 [new System.Security.Claims.Claim(AdminClaimTypes.AdminRole, role)]));

@@ -129,7 +129,7 @@ public sealed class PlatformCommandModelValidationTests
         if (scenario == "reserved-storage") scope = "system";
         var claims = new List<Claim>
         {
-            new("sub", "administrator"), new("eventstore:tenant", "tenant-a"), new("global_admin", "true"),
+            new("sub", "administrator"), new("eventstore:tenant", "tenant-a"), new("global_admin", "true", ClaimValueTypes.Boolean),
             new(RouteCatalogSurfacePolicy.ClaimType, "ui"),
         };
         if (scenario != "missing-permission") claims.Add(new("eventstore:permission", bootstrap ? "global-administrators:bootstrap" : "tenants:create"));

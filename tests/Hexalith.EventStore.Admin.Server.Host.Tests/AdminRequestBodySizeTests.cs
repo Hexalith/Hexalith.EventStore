@@ -98,7 +98,7 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(address.Host, address.Port, timeout.Token);
         NetworkStream network = tcp.GetStream();
-        string token = CreateToken(new Claim(AdminClaimTypes.AdminRole, "Admin"));
+        string token = CreateToken(new Claim("global_admin", "true", ClaimValueTypes.Boolean));
         await network.WriteAsync(
             Encoding.ASCII.GetBytes(
                 "POST /api/v1/admin/streams/tenant-a/domain/aggregate/sandbox HTTP/1.1\r\n"
@@ -398,7 +398,7 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
         HttpClient client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
-            CreateToken(new Claim(AdminClaimTypes.AdminRole, "Admin"),
+            CreateToken(new Claim("global_admin", "true", ClaimValueTypes.Boolean),
                 new Claim(AdminClaimTypes.Tenant, "tenant-a")));
         return client;
     }
@@ -462,7 +462,7 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
         var descriptor = new SecurityTokenDescriptor {
             Issuer = "hexalith-dev",
             Audience = "hexalith-eventstore",
-            Subject = new ClaimsIdentity(claims),
+            Subject = new ClaimsIdentity(claims.Any(claim => claim.Type == "sub") ? claims : claims.Prepend(new Claim("sub", "request-size-test"))),
             Expires = DateTime.UtcNow.AddMinutes(30),
             SigningCredentials = new SigningCredentials(
                 new SymmetricSecurityKey(Encoding.UTF8.GetBytes(AuthenticationTestEnvironment.SigningKey)),

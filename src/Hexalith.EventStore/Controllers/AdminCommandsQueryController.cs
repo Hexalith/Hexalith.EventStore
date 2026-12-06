@@ -21,10 +21,11 @@ namespace Hexalith.EventStore.Controllers;
 public class AdminCommandsQueryController(
     ICommandActivityReader activityReader) : ControllerBase {
     /// <summary>
-    /// Returns recent commands tracked by this EventStore instance.
+    /// Returns recent commands for an authorized explicit tenant or the declared platform read scope.
     /// </summary>
     [HttpGet("commands")]
     [ProducesResponseType(typeof(PagedResult<CommandSummary>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetRecentCommands(
         [FromQuery] string? tenantId,
         [FromQuery] string? status,

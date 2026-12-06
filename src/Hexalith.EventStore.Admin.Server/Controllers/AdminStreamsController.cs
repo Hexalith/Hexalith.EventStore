@@ -32,7 +32,7 @@ public class AdminStreamsController(
     /// Performs a binary search through event history to find the exact event where aggregate state diverged.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/bisect")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(BisectResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -89,7 +89,7 @@ public class AdminStreamsController(
     /// Diffs aggregate state between two sequence positions.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/diff")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AggregateStateDiff), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -135,7 +135,7 @@ public class AdminStreamsController(
     /// Gets per-field blame (provenance) for an aggregate's state.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/blame")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AggregateBlameView), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -175,7 +175,7 @@ public class AdminStreamsController(
     /// Gets the aggregate state at a specific sequence position.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/state")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AggregateStateSnapshot), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -220,7 +220,7 @@ public class AdminStreamsController(
     /// Gets detailed information about a single event.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/events/{sequenceNumber:long}")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(EventDetail), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -270,7 +270,7 @@ public class AdminStreamsController(
     /// and field changes at the specified sequence position.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/step")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(EventStepFrame), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -313,7 +313,7 @@ public class AdminStreamsController(
     /// Gets recent commands across all streams, optionally filtered by tenant, status, and command type.
     /// </summary>
     [HttpGet("commands")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(PagedResult<CommandSummary>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -326,7 +326,7 @@ public class AdminStreamsController(
         CancellationToken ct = default) {
         try {
             if (!TryResolveTenantScope(tenantId, out string? effectiveTenantId))
-                return Forbid();
+                return AdminAuthorizationDenial.Forbidden(HttpContext);
             int boundedCount = Math.Clamp(count, 1, 1000);
             PagedResult<CommandSummary> result = await streamQueryService
                 .GetRecentCommandsAsync(effectiveTenantId, status, commandType, boundedCount, ct)
@@ -348,7 +348,7 @@ public class AdminStreamsController(
     /// Gets recently active streams, optionally filtered by tenant and domain.
     /// </summary>
     [HttpGet("GetRecentlyActiveStreams")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(PagedResult<StreamSummary>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -360,7 +360,7 @@ public class AdminStreamsController(
         CancellationToken ct = default) {
         try {
             if (!TryResolveTenantScope(tenantId, out string? effectiveTenantId))
-                return Forbid();
+                return AdminAuthorizationDenial.Forbidden(HttpContext);
             PagedResult<StreamSummary> result = await streamQueryService
                 .GetRecentlyActiveStreamsAsync(effectiveTenantId, domain, count, ct)
                 .ConfigureAwait(false);
@@ -378,7 +378,7 @@ public class AdminStreamsController(
     /// Gets the timeline of commands, events, and queries for a specific stream.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/timeline")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(PagedResult<TimelineEntry>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -413,7 +413,7 @@ public class AdminStreamsController(
     /// No events are persisted — the domain service Handle method is invoked to show what would happen.
     /// </summary>
     [HttpPost("{tenantId}/{domain}/{aggregateId}/sandbox")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(SandboxResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
@@ -463,7 +463,7 @@ public class AdminStreamsController(
     /// Traces the causation chain starting from a specific event.
     /// </summary>
     [HttpGet("{tenantId}/{domain}/{aggregateId}/causation")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(CausationChain), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]

@@ -129,12 +129,15 @@ internal sealed class TechnicalAdminHost : IAsyncDisposable
         builder.Services.AddSingleton(Dapr);
         builder.Services.AddAdminApi(builder.Configuration);
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
+            {
+            options.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync;
             options.TokenValidationParameters = new TokenValidationParameters
             {
                 ValidateIssuer = true, ValidIssuer = "technical-admin", ValidateAudience = true, ValidAudience = "admin-test",
                 ValidateLifetime = true, RequireExpirationTime = true, RequireSignedTokens = true,
                 ValidateIssuerSigningKey = true, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)), ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
-            });
+            };
+        });
         builder.Services.AddEventStoreHttpHostSecurity();
         builder.Services.PostConfigure<AuthorizationOptions>(options =>
         {
@@ -253,7 +256,12 @@ internal sealed class TechnicalAdminHost : IAsyncDisposable
     internal HttpRequestMessage Request(string path, string? role = "Admin", bool generation = true, string? channel = null)
     {
         var claims = new List<Claim> { new("sub", "technical-human"), new("eventstore:surface", "ui") };
-        if (role is not null) claims.Add(new(AdminClaimTypes.AdminRole, role));
+        if (role == "Admin") claims.Add(new("global_admin", "true", ClaimValueTypes.Boolean));
+        if (role is "ReadOnly" or "Operator")
+        {
+            claims.Add(new("eventstore:tenant", "tenant-a"));
+            claims.Add(new("eventstore:permission", role == "Operator" ? "command:replay" : "admin:read"));
+        }
         string token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = "technical-admin", Audience = "admin-test", Expires = DateTime.UtcNow.AddMinutes(5), Subject = new ClaimsIdentity(claims),
