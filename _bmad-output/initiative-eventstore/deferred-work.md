@@ -7222,3 +7222,11 @@ status: open
 ## Deferred from: code review of story-internal-and-domain-service-trust-boundary-plan.md (2026-12-05)
 
 - Deferred-work ledger hygiene (`_bmad-output/initiative-eventstore/deferred-work.md:7170-7220`): close or sweep the two pre-existing superseded projection-callback DTO binding items at lines 7170-7176 now that `POST /projections/changed` is retired before body reading/binding, and optionally prefix the QA-4 entry at line 7220 with `QA-4.` for consistency.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: QCL-5. Enforce physical claim cardinality for `iat` and `exp` in `WorkloadAssertionEvaluator.TryReadSingleNumericDate`.
+  evidence: Pre-existing at `c1faa0bf` (`src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadAssertionEvaluator.cs:156-163`): `TryReadSingleNumericDate` deduplicates `iat` and `exp` claims with `.Distinct(StringComparer.Ordinal)` before checking `values.Length == 1`, admitting duplicate identical timestamps instead of rejecting them as ambiguous.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
+  summary: QCL-6. Add verifier-unavailable 503/telemetry events and whitespace-bearer rejection to the forwarded-human owner-query scheme.
+  evidence: Introduced by separate commits `1ab34bba5` and `5d0d45230` (`src/Hexalith.EventStore/Authentication/ConfigureJwtBearerOptions.cs:40-51`, `ForwardedOwnerQueryCaller.cs:31-58`, `QueriesController.cs:177-184`, `WorkloadJwtBearerEvents.cs:159-166`): `ForwardedOwnerQueryCaller.Scheme` does not configure `JwtBearerEvents` prefetch/denial telemetry so OIDC outages return `403` without reason/correlation telemetry instead of bounded `503`, and `WorkloadJwtBearerEvents.cs:163-164` allows whitespace-only `Bearer   ` past the `credential-conflict` gate before `QueriesController` returns `403`.
