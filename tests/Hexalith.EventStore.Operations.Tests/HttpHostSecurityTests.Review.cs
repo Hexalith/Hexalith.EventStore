@@ -13,32 +13,24 @@ namespace Hexalith.EventStore.Operations.Tests;
 
 public sealed partial class HttpHostSecurityTests
 {
-    /// <summary>Matches Admin's any-explicit-role behavior and never falls back after invalid explicit roles.</summary>
+    /// <summary>Rejects incoming role claims before any mutation unless independently authorized by permission.</summary>
     [Theory]
-    [InlineData("invalid-only", false)]
-    [InlineData("invalid-first", true)]
-    [InlineData("read-only-first", true)]
-    [InlineData("read-only-only", false)]
-    public async Task ExplicitRolesMatchAdminReceiverSemantics(string scenario, bool allowed)
+    [InlineData("eventstore:admin-role", "Operator")]
+    [InlineData("eventstore:admin-role", "Admin")]
+    [InlineData("role", "GlobalAdministrator")]
+    [InlineData("is_global_admin", "true")]
+    public async Task RoleAliasesDoNotAuthorizeTenantMutation(string type, string value)
     {
-        string[] roles = scenario switch
-        {
-            "invalid-first" => ["Invalid", "Operator"],
-            "read-only-first" => ["ReadOnly", "Operator"],
-            "read-only-only" => ["ReadOnly"],
-            _ => ["Invalid"],
-        };
         var actor = Substitute.For<Actors.IDeadLetterDrainActor>();
-        actor.RetryAsync(Arg.Any<DeadLetterActionRequest>()).Returns(new DeadLetterActorActionResult(true, "accepted") { OperationId = "operation-a", State = "completed" });
         await using var factory = Factory(actor, isolatedRecovery: true);
         using var client = factory.CreateClient();
         using var request = Authorized(HttpMethod.Post, "/internal/dead-letters/retry");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token(additional: new Dictionary<string, object>
-        { ["eventstore:admin-role"] = roles, ["global_admin"] = true }));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token("tenant-only",
+            new Dictionary<string, object> { [type] = value }));
         request.Content = JsonContent.Create(new { tenantId = "tenant-a", messageIds = new[] { "message-a" } });
         using var response = await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(true);
-        response.StatusCode.ShouldBe(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden);
-        actor.ReceivedCalls().Count().ShouldBe(allowed ? 1 : 0);
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        actor.ReceivedCalls().ShouldBeEmpty();
     }
 
     /// <summary>Restores only the independently validated Admin-wide backlog read used by the existing facade.</summary>
@@ -109,15 +101,16 @@ public sealed partial class HttpHostSecurityTests
     [Theory]
     [InlineData("eventstore:admin-role", "ReadOnly", false)]
     [InlineData("eventstore:admin-role", "Operator", false)]
-    [InlineData("eventstore:admin-role", "Admin", true)]
-    [InlineData("role", "GlobalAdministrator", true)]
+    [InlineData("eventstore:admin-role", "Admin", false)]
+    [InlineData("role", "GlobalAdministrator", false)]
     [InlineData("role", "member", false)]
-    [InlineData("roles", "member,global-admin", true)]
-    [InlineData("roles", "member,reader", false)]
-    [InlineData("roles", "[\"member\",\"global-administrator\"]", true)]
+    [InlineData("roles", "member global-admin", false)]
+    [InlineData("roles", "member reader", false)]
+    [InlineData("roles", "[\"member\",\"global-administrator\"]", false)]
     [InlineData("roles", "[\"member\",\"reader\"]", false)]
-    [InlineData("is_global_admin", "true", true)]
+    [InlineData("is_global_admin", "true", false)]
     [InlineData("is_global_admin", "false", false)]
+    [InlineData("global_admin", "true", true)]
     public async Task GlobalCountRequiresAdminAndReturnsActorCount(string claimType, string claimValue, bool allowed)
     {
         var actor = Substitute.For<Actors.IDeadLetterDrainActor>();
@@ -126,7 +119,7 @@ public sealed partial class HttpHostSecurityTests
         using var client = factory.CreateClient();
         using var request = Authorized(HttpMethod.Get, "/internal/dead-letters/count");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token(
-            additional: new Dictionary<string, object> { [claimType] = claimValue }));
+            additional: new Dictionary<string, object> { [claimType] = claimType == "global_admin" ? true : claimValue }));
         using var response = await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(true);
         response.StatusCode.ShouldBe(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden);
         if (allowed)
@@ -209,8 +202,18 @@ public sealed partial class HttpHostSecurityTests
     private static HttpRequestMessage RoleRequest(HttpMethod method, string path, string role, string tenant = "tenant-a")
     {
         var request = Authorized(method, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token(additional: new Dictionary<string, object>
-        { ["eventstore:admin-role"] = role, ["eventstore:tenant"] = tenant }));
+        var claims = new Dictionary<string, object>();
+        if (role == "Admin")
+        {
+            claims["global_admin"] = true;
+        }
+        else
+        {
+            claims["tenant_id"] = tenant;
+            claims["permissions"] = role == "Operator" ? "command:replay" : "admin:read";
+        }
+
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token("custom", claims));
         return request;
     }
 }

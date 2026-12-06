@@ -2,6 +2,7 @@
 using System.Security.Claims;
 
 using Hexalith.EventStore.Authorization;
+using Hexalith.EventStore.Tests.Shared;
 
 using Shouldly;
 
@@ -171,8 +172,8 @@ public class ClaimsRbacValidatorTests {
     }
 
     [Fact]
-    public async Task ValidateAsync_PermissionComparison_IsCaseInsensitive() {
-        // Arrange — permission comparison is OrdinalIgnoreCase
+    public async Task ValidateAsync_PermissionComparison_IsOrdinal() {
+        // Arrange — a case lookalike is not the selected operation.
         ClaimsPrincipal principal = CreatePrincipal(permissions: ["CREATEORDER"]);
 
         // Act
@@ -180,7 +181,7 @@ public class ClaimsRbacValidatorTests {
             principal, "test-tenant", "test-domain", "CreateOrder", "command", CancellationToken.None);
 
         // Assert
-        result.IsAuthorized.ShouldBeTrue();
+        result.IsAuthorized.ShouldBeFalse();
     }
 
     // --- messageCategory contract tests ---
@@ -346,12 +347,9 @@ public class ClaimsRbacValidatorTests {
 
     [Fact]
     public async Task ValidateAsync_GlobalAdmin_BypassesDomainCheck() {
-        // Arrange — global admin with wrong domain claims still allowed
-        var claims = new List<Claim> {
-            new("global_admin", "true"),
-            new("eventstore:domain", "other-domain"),
-        };
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
+        var context = await HumanClaimsFixtures.ValidateShapeAsync(
+            """{"sub":"user","global_admin":true,"eventstore:domain":"other-domain"}""");
+        ClaimsPrincipal principal = context.Principal.ShouldNotBeNull();
 
         // Act
         RbacValidationResult result = await _validator.ValidateAsync(
@@ -363,12 +361,9 @@ public class ClaimsRbacValidatorTests {
 
     [Fact]
     public async Task ValidateAsync_GlobalAdmin_BypassesPermissionCheck() {
-        // Arrange — global admin with no matching permissions still allowed
-        var claims = new List<Claim> {
-            new("global_admin", "true"),
-            new("eventstore:permission", "other-permission"),
-        };
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
+        var context = await HumanClaimsFixtures.ValidateShapeAsync(
+            """{"sub":"user","global_admin":true,"eventstore:permission":"other-permission"}""");
+        ClaimsPrincipal principal = context.Principal.ShouldNotBeNull();
 
         // Act
         RbacValidationResult result = await _validator.ValidateAsync(
@@ -399,8 +394,8 @@ public class ClaimsRbacValidatorTests {
     [InlineData("GlobalAdministrator")]
     [InlineData("global-administrator")]
     [InlineData("global-admin")]
-    public async Task ValidateAsync_GlobalAdminViaRoleClaim_BypassesDomainAndPermissionChecks(string roleValue) {
-        // Arrange — role-based global admin detection (via GlobalAdministratorHelper)
+    public async Task ValidateAsync_GlobalAdminViaRoleClaim_DoesNotBypassDomainAndPermissionChecks(string roleValue) {
+        // Arrange — role claims cannot grant global authority.
         var claims = new List<Claim> {
             new(ClaimTypes.Role, roleValue),
             new("eventstore:domain", "other-domain"),
@@ -413,6 +408,23 @@ public class ClaimsRbacValidatorTests {
             principal, "test-tenant", "test-domain", "CreateOrder", "command", CancellationToken.None);
 
         // Assert
-        result.IsAuthorized.ShouldBeTrue();
+        result.IsAuthorized.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("domains", "[malformed")]
+    [InlineData("eventstore:domain", " ")]
+    [InlineData("permissions", "[] broken")]
+    [InlineData("permissions", "[]")]
+    [InlineData("eventstore:permission", "")]
+    [InlineData("EventStore:Tenant", "tenant-a")]
+    [InlineData("eventstore:DOMAIN", "other-domain")]
+    [InlineData("eventstore:Permission", "other:operation")]
+    public async Task InvalidRestrictionDoesNotBecomeAnAbsentRestriction(string type, string value)
+    {
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(type, value)], "test"));
+        var result = await _validator.ValidateAsync(
+            principal, "test-tenant", "test-domain", "CreateOrder", "command", CancellationToken.None);
+        result.IsAuthorized.ShouldBeFalse();
     }
 }

@@ -29,7 +29,7 @@ public class AdminProjectionsController(
     /// </summary>
     [HttpGet]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(IReadOnlyList<ProjectionStatus>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -38,9 +38,8 @@ public class AdminProjectionsController(
         [FromQuery] string? tenantId,
         CancellationToken ct = default) {
         try {
-            string? effectiveTenantId = ResolveTenantScope(tenantId);
             IReadOnlyList<ProjectionStatus> result = await projectionQueryService
-                .ListProjectionsAsync(effectiveTenantId, ct)
+                .ListProjectionsAsync(tenantId, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -57,7 +56,7 @@ public class AdminProjectionsController(
     /// </summary>
     [HttpGet("{tenantId}/{projectionName}")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(ProjectionDetail), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -88,7 +87,7 @@ public class AdminProjectionsController(
     /// </summary>
     [HttpPost("{tenantId}/{projectionName}/pause")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -116,7 +115,7 @@ public class AdminProjectionsController(
     /// </summary>
     [HttpPost("{tenantId}/{projectionName}/resume")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -144,7 +143,7 @@ public class AdminProjectionsController(
     /// </summary>
     [HttpPost("{tenantId}/{projectionName}/reset")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -175,7 +174,7 @@ public class AdminProjectionsController(
     /// </summary>
     [HttpPost("{tenantId}/{projectionName}/replay")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -203,17 +202,7 @@ public class AdminProjectionsController(
         }
     }
 
-    private string? ResolveTenantScope(string? requestedTenantId) {
-        if (requestedTenantId is not null) {
-            return requestedTenantId;
-        }
 
-        if (User.HasClaim(AdminClaimTypes.AdminRole, nameof(Abstractions.Models.Common.AdminRole.Admin))) {
-            return null;
-        }
-
-        return User.FindFirst(AdminClaimTypes.Tenant)?.Value;
-    }
 
     private IActionResult MapOperationResult(AdminOperationResult? result) {
         if (result is null) {

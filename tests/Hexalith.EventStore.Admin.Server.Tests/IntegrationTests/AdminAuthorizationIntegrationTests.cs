@@ -1,9 +1,13 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 
+using Dapr.Client;
+
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Admin.Abstractions.Models.Consistency;
 using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
@@ -35,7 +39,6 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     [Fact]
     public async Task ReadOnlyRole_GetStreams_NotForbiddenOrUnauthorized() {
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "ReadOnly"),
             new Claim(AdminClaimTypes.Tenant, "tenant-a"),
             new Claim("eventstore:permission", "admin:read"));
         _client.DefaultRequestHeaders.Add("X-Hexalith-Scope", "platform:eventstore-admin");
@@ -53,8 +56,8 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     [InlineData(true, false)]
     public async Task ReadOnlyRole_GlobalHealthRequiresExplicitOperationScope(bool includeScope, bool includePermission) {
         SetClaims(includePermission
-            ? [new Claim(AdminClaimTypes.AdminRole, "ReadOnly"), new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission)]
-            : [new Claim(AdminClaimTypes.AdminRole, "ReadOnly")]);
+            ? [new Claim("roles", "irrelevant"), new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission)]
+            : [new Claim("roles", "irrelevant")]);
         if (includeScope) {
             _client.DefaultRequestHeaders.Add("X-Hexalith-Scope", AdminPlatformScopeCatalog.Namespace);
         }
@@ -71,7 +74,7 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     [InlineData(true)]
     [InlineData(false)]
     public async Task GlobalHealth_RejectsTenantScopeBeforeServiceAccess(bool includePlatformScope) {
-        SetClaims(new Claim(AdminClaimTypes.AdminRole, "ReadOnly"), new Claim(AdminClaimTypes.Tenant, "acme"),
+        SetClaims(new Claim("roles", "irrelevant"), new Claim(AdminClaimTypes.Tenant, "acme"),
             new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
         if (includePlatformScope) {
             _client.DefaultRequestHeaders.Add("X-Hexalith-Scope", AdminPlatformScopeCatalog.Namespace);
@@ -86,7 +89,7 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     [Fact]
     public async Task ReadOnlyRole_PostProjectionPause_Returns403() {
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "ReadOnly"),
+            new Claim("eventstore:permission", "admin:read"),
             new Claim(AdminClaimTypes.Tenant, "tenant-a"));
 
         HttpResponseMessage response = await _client.PostAsync(
@@ -99,7 +102,7 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     [Fact]
     public async Task OperatorRole_PostProjectionPause_NotForbiddenOrUnauthorized() {
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "Operator"),
+            new Claim("eventstore:permission", "command:replay"),
             new Claim(AdminClaimTypes.Tenant, "tenant-a"));
 
         using var content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
@@ -115,7 +118,7 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     [Fact]
     public async Task OperatorRole_GetTenants_ReturnsForbidden() {
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "Operator"),
+            new Claim("eventstore:permission", "command:replay"),
             new Claim(AdminClaimTypes.Tenant, "tenant-a"));
 
         using HttpResponseMessage response = await _client.GetAsync("/api/v1/admin/tenants");
@@ -135,7 +138,7 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
             .Returns(expectedTenants);
 
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "Admin"),
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean),
             new Claim(AdminClaimTypes.Tenant, "tenant-a"));
 
         using HttpResponseMessage response = await _client.GetAsync("/api/v1/admin/tenants");
@@ -157,16 +160,16 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
             .Returns(new AdminOperationResult(true, "01JAXYZ1234567890ABCDEFGH", "Accepted", null));
 
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "Admin"),
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean),
             new Claim(AdminClaimTypes.Tenant, "tenant-a"));
 
-        var request = new CreateTenantRequest("tenant-a", "Tenant A", "Test tenant");
+        var request = new CreateTenantRequest("TENANT-A", "Tenant A", "Test tenant");
         using HttpResponseMessage response = await _client.PostAsJsonAsync("/api/v1/admin/tenants", request);
 
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         _ = tenantCommandService.Received(1).CreateTenantAsync(
             Arg.Is<CreateTenantRequest>(value =>
-                value.TenantId == request.TenantId
+                value.TenantId == "tenant-a"
                 && value.Name == request.Name
                 && value.Description == request.Description),
             Arg.Any<CancellationToken>());
@@ -175,7 +178,7 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     [Fact]
     public async Task ValidRole_WrongTenantClaim_Returns403() {
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "Operator"),
+            new Claim("eventstore:permission", "command:replay"),
             new Claim(AdminClaimTypes.Tenant, "tenant-b"));
 
         HttpResponseMessage response = await _client.PostAsync(
@@ -189,7 +192,7 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
     public async Task AdminRole_TenantScopedEndpoint_NotBlockedByTenantFilter() {
         // An admin with an explicit tenant grant may access that tenant's stream.
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "Admin"),
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean),
             new Claim(AdminClaimTypes.Tenant, "any-tenant"));
 
         HttpResponseMessage response = await _client.GetAsync(
@@ -200,12 +203,120 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
         response.StatusCode.ShouldNotBe(HttpStatusCode.Unauthorized);
     }
 
-    private void SetClaims(params Claim[] claims) {
-        var dtos = claims.Select(c => new { c.Type, c.Value }).ToArray();
-        string json = JsonSerializer.Serialize(dtos);
-        _ = _client.DefaultRequestHeaders.Remove(TestAuthHandler.ClaimsHeader);
-        _client.DefaultRequestHeaders.Add(TestAuthHandler.ClaimsHeader, json);
+    [Fact]
+    public async Task UndocumentedSingularPermissionDoesNotGrantAdminAuthority()
+    {
+        SetClaims(new Claim("tenant_id", "tenant-a"), new Claim("permission", "admin:read"));
+        using HttpResponseMessage response = await _client.GetAsync("/api/v1/admin/backups?tenantId=tenant-a");
+
+        await AssertDeniedAsync(response, "tenant-a");
+        _host.GetService<IBackupQueryService>().ReceivedCalls().ShouldBeEmpty();
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("?tenantId=tenant-c")]
+    [InlineData("?tenantId=tenant-a&tenantId=tenant-a")]
+    [InlineData("?tenantId=system")]
+    [InlineData("?tenantId=tenant-a&tenant=tenant-b")]
+    public async Task DeniedBackupScopeDoesNoReadWork(string scope)
+    {
+        SetClaims(new Claim("tenants", "tenant-a tenant-b"), new Claim("permissions", "admin:read"));
+        using HttpResponseMessage response = await _client.GetAsync("/api/v1/admin/backups" + scope);
+
+        await AssertDeniedAsync(response, "tenant-a", "tenant-c", "system");
+        _host.GetService<IBackupQueryService>().ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task BackupReadReceivesCanonicalSelectedTenant()
+    {
+        SetClaims(new Claim("tenants", "tenant-a tenant-b"), new Claim("permissions", "admin:read"));
+
+        using HttpResponseMessage response = await _client.GetAsync("/api/v1/admin/backups?tenantId=TENANT-B");
+
+        response.IsSuccessStatusCode.ShouldBeTrue();
+        _ = _host.GetService<IBackupQueryService>().Received(1).GetBackupJobsAsync("tenant-b", Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("""{"domain":"secret","checkTypes":[]}""")]
+    [InlineData("""{"tenantId":"tenant-c","checkTypes":[]}""")]
+    [InlineData("""{"tenantId":"tenant-a","TenantId":"tenant-b","checkTypes":[]}""")]
+    [InlineData("""{"tenantId":"system","checkTypes":[]}""")]
+    public async Task OperatorInvalidBodyScopeDoesNoMutationWork(string json)
+    {
+        SetClaims(new Claim("tenants", "tenant-a tenant-b"), new Claim("permissions", "command:replay"));
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await _client.PostAsync("/api/v1/admin/consistency/checks", content);
+
+        await AssertDeniedAsync(response, "tenant-a", "tenant-c", "secret", "system");
+        _host.GetService<IConsistencyCommandService>().ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task OperatorExplicitBodyScopeArrivesCanonical()
+    {
+        SetClaims(new Claim("tenants", "tenant-a tenant-b"), new Claim("permissions", "command:replay"));
+        IConsistencyCommandService commands = _host.GetService<IConsistencyCommandService>();
+        _ = commands.TriggerCheckAsync("tenant-b", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(true, "check-1", "Accepted", null));
+        using var content = new StringContent("""{"tenantId":"TENANT-B","checkTypes":[]}""", Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await _client.PostAsync("/api/v1/admin/consistency/checks", content);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        _ = commands.Received(1).TriggerCheckAsync("tenant-b", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("/api/v1/admin/backups/export-stream", """{"tenantId":"tenant-a","domain":"private-domain","aggregateId":"private-stream"}""")]
+    [InlineData("/api/v1/admin/backups/import-stream?tenantId=tenant-a", "\"private-export\"")]
+    [InlineData("/api/v1/admin/backups/crypto-shredding/workflows", """{"identity":{"tenantId":"tenant-a"}}""")]
+    public async Task ForgedAdminRoleDoesNotReachBackupMutationOrAuditSeam(string route, string body)
+    {
+        SetClaims(new Claim(AdminClaimTypes.AdminRole, "Admin"), new Claim("tenants", "tenant-a"),
+            new Claim("permissions", "command:replay"));
+        using var content = new StringContent(body, Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await _client.PostAsync(route, content);
+
+        await AssertDeniedAsync(response, "tenant-a", "private-domain", "private-stream", "private-export");
+        _host.GetService<IBackupCommandService>().ReceivedCalls().ShouldBeEmpty();
+        _host.GetService<IBackupQueryService>().ReceivedCalls().ShouldBeEmpty();
+        _host.GetService<DaprClient>().ReceivedCalls().ShouldNotContain(call =>
+            call.GetMethodInfo().Name.Contains("State", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GlobalAdminRequiresExplicitScopeBeforeOpaqueBackupLookupWithTenantRoute()
+    {
+        SetClaims(new Claim("global_admin", "true", ClaimValueTypes.Boolean));
+        using HttpResponseMessage response = await _client.GetAsync(
+            "/api/v1/admin/backups/admissions/SYSTEM/private-id");
+
+        await AssertDeniedAsync(response, "SYSTEM", "private-id");
+        _host.GetService<IBackupQueryService>().ReceivedCalls().ShouldBeEmpty();
+    }
+
+    private static async Task AssertDeniedAsync(HttpResponseMessage response, params string[] protectedValues)
+    {
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        response.Content.Headers.ContentType?.MediaType.ShouldBe("application/problem+json");
+        string body = await response.Content.ReadAsStringAsync();
+        body.Length.ShouldBeLessThan(512);
+        foreach (string value in protectedValues)
+        {
+            body.ShouldNotContain(value);
+        }
+
+        string correlation = response.Headers.GetValues("X-Correlation-ID").ShouldHaveSingleItem();
+        Hexalith.EventStore.Contracts.Identity.CorrelationIdGrammar.IsValid(correlation).ShouldBeTrue();
+        using JsonDocument document = JsonDocument.Parse(body);
+        document.RootElement.GetProperty("correlationId").GetString().ShouldBe(correlation);
+        document.RootElement.TryGetProperty("instance", out _).ShouldBeFalse();
+    }
+
+    private void SetClaims(params Claim[] claims) =>
+        _client.DefaultRequestHeaders.Authorization = AdminTestBearer.Header(claims);
 
     public void Dispose() {
         _client?.Dispose();

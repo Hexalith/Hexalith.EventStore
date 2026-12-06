@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using System.Security.Claims;
 using System.Reflection;
 
@@ -30,9 +31,10 @@ public class AdminDeadLettersControllerCountTests {
 
     [Fact]
     public async Task GetDeadLetterCount_Returns200_WithCount() {
-        _ = _queryService.GetDeadLetterCountAsync(Arg.Any<CancellationToken>()).Returns(42);
+        await AuthenticateTenantReaderAsync();
+        _ = _queryService.GetDeadLetterSummaryAsync("tenant-a", Arg.Any<CancellationToken>()).Returns(new DeadLetterSummary(42, null));
 
-        IActionResult result = await _sut.GetDeadLetterCount();
+        IActionResult result = await _sut.GetDeadLetterCount(tenantId: "TENANT-A");
 
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
         okResult.Value.ShouldBe(42);
@@ -40,9 +42,10 @@ public class AdminDeadLettersControllerCountTests {
 
     [Fact]
     public async Task GetDeadLetterCount_Returns200_WithZero() {
-        _ = _queryService.GetDeadLetterCountAsync(Arg.Any<CancellationToken>()).Returns(0);
+        await AuthenticateTenantReaderAsync();
+        _ = _queryService.GetDeadLetterSummaryAsync("tenant-a", Arg.Any<CancellationToken>()).Returns(new DeadLetterSummary(0, null));
 
-        IActionResult result = await _sut.GetDeadLetterCount();
+        IActionResult result = await _sut.GetDeadLetterCount(tenantId: "TENANT-A");
 
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
         okResult.Value.ShouldBe(0);
@@ -50,10 +53,11 @@ public class AdminDeadLettersControllerCountTests {
 
     [Fact]
     public async Task GetDeadLetterCount_Returns503_WhenServiceUnavailable() {
-        _ = _queryService.GetDeadLetterCountAsync(Arg.Any<CancellationToken>())
-            .Returns<int>(_ => throw new HttpRequestException("Unavailable"));
+        await AuthenticateTenantReaderAsync();
+        _ = _queryService.GetDeadLetterSummaryAsync("tenant-a", Arg.Any<CancellationToken>())
+            .Returns<DeadLetterSummary>(_ => throw new HttpRequestException("Unavailable"));
 
-        IActionResult result = await _sut.GetDeadLetterCount();
+        IActionResult result = await _sut.GetDeadLetterCount(tenantId: "TENANT-A");
 
         ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
         objectResult.StatusCode.ShouldBe(503);
@@ -61,10 +65,11 @@ public class AdminDeadLettersControllerCountTests {
 
     [Fact]
     public async Task GetDeadLetterCount_Returns500_WhenUnexpectedError() {
-        _ = _queryService.GetDeadLetterCountAsync(Arg.Any<CancellationToken>())
-            .Returns<int>(_ => throw new InvalidOperationException("Unexpected"));
+        await AuthenticateTenantReaderAsync();
+        _ = _queryService.GetDeadLetterSummaryAsync("tenant-a", Arg.Any<CancellationToken>())
+            .Returns<DeadLetterSummary>(_ => throw new InvalidOperationException("Unexpected"));
 
-        IActionResult result = await _sut.GetDeadLetterCount();
+        IActionResult result = await _sut.GetDeadLetterCount(tenantId: "TENANT-A");
 
         ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
         objectResult.StatusCode.ShouldBe(500);
@@ -86,23 +91,24 @@ public class AdminDeadLettersControllerCountTests {
     }
 
     [Fact]
-    public async Task GetDeadLetterCount_DetailedReturnsAuthorizedGlobalSummary() {
+    public async Task GetDeadLetterCount_DetailedReturnsAuthorizedTenantSummary() {
+        await AuthenticateTenantReaderAsync();
         var summary = new DeadLetterSummary(4, TimeSpan.FromMinutes(12));
-        _ = _queryService.GetDeadLetterSummaryAsync(Arg.Is((string?)null), Arg.Any<CancellationToken>()).Returns(summary);
+        _ = _queryService.GetDeadLetterSummaryAsync("tenant-a", Arg.Any<CancellationToken>()).Returns(summary);
 
-        IActionResult result = await _sut.GetDeadLetterCount(detailed: true);
+        IActionResult result = await _sut.GetDeadLetterCount(tenantId: "tenant-a", detailed: true);
 
         result.ShouldBeOfType<OkObjectResult>().Value.ShouldBe(summary);
         _ = await _queryService.DidNotReceiveWithAnyArgs().GetDeadLetterCountAsync(default);
     }
 
     [Fact]
-    public async Task GetDeadLetterCount_ScopesSingleTenantReaderToItsGrant() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
+    public async Task GetDeadLetterCount_UsesTheExplicitScopedTenant() {
+        await AuthenticateTenantReaderAsync();
         _ = _queryService.GetDeadLetterSummaryAsync("tenant-a", Arg.Any<CancellationToken>())
             .Returns(new DeadLetterSummary(2, TimeSpan.FromSeconds(30)));
 
-        IActionResult result = await _sut.GetDeadLetterCount();
+        IActionResult result = await _sut.GetDeadLetterCount(tenantId: "TENANT-A");
 
         result.ShouldBeOfType<OkObjectResult>().Value.ShouldBe(2);
         _ = await _queryService.DidNotReceiveWithAnyArgs().GetDeadLetterCountAsync(default);
@@ -110,6 +116,7 @@ public class AdminDeadLettersControllerCountTests {
 
     [Fact]
     public async Task GetDeadLetterCount_DeniesUngrantedTenantBeforeLookup() {
+        await AuthenticateTenantReaderAsync();
         _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
 
         IActionResult result = await _sut.GetDeadLetterCount(tenantId: "tenant-b", detailed: true);
@@ -121,14 +128,21 @@ public class AdminDeadLettersControllerCountTests {
 
     [Fact]
     public async Task GetDeadLetterCount_ReportsUnavailableSummaryWithoutPartialCount() {
+        await AuthenticateTenantReaderAsync();
         _ = _queryService.GetDeadLetterSummaryAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns<DeadLetterSummary>(_ => throw new NotSupportedException("Dead-letter summary evidence is unavailable."));
 
-        IActionResult result = await _sut.GetDeadLetterCount(detailed: true);
+        IActionResult result = await _sut.GetDeadLetterCount(tenantId: "tenant-a", detailed: true);
 
         ObjectResult problem = result.ShouldBeOfType<ObjectResult>();
         problem.StatusCode.ShouldBe(503);
         problem.Value.ShouldBeOfType<ProblemDetails>().Detail.ShouldNotBeNull().ShouldNotContain("summary evidence");
+    }
+
+    private async Task AuthenticateTenantReaderAsync()
+    {
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"user","tenants":"tenant-a","permissions":"admin:read"}""");
+        _sut.ControllerContext.HttpContext.User = credential.Principal.ShouldNotBeNull();
     }
 
     private static ClaimsPrincipal CreatePrincipal(string adminRole, params string[] tenants) {

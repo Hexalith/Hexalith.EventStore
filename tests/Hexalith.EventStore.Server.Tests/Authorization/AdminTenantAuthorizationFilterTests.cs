@@ -1,10 +1,15 @@
 using System.Reflection;
 using System.Security.Claims;
+using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Models.Commands;
+using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Authorization;
+using Hexalith.EventStore.Commands;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Middleware;
+using Hexalith.EventStore.Tests.Shared;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -13,6 +18,8 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging.Abstractions;
+
+using NSubstitute;
 
 using Shouldly;
 
@@ -160,11 +167,52 @@ public class AdminTenantAuthorizationFilterTests {
     }
 
     [Theory]
+    [InlineData("tenant-only", "tenant-a", null)]
+    [InlineData("read-only", "private-tenant", null)]
+    [InlineData("read-only", "TENANT-A", "tenant-a")]
+    [InlineData("global", "PRIVATE-TENANT", "private-tenant")]
+    [InlineData("global", null, null)]
+    public async Task CommandActivityRequiresAnAuthorizedExplicitTenantBeforeReader(
+        string scenario, string? tenant, string? expectedTenant) {
+        string payload = scenario switch {
+            "global" => """{"sub":"reader","global_admin":true}""",
+            "read-only" => """{"sub":"reader","tenant_id":"TENANT-A","permissions":"admin:read"}""",
+            _ => """{"sub":"reader","tenant_id":"tenant-a"}""",
+        };
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync(payload);
+        var context = CreateCommandActivityContext(credential.Principal.ShouldNotBeNull(), tenant);
+        context.HttpContext.Request.Path = "/private-tenant/private-activity";
+        ICommandActivityReader reader = Substitute.For<ICommandActivityReader>();
+        _ = reader.GetRecentCommandsAsync(Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<string?>(),
+                Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new PagedResult<CommandSummary>([], 0, null));
+        var controller = new AdminCommandsQueryController(reader);
+
+        await CreateFilter().OnActionExecutionAsync(context, async () => {
+            var result = await controller.GetRecentCommands((string?)context.ActionArguments["tenantId"], null, null);
+            return new ActionExecutedContext(context, [], controller) { Result = result };
+        });
+
+        if (expectedTenant is not null) {
+            _ = await reader.Received(1).GetRecentCommandsAsync(expectedTenant, null, null, 1000, Arg.Any<CancellationToken>());
+        }
+        else {
+            reader.ReceivedCalls().ShouldBeEmpty();
+            var denial = context.Result.ShouldBeOfType<ObjectResult>();
+            denial.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+            ProblemDetails problem = denial.Value.ShouldBeOfType<ProblemDetails>();
+            problem.Instance.ShouldBeNull();
+            problem.Extensions["correlationId"].ShouldBe("corr-1");
+            JsonSerializer.Serialize(problem).ShouldNotContain("private-tenant");
+        }
+    }
+
+    [Theory]
     [InlineData("admin:read", true)]
     [InlineData("other:read", false)]
     [InlineData(null, false)]
     public async Task OnActionExecutionAsync_CatalogedCommandList_RequiresReadPermission(string? permission, bool allowed) {
-        ActionExecutingContext context = CreatePlatformContext(permission is null ? [] : [new Claim("eventstore:permission", permission)]);
+        ActionExecutingContext context = await CreatePlatformContextAsync(permission is null ? [] : [new Claim("eventstore:permission", permission)]);
 
         bool called = await InvokeAsync(CreateFilter(), context);
 
@@ -184,7 +232,7 @@ public class AdminTenantAuthorizationFilterTests {
     [InlineData("header")]
     [InlineData("argument")]
     public async Task OnActionExecutionAsync_PlatformWithTenant_ReturnsForbiddenBeforeAction(string source) {
-        ActionExecutingContext context = CreatePlatformContext(new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
+        ActionExecutingContext context = await CreatePlatformContextAsync(new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
         switch (source) {
             case "route": context.RouteData.Values["tenantId"] = "tenant-a"; break;
             case "query": context.HttpContext.Request.QueryString = QueryString.Create("tenantId", "tenant-a"); break;
@@ -204,7 +252,7 @@ public class AdminTenantAuthorizationFilterTests {
     [InlineData("platform:Eventstore-admin")]
     [InlineData("")]
     public async Task OnActionExecutionAsync_WrongPlatformScope_ReturnsForbidden(string scope) {
-        ActionExecutingContext context = CreatePlatformContext(new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
+        ActionExecutingContext context = await CreatePlatformContextAsync(new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
         context.HttpContext.Request.Headers["X-Hexalith-Scope"] = scope;
 
         bool called = await InvokeAsync(CreateFilter(), context);
@@ -214,16 +262,16 @@ public class AdminTenantAuthorizationFilterTests {
     }
 
     [Theory]
-    [InlineData("scope")]
-    [InlineData("permission")]
-    [InlineData("grant")]
-    public async Task OnActionExecutionAsync_DuplicatePlatformCredentialOrScope_ReturnsForbidden(string duplicate) {
+    [InlineData("scope", false)]
+    [InlineData("permission", true)]
+    [InlineData("grant", false)]
+    public async Task OnActionExecutionAsync_PlatformReadRejectsDuplicateScopeAndDirectGrantButDeduplicatesPermission(string duplicate, bool allowed) {
         Claim[] claims = duplicate switch {
             "permission" => [new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission), new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission)],
             "grant" => [new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission), new Claim("eventstore:tenant", "Acme"), new Claim("eventstore:tenant", "acme")],
             _ => [new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission)],
         };
-        ActionExecutingContext context = CreatePlatformContext(claims);
+        ActionExecutingContext context = await CreatePlatformContextAsync(claims);
         if (duplicate == "scope") {
             context.HttpContext.Request.Headers["X-Hexalith-Scope"] = new Microsoft.Extensions.Primitives.StringValues(
                 [AdminPlatformScopeCatalog.Namespace, AdminPlatformScopeCatalog.Namespace]);
@@ -231,13 +279,15 @@ public class AdminTenantAuthorizationFilterTests {
 
         bool called = await InvokeAsync(CreateFilter(), context);
 
-        called.ShouldBeFalse();
-        context.Result.ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        called.ShouldBe(allowed);
+        if (!allowed) {
+            context.Result.ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        }
     }
 
     [Fact]
     public async Task OnActionExecutionAsync_PlatformScopeOnUncatalogedAction_ReturnsForbidden() {
-        ActionExecutingContext context = CreatePlatformContext(new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
+        ActionExecutingContext context = await CreatePlatformContextAsync(new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
         context.ActionDescriptor = new ControllerActionDescriptor {
             ControllerTypeInfo = typeof(AdminTraceQueryController).GetTypeInfo(),
             MethodInfo = typeof(AdminTraceQueryController).GetMethod(nameof(AdminTraceQueryController.GetCorrelationTraceMap))!,
@@ -251,7 +301,7 @@ public class AdminTenantAuthorizationFilterTests {
 
     [Fact]
     public async Task OnActionExecutionAsync_UnauthenticatedPlatformRequest_ReturnsForbidden() {
-        ActionExecutingContext context = CreatePlatformContext();
+        ActionExecutingContext context = await CreatePlatformContextAsync();
         context.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission)]));
 
@@ -337,13 +387,22 @@ public class AdminTenantAuthorizationFilterTests {
         return context;
     }
 
-    private static ActionExecutingContext CreatePlatformContext(params Claim[] claims) {
-        ActionExecutingContext context = CreateContext(CreatePrincipal(claims), includeTenantArgument: true);
+    private static async Task<ActionExecutingContext> CreatePlatformContextAsync(params Claim[] claims) {
+        var input = claims.GroupBy(c => c.Type, StringComparer.Ordinal).ToDictionary(
+            group => group.Key, group => (object)group.Select(c => c.Value).ToArray(), StringComparer.Ordinal);
+        input["sub"] = "operator";
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync(JsonSerializer.Serialize(input));
+        ActionExecutingContext context = CreateCommandActivityContext(credential.Principal.ShouldNotBeNull());
+        context.HttpContext.Request.Headers["X-Hexalith-Scope"] = AdminPlatformScopeCatalog.Namespace;
+        return context;
+    }
+
+    private static ActionExecutingContext CreateCommandActivityContext(ClaimsPrincipal principal, string? tenant = null) {
+        ActionExecutingContext context = CreateContext(principal, queryTenantId: tenant, includeTenantArgument: true);
         context.ActionDescriptor = new ControllerActionDescriptor {
             ControllerTypeInfo = typeof(AdminCommandsQueryController).GetTypeInfo(),
             MethodInfo = typeof(AdminCommandsQueryController).GetMethod(nameof(AdminCommandsQueryController.GetRecentCommands))!,
         };
-        context.HttpContext.Request.Headers["X-Hexalith-Scope"] = AdminPlatformScopeCatalog.Namespace;
         return context;
     }
 

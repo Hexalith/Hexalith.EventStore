@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using System.Security.Claims;
 
 using Hexalith.EventStore.Authorization;
@@ -277,7 +278,8 @@ public class ProjectionChangedHubTests {
     [Fact]
     public async Task JoinGroup_GlobalAdmin_RequiresTenantGrant() {
         IGroupManager groups = Substitute.For<IGroupManager>();
-        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim("global_admin", "true")], "Bearer"));
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"admin","global_admin":true}""");
+        ClaimsPrincipal user = credential.Principal.ShouldNotBeNull();
         ProjectionChangedHub sut = CreateHub("conn-admin", groups, maxGroupsPerConnection: 1, user: user);
 
         HubException ex = await Should.ThrowAsync<HubException>(() => sut.JoinGroup("order-list", "any-tenant"));

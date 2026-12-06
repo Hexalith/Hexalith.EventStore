@@ -1030,7 +1030,7 @@ Hexalith.EventStore assigns a command correlation ID to every accepted command s
       -H "X-Hexalith-Tenant: ${TENANT_ID}"
     ```
 
-    For a platform-scoped command, send `X-Hexalith-Scope: platform:tenants` (for the `tenants` domain) with the `tenants:read` permission or `X-Hexalith-Scope: platform:global-administrators` (for the `global-administrators` domain) with the `global-administrators:read` permission. Both the `X-Hexalith-Scope` header value and the `eventstore:permission` claim value are case-sensitive (`403 Forbidden` on mismatch), and querying with a valid platform scope that does not match the command's domain returns `404 Not Found`. After gateway claim normalization, exactly one `eventstore:permission` claim must match the required value. The JWT can supply that value in a single `permissions` claim (JSON array or space-delimited string) only when the principal has no existing `eventstore:tenant`, `eventstore:domain`, or `eventstore:permission` claim; additional `permissions` claims are ignored.
+    For a platform-scoped command, send `X-Hexalith-Scope: platform:tenants` (for the `tenants` domain) with the `tenants:read` permission or `X-Hexalith-Scope: platform:global-administrators` (for the `global-administrators` domain) with the `global-administrators:read` permission. Both the `X-Hexalith-Scope` header value and the `eventstore:permission` claim value are case-sensitive (`403 Forbidden` on mismatch), and querying with a valid platform scope that does not match the command's domain returns `404 Not Found`. The shared normalizer validates both canonical and alias inputs even when they occur together. Repeated permission values normalize to one exact value. Malformed restrictions are refused instead of being ignored.
 
 5. **Inspect dead-letter topics** if the command failed. Dead-letter messages include the full command payload, error details, and the correlation ID:
 
@@ -1064,6 +1064,16 @@ $ az servicebus topic subscription list \
     --namespace-name <namespace> \
     --topic-name "deadletter.acme.Counter.events"
 ```
+
+## Admin authorization returns 401 or 403
+
+For a 401, verify the token issuer, audience, signature, signing algorithm and expiry. Check
+the claim schema too. A string or array-valued `global_admin` is not a native boolean.
+For a 403, check the exact permission and the explicit tenant on the request. A tenant grant
+without `admin:read` or `command:replay` does not produce a tenant Admin role. A tenant-scoped
+endpoint will not pick a tenant from the token or treat omission as all tenants, even for
+global Admin. For cataloged platform reads, send the platform scope header and no tenant.
+Use the bounded `X-Correlation-ID` from the response when investigating a refusal.
 
 ## Next Steps
 

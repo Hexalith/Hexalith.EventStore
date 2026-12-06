@@ -641,8 +641,7 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
             Claims = new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 ["sub"] = "bootstrap-administrator",
-                ["global_admin"] = "true",
-                ["eventstore:tenant"] = "system",
+                ["global_admin"] = true,
             },
             SigningCredentials = new Microsoft.IdentityModel.Tokens.SigningCredentials(
                 new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(Encoding.UTF8.GetBytes(AuthenticationTestEnvironment.SigningKey)),

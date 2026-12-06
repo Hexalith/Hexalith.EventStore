@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using System.Security.Claims;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Contracts.Identity;
@@ -38,7 +39,7 @@ public class AdminProjectionRebuildControllerTests {
         var qualification = fixture.CreateQualification(store);
         using ServiceProvider services = new ServiceCollection().AddSingleton(qualification).BuildServiceProvider();
         var controller = CreateController(Substitute.For<IProjectionRebuildCheckpointStore>(), true, serviceProvider: services);
-        ((ClaimsIdentity)controller.User.Identity!).AddClaim(new(ClaimTypes.NameIdentifier, "operator-authorized"));
+        controller.HttpContext.User = CreatePrincipal(asGlobalAdmin: true, "operator-authorized");
         string commit = new('a', 40);
         var inventory = new[] { "append", "immediate", "poller", "retry", "reconciliation", "rebuild", "erasure" }
             .Select(role => new ProjectionSourceGuardWriterInventory(role, commit, "package-identity", true)).ToArray();
@@ -919,14 +920,16 @@ public class AdminProjectionRebuildControllerTests {
             },
         };
 
-    private static ClaimsPrincipal CreatePrincipal(bool asGlobalAdmin) {
-        List<Claim> claims = [new Claim("sub", "operator-1")];
-        if (asGlobalAdmin) {
-            claims.Add(new Claim(ClaimTypes.Role, "GlobalAdministrator"));
+    private static ClaimsPrincipal CreatePrincipal(bool asGlobalAdmin, string subject = "operator-1") {
+        if (!asGlobalAdmin) {
+            return new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", subject)], "test"));
         }
 
-        var identity = new ClaimsIdentity(claims, authenticationType: "test");
-        return new ClaimsPrincipal(identity);
+        string payload = System.Text.Json.JsonSerializer.Serialize(new { sub = subject, global_admin = true });
+        var context = HumanClaimsFixtures.ValidateShapeAsync(payload).GetAwaiter().GetResult();
+        ClaimsPrincipal principal = context.Principal.ShouldNotBeNull();
+        principal.Identities.Single().AddClaim(new Claim("sub", subject));
+        return principal;
     }
 
     private static void AssertNoForbiddenLeakage(ProblemDetails problem) {

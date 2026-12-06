@@ -169,19 +169,31 @@ Authentication failures return [RFC 9457](https://tools.ietf.org/html/rfc9457) P
 
 ## Layer 2: Claims Transformation
 
-After JWT validation, `EventStoreClaimsTransformation` extracts custom claims from the JWT and normalizes them into `eventstore:*` claim types used by downstream authorization checks. The transformation is idempotent — if `eventstore:*` claims already exist, it skips processing.
+After AD-10 bearer validation, Gateway and Admin apply the same normalization to the authenticated
+source identity. Existing canonical claims are validated with the other inputs. Normalization is
+idempotent and does not pool grants from different identities or use unauthenticated claims.
 
-### JWT Claim Mapping
+| Source claim names | Canonical output |
+| --- | --- |
+| `eventstore:tenant`, `tenants`, `tenant_id`, `tid` | `eventstore:tenant` |
+| `eventstore:domain`, `domains` | `eventstore:domain` |
+| `eventstore:permission`, `permissions` | `eventstore:permission` |
+| `sub` | Name identifier on the same identity |
 
-| Source JWT Claim | Format                                                            | Target Claim                            | Example                            |
-| ---------------- | ----------------------------------------------------------------- | --------------------------------------- | ---------------------------------- |
-| `tenants`        | JSON array `["acme","globex"]` or space-delimited `"acme globex"` | `eventstore:tenant` (one per value)     | `eventstore:tenant` = `acme`       |
-| `tenant_id`      | Single string                                                     | `eventstore:tenant`                     | `eventstore:tenant` = `acme`       |
-| `tid`            | Single string (Azure AD format)                                   | `eventstore:tenant`                     | `eventstore:tenant` = `acme`       |
-| `domains`        | JSON array or space-delimited                                     | `eventstore:domain` (one per value)     | `eventstore:domain` = `counter`    |
-| `permissions`    | JSON array or space-delimited                                     | `eventstore:permission` (one per value) | `eventstore:permission` = `submit` |
+Plural aliases support JSON string arrays, ASCII-space lists, and repeated claims. Singular and
+canonical names support individual values or native string arrays in the JWT. Tenant and domain
+identifiers are lowercase ASCII with at most 64 characters. Permission values are case-sensitive
+and bounded to 512 characters. Each authority family allows at most 64 entries before deduplication.
+Malformed arrays, invalid values and duplicate direct tenant grants are refused, not treated as an
+absent restriction. The reserved tenant `system` is never a public grant. Forwarded owner queries
+still accept only explicitly signed canonical tenant grants, never alias-derived grants.
 
-The transformer tries JSON array parsing first (e.g., `["acme","globex"]`), then falls back to space-delimited parsing (e.g., `"acme globex"`). Both formats produce multiple individual claims. Singular claims (`tenant_id`, `tid`) are also supported — the transformer checks all formats to maximize compatibility with different identity providers.
+Admin derives its highest role from the validated bearer. One signed native JSON boolean
+`"global_admin": true` grants Admin. Otherwise exact `command:replay` with valid tenant grants grants
+Operator, and exact `admin:read` with valid tenant grants grants ReadOnly. A tenant by itself, an
+incoming role claim, and a string value of `"true"` never grant Admin authority. Every tenant-scoped
+Admin action takes an explicit tenant even for a global administrator. Existing cataloged platform reads
+require `X-Hexalith-Scope: platform:eventstore-admin` and exact `admin:read`, without a tenant.
 
 ### OIDC Protocol Mapper Configuration
 

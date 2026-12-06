@@ -687,26 +687,18 @@ public sealed class DaprInfrastructureBoundaryTests
             File.WriteAllText(
                 Path.Combine(projDir, "Hexalith.EventStore.PayloadProtection.AzureKeyVault.csproj"),
                 "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
+            string fixturePassword = Guid.NewGuid().ToString("N");
             File.WriteAllText(
                 Path.Combine(projDir, "appsettings.json"),
-                """
+                System.Text.Json.JsonSerializer.Serialize(new
                 {
-                  "EventStore": {
-                    "PayloadProtection": {
-                      "AzureKeyVault": {
-                        "ClientSecret": "Password=leaked-inside-allowed-object"
-                      }
+                    EventStore = new
+                    {
+                        PayloadProtection = new { AzureKeyVault = new { ClientSecret = $"Password={fixturePassword}" } },
+                        SignalR = new { BackplaneRedisConnectionString = "redis://unscoped-host:6379" },
                     },
-                    "SignalR": {
-                      "BackplaneRedisConnectionString": "redis://unscoped-host:6379"
-                    }
-                  },
-                  "Endpoints": [
-                    "https://safe.example.com",
-                    "postgres://user:pass@db.internal:5432/events"
-                  ]
-                }
-                """);
+                    Endpoints = new[] { "https://safe.example.com", $"postgres://user:{fixturePassword}@db.internal:5432/events" },
+                }));
 
             IReadOnlyList<DaprBoundaryViolation> violations = DaprInfrastructureBoundaryEvaluator.ScanWorkspace(
                 tempRoot,

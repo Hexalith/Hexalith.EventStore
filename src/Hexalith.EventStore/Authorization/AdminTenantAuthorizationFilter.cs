@@ -1,6 +1,8 @@
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Routing;
+using Hexalith.EventStore.Controllers;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -23,6 +25,18 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
         ArgumentNullException.ThrowIfNull(next);
 
         var maintenanceAction = context.ActionDescriptor as ControllerActionDescriptor;
+        if (maintenanceAction?.ControllerTypeInfo.AsType() == typeof(AdminCommandsQueryController)
+            && maintenanceAction.MethodInfo.Name == nameof(AdminCommandsQueryController.GetRecentCommands)) {
+            if (TryAdmitCommandActivity(context, maintenanceAction)) {
+                _ = await next().ConfigureAwait(false);
+            }
+            else {
+                DenyCommandActivity(context);
+            }
+
+            return;
+        }
+
         PlatformAdmissionDeclaration? maintenance = maintenanceAction is null ? null
             : ProjectionDeliveryMaintenanceScopeCatalog.ForAction(
                 maintenanceAction.ControllerTypeInfo.FullName!, maintenanceAction.MethodInfo.Name);
@@ -54,29 +68,6 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
         }
 
         List<string> tenantClaims = GetAuthorizedTenantClaims(context);
-        if (context.HttpContext.Request.Headers.TryGetValue("X-Hexalith-Scope", out var scopeHeader)) {
-            var action = context.ActionDescriptor as ControllerActionDescriptor;
-            PlatformAdmissionDeclaration? admission = action is null ? null
-                : AdminPlatformScopeCatalog.ForAction(action.ControllerTypeInfo.FullName!, action.MethodInfo.Name);
-            if (admission is null || scopeHeader.Count != 1
-                || !string.Equals(scopeHeader[0], admission.Namespace, StringComparison.Ordinal)
-                || context.RouteData.Values.ContainsKey("tenantId")
-                || context.HttpContext.Request.Query.ContainsKey("tenantId")
-                || context.ActionArguments.TryGetValue("tenantId", out object? tenantArgument) && tenantArgument is not null
-                || context.HttpContext.Request.Headers.ContainsKey("X-Hexalith-Tenant")
-                || context.HttpContext.User.Identity?.IsAuthenticated != true
-                || context.HttpContext.User.FindAll("eventstore:permission").Count(claim =>
-                    string.Equals(claim.Value, admission.RequiredHumanPermission, StringComparison.Ordinal)) != 1
-                || !TenantCanonicalizer.TryCanonicalizeGrants(tenantClaims, out _)) {
-                Deny(context, null, tenantClaims);
-                return;
-            }
-
-            context.HttpContext.Items[AdminPlatformScopeCatalog.ValidatedContextKey] = admission.Namespace;
-            _ = await next().ConfigureAwait(false);
-            return;
-        }
-
         if (!TryResolveRequestedTenantId(context, out string tenantId)
             || context.HttpContext.Request.Headers.ContainsKey("X-Hexalith-Tenant")
             || context.HttpContext.Request.Headers.ContainsKey("X-Hexalith-Scope")
@@ -88,6 +79,47 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
 
         context.ActionArguments["tenantId"] = tenantId;
         _ = await next().ConfigureAwait(false);
+    }
+
+    private static bool TryAdmitCommandActivity(ActionExecutingContext context, ControllerActionDescriptor action) {
+        HttpContext http = context.HttpContext;
+        if (http.Request.Headers.ContainsKey("X-Hexalith-Scope")) {
+            if (context.RouteData.Values.ContainsKey("tenantId")
+                || context.ActionArguments.TryGetValue("tenantId", out object? boundTenant) && boundTenant is not null
+                || !HumanAdminPolicyRequirement.HasPlatformScope(http, action, http.User)) {
+                return false;
+            }
+
+            http.Items[AdminPlatformScopeCatalog.ValidatedContextKey] = AdminPlatformScopeCatalog.Namespace;
+            return true;
+        }
+
+        if (http.Request.Headers.ContainsKey("X-Hexalith-Tenant")
+            || http.Request.Query.ContainsKey("tenant")
+            || !http.Request.Query.ContainsKey("tenantId")
+            || !TryResolveRequestedTenantId(context, out string tenant)
+            || HumanAdminPolicyRequirement.GetRole(http.User) is not { } role
+            || role != "Admin" && !HumanClaimsNormalization.ForPrincipal(http.User).Tenants.Contains(tenant)) {
+            return false;
+        }
+
+        context.ActionArguments["tenantId"] = tenant;
+        return true;
+    }
+
+    private void DenyCommandActivity(ActionExecutingContext context) {
+        string? correlation = context.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey] as string;
+        string safeCorrelation = CorrelationIdGrammar.IsValid(correlation) ? correlation : "unknown";
+        logger.LogWarning("Gateway Admin command activity access denied. CorrelationId={CorrelationId}", safeCorrelation);
+        context.Result = new ObjectResult(new ProblemDetails {
+            Status = StatusCodes.Status403Forbidden,
+            Title = "Forbidden",
+            Detail = "The request is not authorized for this resource.",
+            Extensions = { ["correlationId"] = safeCorrelation },
+        }) {
+            StatusCode = StatusCodes.Status403Forbidden,
+            ContentTypes = { "application/problem+json" },
+        };
     }
 
     private static List<string> GetAuthorizedTenantClaims(ActionExecutingContext context)

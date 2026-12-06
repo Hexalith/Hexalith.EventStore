@@ -1,8 +1,11 @@
+using Dapr.Client;
+
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Controllers;
 
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,17 +26,15 @@ public sealed class AdminTestHost : IDisposable {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
 
         _ = builder.Services.AddAdminApi(builder.Configuration);
-        _ = builder.Services.AddAuthentication(TestAuthHandler.SchemeName)
-            .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, null);
-        // This role/tenant fixture uses its explicit fake bearer scheme. Production host tests
-        // independently exercise the shared signed-JWT human policy and denying fallback.
+        _ = builder.Services.AddAuthentication(AdminTestBearer.Scheme).AddJwtBearer(AdminTestBearer.Configure);
         _ = builder.Services.AddAuthorization(options => options.AddPolicy("EventStoreHuman", policy =>
-            policy.AddAuthenticationSchemes(TestAuthHandler.SchemeName).RequireAuthenticatedUser()));
+            policy.AddAuthenticationSchemes(AdminTestBearer.Scheme).RequireAuthenticatedUser()));
         _ = builder.Services.AddControllers()
             .AddApplicationPart(typeof(AdminStreamsController).Assembly);
 
         // Override DAPR-backed services with NSubstitute mocks (singleton so the same instance is
         // visible to both the request pipeline and the test code that asserts Received(...)).
+        _ = builder.Services.AddSingleton(_ => Substitute.For<DaprClient>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IStreamQueryService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IProjectionQueryService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IProjectionCommandService>());
@@ -45,6 +46,10 @@ public sealed class AdminTestHost : IDisposable {
         _ = builder.Services.AddSingleton(_ => Substitute.For<IDeadLetterCommandService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<ITenantQueryService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<ITenantCommandService>());
+        _ = builder.Services.AddSingleton(_ => Substitute.For<IBackupQueryService>());
+        _ = builder.Services.AddSingleton(_ => Substitute.For<IBackupCommandService>());
+        _ = builder.Services.AddSingleton(_ => Substitute.For<IConsistencyQueryService>());
+        _ = builder.Services.AddSingleton(_ => Substitute.For<IConsistencyCommandService>());
 
         _ = builder.WebHost.UseTestServer();
 

@@ -40,12 +40,42 @@ public class KeycloakRealmConfigurationTests {
     }
 
     [Fact]
-    public void AdminUser_HasSystemTenantClaim() {
-        JsonElement adminUser = FindUser("__HEXALITH_ADMIN_USERNAME__");
-        JsonElement tenants = adminUser.GetProperty("attributes").GetProperty("tenants");
-        tenants.EnumerateArray().ShouldContain(
-            v => v.GetString() == "system",
-            "admin-user must have 'system' tenant for tenant management operations.");
+    public void PublicIssuerTenantGrantsExcludeReservedSystem()
+    {
+        foreach (JsonElement user in _realmRoot.Value.GetProperty("users").EnumerateArray())
+        {
+            if (user.GetProperty("attributes").TryGetProperty("tenants", out JsonElement tenants))
+            {
+                tenants.EnumerateArray().ShouldNotContain(v => string.Equals(v.GetString(), "system", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+    }
+
+    [Fact]
+    public void BothLocalGlobalAdminMappersEmitOneNativeBooleanInTheAccessToken()
+    {
+        var mappers = _realmRoot.Value.GetProperty("clients").EnumerateArray()
+            .Where(client => client.TryGetProperty("protocolMappers", out _))
+            .SelectMany(client => client.GetProperty("protocolMappers").EnumerateArray())
+            .Select(mapper => mapper.GetProperty("config"))
+            .Where(config => config.TryGetProperty("claim.name", out JsonElement claim) && claim.GetString() == "global_admin")
+            .ToArray();
+
+        mappers.Length.ShouldBe(2);
+        foreach (JsonElement mapper in mappers)
+        {
+            mapper.GetProperty("jsonType.label").GetString().ShouldBe("boolean");
+            mapper.GetProperty("multivalued").GetString().ShouldBe("false");
+            mapper.GetProperty("access.token.claim").GetString().ShouldBe("true");
+        }
+    }
+
+    [Fact]
+    public void LocalReadOnlyUserHasExplicitAdminReadPermission()
+    {
+        JsonElement reader = FindUser("readonly-user");
+        reader.GetProperty("attributes").GetProperty("permissions").EnumerateArray()
+            .ShouldContain(value => value.GetString() == "admin:read");
     }
 
     private static JsonElement FindUser(string username) {

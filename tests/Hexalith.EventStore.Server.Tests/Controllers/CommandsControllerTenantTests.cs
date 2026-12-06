@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 using System.Security.Claims;
 using System.Text.Json;
 
@@ -117,17 +118,12 @@ public class CommandsControllerTenantTests {
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
     }
 
-    private static ClaimsPrincipal CreateGlobalAdministratorPrincipal(params string[] tenants) {
-        var claims = new List<Claim>();
-        foreach (string tenant in tenants) {
-            claims.Add(new Claim("eventstore:tenant", tenant));
-        }
-
-        claims.Add(new Claim("sub", "global-admin-user"));
-        claims.Add(new Claim(ClaimTypes.NameIdentifier, "global-admin-user"));
-        claims.Add(new Claim(ClaimTypes.Role, "GlobalAdministrator"));
-
-        return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
+    private static async Task<ClaimsPrincipal> CreateGlobalAdministratorPrincipalAsync(params string[] tenants) {
+        var context = await HumanClaimsFixtures.ValidateShapeAsync(
+            System.Text.Json.JsonSerializer.Serialize(new { sub = "global-admin-user", global_admin = true, tenants }));
+        ClaimsPrincipal principal = context.Principal.ShouldNotBeNull();
+        principal.Identities.Single().AddClaim(new Claim("sub", "global-admin-user"));
+        return principal;
     }
 
     private static ClaimsPrincipal CreateAuthenticatedPrincipalWithoutTenants() =>
@@ -275,7 +271,7 @@ public class CommandsControllerTenantTests {
     [Fact]
     public async Task Submit_GlobalAdministratorPrincipal_SetsTrustedAdminFlag() {
         // Arrange
-        ClaimsPrincipal principal = CreateGlobalAdministratorPrincipal("test-tenant");
+        ClaimsPrincipal principal = await CreateGlobalAdministratorPrincipalAsync("test-tenant");
         (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
         SubmitCommand? capturedCommand = null;
         _ = mediator.Send(Arg.Do<SubmitCommand>(cmd => capturedCommand = cmd), Arg.Any<CancellationToken>())

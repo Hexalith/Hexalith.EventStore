@@ -30,7 +30,7 @@ public class AdminDeadLettersHttpBindingTests : IDisposable {
         _host = new AdminTestHost();
         _client = _host.CreateClient();
         SetClaims(
-            new Claim(AdminClaimTypes.AdminRole, "Operator"),
+            new Claim("eventstore:permission", "command:replay"),
             new Claim(AdminClaimTypes.Tenant, "tenant-a"));
     }
 
@@ -246,12 +246,8 @@ public class AdminDeadLettersHttpBindingTests : IDisposable {
         return true;
     }
 
-    private void SetClaims(params Claim[] claims) {
-        var dtos = claims.Select(c => new { c.Type, c.Value }).ToArray();
-        string json = JsonSerializer.Serialize(dtos);
-        _ = _client.DefaultRequestHeaders.Remove(TestAuthHandler.ClaimsHeader);
-        _client.DefaultRequestHeaders.Add(TestAuthHandler.ClaimsHeader, json);
-    }
+    private void SetClaims(params Claim[] claims) =>
+        _client.DefaultRequestHeaders.Authorization = AdminTestBearer.Header(claims);
 
     public void Dispose() {
         _client?.Dispose();

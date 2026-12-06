@@ -2,6 +2,7 @@ using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.OpenApi;
 using Hexalith.EventStore.Admin.Server.Services;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -20,8 +21,11 @@ public static class ServiceCollectionExtensions {
     private static readonly object HostAuthorizationHandlerKey = new();
     /// <summary>
     /// Adds the Admin API layer: authorization policies, claims transformation, tenant filter, and admin services.
-    /// The host MUST additionally register the shared HTTP host security policies, call <c>AddAuthentication().AddJwtBearer()</c>, and
-    /// <c>AddControllers().AddApplicationPart(typeof(AdminStreamsController).Assembly)</c>.
+    /// The host must register the shared HTTP host security policies and the default bearer scheme.
+    /// Configure that scheme through <see cref="JwtBearerAuthenticationContract"/> and set its
+    /// <c>Events.OnTokenValidated</c> to <see cref="HumanClaimsNormalization.OnHumanTokenValidatedAsync"/>.
+    /// Also call <c>AddControllers().AddApplicationPart(typeof(AdminStreamsController).Assembly)</c>.
+    /// Claims from a host that omits the validated-human callback do not confer Admin authority.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configuration">The configuration root.</param>
@@ -34,17 +38,13 @@ public static class ServiceCollectionExtensions {
         _ = services.AddAuthorizationBuilder()
             .AddPolicy(AdminAuthorizationPolicies.ReadOnly, policy =>
                 policy.AddAuthenticationSchemes("Bearer").RequireAuthenticatedUser()
-                    .RequireClaim(
-                        AdminClaimTypes.AdminRole,
-                        nameof(Abstractions.Models.Common.AdminRole.ReadOnly),
-                        nameof(Abstractions.Models.Common.AdminRole.Operator),
-                        nameof(Abstractions.Models.Common.AdminRole.Admin)))
+                    .AddRequirements(new HumanAdminPolicyRequirement(AdminAuthorizationPolicies.ReadOnly)))
             .AddPolicy(AdminAuthorizationPolicies.Operator, policy =>
                 policy.AddAuthenticationSchemes("Bearer").RequireAuthenticatedUser()
-                    .RequireClaim(AdminClaimTypes.AdminRole, nameof(Abstractions.Models.Common.AdminRole.Operator), nameof(Abstractions.Models.Common.AdminRole.Admin)))
+                    .AddRequirements(new HumanAdminPolicyRequirement(AdminAuthorizationPolicies.Operator)))
             .AddPolicy(AdminAuthorizationPolicies.Admin, policy =>
                 policy.AddAuthenticationSchemes("Bearer").RequireAuthenticatedUser()
-                    .RequireClaim(AdminClaimTypes.AdminRole, nameof(Abstractions.Models.Common.AdminRole.Admin)));
+                    .AddRequirements(new HumanAdminPolicyRequirement(AdminAuthorizationPolicies.Admin)));
 
         // Retain the previous descriptor and lifetime, and resolve its implementation through
         // a private keyed registration so the normalizer can delegate without resolving itself.
@@ -106,7 +106,7 @@ public static class ServiceCollectionExtensions {
                     Type = SecuritySchemeType.Http,
                     Scheme = "bearer",
                     BearerFormat = "JWT",
-                    Description = "JWT Bearer token with admin role claims. Roles: ReadOnly (stream browsing, health), Operator (projection controls, snapshots), Admin (tenant management). Obtain from your identity provider.",
+                    Description = "JWT Bearer token with tenant grants and exact permissions or a native boolean global_admin claim. Roles: ReadOnly (stream browsing, health), Operator (projection controls, snapshots), Admin (tenant management). Obtain from your identity provider.",
                 };
 
                 var schemeReference = new OpenApiSecuritySchemeReference("Bearer", document);
