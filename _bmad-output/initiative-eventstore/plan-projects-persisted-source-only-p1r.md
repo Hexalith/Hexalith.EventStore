@@ -3,7 +3,7 @@ title: Qualify the Projects-pinned EventStore source with persisted P1R
 type: chore
 ticket: ''
 created: 2026-12-06
-status: draft
+status: in-progress
 baseline_revision: a08ca16db0cd6dd8c372084019c69d2e997f6301
 route: full
 route_source: auto
