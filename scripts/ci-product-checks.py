@@ -111,7 +111,9 @@ def integration(output: Path) -> None:
                        P1R_QUALIFICATION_SCRATCH_ROOT=str(Path(os.environ["TMPDIR"]) / "published"))
     run("docker", "pull", "redis@sha256:c35b83ce044bb6d148c484d36e059ad28e02d5714ba6731fb55b6421e2ed0ccf")
     test("Hexalith.EventStore.PublishedCompatibility.Tests", output / "published", 1, environment=environment)
-    test("Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests", output / "payload-lifecycle", 31, environment=environment)
+    retained_runtime = json.loads((ROOT / "deploy/dapr/qualification/runtime-lock.json").read_text())["runtime"]["version"]
+    test("Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests", output / "payload-lifecycle", 31,
+         environment={**environment, "DAPR_RUNTIME_VERSION": retained_runtime})
     profile = "deploy/dapr/qualification/runtime-lock-1.19.1.json"
     destination = Path(os.environ["TMPDIR"]) / "kubernetes-crypto-tools"
     run(sys.executable, "tools/install-dapr-qualification-tools.py", "--profile", profile, "--destination", str(destination))
