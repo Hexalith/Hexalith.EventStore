@@ -57,12 +57,10 @@ public sealed partial class WorkloadBindingAuthorityTests : IDisposable
         };
         IOptionsMonitor<WorkloadAuthorityOptions> monitor = Substitute.For<IOptionsMonitor<WorkloadAuthorityOptions>>();
         monitor.CurrentValue.Returns(_options);
-        IHostEnvironment environment = Substitute.For<IHostEnvironment>();
-        environment.EnvironmentName.Returns(Environments.Production);
         _authority = new WorkloadBindingAuthority(monitor, NonconformingDevelopmentEnvironment(), TimeProvider.System);
     }
 
-    /// <summary>The production issuer signs only the exact authorized workload, operation and tenant, with verifiable RSA and bounded expiry.</summary>
+    /// <summary>The nonconforming Development fixture signs only the exact authorized workload, operation and tenant, with verifiable RSA and bounded expiry.</summary>
     [Fact]
     public async Task NonconformingFixtureProducesExactlyBoundAsymmetricAssertion()
     {
@@ -214,7 +212,6 @@ public sealed partial class WorkloadBindingAuthorityTests : IDisposable
         _options.Grants[0].NotBefore = now.AddMinutes(-1);
         _options.Grants[0].ExpiresAt = now.AddSeconds(grantSeconds);
         IOptionsMonitor<WorkloadAuthorityOptions> monitor = Substitute.For<IOptionsMonitor<WorkloadAuthorityOptions>>(); monitor.CurrentValue.Returns(_options);
-        IHostEnvironment environment = Substitute.For<IHostEnvironment>(); environment.EnvironmentName.Returns(Environments.Production);
         var authority = new WorkloadBindingAuthority(monitor, NonconformingDevelopmentEnvironment(), new FakeTimeProvider(now));
         string token = authority.Issue("synthetic-client", _secret, Scope(Details()), Details()).ShouldNotBeNull();
         new JsonWebToken(token).ValidTo.ShouldBe(now.AddSeconds(expectedSeconds).UtcDateTime);

@@ -32,12 +32,12 @@ public class LiveCommandSurfaceSmokeTests {
 
     public LiveCommandSurfaceSmokeTests(AspireContractTestFixture fixture) => _fixture = fixture;
 
-    private Task<HttpResponseMessage> GetAuthorizedAsync(string path) {
+    private async Task<HttpResponseMessage> GetAuthorizedAsync(string path) {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         request.Headers.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             TestJwtTokenGenerator.GenerateToken(tenants: ["tenant-a"], domains: ["counter"], permissions: ["command:query"]));
-        return _fixture.EventStoreClient.SendAsync(request);
+        return await _fixture.EventStoreClient.SendAsync(request).ConfigureAwait(false);
     }
 
     /// <summary>The human-only documentation surface refuses anonymous callers.</summary>

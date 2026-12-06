@@ -94,10 +94,10 @@ public sealed partial class HttpHostSecurityTests
 
     /// <summary>Verifies valid Human Relay Preserves Tenant And Uses Validated Attribution.</summary>
     [Theory]
-    [InlineData("retry")]
-    [InlineData("skip")]
-    [InlineData("archive")]
-    public async Task ValidHumanRelayPreservesTenantAndUsesValidatedAttribution(string operation)
+    [InlineData("retry", nameof(IDeadLetterDrainActor.RetryAsync))]
+    [InlineData("skip", nameof(IDeadLetterDrainActor.SkipAsync))]
+    [InlineData("archive", nameof(IDeadLetterDrainActor.ArchiveAsync))]
+    public async Task ValidHumanRelayPreservesTenantAndUsesValidatedAttribution(string operation, string actorMethod)
     {
         IDeadLetterDrainActor actor = Substitute.For<IDeadLetterDrainActor>();
         actor.RetryAsync(Arg.Any<DeadLetterActionRequest>()).Returns(new DeadLetterActorActionResult(true, "accepted") { OperationId = "operation-a", State = "pending" });
@@ -113,6 +113,7 @@ public sealed partial class HttpHostSecurityTests
         outcome.OperationId.ShouldBe("operation-a");
         outcome.Success.ShouldBe(operation != "retry");
         var call = actor.ReceivedCalls().ShouldHaveSingleItem();
+        call.GetMethodInfo().Name.ShouldBe(actorMethod);
         var action = call.GetArguments()[0].ShouldBeOfType<DeadLetterActionRequest>();
         action.TenantId.ShouldBe("tenant-a");
         action.RequestedBy.ShouldBe("validated-human");
@@ -123,6 +124,8 @@ public sealed partial class HttpHostSecurityTests
     [Theory]
     [InlineData("/internal/dead-letters", false)]
     [InlineData("/internal/dead-letters?tenantId=tenant-a&tenantId=tenant-a", false)]
+    [InlineData("/internal/dead-letters?tenantId=tenant-b", false)]
+    [InlineData("/internal/dead-letters?tenantId=system", false)]
     [InlineData("/internal/dead-letters?tenantId=tenant-a", true)]
     [InlineData("/internal/dead-letters/list?tenantId=tenant-a", true)]
     [InlineData("/internal/dead-letters/list?tenantId=tenant-b", false)]
