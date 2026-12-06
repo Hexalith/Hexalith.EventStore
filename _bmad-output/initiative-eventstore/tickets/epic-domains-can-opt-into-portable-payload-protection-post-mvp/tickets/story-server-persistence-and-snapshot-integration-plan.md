@@ -22,6 +22,7 @@ approval_source: 'Interactive project owner: approve and stop'
 approved_intent_sha256: da45c41e7994a306295cb5bf1f3d0d6d55fb0861c5d72156173a5940ae316f55
 review_loop_iteration: 0
 baseline_commit: fd77eb18b548ca9c1f13b97014441a26d6179ee7
+baseline_revision: e8ca5208013304df72fa1ec56b46830cc3138bc4
 planning_revision: 6ef8dcd4fc75e9bf20e403f2baf326e882a05d69
 story_key: 8-7-server-persistence-and-snapshot-integration
 context:
@@ -345,6 +346,16 @@ BASH
 - The final .NET SDK 11.0.100 source-mode build exited 0 with zero warnings and errors. The explicit lane exited 0 after **132.688 s**, with **15 passed, zero failures, errors, skips or not-run**. The TRX records 15 executed and passed, including `SharedPostgresqlStateUsesTheSameEtagsAcrossAppsAndRollsBackStaleTransactions` in **4.585 s**. The restored graph resolves `Dapr.Client/1.19.1` and `Dapr.Protos/1.19.1`.
 - Local process readback observed two simultaneous sidecars with distinct HTTP and gRPC ports and observed the peer exit while the primary still ran. Post-run checks found no lane-owned containers, sidecars or kind clusters. Build, execution, TRX and cleanup logs are under `/home/administrator/.cache/hexalith/eventstore/story-8-7-pf02/`. Hosted CI remains unrun for this change.
 - This completes the isolated cross-app assertion. Target PF-02, the exact state profile admission, fleet and restore proof, enabled Server persistence/snapshot integration and G5 remain open.
+
+### Dapr 1.19.2 qualification readback — 2026-12-05
+
+Story 8.7 remains `in-progress`. The neutral backend, the bounded 8.12 handoff on 1.19.1, and the isolated two-app PF-02 check are already implemented. Neither of the two approved 1.19.2 isolated attempts qualified the successor. Both launchers exited `1` without a pass receipt. The retained failure output does not establish a case-level cause or prove in-lane cleanup. Both outer orchestration records report the dedicated workers were powered off and discarded. Each approval binds its own older build manifest and neither covers the diagnostics rebuild.
+
+The newer build is **compiled only**. Manifest SHA-256 `905a27c25095b868940570beb5889cd53eab76f115e5d7bffd5b54324d4854f3` binds bundle SHA-256 `7839c32aa1d2edf5319f54e9ef31d7c969763562bd6370e6695dec3d8fad1f1f`. The retained build log reports zero warnings/errors and its offline record reports 20 tests passed. A fresh readback of `eventstore-8-7-isolated-candidate-failure-summary` under `~/Downloads` verified `sha256sum -c SHA256SUMS` (6 files), all 278 ZIP entries against the manifest, and exact membership of all 15 discovered cases. That rebuild is a distinct artifact from the qualification files in the current worktree. Discovery executed no live cases and its prospective authority does not replace approved revision 4.
+
+From the EventStore root, `run-with-temp python3 -B -m unittest discover -s tools/tests -p test_payload_crypto_1192.py` passed 14/14 on the existing worktree files. `node scripts/payload-protection/verify-golden-vectors.mjs` and `python3 -B scripts/payload-protection/verify-golden-vectors.py` each passed V001–V003. The 135 future vectors were not executed. No new build, live qualification, CI or cluster operation ran during this readback.
+
+The next isolated step is to bind a fresh dedicated worker and obtain single-attempt approval for the exact diagnostics build. Even a passing result would not substitute for the accepted runtime/Builds tuple under 3.21, target Platform custody and PF-02 state qualification, or fleet/restore proof and authorization for Server wiring. The [3.21 Phase B ledger](../../../../implementation-artifacts/spec-3-21-production-dapr-runtime-pin-and-durable-broker-qualification.md#phase-b-non-promoting-approval-request--missing-input-ledger--2026-12-05) records 12/12 Kafka Phase A technical checks passing, with Phase B still `BLOCKED_NOT_FOR_EXECUTION`. Enabled Server registration remains closed.
 
 
 ## Migrated epic acceptance criteria

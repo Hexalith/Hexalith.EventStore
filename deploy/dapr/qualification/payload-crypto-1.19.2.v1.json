@@ -1,0 +1,155 @@
+{
+  "schema": "hexalith.eventstore.payload-crypto-1.19.2.v1",
+  "scope": "isolated-synthetic-build-candidate",
+  "executionAuthorized": false,
+  "review": {
+    "manifest": {
+      "file": "eventstore-8-7-crypto-review-873b3782d46e.json",
+      "sha256": "873b3782d46e0e24c8f5bf46536f8b1c2b0149cd06a61d052148c69949cb008d"
+    },
+    "archive": {
+      "file": "eventstore-8-7-crypto-review-873b3782d46e.zip",
+      "sha256": "61f0cf95651d63b794ab16bcabf36d56c381f556f517b27799e0ce3935c91a53"
+    },
+    "acceptance": {
+      "file": "eventstore-8-7-crypto-acceptance-873b3782d46e-7130ce55e854.json",
+      "sha256": "7130ce55e854fe5733a35a941a873d880088ce15f0befe3d8016199939bfcdf7"
+    },
+    "priorNormativeSha256": "3489775e15bdc5b7ffad4a67f37c6372a23d50b213095e26bd45e1514ad285bd",
+    "priorAuthoritySha256": "5d11b464555ac1f40fde3eadfd03c2a3f984f0770d594b30062a4cc641e34204",
+    "predecessorEffectiveAuthoritySha256": "eb45653553efe53ba83e6dd6c9796b47dfb6fb0bba0628ff95f6bc1b96b054c9",
+    "normativeAttachment": "proposed-revision-5-normative.txt",
+    "normativeSha256": "26b7774942d9ced2f8f48c9dabc5df90dfe7a17a6ae122764f2095ada2fc02e0",
+    "prospectiveAuthoritySha256": "5de91ac6f1437078438dd5ccf41a148cffbc5100867b692b232482eff30b85a8"
+  },
+  "source": {
+    "eventStoreCommit": "e8ca5208013304df72fa1ec56b46830cc3138bc4",
+    "buildsGitlink": "5407b72a68bdf02eb0129cecb691ea0f45a72ab5",
+    "buildsCatalogSha256": "d6d4ba56bc5e75dc5834f2084b4a6c2da317e1f4f5faadea4a53be7bb1ca5359",
+    "amendment": {
+      "_bmad-output/initiative-eventstore/archive-v6/implementation/spec-8-12-dapr-kubernetes-cryptography-amendment.md": "a03700671e635bbf1854d76c635ffeb7da5941157414e4519578a30d403df81f"
+    },
+    "projectedFiles": {
+      "src/Hexalith.EventStore.PayloadProtection/PayloadProtectionAuthorityProfile.cs": "e4b7345be2c5aaaf8e78d20d05f53dcb11c66b1deb6c22f3477c7e0121809414",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/KubernetesCryptoFixture.cs": "af26f7adbeebe83923b3cd20b5c10f969d907879abe8e32fff8288dbad0315a9",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/KubernetesCryptoLiveEnvironment.cs": "b9f36e9def4b3c6911b51bcf3770bee204ac6f0a9a92b5f058158a23e8fa582e"
+    },
+    "unchangedInputs": {
+      "global.json": "5feaf50426a6c5554654e326bedd2f6c6273f13b948b1ec6e11e12cae68f9f05",
+      "nuget.config": "bf8be5db0b5fea015b53bac1a94362d421fd5ec769e14007545315a6d9b99e30",
+      "Directory.Build.props": "16cc5ef0edf1039f8f929a4a4ac813e12555e8f0a3617af5d35f02c9758502d5",
+      "Directory.Build.targets": "17ae52d48938c943c287767b41b43847f2c3760fbec2b2a2984974efc9832de6",
+      "Directory.Packages.props": "501e70ddee6bd7f702e5519db5ba5c0da033e76e440cf4895a3ceb60b4952cd2",
+      ".github/workflows/payload-protection-kubernetes-crypto.yml": "0acc996b4c405b38781ef5dedb51629b8745480809aaa3f68fd5dafc2b1a22e3",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/KubernetesCryptoStatePeer.cs": "e48acb645a31f27ac878050f67b2e59e4483dd863d6617efb7a2d8fa7b0d0ab4",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/OwnedPostgresContainer.cs": "fbf64e653cdb3af1058d01ff6a0135c863e35b1111f3db10f222d1593c6ec2b4",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/PayloadProtectionDaprFixture.cs": "a3be1c47a52cc6f5febf756193b4974282c36906e4e44162521c3e2c8b4d9312",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/PayloadProtectionKubernetesCryptoLiveTests.cs": "81f68347b64a96f41610e29f73dd5385212e1e915595085a245a00492035020f",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.csproj": "4b00a2b86d617b061a821b7949a2671d12d83e12f855ed1ebba08d98d0b22162",
+      "src/Hexalith.EventStore.PayloadProtection/Hexalith.EventStore.PayloadProtection.csproj": "314e912a677b0c556ff9700545266aee6adc9bae71d7487e7cab0d55500f4775",
+      "src/Hexalith.EventStore.PayloadProtection/PayloadProtectionStartupValidator.cs": "dc728aa55a3e2ce7412b4b1850876ea643438d426054a1d1be51e3f976978677",
+      "src/Hexalith.EventStore.Contracts/Hexalith.EventStore.Contracts.csproj": "1a64c3176660b9060dabb232f70acec0606d976009aa39d464655ed26cfc597b",
+      "tools/install-dapr-qualification-tools.py": "5731a7c66fddfd08efcb1572bebaca05a4b8f24e0554ca2cc160df68f116cc35",
+      "tools/dapr_runtime_qualification.py": "e79a4a4b65268f47711e76c9779d27c3d863edbb281e5d01a4c2861396248f82",
+      "tools/dapr_broker_qualification.py": "a6435aa72154ba02859bdc295d1eac0b9a1bb40f555d26ac98ee0dda64ba3e85"
+    }
+  },
+  "runtime": {
+    "version": "1.19.2",
+    "componentsContribVersion": "1.19.2",
+    "architecture": "linux-amd64",
+    "component": "crypto.dapr.kubernetes.secrets/v1",
+    "lock": {
+      "path": "deploy/dapr/qualification/runtime-lock-1.19.2.json",
+      "sha256": "c6d02b1f73a733a5bae6c23789ea99138579b3c7c797ff80dc738a72c0ec8d21"
+    },
+    "goMod": {
+      "path": "deploy/dapr/qualification/public-identities/1.19.2/dapr-dapr-go.mod",
+      "sha256": "c3f32083d48f34304ec813a2715617b7408b5fe48fb6d740c53e3708b9455c65"
+    },
+    "sources": [
+      {
+        "repository": "dapr/dapr",
+        "tag": "v1.19.2",
+        "commit": "66efc169ba72dca18ab73394c98381d68cda88f0"
+      },
+      {
+        "repository": "dapr/components-contrib",
+        "tag": "v1.19.2",
+        "commit": "ab395ab88023febfb824de46d474c6d299e74fb1"
+      }
+    ],
+    "binarySha256": "96d2a0aeaafc8993ed41151e184e2b1c67dc03fc21c9ba561c92e34cb5696596",
+    "archive": {
+      "url": "https://github.com/dapr/dapr/releases/download/v1.19.2/daprd_linux_amd64.tar.gz",
+      "sha256": "a5ab822a607f158666c214b918785698883202278312d931da63a6c24d61c8e4",
+      "checksumPath": "deploy/dapr/qualification/public-identities/1.19.2/daprd_linux_amd64.tar.gz.sha256"
+    }
+  },
+  "build": {
+    "sdkVersion": "11.0.100",
+    "configuration": "Release",
+    "framework": "net11.0",
+    "packageSource": "https://api.nuget.org/v3/index.json",
+    "project": "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.csproj",
+    "projects": [
+      "src/Hexalith.EventStore.Contracts/Hexalith.EventStore.Contracts.csproj",
+      "src/Hexalith.EventStore.PayloadProtection/Hexalith.EventStore.PayloadProtection.csproj",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.csproj"
+    ],
+    "packages": {
+      "Dapr.Client": {
+        "version": "1.19.1",
+        "sourceCommit": "70499eb50a5d24dd2511263feec23dac14077fc3",
+        "archiveSha256": "42fd221df9de3b680c95cc3bfd6a891c360301f15cef7b81ffa4d3a682f83837",
+        "retainedCanonicalNuGetContentSha512": "BKlO8CdoNm8AnlHV03V46a99kKEy2yPM+g4fG0yyZLJda0vrzJER+eiGpSwePTGiYksTQr8Q7KEsdnJ+TKbLpQ=="
+      },
+      "Dapr.Protos": {
+        "version": "1.19.1",
+        "sourceCommit": "70499eb50a5d24dd2511263feec23dac14077fc3",
+        "archiveSha256": "29a48e7ebb71ceb9692cfa8484c30670f02e4653404c89a460e1867e51f8c717",
+        "retainedCanonicalNuGetContentSha512": "9k/o+DcnPKRSmBam3karEUQGn5Wrf8GL5ikYyOyCdT+bftqwQJPHTmI6QsnK+6AEeghLKFETrorNPt2L/xSv5w=="
+      }
+    }
+  },
+  "execution": {
+    "platform": "linux-amd64",
+    "lane": "KubernetesCrypto",
+    "kindVersion": "v0.31.0",
+    "kindBinarySha256": "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa",
+    "kindNodeImage": "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f",
+    "postgresImage": "postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636",
+    "class": "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.PayloadProtectionKubernetesCryptoLiveTests",
+    "suiteSource": "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/PayloadProtectionKubernetesCryptoLiveTests.cs",
+    "explicitMethods": [
+      "SharedPostgresqlStateUsesTheSameEtagsAcrossAppsAndRollsBackStaleTransactions",
+      "WrapAndUnwrapPersistWrappedDekV2AndItsIndexedAuthorityThroughTheDaprStateBoundary",
+      "RestartedSidecarAndFreshProcessIncarnationReadTheHistoricalWrappedKey",
+      "RotationRetainsHistoricalReadsAndRewrapsV2ToV2WithTheSameDek",
+      "InvalidationDeletionAndRestoreLeaveTheExactPersistedEndState",
+      "DeniedServiceAccountAndUngrantedSecretFailClosedWithoutPersistingAKey",
+      "MissingSecretIsAnOperatorConditionAndNeverProofOfAbsence",
+      "StoppedSidecarIsUnavailableRetriedUntilTheBreakerOpensAndTheRestartedSidecarServesAgain",
+      "MissingOrWrongApiTokenIsDeniedWithoutRetryAndPersistsNothing",
+      "EnvelopesWrittenThroughDaprClientEncryptAsyncAndThroughTheTransportOpenInBothDirections",
+      "CallerCancellationRaisesCancellationAndReturnsNoKeyBytes",
+      "TamperedEnvelopeIsConsistencyMismatchAndYieldsNoPlaintext",
+      "TheRecordedAddressAloneSelectsTheKeyAndAnEmbeddedEnvelopeNameNeverDoes",
+      "MaximumLengthAddressEnvelopeStaysWithinTheBoundAndPersistsAsWrappedDekV2",
+      "NoKeyAddressEnvelopeKeyByteOrPayloadSentinelReachesDiagnosticsResultsOrExceptions"
+    ],
+    "requiredPersistedProof": [
+      "WrappedDekV2",
+      "KEK inventory",
+      "lifecycle",
+      "fence",
+      "index"
+    ],
+    "requiredCleanup": [
+      "kind cluster",
+      "PostgreSQL container",
+      "sidecar processes",
+      "synthetic kubeconfigs and credentials"
+    ]
+  }
+}
