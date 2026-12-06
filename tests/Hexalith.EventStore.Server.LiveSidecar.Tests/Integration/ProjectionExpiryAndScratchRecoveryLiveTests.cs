@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dapr.Client;
+using Grpc.Core;
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -42,61 +44,118 @@ public sealed partial class ProjectionExpiryAndScratchRecoveryLiveTests(DaprTest
     private DaprClient Client() => new DaprClientBuilder().UseGrpcEndpoint(fixture.DaprGrpcEndpoint).Build();
     private static JsonObject Value(int count) => new() { ["count"] = count };
 
-    [Fact]
-    public async Task UnqualifiedRedisTransactionRefusesSuccessForBothDeadlineAndLegacyPartialExecution()
+    /// <summary>Checks persisted state and retry refusal after a stale Redis transaction on the observed Dapr runtime.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnqualifiedRedisTransactionRefusesSuccessForBothDeadlineAndLegacyPartialExecution(bool deadlineBearing)
     {
         new ReadModelBatchOptions().GetProfile("statestore").ShouldBe(ReadModelBatchStoreProfile.Resumable);
+        string observedRuntime = await DaprTestContainerFixture.ReadObservedDaprRuntimeVersionAsync();
+        if (!Version.TryParse(observedRuntime, out Version? runtime))
+        {
+            throw new InvalidOperationException($"Cannot select the Redis transaction expectation for Dapr '{observedRuntime}'.");
+        }
+
+        // Dapr 1.19.2 made standalone Redis validate all ETags before applying any transaction write.
+        bool atomicRejection = runtime >= new Version(1, 19, 2);
         using DaprClient client = Client();
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         DateTimeOffset deadline = clock.GetUtcNow().AddSeconds(30);
         var options = new ReadModelBatchOptions { TimeProvider = clock };
         options.StoreProfiles["statestore"] = ReadModelBatchStoreProfile.TransactionQualified;
-        foreach (bool deadlineBearing in new[] { false, true })
+        string tenant = "unqualified-transaction-" + Guid.NewGuid().ToString("N");
+        string model = tenant + ":model";
+        string guarded = tenant + ":guarded";
+        await client.SaveStateAsync("statestore", guarded, Value(2));
+        (_, string staleETag) = await client.GetStateAndETagAsync<JsonObject>("statestore", guarded);
+        await client.SaveStateAsync("statestore", guarded, Value(3));
+        IDatabase db = _redis.GetDatabase();
+        byte[] newerGuard = ((byte[]?)await db.HashGetAsync(Key(guarded), "data")).ShouldNotBeNull();
+        ReadModelBatchOperation operation = deadlineBearing
+            ? ReadModelBatchOperation.WriteExpiring(model, Value(1), ReadModelBatchConcurrency.LastWrite, expiresAtUtc: deadline)
+            : ReadModelBatchOperation.Write(model, Value(1), ReadModelBatchConcurrency.LastWrite);
+        var batch = new ReadModelBatch(new("statestore", tenant, "widget", "owner", "detail", "provider-probe"),
+            [operation, ReadModelBatchOperation.Write(guarded, Value(9), ReadModelBatchConcurrency.Match(staleETag))]);
+        Exception? nativeFailure = null;
+        var observed = new ObservedTransactionLiveAccessor(new DaprReadModelBatchStateAccessor(client, "statestore"),
+            error => nativeFailure = error);
+        long firstAttemptStarted = Stopwatch.GetTimestamp();
+        ReadModelBatchResult result = await new ReadModelBatchProtocol(observed, options, NullLogger.Instance)
+            .ExecuteAsync(batch, null, TestContext.Current.CancellationToken);
+        observed.TransactionCalls.ShouldBe(1);
+        RedisKey markerKey = Key(batch.Scope.ComputeMarkerKey());
+        byte[] markerBytes = ((byte[]?)await db.HashGetAsync(markerKey, "data")).ShouldNotBeNull();
+        ReadModelBatchMarker marker = ReadModelBatchMarker.ReadProof(markerBytes).ShouldNotBeNull();
+        Dapr.DaprException rejection = nativeFailure.ShouldBeOfType<Dapr.DaprException>();
+        TestContext.Current.TestOutputHelper!.WriteLine(
+            $"runtime={runtime}; deadline={deadlineBearing}; status={result.Status}; reason={result.RecoveryReason}; marker={marker.Status}");
+        result.IsSuccess.ShouldBeFalse();
+        ((byte[]?)await db.HashGetAsync(Key(guarded), "data")).ShouldBe(newerGuard);
+        if (atomicRejection)
         {
-            string tenant = "unqualified-transaction-" + Guid.NewGuid().ToString("N");
-            string model = tenant + ":model";
-            string guarded = tenant + ":guarded";
-            await client.SaveStateAsync("statestore", guarded, Value(2));
-            (_, string staleETag) = await client.GetStateAndETagAsync<JsonObject>("statestore", guarded);
-            await client.SaveStateAsync("statestore", guarded, Value(3));
-            IDatabase db = _redis.GetDatabase();
-            byte[] newerGuard = (byte[])(await db.HashGetAsync(Key(guarded), "data"))!;
-            ReadModelBatchOperation operation = deadlineBearing
-                ? ReadModelBatchOperation.WriteExpiring(model, Value(1), ReadModelBatchConcurrency.LastWrite, expiresAtUtc: deadline)
-                : ReadModelBatchOperation.Write(model, Value(1), ReadModelBatchConcurrency.LastWrite);
-            var batch = new ReadModelBatch(new("statestore", tenant, "widget", "owner", "detail", "provider-probe"),
-                [operation, ReadModelBatchOperation.Write(guarded, Value(9), ReadModelBatchConcurrency.Match(staleETag))]);
-            Exception? nativeFailure = null;
-            var observed = new ObservedTransactionLiveAccessor(new DaprReadModelBatchStateAccessor(client, "statestore"),
-                error => nativeFailure = error);
-            ReadModelBatchResult result = await new ReadModelBatchProtocol(observed, options, NullLogger.Instance)
-                .ExecuteAsync(batch, null, CancellationToken.None);
-            byte[] markerBytes = (byte[])(await db.HashGetAsync(Key(batch.Scope.ComputeMarkerKey()), "data"))!;
-            ReadModelBatchMarker marker = ReadModelBatchMarker.ReadProof(markerBytes)!;
-            RedisValue persisted = await db.HashGetAsync(Key(model), "data");
-            TestContext.Current.TestOutputHelper!.WriteLine($"forced-provider-observation;deadline={deadlineBearing};status={result.Status};reason={result.RecoveryReason};marker={marker.Status};marker-base64={Convert.ToBase64String(markerBytes)};model-base64={Convert.ToBase64String((byte[])persisted!)};newer-guard-base64={Convert.ToBase64String(newerGuard)}");
-            nativeFailure.ShouldBeOfType<Dapr.DaprException>();
-            nativeFailure.ToString().ShouldContain("failed to set key");
+            rejection.InnerException.ShouldBeOfType<RpcException>().Status.Detail.ShouldContain("etag mismatch", Case.Insensitive);
+            result.Status.ShouldBe(ReadModelBatchStatus.Conflict);
+            result.ConflictKind.ShouldBe(ReadModelBatchConflictKind.Optimistic);
+            result.RecoveryReason.ShouldBe("transaction-precondition");
+            marker.Status.ShouldBe(ReadModelBatchMarkerStatus.Aborted);
+        }
+        else
+        {
+            rejection.ToString().ShouldContain($"failed to set key {Key(guarded)}");
             result.Status.ShouldBe(ReadModelBatchStatus.Indeterminate);
-            result.IsSuccess.ShouldBeFalse();
+            result.RecoveryReason.ShouldBe("transaction-partial");
             marker.Status.ShouldBe(ReadModelBatchMarkerStatus.Completed);
-            ((byte[])(await db.HashGetAsync(Key(guarded), "data"))!).ShouldBe(newerGuard);
-            persisted.IsNull.ShouldBeFalse("the fixture provider exposes a partial mutation before rejecting the stale guarded participant");
+        }
+
+        (byte[]? originalModel, TimeSpan? originalTtl) = await AssertModelAsync();
+        if (originalTtl.HasValue)
+        {
+            // Separate the PTTL reads enough to detect a refresh, even on a fast local retry.
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TestContext.Current.CancellationToken);
+        }
+
+        ReadModelBatchResult retry = await new ReadModelBatchProtocol(observed, options, NullLogger.Instance)
+            .ExecuteAsync(batch, null, TestContext.Current.CancellationToken);
+        observed.TransactionCalls.ShouldBe(1, "retry must use persisted evidence instead of redispatching");
+        retry.IsSuccess.ShouldBeFalse();
+        retry.Status.ShouldBe(result.Status);
+        retry.ConflictKind.ShouldBe(result.ConflictKind);
+        retry.RecoveryReason.ShouldBe(atomicRejection ? "transaction-precondition" : "transaction-partial-on-retry");
+        ((byte[]?)await db.HashGetAsync(markerKey, "data")).ShouldBe(markerBytes);
+        ((byte[]?)await db.HashGetAsync(Key(guarded), "data")).ShouldBe(newerGuard);
+        (byte[]? modelAfterRetry, TimeSpan? ttlAfterRetry) = await AssertModelAsync();
+        modelAfterRetry.ShouldBe(originalModel);
+        if (originalTtl is TimeSpan before)
+        {
+            ttlAfterRetry.ShouldNotBeNull().ShouldBeLessThan(before);
+        }
+
+        async Task<(byte[]? Model, TimeSpan? Ttl)> AssertModelAsync()
+        {
+            if (atomicRejection)
+            {
+                (await db.KeyExistsAsync(Key(model))).ShouldBeFalse();
+                (await db.KeyTimeToLiveAsync(Key(model))).ShouldBeNull();
+                return (null, null);
+            }
+
+            byte[] persisted = ((byte[]?)await db.HashGetAsync(Key(model), "data"))
+                .ShouldNotBeNull("legacy Redis persists the unguarded write before rejecting the stale guarded write");
             (await new DaprReadModelStore(client, Options.Create(options)).GetAsync<JsonObject>("statestore", model))
-                .Value!["count"]!.GetValue<int>().ShouldBe(1); // A misqualified transaction can expose partial rows; refusal is completion-only.
+                .Value!["count"]!.GetValue<int>().ShouldBe(1);
             if (deadlineBearing)
             {
-                ReadModelBatchExpiringValue.Decode((byte[])persisted!).Deadline.ShouldBe(deadline);
+                ReadModelBatchExpiringValue.Decode(persisted).Deadline.ShouldBe(deadline);
                 TimeSpan ttl = (await db.KeyTimeToLiveAsync(Key(model))).ShouldNotBeNull();
                 ttl.ShouldBeGreaterThan(TimeSpan.Zero);
+                ttl.ShouldBeGreaterThan(TimeSpan.FromSeconds(29) - Stopwatch.GetElapsedTime(firstAttemptStarted));
                 ttl.ShouldBeLessThanOrEqualTo(TimeSpan.FromSeconds(30));
+                return (persisted, ttl);
             }
-            else (await db.KeyTimeToLiveAsync(Key(model))).ShouldBeNull();
-            (await new ReadModelBatchProtocol(observed, options, NullLogger.Instance)
-                .ExecuteAsync(batch, null, CancellationToken.None)).Status.ShouldBe(ReadModelBatchStatus.Indeterminate);
-            ((byte[])(await db.HashGetAsync(Key(batch.Scope.ComputeMarkerKey()), "data"))!).ShouldBe(markerBytes);
-            ((byte[])(await db.HashGetAsync(Key(guarded), "data"))!).ShouldBe(newerGuard);
-            TestContext.Current.TestOutputHelper!.WriteLine($"deadline={deadlineBearing}; stale-guard-reached-provider=true; newer-guard-bytes-preserved=true; partial-model-persisted=true; marker=Completed; SDK-success=false; retry-success=false; native={nativeFailure.InnerException?.Message}");
+
+            (await db.KeyTimeToLiveAsync(Key(model))).ShouldBeNull();
+            return (persisted, null);
         }
     }
 

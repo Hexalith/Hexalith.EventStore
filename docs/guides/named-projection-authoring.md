@@ -89,10 +89,12 @@ and enforces that clock while hiding pending batch envelopes; `SnapshotRaw` copi
 bytes for assertions. The in-memory fake does not emulate provider TTL deletion; use the real sidecar
 lane to qualify physical retention.
 
-`TransactionQualified` still requires separate provider atomicity and CAS qualification. The live Redis
-profile remains `Resumable`: forcing the transactional profile can expose partially written rows before
-its marker update fails. An `Indeterminate` result refuses completion; it does not establish rollback or
-hidden-row safety for a misqualified provider.
+`TransactionQualified` still requires separate provider atomicity and CAS qualification. The Redis
+profile remains `Resumable`. Legacy Dapr Redis can leave partial rows even when the transaction reports
+an error. An `Indeterminate` result refuses completion and says nothing about rollback or row visibility.
+Starting with Dapr 1.19.2, standalone Redis rejects the entire transaction on a stale ETag. This does
+not qualify Redis Cluster transactions spanning multiple hash slots or change EventStore's default.
+[Dapr 1.19.2 release notes](https://github.com/dapr/dapr/releases/tag/v1.19.2#state-stores-did-not-enforce-etags-and-first-write-consistently)
 
 ## Compatibility and rebuild boundary
 
