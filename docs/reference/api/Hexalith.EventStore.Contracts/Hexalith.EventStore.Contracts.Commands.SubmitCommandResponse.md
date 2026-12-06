@@ -10,34 +10,46 @@ API\-facing response DTO returned when a command is accepted by the EventStore g
 public record SubmitCommandResponse : System.IEquatable<Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse>
 ```
 
-Inheritance [System\.Object](https://learn.microsoft.com/en-us/dotnet/api/system.object 'System\.Object') &#129106; SubmitCommandResponse
+Inheritance [System\.Object](https://learn.microsoft.com/en-us/dotnet/api/system.object 'System\.Object') → SubmitCommandResponse
 
 Implements [System\.IEquatable&lt;](https://learn.microsoft.com/en-us/dotnet/api/system.iequatable-1 'System\.IEquatable\`1')[SubmitCommandResponse](Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.md 'Hexalith\.EventStore\.Contracts\.Commands\.SubmitCommandResponse')[&gt;](https://learn.microsoft.com/en-us/dotnet/api/system.iequatable-1 'System\.IEquatable\`1')
 ### Constructors
 
-<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.SubmitCommandResponse(string)'></a>
+<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.SubmitCommandResponse(string,System.Nullable_System.Text.Json.JsonElement_,string)'></a>
 
-## SubmitCommandResponse\(string\) Constructor
+## SubmitCommandResponse\(string, Nullable\<JsonElement\>, string\) Constructor
 
 API\-facing response DTO returned when a command is accepted by the EventStore gateway\.
 
 ```csharp
-public SubmitCommandResponse(string CorrelationId);
+public SubmitCommandResponse(string CorrelationId, System.Nullable<System.Text.Json.JsonElement> ResultPayload=null, string? MessageId=null);
 ```
 #### Parameters
 
-<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.SubmitCommandResponse(string).CorrelationId'></a>
+<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.SubmitCommandResponse(string,System.Nullable_System.Text.Json.JsonElement_,string).CorrelationId'></a>
 
 `CorrelationId` [System\.String](https://learn.microsoft.com/en-us/dotnet/api/system.string 'System\.String')
 
-The correlation identifier used to track command processing status\.
+The correlation identifier used for distributed tracing\.
+
+<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.SubmitCommandResponse(string,System.Nullable_System.Text.Json.JsonElement_,string).ResultPayload'></a>
+
+`ResultPayload` [System\.Nullable&lt;](https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1 'System\.Nullable\`1')[System\.Text\.Json\.JsonElement](https://learn.microsoft.com/en-us/dotnet/api/system.text.json.jsonelement 'System\.Text\.Json\.JsonElement')[&gt;](https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1 'System\.Nullable\`1')
+
+Optional enriched result payload for completed synchronous command submissions\.
+
+<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.SubmitCommandResponse(string,System.Nullable_System.Text.Json.JsonElement_,string).MessageId'></a>
+
+`MessageId` [System\.String](https://learn.microsoft.com/en-us/dotnet/api/system.string 'System\.String')
+
+The canonical message identifier used to track command processing status\.
 ### Properties
 
 <a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.CorrelationId'></a>
 
 ## SubmitCommandResponse\.CorrelationId Property
 
-The correlation identifier used to track command processing status\.
+The correlation identifier used for distributed tracing\.
 
 ```csharp
 public string CorrelationId { get; init; }
@@ -45,3 +57,42 @@ public string CorrelationId { get; init; }
 
 #### Property Value
 [System\.String](https://learn.microsoft.com/en-us/dotnet/api/system.string 'System\.String')
+
+<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.MessageId'></a>
+
+## SubmitCommandResponse\.MessageId Property
+
+The canonical message identifier used to track command processing status\.
+
+```csharp
+public string? MessageId { get; init; }
+```
+
+#### Property Value
+[System\.String](https://learn.microsoft.com/en-us/dotnet/api/system.string 'System\.String')
+
+<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.ResultPayload'></a>
+
+## SubmitCommandResponse\.ResultPayload Property
+
+Optional enriched result payload for completed synchronous command submissions\.
+
+```csharp
+public System.Nullable<System.Text.Json.JsonElement> ResultPayload { get; init; }
+```
+
+#### Property Value
+[System\.Nullable&lt;](https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1 'System\.Nullable\`1')[System\.Text\.Json\.JsonElement](https://learn.microsoft.com/en-us/dotnet/api/system.text.json.jsonelement 'System\.Text\.Json\.JsonElement')[&gt;](https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1 'System\.Nullable\`1')
+
+<a name='Hexalith.EventStore.Contracts.Commands.SubmitCommandResponse.ResultPayloadOmissionReason'></a>
+
+## SubmitCommandResponse\.ResultPayloadOmissionReason Property
+
+Explains the absence of a result payload when command state is known\.
+
+```csharp
+public System.Nullable<Hexalith.EventStore.Contracts.Commands.ResultPayloadOmissionReason> ResultPayloadOmissionReason { get; init; }
+```
+
+#### Property Value
+[System\.Nullable&lt;](https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1 'System\.Nullable\`1')[ResultPayloadOmissionReason](Hexalith.EventStore.Contracts.Commands.ResultPayloadOmissionReason.md 'Hexalith\.EventStore\.Contracts\.Commands\.ResultPayloadOmissionReason')[&gt;](https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1 'System\.Nullable\`1')

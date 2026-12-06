@@ -1390,8 +1390,31 @@ EVENTSTORE_DAPR_RUNTIME_PROFILE=original \
 run-with-temp python3 -B -m unittest discover -s tools/tests -p test_package_consumer_environment.py
 ```
 
-The replacement PR, its required green checks on the exact candidate SHA,
-and explicit maintainer approval or merge are still required for `done`.
+[PR #425](https://github.com/Hexalith/Hexalith.EventStore/pull/425) is the
+replacement review for exact head `69b05b967b52fc39e8ee0c3bd71a85ad2f38e53b`.
+GitHub registered [CI](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292569)
+and [live-sidecar integration](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292353)
+on that SHA. The full Server suite on that exact commit built in Release.
+With the root-declared Tenants source present and an empty disposable
+NuGet cache, it passed 8,976 tests, with zero failures and 25 existing skips.
+The first local run lacked the Tenants source and restored a cached
+Tenants.Contracts 7.0.0 archive whose SHA-256 did not match the published
+artifact. Neither fixture constraint was relaxed for the clean run.
+
+```bash
+project=Hexalith.EventStore.Server.Tests
+dotnet build "tests/$project/$project.csproj" -c Release -warnaserror -m:1 \
+  -p:UseHexalithProjectReferences=false --verbosity quiet
+dotnet "tests/$project/bin/Release/net11.0/$project.dll"
+```
+
+The [non-required legacy Phase 4 fixture job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292378/job/146040128287)
+still finds zero tests, as on the preceding `main` run. The separate
+[non-required payload lifecycle job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292250/job/146040128972)
+installs Dapr 1.19.3 from the base branch configuration, while its PF-02
+fixture requires 1.18.7. The [base branch job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47635374161)
+failed with the same mismatch. Required green checks and explicit
+maintainer approval or merge are still required for `done`.
 
 ## Migrated epic acceptance criteria
 

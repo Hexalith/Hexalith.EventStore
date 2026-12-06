@@ -53,9 +53,10 @@ public interface IEventStoreGatewayClient {
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The recorded status, or <c>null</c> when no status exists for the identifier.</returns>
     /// <remarks>
-    /// The current gateway requires the original explicitly authorized tenant or platform scope on the HTTP
-    /// request. Only older gateways that still support correlation lookup can resolve a tracing correlation
-    /// identifier in place of the accepted message ID.
+    /// Configure the HTTP client or a delegating handler to send the original authorized scope on the status
+    /// request: <c>X-Hexalith-Tenant</c> for tenant scope or <c>X-Hexalith-Scope</c> for platform scope, never both.
+    /// Only older gateways that still support correlation lookup can resolve a tracing correlation identifier
+    /// in place of the accepted message ID.
     ///
     /// The default preserves compatibility with gateway implementations created before status reads were added and
     /// fails closed by reporting no recorded status.

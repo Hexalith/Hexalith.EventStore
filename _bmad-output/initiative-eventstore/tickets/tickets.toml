@@ -6,27 +6,6 @@ description = "Domain authors can build complete EventStore-backed services with
 covers = ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R33", "R36", "R39", "R43", "R44", "R45", "R49", "R51", "R52", "R53"]
 
 [[epic]]
-id = 2
-slug = "epic-api-and-ui-developers-get-safe-integration-surfaces"
-title = "API and UI Developers Get Safe Integration Surfaces"
-description = "Developers can expose typed external REST APIs and build interactive clients through supported gateway contracts while preserving metadata, scoping, and projection truth."
-covers = ["R4", "R11", "R12", "R13", "R14", "R15", "R16", "R21", "R22", "R26", "R30", "R31", "R34", "R36", "R38", "R39", "R42", "R43", "R45", "R46", "R49", "R50", "R51", "R52", "R53"]
-
-[[epic]]
-id = 3
-slug = "epic-maintainers-can-release-reproducible-verifiable-artifacts"
-title = "Maintainers Can Release Reproducible, Verifiable Artifacts"
-description = "Maintainers can build, test, package, publish, and verify EventStore independently of local checkout state, reject invalid candidates without granting authority, and prove exact package and deployed-runtime lineage for a conforming release."
-covers = ["R5", "R8", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R32", "R34", "R36", "R38", "R39", "R43", "R46", "R47", "R48", "R49", "R52", "R53", "R54"]
-
-[[epic]]
-id = 4
-slug = "epic-operators-can-trust-command-and-event-integrity"
-title = "Operators Can Trust Command and Event Integrity"
-description = "Operators can rely on stable event identity, durable idempotency admission, deterministic replay, crash recovery, and evidence-driven append behavior under concurrency and failure."
-covers = ["R15", "R24", "R25", "R26", "R27", "R28", "R29", "R43", "R44", "R45", "R53"]
-
-[[epic]]
 id = 5
 slug = "epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries"
 title = "Tenants and Administrators Are Protected by Fail-Closed Boundaries"
@@ -34,11 +13,48 @@ description = "Tenants and administrators receive consistent fail-closed authent
 covers = ["R12", "R15", "R26", "R30", "R31", "R32", "R34", "R38", "R39", "R40", "R41", "R44", "R49", "R53", "R54"]
 
 [[epic]]
+id = 3
+slug = "epic-maintainers-can-release-reproducible-verifiable-artifacts"
+title = "Maintainers Can Release Reproducible, Verifiable Artifacts"
+description = "Maintainers can build, test, package, publish, and verify EventStore independently of local checkout state, reject invalid candidates without granting authority, and prove exact package and deployed-runtime lineage for a conforming release."
+covers = ["R5", "R8", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R32", "R34", "R36", "R38", "R39", "R43", "R46", "R47", "R48", "R49", "R52", "R53", "R54"]
+after = [
+    { epic = 1, needs = "Owner-approved parity closure and runtime pin (1.20)." },
+    { epic = 5, needs = "Production DAPR component and ACL parity (5.7)." },
+]
+
+[[epic]]
+id = 2
+slug = "epic-api-and-ui-developers-get-safe-integration-surfaces"
+title = "API and UI Developers Get Safe Integration Surfaces"
+description = "Developers can expose typed external REST APIs and build interactive clients through supported gateway contracts while preserving metadata, scoping, and projection truth."
+covers = ["R4", "R11", "R12", "R13", "R14", "R15", "R16", "R21", "R22", "R26", "R30", "R31", "R34", "R36", "R38", "R39", "R42", "R43", "R45", "R46", "R49", "R50", "R51", "R52", "R53"]
+after = [
+    { epic = 1, needs = "Domain query routing and response provenance (1.2) and the approved runtime pin (1.20)." },
+    { epic = 5, needs = "Route and idempotency catalog schema, codec, and envelope (5.12)." },
+    { epic = 3, needs = "Public-surface compatibility baseline and release gate (3.18)." },
+]
+
+[[epic]]
+id = 4
+slug = "epic-operators-can-trust-command-and-event-integrity"
+title = "Operators Can Trust Command and Event Integrity"
+description = "Operators can rely on stable event identity, durable idempotency admission, deterministic replay, crash recovery, and evidence-driven append behavior under concurrency and failure."
+covers = ["R15", "R24", "R25", "R26", "R27", "R28", "R29", "R43", "R44", "R45", "R53"]
+after = [
+    { epic = 1, needs = "Domain query routing and response provenance (1.2)." },
+    { epic = 2, needs = "Provenance consumption in generated REST and Tenants (2.11)." },
+]
+
+[[epic]]
 id = 6
 slug = "epic-long-lived-streams-remain-efficient-and-evolvable"
 title = "Long-Lived Streams Remain Efficient and Evolvable"
 description = "Platform users can operate long-lived streams with bounded snapshot and projection cost, sequence-safe projection updates, event schema versioning/upcasting, validated event metadata, and cancellation-aware processing seams."
 covers = ["R33", "R43", "R44", "R45", "R49", "R53", "R55", "R56"]
+after = [
+    { epic = 1, needs = "Projection-handler delivery idempotency (1.18)." },
+]
 
 [[epic]]
 id = 7
@@ -46,6 +62,12 @@ slug = "epic-operators-can-diagnose-recover-and-administer-honestly"
 title = "Operators Can Diagnose, Recover, and Administer Honestly"
 description = "Operators can inspect delivery and projection evidence, recover poison events, use an accessible consolidated Admin UI, retrieve production secrets safely, and distinguish implemented, unavailable, accepted, and confirmed operations."
 covers = ["R13", "R15", "R34", "R35", "R38", "R39", "R41", "R42", "R43", "R44", "R47", "R48", "R49", "R51", "R52", "R53", "R54"]
+after = [
+    { epic = 1, needs = "Domain query routing and response provenance (1.2) and coordinated read-model and checkpoint erasure (1.14)." },
+    { epic = 5, needs = "Admin endpoint and tenant filters (5.2), production authentication safeguards (5.3), and AppHost component-loading parity (5.6)." },
+    { epic = 3, needs = "Verified OCI provenance (3.14), the Dapr boundary inventory (3.17), and production runtime and broker qualification (3.21)." },
+    { epic = 4, needs = "Stable event identity and duplicate-result fidelity (4.1)." },
+]
 
 [[epic]]
 id = 8
