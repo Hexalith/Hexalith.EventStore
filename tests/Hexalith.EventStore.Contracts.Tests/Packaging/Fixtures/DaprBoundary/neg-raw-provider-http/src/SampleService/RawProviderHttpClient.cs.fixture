@@ -1,0 +1,6 @@
+namespace SampleService;
+
+public sealed class RawProviderHttpClient
+{
+    public static Uri Target => new("https://example.documents.azure.com/dbs/events");
+}

@@ -1,0 +1,8 @@
+using Npgsql;
+
+namespace SampleService;
+
+public sealed class DirectDatabaseStore
+{
+    public static string Describe() => nameof(NpgsqlConnection);
+}

@@ -1,0 +1,8 @@
+using StackExchange.Redis;
+
+namespace UnauthorizedHost;
+
+public sealed class UnauthorizedAdapter
+{
+    public static string Name => nameof(ConnectionMultiplexer);
+}

@@ -1,0 +1,21 @@
+schema_version: 1
+updated: '2026-12-06'
+status: partial-unresolved
+conformance_status: partial-unresolved
+accepted_exceptions:
+  - id: synthetic-invalid-trigger
+    disposition: accepted-scoped-exception
+    accepted: '2026-12-06'
+    owner: Fixture owner
+    owner_story: fixture-story
+    decision: Missing allowed path and placeholder trigger must fail
+    operations: [op-a]
+    missing_guarantees: [gap-a]
+    allowed_paths: [src/DeletedProject/NoLongerExists.csproj]
+    isolated_adapter: Isolated
+    credential_boundary: None
+    not_granted: [No expansion]
+    evidence: fixture-evidence
+    guard_handoff: 3-17-dapr-boundary-inventory-and-enforcement
+    review_removal_trigger: TBD
+unresolved: []

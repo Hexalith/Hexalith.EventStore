@@ -1,0 +1,6 @@
+namespace Sample.Api.GeneratedHost;
+
+public sealed class GeneratedController
+{
+    public static string ProhibitedEndpoint => "https://contoso.vault.azure.net/keys/demo";
+}

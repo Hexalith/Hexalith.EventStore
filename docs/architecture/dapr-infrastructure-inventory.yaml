@@ -1,0 +1,1139 @@
+# Authoritative AD-34 Dapr Infrastructure Operation, Dependency, and Actor-State Inventory
+# Owned by Story 3.17 (Dapr Boundary Inventory and Enforcement).
+# Bound to references/Hexalith.Builds gitlink and verified by DaprInfrastructureBoundaryTests.
+schema_version: 1
+updated: '2026-12-06'
+conformance_status: partial-unresolved
+status: partial-unresolved
+policy: _bmad-output/planning-artifacts/prd.md#84-dapr-infrastructure-boundary
+owner_story: 3-17-dapr-boundary-inventory-and-enforcement
+exception_register: docs/architecture/dapr-infrastructure-exceptions.yaml
+boundary_guide: docs/concepts/dapr-infrastructure-boundary.md
+builds_gitlink: e4c75d97deb0a22ea277dcffe4712f65ba62aad0
+
+bound_versions:
+  dapr_runtime: '1.19.2'
+  dapr_sdk: '1.19.1'
+  dapr_cli: '1.19.1'
+  aspire_apphost_sdk: '17.0.1'
+  aspire_hosting_dapr: '17.0.0-preview.1.261120-0454'
+  signalr_stackexchange_redis: '11.0.0'
+  stackexchange_redis: '3.4.35'
+  azure_core: '1.65.0'
+  azure_identity: '1.21.0'
+  azure_security_keyvault_keys: '4.10.2'
+  opentelemetry: '1.21.0'
+
+profiles:
+  - id: development-apphost
+    status: active-development-fixture
+    description: >-
+      Local Aspire AppHost composition using Redis statestore (keyPrefix: none) and local sidecars.
+      Test fixture only; never substitutes for Platform composition or AD-26 production qualification.
+  - id: production-postgresql-kafka-v1
+    status: target-unqualified
+    description: >-
+      AD-26 adopted MVP production target: per-app state.postgresql/v1 actor state stores with Path C1
+      PL/pgSQL write-once/StateRevision trigger and DB role isolation, pubsub.kafka/v1 durable broker,
+      OpenBao (secretstores.hashicorp.vault/v1), provider-neutral OIDC workload issuer, and OQ8
+      oq8-postgresql-v1. Remains unqualified pending Stories 3.21 Phase B, 4.16, 5.6, 5.7, 7.6, 7.22, and 3.19.
+  - id: qualification-kafka-phase-a
+    status: phase-a-passed-production-unqualified
+    description: >-
+      Story 3.21 Phase A local/CI broker qualification profile (pubsub.kafka/v1 on daprd 1.19.2,
+      runtime-lock-1.19.2-kafka-only-v2.json). Passed 12/12 vectors in GitHub Actions run 46700491285;
+      remains unqualified for production pending Story 3.21 Phase B Kubernetes 9/9 + Platform 4.17 7/7 rehearsal.
+  - id: deferred-azure-keyvault
+    status: deferred-unqualified
+    description: >-
+      Deferred post-MVP Azure Key Vault payload-protection companion profile (Story 8.6). Scoped local
+      SDK exception covers offline/local companion implementation only; Azure custody, live conformance,
+      packaging, and Server activation remain unauthorized.
+  - id: deferred-cosmos-servicebus-rabbitmq
+    status: deferred-unsupported
+    description: >-
+      Non-authorizing repository templates (deploy/dapr/statestore-cosmosdb.yaml, pubsub-servicebus.yaml,
+      pubsub-rabbitmq.yaml, samples/dapr-components/*, samples/deploy/kubernetes/*). Excluded from MVP
+      AD-26 promotion unless separately qualified under an approved architecture decision.
+
+evaluated_universe:
+  solution_file: Hexalith.EventStore.slnx
+  solution_projects: 64
+  total_csproj: 74
+  release_packages_manifest: tools/release-packages.json
+  release_packages: 14
+  by_directory:
+    src: 22
+    samples: 6
+    tests: 41
+    perf: 1
+    tools: 4
+  modes:
+    - id: debug-source
+      configuration: Debug
+      use_hexalith_project_references: true
+    - id: release-package
+      configuration: Release
+      use_hexalith_project_references: false
+  linked_compile_boundaries:
+    - project: src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
+      source_pattern: '../Hexalith.EventStore/**/*.cs'
+      observed_linked_count: 146
+      significant_linked_paths:
+        - src/Hexalith.EventStore/SignalRHub/SignalRServiceCollectionExtensions.cs
+        - src/Hexalith.EventStore/SignalRHub/SignalROptions.cs
+        - src/Hexalith.EventStore/SignalRHub/ValidateSignalROptions.cs
+        - src/Hexalith.EventStore/SignalRHub/SignalRRuntimeProofEndpoints.cs
+        - src/Hexalith.EventStore/SignalRHub/SignalRRuntimeProofIdentity.cs
+        - src/Hexalith.EventStore/Configuration/DaprRateLimitConfigSync.cs
+        - src/Hexalith.EventStore/HealthChecks/DaprActorPlacementProbe.cs
+      notes: >-
+        Packable release package Gateway compiles linked EventStore host source, including the
+        SignalR Redis backplane registration covered by accepted-scoped-exception signalr-replica-distribution.
+    - project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+      source_pattern: '../Hexalith.EventStore.PayloadProtection/*.cs'
+      observed_linked_count: 171
+      significant_linked_paths:
+        - src/Hexalith.EventStore.PayloadProtection/DaprCryptographyGrpcTransport.cs
+        - src/Hexalith.EventStore.PayloadProtection/DaprCryptographyPayloadProtectionBackend.cs
+        - src/Hexalith.EventStore.PayloadProtection/DaprPayloadProtectionBackend.cs
+        - src/Hexalith.EventStore.PayloadProtection/DaprPayloadProtectionStateStore.cs
+      notes: >-
+        Packable release package Server compiles linked provider-neutral PayloadProtection core source;
+        excludes AzureKeyVault companion (zero Azure SDK references enter Server).
+    - project: tools/ProductionProfileBridge/ProductionProfileBridge.csproj
+      source_pattern: '../../src/Hexalith.EventStore.Contracts/Deployment/*.cs'
+      observed_linked_count: 38
+      significant_linked_paths:
+        - src/Hexalith.EventStore.Contracts/Deployment/ProductionProfile.cs
+      notes: >-
+        Non-packable CLI bridge linking 38 Contracts/Deployment files (39 total Compile items) for
+        Python publication-authority / production-profile validation tools.
+  generated_host_boundaries:
+    - generator_project: src/Hexalith.EventStore.RestApi.Generators/Hexalith.EventStore.RestApi.Generators.csproj
+      consumer_projects:
+        - samples/Hexalith.EventStore.Sample.Api/Hexalith.EventStore.Sample.Api.csproj
+        - samples/Hexalith.EventStore.Sample.Api.GeneratedCodeQuality/Hexalith.EventStore.Sample.Api.GeneratedCodeQuality.csproj
+      emitted_transport: IEventStoreGatewayClient
+      notes: >-
+        Roslyn netstandard2.0 source generator emits MVC controllers delegating exclusively to
+        IEventStoreGatewayClient (AD-4). Emits zero database drivers, broker clients, cloud SDKs,
+        raw provider HTTP calls, or provider credentials.
+  projects:
+    - { path: src/Hexalith.EventStore/Hexalith.EventStore.csproj, category: src, in_solution: true, release_package: false, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.Admin.Abstractions/Hexalith.EventStore.Admin.Abstractions.csproj, category: src, in_solution: true, release_package: true, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.Admin.Cli/Hexalith.EventStore.Admin.Cli.csproj, category: src, in_solution: true, release_package: true, classification: public-client-transport }
+    - { path: src/Hexalith.EventStore.Admin.Mcp/Hexalith.EventStore.Admin.Mcp.csproj, category: src, in_solution: true, release_package: false, classification: public-client-transport }
+    - { path: src/Hexalith.EventStore.Admin.Server/Hexalith.EventStore.Admin.Server.csproj, category: src, in_solution: true, release_package: true, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.Admin.Server.Host/Hexalith.EventStore.Admin.Server.Host.csproj, category: src, in_solution: true, release_package: false, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.Admin.UI/Hexalith.EventStore.Admin.UI.csproj, category: src, in_solution: true, release_package: false, classification: public-client-transport }
+    - { path: src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj, category: src, in_solution: true, release_package: false, classification: provisioning-orchestration }
+    - { path: src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj, category: src, in_solution: true, release_package: true, classification: provisioning-orchestration }
+    - { path: src/Hexalith.EventStore.Client/Hexalith.EventStore.Client.csproj, category: src, in_solution: true, release_package: true, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.Contracts/Hexalith.EventStore.Contracts.csproj, category: src, in_solution: true, release_package: true, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.DomainService/Hexalith.EventStore.DomainService.csproj, category: src, in_solution: true, release_package: true, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj, category: src, in_solution: true, release_package: true, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.Operations/Hexalith.EventStore.Operations.csproj, category: src, in_solution: true, release_package: false, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.PayloadProtection/Hexalith.EventStore.PayloadProtection.csproj, category: src, in_solution: true, release_package: false, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.PayloadProtection.AzureKeyVault/Hexalith.EventStore.PayloadProtection.AzureKeyVault.csproj, category: src, in_solution: true, release_package: false, classification: accepted-scoped-exception }
+    - { path: src/Hexalith.EventStore.RestApi.Generators/Hexalith.EventStore.RestApi.Generators.csproj, category: src, in_solution: true, release_package: true, classification: public-client-transport }
+    - { path: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj, category: src, in_solution: true, release_package: true, classification: shipped-runtime }
+    - { path: src/Hexalith.EventStore.ServiceDefaults/Hexalith.EventStore.ServiceDefaults.csproj, category: src, in_solution: true, release_package: true, classification: telemetry-transport }
+    - { path: src/Hexalith.EventStore.SignalR/Hexalith.EventStore.SignalR.csproj, category: src, in_solution: true, release_package: true, classification: public-client-transport }
+    - { path: src/Hexalith.EventStore.Testing/Hexalith.EventStore.Testing.csproj, category: src, in_solution: true, release_package: true, classification: test-tooling-diagnostics }
+    - { path: src/Hexalith.EventStore.Testing.Integration/Hexalith.EventStore.Testing.Integration.csproj, category: src, in_solution: true, release_package: true, classification: unresolved }
+    - { path: samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csproj, category: samples, in_solution: true, release_package: false, classification: shipped-runtime }
+    - { path: samples/Hexalith.EventStore.Sample.Api/Hexalith.EventStore.Sample.Api.csproj, category: samples, in_solution: true, release_package: false, classification: public-client-transport }
+    - { path: samples/Hexalith.EventStore.Sample.Api.GeneratedCodeQuality/Hexalith.EventStore.Sample.Api.GeneratedCodeQuality.csproj, category: samples, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: samples/Hexalith.EventStore.Sample.BlazorUI/Hexalith.EventStore.Sample.BlazorUI.csproj, category: samples, in_solution: true, release_package: false, classification: public-client-transport }
+    - { path: samples/Hexalith.EventStore.Sample.Contracts/Hexalith.EventStore.Sample.Contracts.csproj, category: samples, in_solution: true, release_package: false, classification: shipped-runtime }
+    - { path: samples/Hexalith.EventStore.Sample.Tests/Hexalith.EventStore.Sample.Tests.csproj, category: samples, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: perf/Hexalith.EventStore.LoadTests/Hexalith.EventStore.LoadTests.csproj, category: perf, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tools/Hexalith.EventStore.CatalogConstruction/Hexalith.EventStore.CatalogConstruction.csproj, category: tools, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tools/Hexalith.EventStore.RuntimeIdentityProbe/Hexalith.EventStore.RuntimeIdentityProbe.csproj, category: tools, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tools/ProductionProfileBridge/ProductionProfileBridge.csproj, category: tools, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tools/ext-protection-1/runtime-closure/RuntimeClosure.csproj, category: tools, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Admin.Abstractions.Tests/Hexalith.EventStore.Admin.Abstractions.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Admin.Cli.Tests/Hexalith.EventStore.Admin.Cli.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Admin.Mcp.Tests/Hexalith.EventStore.Admin.Mcp.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Admin.Server.Host.Tests/Hexalith.EventStore.Admin.Server.Host.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Admin.Server.Tests/Hexalith.EventStore.Admin.Server.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Admin.UI.E2E/Hexalith.EventStore.Admin.UI.E2E.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Admin.UI.Tests/Hexalith.EventStore.Admin.UI.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Client.TestContracts/Hexalith.EventStore.Client.TestContracts.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Client.Tests/Hexalith.EventStore.Client.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Contracts.Tests/Hexalith.EventStore.Contracts.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.DomainService.Tests/Hexalith.EventStore.DomainService.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.DurableTaskLookupHost/Hexalith.EventStore.DurableTaskLookupHost.csproj, category: tests, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.FoldedSnapshotFixture/Hexalith.EventStore.FoldedSnapshotFixture.csproj, category: tests, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.LoadTests.Tests/Hexalith.EventStore.LoadTests.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Operations.Tests/Hexalith.EventStore.Operations.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.Tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PayloadProtection.Tests/Hexalith.EventStore.PayloadProtection.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Platform.IntegrationTests/Hexalith.EventStore.Platform.IntegrationTests.csproj, category: tests, in_solution: true, release_package: false, classification: unresolved }
+    - { path: tests/Hexalith.EventStore.ProviderVerification/Hexalith.EventStore.ProviderVerification.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.ProviderVerification.Tests/Hexalith.EventStore.ProviderVerification.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Domain/Domain.csproj, category: tests, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/Host.csproj, category: tests, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Probe/Probe.csproj, category: tests, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.PublishedCompatibility.Tests/Hexalith.EventStore.PublishedCompatibility.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.QueryRouting.Tests/Hexalith.EventStore.QueryRouting.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.QuerySelectorFixture/Hexalith.EventStore.QuerySelectorFixture.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.RestApi.Generators.Tests/Hexalith.EventStore.RestApi.Generators.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Sample.Tests/Hexalith.EventStore.Sample.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Hexalith.EventStore.Server.LiveSidecar.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.ServiceDefaults.Tests/Hexalith.EventStore.ServiceDefaults.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Sharding.TestHost/Hexalith.EventStore.Sharding.TestHost.csproj, category: tests, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Sharding.Tests/Hexalith.EventStore.Sharding.Tests.csproj, category: tests, in_solution: false, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.SignalR.Tests/Hexalith.EventStore.SignalR.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.TestSubscriber/Hexalith.EventStore.TestSubscriber.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Testing.Integration.Tests/Hexalith.EventStore.Testing.Integration.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+    - { path: tests/Hexalith.EventStore.Testing.Tests/Hexalith.EventStore.Testing.Tests.csproj, category: tests, in_solution: true, release_package: false, classification: test-tooling-diagnostics }
+
+direct_non_dapr_package_edges:
+  - project: src/Hexalith.EventStore/Hexalith.EventStore.csproj
+    package_id: Microsoft.AspNetCore.SignalR.StackExchangeRedis
+    catalog_version: '11.0.0'
+    classification: accepted-scoped-exception
+    row_id: exc-signalr-replica-distribution
+    exception_id: signalr-replica-distribution
+  - project: src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
+    package_id: Microsoft.AspNetCore.SignalR.StackExchangeRedis
+    catalog_version: '11.0.0'
+    classification: accepted-scoped-exception
+    row_id: exc-signalr-replica-distribution
+    exception_id: signalr-replica-distribution
+  - project: src/Hexalith.EventStore.PayloadProtection.AzureKeyVault/Hexalith.EventStore.PayloadProtection.AzureKeyVault.csproj
+    package_id: Azure.Core
+    catalog_version: '1.65.0'
+    classification: accepted-scoped-exception
+    row_id: exc-payload-azure-keyvault
+    exception_id: payload-production-key-operations
+  - project: src/Hexalith.EventStore.PayloadProtection.AzureKeyVault/Hexalith.EventStore.PayloadProtection.AzureKeyVault.csproj
+    package_id: Azure.Identity
+    catalog_version: '1.21.0'
+    classification: accepted-scoped-exception
+    row_id: exc-payload-azure-keyvault
+    exception_id: payload-production-key-operations
+  - project: src/Hexalith.EventStore.PayloadProtection.AzureKeyVault/Hexalith.EventStore.PayloadProtection.AzureKeyVault.csproj
+    package_id: Azure.Security.KeyVault.Keys
+    catalog_version: '4.10.2'
+    classification: accepted-scoped-exception
+    row_id: exc-payload-azure-keyvault
+    exception_id: payload-production-key-operations
+  - project: src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj
+    package_id: Aspire.Hosting.Redis
+    catalog_version: '17.0.1'
+    classification: provisioning-orchestration
+    row_id: prov-aspire-shared-resources
+  - project: src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj
+    package_id: Aspire.Hosting.Keycloak
+    catalog_version: '17.0.1-preview.1.26602.2'
+    classification: provisioning-orchestration
+    row_id: prov-aspire-shared-resources
+  - project: src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj
+    package_id: Aspire.Hosting.Azure.AppContainers
+    catalog_version: '17.0.1'
+    classification: provisioning-orchestration
+    row_id: prov-apphost-local-topology
+  - project: src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj
+    package_id: Aspire.Hosting.Docker
+    catalog_version: '17.0.1'
+    classification: provisioning-orchestration
+    row_id: prov-apphost-local-topology
+  - project: src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj
+    package_id: Aspire.Hosting.Kubernetes
+    catalog_version: '17.0.1'
+    classification: provisioning-orchestration
+    row_id: prov-apphost-local-topology
+  - project: src/Hexalith.EventStore.Testing.Integration/Hexalith.EventStore.Testing.Integration.csproj
+    package_id: StackExchange.Redis
+    catalog_version: '3.4.35'
+    classification: unresolved
+    row_id: unresolved-testing-integration-redis-stream-reader
+  - project: tests/Hexalith.EventStore.Platform.IntegrationTests/Hexalith.EventStore.Platform.IntegrationTests.csproj
+    package_id: StackExchange.Redis
+    catalog_version: '3.4.35'
+    classification: unresolved
+    row_id: unresolved-platform-integration-direct-redis-probe
+  - project: tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj
+    package_id: StackExchange.Redis
+    catalog_version: '3.4.35'
+    classification: test-tooling-diagnostics
+    row_id: tool-integration-redis-backplane-diagnostics
+
+operations:
+  - row_id: rt-actor-event-state-persistence
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Server/Actors/AggregateActor.cs
+      - src/Hexalith.EventStore.Server/Actors/ActorStateMachine.cs
+      - src/Hexalith.EventStore.Server/Actors/IdempotencyChecker.cs
+      - src/Hexalith.EventStore.Server/Events/EventPersister.cs
+      - src/Hexalith.EventStore.Server/Events/EventStreamReader.cs
+      - src/Hexalith.EventStore.Server/Events/DaprLogicalEventReader.cs
+      - src/Hexalith.EventStore.Server/Events/DaprProductionLogicalEventReader.cs
+      - src/Hexalith.EventStore.Server/Events/SnapshotManager.cs
+      - src/Hexalith.EventStore.Server/Configuration/ServiceCollectionExtensions.cs
+    provenance: direct-source
+    guarantees:
+      - Single-writer actor serialization through IActorStateManager
+      - Gapless per-aggregate sequence and monotonic AggregateMetadata.StateRevision
+      - No application SQL, DB drivers, or provider credentials in C#
+      - Write-once/CAS immutability enforced by Path C1 PostgreSQL trigger on production profile (see exc-postgresql-append-write-once-trigger)
+    dapr_api_or_component: Dapr Actors IActorStateManager over statestore (actorStateStore=true)
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: EventStore persistence owner
+    owner_story: 4-16-append-write-once-conformance-through-enforced-envelope
+    qualification_evidence: Static graph/call-site coverage verified in Story 3.17; live Path C1 prevention, adversarial, failover, and DB-role-isolation proof pending Story 4.16 with Stories 5.6/5.7.
+    review_removal_trigger: Re-qualify on any Dapr runtime minor version, Dapr.Actors SDK, or state.postgresql/v1 schema change.
+
+  - row_id: rt-actor-admission-coordination-and-lifecycle
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Server/Actors/CoordinatedCommandActor.cs
+      - src/Hexalith.EventStore.Server/Actors/IdempotencyAdmissionActor.cs
+      - src/Hexalith.EventStore.Server/Actors/IdempotencyAdmissionDirectoryActor.cs
+      - src/Hexalith.EventStore.Server/Actors/IdempotencyTenantLifecycleActor.cs
+      - src/Hexalith.EventStore.Server/Actors/IdempotencyLegacyInventoryActor.cs
+      - src/Hexalith.EventStore.Server/Actors/IdentityActorRegistryActor.cs
+      - src/Hexalith.EventStore.Server/Actors/ETagActor.cs
+      - src/Hexalith.EventStore.Server/Actors/GlobalPositionActor.cs
+      - src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.cs
+      - src/Hexalith.EventStore.Server/Actors/CachingProjectionActor.cs
+      - src/Hexalith.EventStore.Server/Actors/ProjectionLifecycleActor.cs
+      - src/Hexalith.EventStore.Server/Projections/SharedProjectionSourceRosterActor.cs
+      - src/Hexalith.EventStore.Server/Streams/SourcePublicationNamespaceActor.cs
+      - src/Hexalith.EventStore.Server/Streams/SourcePublicationIndexActor.cs
+      - src/Hexalith.EventStore.Server/Streams/SourcePublicationAuthorityActor.cs
+      - src/Hexalith.EventStore.Server/Security/InteractionOccurrenceRegistryActor.cs
+      - src/Hexalith.EventStore.Server/Security/DeletionConsumptionActor.cs
+      - src/Hexalith.EventStore.Server/Security/DirectoryMigrationBoundaryActor.cs
+    provenance: direct-source
+    guarantees:
+      - All mutations and reads traverse IActorStateManager inside owning actor type
+      - Reminders use Dapr Actor Reminder API
+      - Actor-invocation per-type denial and signed execution contexts remain gated by AD-28/Story 5.7
+    dapr_api_or_component: Dapr Actors IActorStateManager and Actor Reminders over statestore
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: EventStore persistence and security owners
+    owner_story: 5-7-production-dapr-component-acl-and-role-isolation
+    qualification_evidence: All 18 EventStore-side actor types inventoried in actor_state_matrix; OQ8 oq8-postgresql-v1 requalification and AD-28 per-actor execution contexts pending Stories 5.6/5.7.
+    review_removal_trigger: Re-qualify when actor registration set, Dapr runtime minor version, or state component scoping changes.
+
+  - row_id: rt-operations-deadletter-actor
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.Operations/Hexalith.EventStore.Operations.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Operations/Program.cs
+      - src/Hexalith.EventStore.Operations/Actors/DeadLetterDrainActor.cs
+      - src/Hexalith.EventStore.Operations/Endpoints/DeadLetterOperationsEndpointExtensions.cs
+      - src/Hexalith.EventStore.Operations/Replay/DaprDeadLetterReplayTransport.cs
+    provenance: direct-source
+    guarantees:
+      - Durable poison capture and replay through IActorStateManager and Dapr service invocation
+      - Requires dedicated per-app actorStateStore component scoped solely to eventstore-operations (AD-5, AD-31)
+    dapr_api_or_component: Dapr Actors IActorStateManager + Service Invocation (appId eventstore-operations)
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: Operations owner
+    owner_story: 5-7-production-dapr-component-acl-and-role-isolation
+    qualification_evidence: Non-production per AD-31; eventstore-operations is not yet wired into AppHost or deploy/dapr/ component scopes/ACLs.
+    review_removal_trigger: Re-qualify when AD-31 production wiring, dedicated actor state component, and ACLs are delivered.
+
+  - row_id: rt-domainservice-reminder-actor
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.DomainService/Hexalith.EventStore.DomainService.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.DomainService/ReminderActor.cs
+      - src/Hexalith.EventStore.DomainService/EventStoreReminderServiceCollectionExtensions.cs
+      - src/Hexalith.EventStore.DomainService/Content/DaprAuthoritativeContentStore.cs
+      - src/Hexalith.EventStore.DomainService/DaprXmlRepository.cs
+      - src/Hexalith.EventStore.DomainService/DaprStateStoreHealthCheck.cs
+    provenance: direct-source
+    guarantees:
+      - Domain-hosted ReminderActor uses Dapr Actors reminder registration only
+      - Domain services must receive a separately scoped actorStateStore component when hosting ReminderActor (AD-5)
+    dapr_api_or_component: Dapr Actors Reminders + DaprClient state store APIs
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: DomainService SDK owner
+    owner_story: 5-6-apphost-and-local-module-binding-parity
+    qualification_evidence: Inventoried for Stories 5.6/5.7; current AppHost shares statestore across eventstore, eventstore-admin, and tenants.
+    review_removal_trigger: Re-qualify on per-app actor state component separation and DataProtection key store migration.
+
+  - row_id: rt-dapr-non-actor-state-stores
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Server/Commands/DaprCommandStatusStore.cs
+      - src/Hexalith.EventStore.Server/Commands/DaprCommandArchiveStore.cs
+      - src/Hexalith.EventStore.Server/Commands/DaprCommandCorrelationIndex.cs
+      - src/Hexalith.EventStore.Server/Governed/DaprGovernedCommandStore.cs
+      - src/Hexalith.EventStore.Server/Projections/DaprProjectionActivationOutbox.cs
+      - src/Hexalith.EventStore.Server/Projections/DaprProjectionDeliveryRetryScheduler.cs
+      - src/Hexalith.EventStore.Server/Projections/DaprProjectionDeliveryStateStore.cs
+      - src/Hexalith.EventStore.Server/Projections/ProjectionCheckpointTracker.cs
+      - src/Hexalith.EventStore.Server/Projections/ProjectionRebuildCheckpointStore.cs
+      - src/Hexalith.EventStore.Server/Security/DaprGuardedStateTransaction.cs
+      - src/Hexalith.EventStore.Client/Projections/DaprReadModelStore.cs
+      - src/Hexalith.EventStore.Client/Projections/DaprReadModelBatchStateAccessor.cs
+      - src/Hexalith.EventStore.Client/Subscriptions/DaprEventStoreDomainEventMarkerStore.cs
+      - src/Hexalith.EventStore/Commands/DaprCommandActivityTracker.cs
+      - src/Hexalith.EventStore/Commands/DaprStreamActivityTracker.cs
+      - src/Hexalith.EventStore/Indexes/AdminOperationalIndexHostedService.cs
+      - src/Hexalith.EventStore/Queries/DaprDomainQueryHandlerRegistry.cs
+      - src/Hexalith.EventStore/Services/DaprCommandAggregateTypeResolver.cs
+      - src/Hexalith.EventStore/Services/DaprSnapshotPolicyRepository.cs
+      - src/Hexalith.EventStore/HealthChecks/DaprStateStoreHealthCheck.cs
+      - src/Hexalith.EventStore.ServiceDefaults/Routing/DaprRouteCatalogStateStore.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprBackupQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprConsistencyQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprStorageQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprTypeCatalogService.cs
+    provenance: direct-source
+    guarantees:
+      - Non-actor state reads/writes use DaprClient State API (ETags, single-component transactions, per-key TTL metadata)
+      - Gateway compiles linked src/Hexalith.EventStore/* state adapters via linked-compile
+      - Must be split onto separately scoped non-actor state components per AD-5/Stories 5.6 and 5.7
+    dapr_api_or_component: DaprClient State API + Dapr HTTP v1.0/state (DaprRouteCatalogStateStore)
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: Platform state and EventStore owners
+    owner_story: 5-6-apphost-and-local-module-binding-parity
+    qualification_evidence: Static call sites mapped; per-component ETag, TTL, transaction scope, and separation from actor statestore pending Stories 5.6/5.7.
+    review_removal_trigger: Re-qualify when state component split, migration, or backend component version changes.
+
+  - row_id: rt-dapr-pubsub-domain-events
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Server/Events/EventPublisher.cs
+      - src/Hexalith.EventStore.Server/Events/DeadLetterPublisher.cs
+      - deploy/dapr/pubsub-kafka.yaml
+      - deploy/dapr/qualification/kafka.yaml
+      - deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json
+      - src/Hexalith.EventStore.AppHost/DaprComponents/pubsub.yaml
+    provenance: direct-source
+    guarantees:
+      - At-least-once domain-event publication via DaprClient.PublishEventAsync with persisted MessageId as CloudEvent id
+      - Durable dead-letter routing to deadletter.{tenant}.{domain}.events
+      - Zero broker client SDKs in application code
+    dapr_api_or_component: DaprClient PublishEventAsync over pubsub (pubsub.kafka/v1 production target; pubsub.redis/v1 dev)
+    profiles:
+      development-apphost: unqualified
+      qualification-kafka-phase-a: phase-a-passed
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: Delivery and Platform broker owners
+    owner_story: 3-21-production-dapr-runtime-pin-and-durable-broker-qualification
+    qualification_evidence: >-
+      Consumes Story 3.21 Phase A result: 12/12 Kafka qualification vectors passed in CI run 46700491285
+      on daprd 1.19.2 (runtime-lock-1.19.2-kafka-only-v2.json). Production disposition remains unqualified
+      until Story 3.21 Phase B Kubernetes 9/9 + Platform 4.17 7/7 rehearsal evidence passes.
+    review_removal_trigger: Re-qualify on any Dapr runtime/SDK/Kafka broker image or pubsub.kafka component change.
+
+  - row_id: rt-dapr-service-invocation
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Server/DomainServices/DaprDomainServiceInvoker.cs
+      - src/Hexalith.EventStore.Server/DomainServices/DaprAggregateStateReconstructor.cs
+      - src/Hexalith.EventStore.Server/Projections/DaprProjectionLifecycleGateway.cs
+      - src/Hexalith.EventStore.Server/Projections/DaprProjectionSelectedOwnerProofGateway.cs
+      - src/Hexalith.EventStore.Server/Projections/DaprProjectionSourceGuardTransport.cs
+      - src/Hexalith.EventStore.Server/Projections/NamedProjectionDispatchCoordinator.cs
+      - src/Hexalith.EventStore.Server/Projections/ProjectionUpdateOrchestrator.cs
+      - src/Hexalith.EventStore.Server/Queries/DaprETagService.cs
+      - src/Hexalith.EventStore.DomainService/DelegatedOwnerQueryClient.cs
+      - src/Hexalith.EventStore.DomainService/DevelopmentSubscriberPoisonSink.cs
+      - src/Hexalith.EventStore.ServiceDefaults/Extensions.cs
+      - src/Hexalith.EventStore.ServiceDefaults/Routing/RouteCatalogInvocationHandler.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprStreamQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprTenantQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprTenantCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprProjectionQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprProjectionCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprDeadLetterQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprDeadLetterCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprStorageCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprHealthQueryService.cs
+      - src/Hexalith.EventStore.Client/Streams/DaprNativeSourceMetadataReader.cs
+    provenance: direct-source
+    guarantees:
+      - Handler-owned outbound dapr-app-id, dapr-api-token, and AD-36 workload assertion headers (AD-18, AD-36)
+      - Receiver validates APP_API_TOKEN channel auth plus AD-36 credential and AD-33 route catalog
+      - DaprNativeSourceMetadataReader invokes owning actor method POST /v1.0/actors/AggregateActor/{actorId}/method/InspectSourceProofAsync directly through sidecar actor method endpoint (not /v1.0/metadata or raw /state)
+    dapr_api_or_component: DaprClient InvokeMethodAsync, Dapr sidecar HTTP v1.0/invoke, and actor method HTTP POST v1.0/actors/AggregateActor/{actorId}/method/InspectSourceProofAsync
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: Security and EventStore service-invocation owners
+    owner_story: 5-7-production-dapr-component-acl-and-role-isolation
+    qualification_evidence: Static call sites and AD-18 handler ownership inventoried; mTLS/ACL production parity and AD-36 OIDC enrollment pending Stories 5.5/5.7/5.11.
+    review_removal_trigger: Re-qualify when Dapr accesscontrol policies, AD-33 catalog schema, or AD-36 issuer changes.
+
+  - row_id: rt-dapr-secrets-openbao
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Server/Commands/DaprSecretIdempotencyDigestKeyProvider.cs
+    provenance: direct-source
+    guarantees:
+      - Application reads logical secret names solely via DaprClient.GetSecretAsync (AD-24)
+      - Zero provider secret-store SDKs or hardcoded credentials in application code
+    dapr_api_or_component: DaprClient GetSecretAsync over openbao (secretstores.hashicorp.vault/v1)
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: Security and Platform Operations owners
+    owner_story: 7-6-openbao-secret-contract-and-rotation
+    qualification_evidence: Code seam uses DaprClient.GetSecretAsync; canonical deploy/dapr/openbao-secret-contract.yaml and OpenBao component/advisory floor remain absent pending Story 7.6.
+    review_removal_trigger: Re-qualify on OpenBao server version floor, secret contract, or rotation workflow changes.
+
+  - row_id: rt-dapr-configuration-ratelimit
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore/Hexalith.EventStore.csproj
+    exact_paths:
+      - src/Hexalith.EventStore/Configuration/DaprRateLimitConfigSync.cs
+      - src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
+    provenance: linked-compile
+    guarantees:
+      - Optional polling of Dapr Configuration API (default component name configstore) with graceful fallback to local appsettings.json rate limits (no direct provider fallback)
+      - Compiled into both EventStore host and Gateway release package via linked source
+    dapr_api_or_component: DaprClient GetConfiguration (component name configstore — currently absent in AppHost and deploy/dapr/)
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: Operations and Platform deployment owners
+    owner_story: 5-6-apphost-and-local-module-binding-parity
+    qualification_evidence: Recorded discrepancy — code defaults to configstore, but neither AppHost nor deploy/dapr/ defines a configstore component.
+    review_removal_trigger: Re-qualify when a Dapr configuration store component is provisioned or configstore polling is retired.
+
+  - row_id: rt-dapr-cryptography-k8s-payload-protection
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore.PayloadProtection/Hexalith.EventStore.PayloadProtection.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.PayloadProtection/DaprCryptographyGrpcTransport.cs
+      - src/Hexalith.EventStore.PayloadProtection/DaprCryptographyPayloadProtectionBackend.cs
+      - src/Hexalith.EventStore.PayloadProtection/DaprPayloadProtectionBackend.cs
+      - src/Hexalith.EventStore.PayloadProtection/DaprPayloadProtectionStateStore.cs
+      - src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    provenance: linked-compile
+    guarantees:
+      - Streaming DEK EncryptAsync/DecryptAsync via Dapr Cryptography gRPC (Dapr.Client/Protos) against crypto.dapr.kubernetes.secrets/v1
+      - Preserves frozen pdenc-v2 and AAD bytes; linked into Server with zero cloud SDK references
+      - Disabled by default until Story 8.7 activation and Story 8.8 atomic 14-to-15 package inventory update
+    dapr_api_or_component: Dapr Cryptography gRPC (crypto.dapr.kubernetes.secrets/v1) and Dapr InvokeBindingAsync/State
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: EventStore payload owner and Platform security owner
+    owner_story: 8-7-payload-protection-server-activation
+    qualification_evidence: Story 8.12 verified 14 isolated Kubernetes cases on daprd 1.19.1 / Dapr.Client 1.19.1; production Server activation, Platform KEK custody, fleet/history/restore proof remain gated by Stories 8.7 and 8.8.
+    review_removal_trigger: Re-qualify on any Dapr Cryptography alpha component, daprd version, or key-record revision change.
+
+  - row_id: rt-dapr-metadata-and-health-probes
+    classification: shipped-runtime
+    owning_project: src/Hexalith.EventStore/Hexalith.EventStore.csproj
+    exact_paths:
+      - src/Hexalith.EventStore/HealthChecks/DaprActorPlacementProbe.cs
+      - src/Hexalith.EventStore/HealthChecks/HealthCheckBuilderExtensions.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprInfrastructureQueryService.cs
+    provenance: linked-compile
+    guarantees:
+      - Reads Dapr sidecar control-plane /v1.0/metadata and placement readiness only through configured sidecar endpoint
+      - Never calls external cloud/database provider HTTP APIs directly
+    dapr_api_or_component: Dapr Sidecar HTTP /v1.0/metadata
+    profiles:
+      development-apphost: unqualified
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: EventStore runtime and Admin owners
+    owner_story: 5-6-apphost-and-local-module-binding-parity
+    qualification_evidence: Static call sites inventoried; Admin.Server actor-state fallback paths in the same file remain unresolved (see unresolved-admin-private-actor-key-fallback).
+    review_removal_trigger: Re-qualify when Dapr sidecar metadata API contract or sidecar authentication changes.
+
+  - row_id: pub-client-http-signalr-oidc-and-generated-api
+    classification: public-client-transport
+    owning_project: src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
+      - src/Hexalith.EventStore.SignalR/Hexalith.EventStore.SignalR.csproj
+      - src/Hexalith.EventStore.RestApi.Generators/Hexalith.EventStore.RestApi.Generators.csproj
+      - src/Hexalith.EventStore.Admin.UI/Hexalith.EventStore.Admin.UI.csproj
+      - src/Hexalith.EventStore.Admin.Cli/Hexalith.EventStore.Admin.Cli.csproj
+      - src/Hexalith.EventStore.Admin.Mcp/Hexalith.EventStore.Admin.Mcp.csproj
+      - samples/Hexalith.EventStore.Sample.Api/Hexalith.EventStore.Sample.Api.csproj
+      - samples/Hexalith.EventStore.Sample.BlazorUI/Hexalith.EventStore.Sample.BlazorUI.csproj
+      - src/Hexalith.EventStore.ServiceDefaults/Authentication/JwtBearerAuthenticationContract.cs
+    provenance: generated-host
+    guarantees:
+      - Public HTTP/REST, browser SignalR client/hub transport, OIDC/JWT metadata validation (AD-10/AD-36), and generated IEventStoreGatewayClient controllers
+      - Explicit non-provider external client transport; grants zero exemption for database, broker, or cloud provider HTTP calls
+      - Direct projection notification is the sole production-eligible transport (AD-8)
+    dapr_api_or_component: Public HTTP/ASP.NET Core, Microsoft.AspNetCore.SignalR.Client, OIDC/JWT Bearer (non-Dapr external client transport)
+    profiles:
+      development-apphost: bounded-non-provider
+      production-postgresql-kafka-v1: bounded-non-provider
+    disposition: bounded-non-provider
+    owner: API, SignalR, and Security owners
+    owner_story: 5-11-shared-jwt-host-conformance
+    qualification_evidence: Static boundary verified in Story 3.17; JWT host conformance and production OIDC authority enrollment remain governed by Stories 5.5, 5.11, and 3.19.
+    review_removal_trigger: Re-review if any external client or generated host introduces a direct persistence, broker, or cloud SDK dependency.
+
+  - row_id: tel-opentelemetry-otlp-export
+    classification: telemetry-transport
+    owning_project: src/Hexalith.EventStore.ServiceDefaults/Hexalith.EventStore.ServiceDefaults.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.ServiceDefaults/Hexalith.EventStore.ServiceDefaults.csproj
+      - src/Hexalith.EventStore.ServiceDefaults/Extensions.cs
+    provenance: direct-source
+    guarantees:
+      - Governed OpenTelemetry/OTLP diagnostic export (OpenTelemetry 1.21.0)
+      - AD-10 redaction and zero-tenant-label cardinality rules apply; grants zero business-infrastructure bypass
+    dapr_api_or_component: OpenTelemetry OTLP exporter (governed telemetry transport, non-Dapr)
+    profiles:
+      development-apphost: bounded-non-provider
+      production-postgresql-kafka-v1: unqualified
+    disposition: unqualified
+    owner: Observability owner
+    owner_story: 3-17-dapr-boundary-inventory-and-enforcement
+    qualification_evidence: Classified explicitly as telemetry-transport; production OTLP exporter, sampling, redaction, and cardinality budgets remain gated by AD-10 before production readiness.
+    review_removal_trigger: Re-review on any telemetry exporter package addition or AD-10 production observability gate change.
+
+  - row_id: prov-apphost-local-topology
+    classification: provisioning-orchestration
+    owning_project: src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj
+      - src/Hexalith.EventStore.AppHost/Program.cs
+      - src/Hexalith.EventStore.AppHost/DaprComponents/
+      - src/Hexalith.EventStore.AppHost/DaprComponents/statestore-subscriber-proof.yaml
+      - deploy/dapr/
+      - samples/dapr-components/
+      - samples/deploy/kubernetes/
+    provenance: component-yaml
+    guarantees:
+      - Non-packable local orchestration and deployment templates; Aspire.Hosting.{Azure.AppContainers,Docker,Kubernetes} never enter runtime packages or generated hosts
+      - Repository AppHost is a test fixture only (AD-9); Platform owns production composition
+    dapr_api_or_component: Aspire.Hosting.AppHost + CommunityToolkit.Aspire.Hosting.Dapr + Dapr component/ACL/resiliency YAMLs
+    profiles:
+      development-apphost: bounded-non-provider
+      production-postgresql-kafka-v1: unqualified
+      deferred-cosmos-servicebus-rabbitmq: deferred
+    disposition: unqualified
+    owner: Platform deployment owner
+    owner_story: 5-6-apphost-and-local-module-binding-parity
+    qualification_evidence: >-
+      AppHost/deploy discrepancies documented in actor_state_matrix (pubsub.yaml/resiliency.yaml not loaded by AppHost,
+      statestore-subscriber-proof.yaml dev-only subscriber-proof-state component scoped to eventstore-test-subscriber with keyPrefix=appid,
+      {env:...} placeholders vs OpenBao secretKeyRef, keyPrefix drift, missing eventstore-operations/tenants scopes).
+    review_removal_trigger: Re-verify whenever AppHost resources, DaprComponents, or deploy/dapr/ manifests change.
+
+  - row_id: prov-aspire-shared-resources
+    classification: provisioning-orchestration
+    owning_project: src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj
+      - src/Hexalith.EventStore.Aspire/HexalithEventStoreExtensions.cs
+      - src/Hexalith.EventStore.Aspire/AspireDaprSharedComponents.cs
+    provenance: direct-source
+    guarantees:
+      - Packable Aspire orchestration library (Aspire.Hosting.Redis, Aspire.Hosting.Keycloak) used exclusively by AppHost projects
+      - Never referenced by runtime services, shared client libraries, or generated REST API hosts
+    dapr_api_or_component: Aspire.Hosting.Redis + Aspire.Hosting.Keycloak + CommunityToolkit.Aspire.Hosting.Dapr (orchestration-only)
+    profiles:
+      development-apphost: bounded-non-provider
+    disposition: bounded-non-provider
+    owner: Platform deployment owner
+    owner_story: 5-6-apphost-and-local-module-binding-parity
+    qualification_evidence: Graph guard verifies Hexalith.EventStore.Aspire is referenced only by AppHost and test projects, never by runtime hosts/libraries.
+    review_removal_trigger: Re-verify if any runtime project references Hexalith.EventStore.Aspire or adds new hosting provider packages.
+
+  - row_id: tool-integration-redis-backplane-diagnostics
+    classification: test-tooling-diagnostics
+    owning_project: tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj
+    exact_paths:
+      - tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj
+      - tests/Hexalith.EventStore.IntegrationTests/ContractTests/SignalRRedisBackplaneRuntimeProofTests.cs
+      - tests/Hexalith.EventStore.IntegrationTests/Fixtures/AspireContractTestFixture.cs
+      - tests/Hexalith.EventStore.IntegrationTests/Security/ProjectionDeliveryWriterProtocolTestLease.cs
+    provenance: test-harness
+    guarantees:
+      - Non-packable integration test diagnostics only; never compiled or packed into runtime packages
+      - Never substitutes for Dapr-path acceptance readback (AD-12, AD-34)
+    dapr_api_or_component: StackExchange.Redis (bounded test diagnostic harness for SignalR backplane proof and test leases)
+    profiles:
+      development-apphost: bounded-tooling
+    disposition: bounded-tooling
+    owner: Test owner
+    owner_story: 7-11-redis-test-helper-dapr-path-repairs
+    qualification_evidence: Confined to non-packable test project; excluded from blanket tests/ exemption and verified by DaprInfrastructureBoundaryTests.
+    review_removal_trigger: Re-review when Story 7.11 replaces Redis-coupled test helpers or SignalR backplane exception is retired.
+
+  - row_id: tool-path-c1-postgresql-fault-injection
+    classification: test-tooling-diagnostics
+    owning_project: tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Hexalith.EventStore.Server.LiveSidecar.Tests.csproj
+    exact_paths:
+      - tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Fixtures/PathC1PostgresqlTriggerSql.cs
+      - tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Fixtures/PathC1PostgresqlLiveFixture.cs
+      - tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Fixtures/PathC1PostgresqlWireFaultProxy.cs
+      - tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Actors/AppendWriteOncePathC1PostgresqlLiveSidecarTests.cs
+    provenance: test-harness
+    guarantees:
+      - Envelope-falsification and Path C1 trigger verification confined exclusively to non-packable Server.LiveSidecar.Tests
+      - Zero SQL or fault-injection helpers enter src/ runtime packages, shared clients, or generated hosts (AD-34)
+    dapr_api_or_component: PostgreSQL Path C1 SQL fixture and TCP wire fault proxy (test-only fault injection)
+    profiles:
+      production-postgresql-kafka-v1: bounded-tooling
+    disposition: bounded-tooling
+    owner: EventStore persistence and Test owners
+    owner_story: 4-16-append-write-once-conformance-through-enforced-envelope
+    qualification_evidence: Path-bounded to non-packable live-sidecar test project; Story 4.16 owns full Path C1 prevention, adversarial, failover, and barrier-removal test execution.
+    review_removal_trigger: Review whenever Path C1 trigger SQL or PostgreSQL production profile changes; never promote into runtime packages.
+
+  - row_id: tool-benchmark-raw-actor-state-seeder
+    classification: test-tooling-diagnostics
+    owning_project: src/Hexalith.EventStore.Testing.Integration/Hexalith.EventStore.Testing.Integration.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Testing.Integration/Benchmarking/BenchmarkDatasetBuilder.cs
+    provenance: test-harness
+    guarantees:
+      - Benchmark dataset seeding/validation via raw Dapr sidecar HTTP v1.0/actors/{actorType}/{actorId}/state (L764-L837)
+      - Explicit out-of-band actor-state writer/reader handoff row for Story 4.16 AC2 and Story 7.11; never provides product-correctness evidence
+    dapr_api_or_component: Raw Dapr HTTP v1.0/actors/{actorType}/{actorId}/state (out-of-band benchmark seeder)
+    profiles:
+      development-apphost: bounded-tooling
+    disposition: unqualified
+    owner: Test and persistence owners
+    owner_story: 7-11-redis-test-helper-dapr-path-repairs
+    qualification_evidence: Recorded in actor_state_matrix as an out-of-band actor-state reader/writer; packaged in Testing.Integration (test-support package only, never referenced by runtime hosts).
+    review_removal_trigger: Re-review under Story 7.11 and Story 4.16 writer-inventory proof; must not bypass Path C1 enforcement on production targets.
+
+  - row_id: exc-signalr-replica-distribution
+    classification: accepted-scoped-exception
+    exception_id: signalr-replica-distribution
+    owning_project: src/Hexalith.EventStore/Hexalith.EventStore.csproj
+    exact_paths:
+      - src/Hexalith.EventStore/SignalRHub/SignalRServiceCollectionExtensions.cs
+      - src/Hexalith.EventStore/SignalRHub/SignalROptions.cs
+      - src/Hexalith.EventStore/SignalRHub/ValidateSignalROptions.cs
+      - src/Hexalith.EventStore/SignalRHub/SignalRRuntimeProofEndpoints.cs
+      - src/Hexalith.EventStore/SignalRHub/SignalRRuntimeProofIdentity.cs
+      - src/Hexalith.EventStore/Hexalith.EventStore.csproj
+      - src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
+    provenance: linked-compile
+    guarantees:
+      - Opt-in AddStackExchangeRedis only when EventStore:SignalR:BackplaneRedisConnectionString or EVENTSTORE_SIGNALR_REDIS is set
+      - Fail-open hints only; zero Dapr fallback; zero production eligibility
+      - Strict package pin Microsoft.AspNetCore.SignalR.StackExchangeRedis 11.0.0 refreshed by 2026-12-06 owner decision (single-maintainer-attested)
+    dapr_api_or_component: Microsoft.AspNetCore.SignalR.StackExchangeRedis 11.0.0 (accepted-scoped-exception, Development/test only)
+    profiles:
+      development-apphost: accepted-scoped-exception
+      production-postgresql-kafka-v1: excluded
+    disposition: accepted-scoped-exception
+    owner: SignalR transport owner (project owner)
+    owner_story: 2-13-dapr-notification-distribution-qualification
+    qualification_evidence: Owner decision 2026-10-25 plus 2026-12-06 pin refresh (10.0.13 -> 11.0.0, single-maintainer-attested) recorded in docs/architecture/dapr-infrastructure-exceptions.yaml.
+    review_removal_trigger: Matches docs/architecture/dapr-infrastructure-exceptions.yaml#signalr-replica-distribution.
+
+  - row_id: exc-payload-azure-keyvault
+    classification: accepted-scoped-exception
+    exception_id: payload-production-key-operations
+    owning_project: src/Hexalith.EventStore.PayloadProtection.AzureKeyVault/Hexalith.EventStore.PayloadProtection.AzureKeyVault.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.PayloadProtection.AzureKeyVault/
+    provenance: direct-source
+    guarantees:
+      - Non-packable isolated companion; KeyClient.GetKeyAsync and owned Azure.Core pipeline POSTs to /keys/{name}/{version}/wrapkey and /unwrapkey (API 2025-07-01)
+      - Strict package pins Azure.Core 1.65.0 (2026-12-06 owner pin refresh), Azure.Identity 1.21.0, Azure.Security.KeyVault.Keys 4.10.2
+      - Zero Azure SDK dependencies enter Contracts, PayloadProtection engine, or Server; Azure custody and live conformance remain unproven
+    dapr_api_or_component: Azure.Core 1.65.0 + Azure.Identity 1.21.0 + Azure.Security.KeyVault.Keys 4.10.2 (accepted-scoped-exception, deferred/non-packable)
+    profiles:
+      deferred-azure-keyvault: accepted-scoped-exception
+      production-postgresql-kafka-v1: excluded
+    disposition: accepted-scoped-exception
+    owner: EventStore payload owner with Architecture, Security, Operations, Release and Test owners
+    owner_story: 8-6-azure-key-vault-production-adapter-conformance
+    qualification_evidence: Owner decision 2026-11-03 (preserving historical SHA-256 digests) plus 2026-12-06 Azure.Core pin refresh (1.64.0 -> 1.65.0, single-maintainer-attested); live Azure conformance remains unauthorized.
+    review_removal_trigger: Matches docs/architecture/dapr-infrastructure-exceptions.yaml#payload-production-key-operations.
+
+  - row_id: exc-postgresql-append-write-once-trigger
+    classification: accepted-scoped-exception
+    exception_id: postgresql-append-write-once-trigger
+    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Server/Actors/
+      - deploy/dapr/
+    provenance: direct-source
+    guarantees:
+      - Zero application SQL, DB drivers, or provider credentials in EventStore C#
+      - Platform DBA/migration-role PL/pgSQL trigger enforces BEFORE UPDATE rejection on :events:*, BEFORE INSERT non-null expiredate/post-erasure rejection, BEFORE UPDATE StateRevision +1 CAS & non-regressing currentSequence, and sourceErasurePending delete gate
+      - Production eligibility and G-APPEND remain blocked pending Story 4.16 and Stories 5.6/5.7 role isolation
+    dapr_api_or_component: Dapr state.postgresql/v1 with Platform-owned DBA PL/pgSQL write-once/StateRevision trigger (Path C1)
+    profiles:
+      production-postgresql-kafka-v1: accepted-scoped-exception
+    disposition: accepted-scoped-exception
+    owner: EventStore maintainer and Platform deployment owner (Story 4.16 with Stories 5.6/5.7)
+    owner_story: 4-16-append-write-once-conformance-through-enforced-envelope
+    qualification_evidence: Owner Path C1 decision 2026-11-29 (single-maintainer-attested) in sprint-change-proposal-2026-11-29-readiness-decisions.md; live proof pending Story 4.16 and Stories 5.6/5.7.
+    review_removal_trigger: Matches docs/architecture/dapr-infrastructure-exceptions.yaml#postgresql-append-write-once-trigger.
+
+  - row_id: unresolved-testing-integration-redis-stream-reader
+    classification: unresolved
+    owning_project: src/Hexalith.EventStore.Testing.Integration/Hexalith.EventStore.Testing.Integration.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Testing.Integration/TestEnvironmentStreamReader.cs
+      - src/Hexalith.EventStore.Testing.Integration/Hexalith.EventStore.Testing.Integration.csproj
+    provenance: direct-source
+    guarantees:
+      - UNRESOLVED GAP (2026-11-09 ownership audit): packable release package Testing.Integration directly references StackExchange.Redis and scans Dapr private physical actor keys (*||AggregateActor||{actorId}||{metadataKey})
+      - Not covered by signalr-replica-distribution or any other accepted exception
+    dapr_api_or_component: Direct StackExchange.Redis physical actor-key scan (UNRESOLVED bypass)
+    profiles:
+      development-apphost: unresolved
+      production-postgresql-kafka-v1: excluded
+    disposition: unresolved
+    owner: Test and EventStore maintainers
+    owner_story: 7-11-redis-test-helper-dapr-path-repairs
+    qualification_evidence: Known unresolved boundary gap; blocks AD-34 conformance until replaced by owning-actor Dapr readback in Story 7.11 and compatibility-classified in Story 3.18.
+    review_removal_trigger: Remove unresolved status only after Story 7.11 removes StackExchange.Redis physical-actor-key reads from Testing.Integration and passes live/package validation.
+
+  - row_id: unresolved-platform-integration-direct-redis-probe
+    classification: unresolved
+    owning_project: tests/Hexalith.EventStore.Platform.IntegrationTests/Hexalith.EventStore.Platform.IntegrationTests.csproj
+    exact_paths:
+      - tests/Hexalith.EventStore.Platform.IntegrationTests/GatewayPersistenceTests.cs
+      - tests/Hexalith.EventStore.Platform.IntegrationTests/Hexalith.EventStore.Platform.IntegrationTests.csproj
+    provenance: test-harness
+    guarantees:
+      - UNRESOLVED GAP (2026-11-09 ownership audit): Platform.IntegrationTests directly connects to Redis via StackExchange.Redis StringSetAsync/StringGetAsync as a gateway persistence probe instead of asserting logical Dapr-path persisted end-state
+      - Not covered by any accepted exception
+    dapr_api_or_component: Direct StackExchange.Redis persistence probe (UNRESOLVED bypass)
+    profiles:
+      development-apphost: unresolved
+      production-postgresql-kafka-v1: excluded
+    disposition: unresolved
+    owner: Test and Platform integration owners
+    owner_story: 7-11-redis-test-helper-dapr-path-repairs
+    qualification_evidence: Known unresolved boundary gap; blocks AD-34 conformance until replaced by Dapr-path logical persisted end-state verification in Story 7.11.
+    review_removal_trigger: Remove unresolved status only after Story 7.11 replaces direct Redis persistence probes with Dapr-path acceptance assertions.
+
+  - row_id: unresolved-admin-private-actor-key-fallback
+    classification: unresolved
+    owning_project: src/Hexalith.EventStore.Admin.Server/Hexalith.EventStore.Admin.Server.csproj
+    exact_paths:
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprInfrastructureQueryService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprConsistencyCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprBackupCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprHealthHistoryCollector.cs
+    provenance: direct-source
+    guarantees:
+      - UNRESOLVED GAP (2026-11-09 ownership audit + AD-5/5.6 handoff): Admin.Server composes Dapr private actor keys ({appId}||{actorType}||{actorId}||{stateKey}) via generic GetStateAsync, calls raw HTTP v1.0/actors/.../state, probes snapshot keys via generic GetStateAsync, and writes admin state into shared statestore
+      - Conflicts with AD-1/AD-3/AD-5 per-app actorStateStore isolation and eventstore-admin read-only PostgreSQL role
+    dapr_api_or_component: Generic DaprClient GetStateAsync/SaveStateAsync on shared statestore + raw HTTP v1.0/actors/.../state (UNRESOLVED)
+    profiles:
+      development-apphost: unresolved
+      production-postgresql-kafka-v1: unresolved
+    disposition: unresolved
+    owner: Admin Server and Platform state owners
+    owner_story: 5-6-apphost-and-local-module-binding-parity
+    qualification_evidence: Known unresolved boundary gap; blocks AD-34 conformance and AD-5/G-APPEND writer isolation until repaired in Stories 5.6, 5.7, 3.18, and 7.19.
+    review_removal_trigger: Remove unresolved status only after Stories 5.6/5.7 move Admin state off actor statestore, retire private actor-key/raw-HTTP fallbacks, and enforce read-only DB role isolation.
+
+actor_state_matrix:
+  - entry_id: actor-host-eventstore-core
+    app_id: eventstore
+    namespace_env: 'default (development-apphost) / Platform-owned single-namespace per environment (production-postgresql-kafka-v1)'
+    actor_types:
+      - AggregateActor
+      - CoordinatedCommandActor
+      - IdempotencyAdmissionActor
+      - IdempotencyAdmissionDirectoryActor
+      - IdempotencyTenantLifecycleActor
+      - IdempotencyLegacyInventoryActor
+      - IdentityActorRegistryActor
+      - ETagActor
+      - GlobalPositionActor
+      - EventReplayProjectionActor (registered as ProjectionActor; inherits CachingProjectionActor)
+      - ProjectionLifecycleActor
+      - SharedProjectionSourceRosterActor
+    registration_mode: core-default (12 default actors registered in AddEventStoreServer)
+    component: statestore
+    physical_target: 'dev: localhost:6379 (state.redis/v1, keyPrefix=none); prod-target: Platform-assigned single-app PostgreSQL host/port/db/tableName/metadataTableName (state.postgresql/v1)'
+    principal_ref: 'dev: unauthenticated local Redis (no secret); prod-target: OpenBao secretKeyRef for eventstore DML-only PostgreSQL role (value-free ref; no literal secrets)'
+    key_prefix: 'dev: none (AppHost statestore.yaml); prod: omitted/default appid (deploy/dapr/statestore-postgresql.yaml — note Dapr keyPrefix does not apply to actor keys)'
+    access_mode: IActorStateManager read/write/delete + reminders
+    delete_ttl_erasure_paths:
+      - 'src/Hexalith.EventStore.Server/Actors/AggregateActor.cs (EraseTrustedEffectEvidenceAsync, TryRemoveStateAsync on EventBatchCommitWitnessKey, reminders)'
+      - 'src/Hexalith.EventStore.Server/Actors/AggregateActor.CommandRecovery.cs (line 233 TryRemoveStateAsync during command recovery)'
+      - 'src/Hexalith.EventStore.Server/Actors/ActorStateMachine.cs (line 66 TryRemoveStateAsync pipeline state cleanup)'
+      - 'src/Hexalith.EventStore.Server/Events/SnapshotManager.cs (RemoveStateAsync on snapshot key)'
+      - 'src/Hexalith.EventStore.Server/Actors/IdempotencyAdmissionActor.cs (TryRemoveStateAsync for compaction/tombstone replacement, RegisterReminderAsync/UnregisterReminderAsync)'
+      - 'src/Hexalith.EventStore.Server/Actors/IdempotencyAdmissionDirectoryActor.cs (TryRemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Actors/IdempotencyChecker.cs (TryRemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Actors/IdempotencyLegacyInventoryActor.cs (TryRemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.Measurement.cs (RemoveStateAsync/TryRemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Actors/ProjectionLifecycleActor.cs (RemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Projections/SharedProjectionSourceRosterActor.cs (lines 428, 553 TryRemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Commands/DaprCommandStatusStore.cs (non-actor per-key ttlInSeconds=86400 on shared statestore)'
+      - 'src/Hexalith.EventStore.Server/Commands/DaprCommandArchiveStore.cs (line 38 non-actor per-key ttlInSeconds on shared statestore)'
+      - 'src/Hexalith.EventStore.Server/Commands/DaprCommandCorrelationIndex.cs (line 178 non-actor per-key ttlInSeconds on shared statestore)'
+    paths:
+      - src/Hexalith.EventStore/Program.cs
+      - src/Hexalith.EventStore.Server/Configuration/ServiceCollectionExtensions.cs
+      - src/Hexalith.EventStore.Server/Actors/AggregateActor.cs
+      - src/Hexalith.EventStore.Server/Actors/ActorStateMachine.cs
+      - src/Hexalith.EventStore.Server/Actors/IdempotencyChecker.cs
+      - src/Hexalith.EventStore.Server/Events/EventPersister.cs
+      - src/Hexalith.EventStore.Server/Events/EventStreamReader.cs
+      - src/Hexalith.EventStore.Server/Events/DaprLogicalEventReader.cs
+      - src/Hexalith.EventStore.Server/Events/DaprProductionLogicalEventReader.cs
+      - src/Hexalith.EventStore.Server/Events/SnapshotManager.cs
+    aliases_and_discrepancies:
+      - 'AppHost statestore.yaml scopes statestore to [eventstore, eventstore-admin, tenants] with keyPrefix: none, whereas deploy/dapr/statestore-postgresql.yaml scopes to [eventstore, eventstore-admin] with omitted keyPrefix and non-Dapr {env:POSTGRES_CONNECTION_STRING} placeholder instead of OpenBao secretKeyRef.'
+      - 'AppHost Program.cs loads only statestore.yaml via DaprResourceDirectory.Create; AppHost DaprComponents/pubsub.yaml and resiliency.yaml are NOT loaded as sidecar resources (resiliency.yaml path is passed only to Admin.Server for UI rendering).'
+      - 'AppHost DaprComponents/statestore-subscriber-proof.yaml defines a dev-only state.redis/v1 component named subscriber-proof-state scoped to eventstore-test-subscriber with keyPrefix: appid (absent from deploy/dapr/; must stay stripped from production overlays).'
+      - 'Admin.Server (AdminServerOptions.StateStoreName=statestore) writes backup, consistency, and health-history keys into shared statestore, conflicting with AD-5 single-app actorStateStore isolation and eventstore-admin read-only DB role.'
+      - 'DaprRateLimitConfigSync defaults to component configstore, which is absent in both AppHost and deploy/dapr/.'
+      - 'EventStore non-actor state stores (command status, archive, correlation index, checkpoints, read models) currently alias the same statestore component name.'
+    disposition: unqualified
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: actor-host-eventstore-opt-in-and-unregistered
+    app_id: eventstore
+    namespace_env: 'default (development-apphost) / Platform-owned single-namespace per environment (production-postgresql-kafka-v1)'
+    actor_types:
+      - SourcePublicationNamespaceActor (opt-in via AddEventStoreSourcePublication / AddEventStoreSourcePublicationAuthority)
+      - SourcePublicationIndexActor (opt-in via AddEventStoreSourcePublication / AddEventStoreSourcePublicationAuthority)
+      - SourcePublicationAuthorityActor (opt-in via SourcePublicationAuthorityServiceCollectionExtensions)
+      - InteractionOccurrenceRegistryActor (opt-in via InteractionPayloadProtectionServiceCollectionExtensions)
+      - DeletionConsumptionActor (opt-in via InteractionPayloadProtectionServiceCollectionExtensions)
+      - DirectoryMigrationBoundaryActor (unregistered concrete Actor subclass)
+    registration_mode: opt-in-and-unregistered (5 opt-in actors + 1 unregistered concrete Actor)
+    component: statestore
+    physical_target: 'Shares eventstore actorStateStore target when registered'
+    principal_ref: 'Same eventstore DML-only principal ref (value-free)'
+    key_prefix: 'N/A for actor keys'
+    access_mode: IActorStateManager read/write/delete
+    delete_ttl_erasure_paths:
+      - 'src/Hexalith.EventStore.Server/Streams/SourcePublicationNamespaceActor.cs (line 130 TryRemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Streams/SourcePublicationIndexActor.cs (line 241 TryRemoveStateAsync)'
+      - 'src/Hexalith.EventStore.Server/Security/DeletionConsumptionActor.cs (TryRemoveStateAsync PendingKey)'
+      - 'src/Hexalith.EventStore.Server/Security/DirectoryMigrationBoundaryActor.cs (TryRemoveStateAsync PendingKey)'
+      - 'src/Hexalith.EventStore.Server/Security/InteractionOccurrenceRegistryActor.cs (TryRemoveStateAsync PendingKey)'
+    paths:
+      - src/Hexalith.EventStore.Server/Configuration/ServiceCollectionExtensions.cs
+      - src/Hexalith.EventStore.Server/Configuration/SourcePublicationAuthorityServiceCollectionExtensions.cs
+      - src/Hexalith.EventStore.Server/Configuration/InteractionPayloadProtectionServiceCollectionExtensions.cs
+      - src/Hexalith.EventStore.Server/Streams/SourcePublicationNamespaceActor.cs
+      - src/Hexalith.EventStore.Server/Streams/SourcePublicationIndexActor.cs
+      - src/Hexalith.EventStore.Server/Streams/SourcePublicationAuthorityActor.cs
+      - src/Hexalith.EventStore.Server/Security/InteractionOccurrenceRegistryActor.cs
+      - src/Hexalith.EventStore.Server/Security/DeletionConsumptionActor.cs
+      - src/Hexalith.EventStore.Server/Security/DirectoryMigrationBoundaryActor.cs
+    aliases_and_discrepancies:
+      - 'DirectoryMigrationBoundaryActor is a concrete Actor subclass not registered in default AddEventStoreServer; must remain explicitly accounted for in Story 5.7/4.16 actor-type allowlists.'
+    disposition: unqualified
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: actor-host-eventstore-operations
+    app_id: eventstore-operations
+    namespace_env: 'unwired (absent from AppHost and deploy/dapr/)'
+    actor_types:
+      - DeadLetterDrainActor (registered as EventStoreDeadLetterDrainActor)
+    registration_mode: host-default
+    component: 'unassigned (requires dedicated per-app actorStateStore component per AD-5/AD-31)'
+    physical_target: 'unassigned (must be isolated from eventstore statestore)'
+    principal_ref: 'unassigned (requires dedicated OpenBao secretKeyRef per AD-24/AD-31)'
+    key_prefix: 'N/A for actor keys'
+    access_mode: IActorStateManager read/write/delete + reminders
+    delete_ttl_erasure_paths:
+      - 'src/Hexalith.EventStore.Operations/Actors/DeadLetterDrainActor.cs (TryRemoveStateAsync attempt key, RegisterReminderAsync/UnregisterReminderAsync)'
+    paths:
+      - src/Hexalith.EventStore.Operations/Program.cs
+      - src/Hexalith.EventStore.Operations/Actors/DeadLetterDrainActor.cs
+    aliases_and_discrepancies:
+      - 'eventstore-operations is absent from AppHost, deploy/dapr/ component scopes, and deploy/dapr/ accesscontrol YAMLs (AD-31 production-gated).'
+    disposition: unqualified
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: actor-host-domainservice-reminders
+    app_id: 'DomainService reminder hosts (e.g., tenants or domain-module hosts opting into AddEventStoreReminders)'
+    namespace_env: 'default (development-apphost) / Platform-owned per-domain-app namespace (production-postgresql-kafka-v1)'
+    actor_types:
+      - ReminderActor
+    registration_mode: opt-in-via-AddEventStoreReminders
+    component: 'dev: statestore (tenants scoped in AppHost statestore.yaml); prod-target: dedicated per-app actorStateStore component per AD-5'
+    physical_target: 'dev: shared localhost:6379; prod-target: isolated per-app physical target (never shared with eventstore statestore)'
+    principal_ref: 'dev: unauthenticated local Redis; prod-target: per-app OpenBao secretKeyRef (value-free)'
+    key_prefix: 'dev: none; prod: per-app isolated'
+    access_mode: Dapr Actor Reminders (RegisterReminderAsync / UnregisterReminderAsync)
+    delete_ttl_erasure_paths:
+      - 'src/Hexalith.EventStore.DomainService/ReminderActor.cs (RegisterReminderAsync / UnregisterReminderAsync)'
+    paths:
+      - src/Hexalith.EventStore.DomainService/ReminderActor.cs
+      - src/Hexalith.EventStore.DomainService/EventStoreReminderServiceCollectionExtensions.cs
+      - src/Hexalith.EventStore.DomainService/EventStoreReminderEndpointExtensions.cs
+    aliases_and_discrepancies:
+      - 'AppHost scopes tenants onto eventstore statestore; deploy/dapr/statestore-postgresql.yaml omits tenants entirely and deploy/dapr/ omits accesscontrol.tenants.yaml (present only in AppHost/DaprComponents/).'
+    disposition: unqualified
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: oob-admin-generic-composite-actor-key-reader
+    app_id: eventstore-admin
+    namespace_env: 'default (development-apphost) / production-postgresql-kafka-v1'
+    actor_types:
+      - 'AggregateActor and inspected EventStore actors (out-of-band composite key)'
+    registration_mode: out-of-band-reader
+    component: statestore
+    physical_target: 'Reads shared eventstore statestore'
+    principal_ref: 'eventstore-admin (currently shares statestore component)'
+    key_prefix: 'Relies on keyPrefix=none in AppHost to match Dapr internal actor key {appId}||{actorType}||{actorId}||{stateKey}'
+    access_mode: Generic DaprClient.GetStateAsync composite actor key read (ComposeActorStateKey)
+    delete_ttl_erasure_paths: []
+    paths:
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprInfrastructureQueryService.cs
+    aliases_and_discrepancies:
+      - 'UNRESOLVED audit gap (lines 601-615): reads private Dapr actor key format directly via generic state API; breaks under AD-5 per-app actorStateStore isolation.'
+    disposition: unresolved
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: oob-admin-raw-http-actor-state-reader
+    app_id: eventstore-admin
+    namespace_env: 'default (development-apphost) / production-postgresql-kafka-v1'
+    actor_types:
+      - 'AggregateActor and inspected EventStore actors (out-of-band raw HTTP)'
+    registration_mode: out-of-band-reader
+    component: statestore
+    physical_target: 'Calls owner EventStore Dapr sidecar HTTP endpoint directly'
+    principal_ref: 'DevelopmentActorStateTransport header/endpoint (AdminServerOptions.EventStoreDaprHttpEndpoint)'
+    key_prefix: 'N/A (sidecar actor HTTP endpoint)'
+    access_mode: Raw HTTP GET v1.0/actors/{actorType}/{actorId}/state/{stateKey}
+    delete_ttl_erasure_paths: []
+    paths:
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprInfrastructureQueryService.cs
+    aliases_and_discrepancies:
+      - 'UNRESOLVED audit gap (lines 645-655): bypasses owning actor method boundary via raw sidecar HTTP actor state read.'
+    disposition: unresolved
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: oob-admin-consistency-generic-snapshot-probe
+    app_id: eventstore-admin
+    namespace_env: 'default (development-apphost) / production-postgresql-kafka-v1'
+    actor_types:
+      - 'AggregateActor snapshot state (out-of-band generic state key probe)'
+    registration_mode: out-of-band-reader
+    component: statestore
+    physical_target: 'Reads shared eventstore statestore'
+    principal_ref: 'eventstore-admin (currently shares statestore component)'
+    key_prefix: 'Probes {tenant}:{domain}:{aggregateId}:snapshot on shared statestore'
+    access_mode: Generic DaprClient.GetStateAsync snapshot probe (+ Admin writes to statestore in DaprConsistencyCommandService, DaprBackupCommandService, DaprHealthHistoryCollector)
+    delete_ttl_erasure_paths:
+      - 'src/Hexalith.EventStore.Admin.Server/Services/DaprHealthHistoryCollector.cs (retention cleanup DeleteStateAsync on shared statestore)'
+      - 'src/Hexalith.EventStore.Admin.Server/Services/DaprConsistencyCommandService.cs (line 922 non-actor per-key ttlInSeconds on shared statestore)'
+    paths:
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprConsistencyCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprBackupCommandService.cs
+      - src/Hexalith.EventStore.Admin.Server/Services/DaprHealthHistoryCollector.cs
+    aliases_and_discrepancies:
+      - 'UNRESOLVED audit gap (DaprConsistencyCommandService.cs lines 792-796) plus Admin statestore writes that violate AD-5 single-app actorStateStore isolation and eventstore-admin read-only DB role.'
+    disposition: unresolved
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: oob-testing-integration-benchmark-raw-http-writer
+    app_id: 'benchmark-harness (Testing.Integration against eventstore sidecar)'
+    namespace_env: 'development/benchmark only (non-production)'
+    actor_types:
+      - AggregateActor
+    registration_mode: out-of-band-reader-writer
+    component: statestore
+    physical_target: 'Targets configured Dapr HTTP endpoint actor state API directly'
+    principal_ref: 'Caller-supplied Dapr HTTP endpoint (no embedded credentials)'
+    key_prefix: 'N/A (sidecar actor HTTP endpoint)'
+    access_mode: Raw HTTP GET and POST v1.0/actors/{actorType}/{actorId}/state (GetActorStateAsync / SendActorStateTransactionAsync)
+    delete_ttl_erasure_paths: []
+    paths:
+      - src/Hexalith.EventStore.Testing.Integration/Benchmarking/BenchmarkDatasetBuilder.cs
+    aliases_and_discrepancies:
+      - 'Lines 764-837 perform direct out-of-band raw HTTP actor-state reads and transaction writes; must be accounted for in Story 4.16 AC2 writer inventory and kept strictly out of production hosts/profiles.'
+    disposition: unqualified
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+  - entry_id: oob-testing-integration-direct-redis-stream-reader
+    app_id: 'test-harness (Testing.Integration direct Redis TCP)'
+    namespace_env: 'development/test only (non-production)'
+    actor_types:
+      - AggregateActor
+    registration_mode: out-of-band-reader
+    component: 'Bypasses Dapr component layer (direct TCP to Redis)'
+    physical_target: 'Run-owned Redis endpoint from TestEnvironmentDescriptor'
+    principal_ref: 'TestEnvironmentDescriptor TCP endpoint (value-free)'
+    key_prefix: 'Scans physical Redis keys matching *||AggregateActor||{actorId}||{metadataKey}'
+    access_mode: Direct StackExchange.Redis KeysAsync + HashGetAsync physical actor-key scan
+    delete_ttl_erasure_paths: []
+    paths:
+      - src/Hexalith.EventStore.Testing.Integration/TestEnvironmentStreamReader.cs
+    aliases_and_discrepancies:
+      - 'UNRESOLVED audit gap (lines 34-78): packable Testing.Integration package reads Dapr private actor keys directly from Redis; assigned to Story 7.11 and Story 3.18.'
+    disposition: unresolved
+    handoff_consumers: ['4.16', '5.6', '5.7']
+
+evidence_boundaries:
+  proven_by_repository_today:
+    - Closed 74-project (64 slnx, 14 release packages) Debug/source and Release/package MSBuild evaluation graph
+    - Linked Compile source inputs (Gateway 146 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
+    - RestApi.Generators emitted-controller transport surface (IEventStoreGatewayClient only)
+    - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink e4c75d97deb0a22ea277dcffe4712f65ba62aad0
+    - Complete 20-actor-type and 5-out-of-band actor-state reader/writer handoff matrix plus AppHost-vs-deploy/dapr/ discrepancies
+    - Deterministic Contracts packaging guard (DaprInfrastructureBoundaryTests) with isolated negative and positive AC4 fixtures
+  requires_platform_qualification:
+    - Concrete Kubernetes, PostgreSQL, OpenBao, and provider-neutral OIDC rendering into deploy/dapr/production-profile.yaml (Stories 5.7, 7.6, 3.19)
+    - DBA/migration-role Path C1 PL/pgSQL trigger installation, DB role separation (eventstore DML-only, eventstore-admin read-only), and single-app physical target isolation proof (Stories 4.16, 5.6, 5.7)
+    - Live alias exclusion and same-app-ID cross-namespace/cross-environment database refusal proof (AD-5, Story 5.7)
+    - Live AD-28 actor-invocation per-type denial proof and asymmetric actor execution-context rollout (Stories 5.7, 7.6)
+    - Real Kubernetes crypto Secret custody, fleet/history/restore qualification, and Server activation (Stories 8.7, 8.8)
+    - Deferred Azure Key Vault custody and live-service conformance under separate authority (Story 8.6)
+    - Coordinated multi-component + scheduler restore drills (Story 7.22)
+  requires_story_3_21_and_platform_4_17:
+    - 'pubsub.kafka/v1 production disposition: Phase A passed 12/12 in GitHub Actions run 46700491285 on daprd 1.19.2, but production qualification remains pending Story 3.21 Phase B Kubernetes 9/9 vectors and Platform 4.17 7/7 rehearsal.'
+
+analysis_limits:
+  - id: dynamic-assembly-loading
+    description: Static MSBuild evaluation and source scans cannot observe assemblies loaded dynamically at runtime via AssemblyLoadContext, Assembly.LoadFrom, or plugin directories.
+  - id: reflection-and-runtime-types
+    description: Reflection-constructed clients, dynamically emitted IL, or late-bound invocation targets are outside static AST/regex call-site detection.
+  - id: native-and-pinvoke-libraries
+    description: Native shared libraries loaded via P/Invoke or external OS processes spawned outside evaluated .csproj packages are not inspected by managed package-graph evaluation.
+  - id: external-nuget-package-internals
+    description: Guard inspects direct PackageReference entries and resolved transitive NuGet libraries in obj/project.assets.json when restored, not decompiled IL inside third-party NuGet binaries. Unrestored projects lacking obj/project.assets.json are not transitive-NuGet-evaluated until restored.
+  - id: config-and-runtime-generated-endpoints
+    description: URLs, connection strings, or endpoints injected solely via runtime environment variables, mounted Kubernetes Secrets, or external OpenBao/ConfigMaps cannot be statically enumerated from repository source files.
+  - id: live-network-egress-enforcement
+    description: Static dependency and source checks do not prove runtime network egress enforcement; Kubernetes NetworkPolicy, Dapr mTLS/ACLs, and firewall controls require live Platform deployment qualification.
+  - id: unobserved-conditional-compilation-branches
+    description: Evaluation covers Debug/source and Release/package modes; custom ad-hoc MSBuild preprocessor symbols (such as PRIVATE_CATALOG_INVOCATION_PROOF or PUBLISHED_GATEWAY_HOSTED_TESTS) or unmodeled target frameworks are outside the default two-mode evaluation unless explicitly added.

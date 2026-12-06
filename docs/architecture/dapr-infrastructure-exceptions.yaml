@@ -1,8 +1,12 @@
-# Preliminary planning register; Story 3.17 owns the final validated schema/guard.
+# Authoritative AD-34 Dapr infrastructure accepted-exception register.
+# Schema, strict Builds-catalog pin equality, path bounds, and triggers are enforced by
+# Hexalith.EventStore.Contracts.Tests/Packaging/DaprInfrastructureBoundaryTests.cs.
 schema_version: 1
-updated: '2026-11-29'
-status: preliminary-unqualified
+updated: '2026-12-06'
+status: partial-unresolved
+conformance_status: partial-unresolved
 policy: _bmad-output/planning-artifacts/prd.md#84-dapr-infrastructure-boundary
+inventory: docs/architecture/dapr-infrastructure-inventory.yaml
 inventory_owner_story: 3-17-dapr-boundary-inventory-and-enforcement
 accepted_exceptions:
   - id: signalr-replica-distribution
@@ -14,6 +18,12 @@ accepted_exceptions:
       Owner decision 2026-10-25, single-maintainer-attested (the project has one
       maintainer; no independent review): keep the opt-in self-hosted SignalR Redis
       backplane for cross-replica hub messages instead of a Dapr replacement.
+    pin_refresh_decision: >-
+      Owner decision 2026-12-06, single-maintainer-attested (Option 2): refresh the
+      exact package pin Microsoft.AspNetCore.SignalR.StackExchangeRedis from 10.0.13
+      to 11.0.0 for .NET 11 host alignment while preserving all allowed_paths,
+      allowed_configuration, not_granted limits, and Development/test-only boundaries.
+      Enforced with strict evaluatedVersion == registerPin equality.
     retroactive: true
     retroactive_note: >-
       The backplane shipped before AD-34 was adopted. This decision accepts an existing
@@ -75,7 +85,7 @@ accepted_exceptions:
       - src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
     allowed_package:
       id: Microsoft.AspNetCore.SignalR.StackExchangeRedis
-      version: 10.0.13
+      version: '11.0.0'
       version_pin: references/Hexalith.Builds/Props/Directory.Packages.props
     tested_redis_server: 6.2.21 (local Development/test)
     allowed_configuration:
@@ -105,6 +115,12 @@ accepted_exceptions:
       Administrator approved the exact scoped SDK exception and predecessor disposition
       on 2026-11-03 (single-maintainer-attested), then approved the Core pin correction
       and additive local implementation. Azure mutations and live conformance remain unauthorized.
+    pin_refresh_decision: >-
+      Owner decision 2026-12-06, single-maintainer-attested (Option 2): refresh the
+      exact package pin Azure.Core from 1.64.0 to 1.65.0 for Builds catalog alignment
+      while preserving all existing allowed_paths, not_granted limits, historical
+      SHA-256 digests, non-production boundaries, and unresolved Story 8.6 live-conformance
+      status. Enforced with strict evaluatedVersion == registerPin equality.
     normative_sha256: fcf861aa3ba5d723ca589a8ac8a2a31c54a972fe96a28ec71db69e560ecc2394
     correction_sha256: 360da00f91d3134054e4ec3f18c0b96921a36911a89d5935e7d59409634ca07e
     diagnostic_policy_sha256: a0a746aeab4de17c1b1b95cfa37fbf42a119e29af0c7354fe174d09512b389d9
@@ -124,9 +140,9 @@ accepted_exceptions:
     allowed_paths:
       - src/Hexalith.EventStore.PayloadProtection.AzureKeyVault/
     allowed_packages:
-      - { id: Azure.Core, version: 1.64.0 }
-      - { id: Azure.Identity, version: 1.21.0 }
-      - { id: Azure.Security.KeyVault.Keys, version: 4.10.2 }
+      - { id: Azure.Core, version: '1.65.0' }
+      - { id: Azure.Identity, version: '1.21.0' }
+      - { id: Azure.Security.KeyVault.Keys, version: '4.10.2' }
     allowed_configuration: EventStore:PayloadProtection:AzureKeyVault
     service_api: '2025-07-01'
     isolated_adapter: >-
@@ -143,6 +159,10 @@ accepted_exceptions:
       The approved diagnostic supplement permits only the selected client ID in
       Azure-Identity LogMsalAlways24 and ManagedIdentityCredentialSelected26. All
       other protected values/channels remain prohibited; no live conformance is inferred.
+    not_granted:
+      - Production eligibility, release packaging, Server activation, or G5 closure.
+      - Azure mutations, live conformance authority, or widening into Contracts, PayloadProtection engine, or Server.
+      - Any local RSA, list, management, export, secret, certificate, or Dapr fallback operation.
     evidence: _bmad-output/implementation-artifacts/story-8-6-dapr-qualification.md
     design: _bmad-output/implementation-artifacts/spec-8-6-crypto-boundary-amendment.md
     correction: _bmad-output/implementation-artifacts/spec-8-6-azure-core-pin-correction.md

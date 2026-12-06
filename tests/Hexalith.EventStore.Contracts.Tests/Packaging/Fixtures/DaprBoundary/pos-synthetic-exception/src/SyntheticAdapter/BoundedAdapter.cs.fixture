@@ -1,0 +1,8 @@
+using StackExchange.Redis;
+
+namespace SyntheticAdapter;
+
+public sealed class BoundedAdapter
+{
+    public static string Describe() => nameof(ConnectionMultiplexer);
+}
