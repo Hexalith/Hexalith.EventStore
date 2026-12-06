@@ -5,7 +5,7 @@ using Hexalith.EventStore.Contracts.Security;
 
 namespace Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests;
 
-/// <summary>Inspects real persisted barriers, claims, lease expiry, clearing evidence and indexed deletion on PostgreSQL v2/Dapr 1.18.7.</summary>
+/// <summary>Inspects real persisted barriers, claims, lease expiry, clearing evidence and indexed deletion on PostgreSQL v2 with the selected PF-02 runtime.</summary>
 public sealed class PayloadProtectionDrainLiveTests(PayloadProtectionDaprFixture fixture) : IClassFixture<PayloadProtectionDaprFixture>
 {
     [Fact]

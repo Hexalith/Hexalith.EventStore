@@ -12,6 +12,8 @@ namespace Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests;
 public sealed class PayloadProtectionDaprFixture : IAsyncLifetime
 {
     internal const string PostgresImage = "postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636";
+    private const string RetainedRuntimeVersion = "1.18.7";
+    private const string HostedRuntimeVersion = "1.19.3";
     private readonly string _identity = "pp-lifecycle-" + Guid.NewGuid().ToString("N");
     private Process? _sidecar;
     private Task<string>? _stdout;
@@ -57,8 +59,18 @@ public sealed class PayloadProtectionDaprFixture : IAsyncLifetime
             await WaitPostgresAsync().ConfigureAwait(false);
             string daprd = Environment.GetEnvironmentVariable("EVENTSTORE_PAYLOAD_DAPRD")
                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dapr", "bin", OperatingSystem.IsWindows() ? "daprd.exe" : "daprd");
+            string expectedVersion = Environment.GetEnvironmentVariable("DAPR_RUNTIME_VERSION") ?? RetainedRuntimeVersion;
+            if (expectedVersion is not (RetainedRuntimeVersion or HostedRuntimeVersion))
+            {
+                throw new InvalidOperationException("PF-02 received an unsupported Dapr runtime selection.");
+            }
+
             string version = await RunAsync(daprd, ["--version"]).ConfigureAwait(false);
-            if (version.Trim() != "1.18.7") { throw new InvalidOperationException("PF-02 requires the selected Dapr runtime 1.18.7."); }
+            if (!string.Equals(version.Trim(), expectedVersion, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"PF-02 requires the selected Dapr runtime {expectedVersion}.");
+            }
+
             _sidecar = Start(daprd, ["--app-id", _identity, "--resources-path", _directory,
                 "--dapr-http-port", ports[0].ToString(), "--dapr-grpc-port", ports[1].ToString(),
                 "--dapr-internal-grpc-port", ports[2].ToString(), "--metrics-port", ports[3].ToString(), "--log-level", "warn"]);
