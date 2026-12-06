@@ -2,11 +2,11 @@
 title: 'Story 5.5: Internal And Domain-Service Trust Boundary'
 type: feature
 created: '2026-09-22'
-status: built
+status: done
 baseline_commit: 253980f9eb63cc5a7d96be7c8676197e78f39d67
 baseline_revision: c1faa0bf14cf189b24453d50611c8613e58be545
 resume_commit: 69b244d9cfb0e5fc077e324fe9c2a9cae7d026dc
-workflow_checkpoint: step-05-built-pending-hosted-ci-and-maintainer-approval
+workflow_checkpoint: step-05-done
 review: quick
 review_source: pinned
 lenses_ran: [quick]
@@ -702,6 +702,22 @@ and [HTTP delivery adapter](https://github.com/dapr/dapr/blob/v1.18.7/pkg/runtim
 | QC-1 | medium | patch | R5/R8, QR-2. The existing gateway composition and provider checks call the public guard from friend assemblies. Add a non-friend build to the existing Gateway package consumer probe so a public API regression fails the package gate. |
 | QC-2 | medium | patch | R5/R8, QB-2. Both conflict cases check a fake ETag actor in the gateway tests. Extend the real native-sidecar denial matrix to cover both conflicts and verify unchanged freshness after actor deactivation and readback. |
 | QC-3 | low | patch | The changed tenant and consumer limiter declarations retained same-line opening braces. Bring both touched declarations into Allman style without changing limiter logic. |
+
+### Final closure quick review — 2026-12-06
+
+| ID | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| QCL-1 | high | carried QS-1 defer | carried — Same location and claim as `QS-1` (`deferred-work.md`); unenrolled `/process` domains still rebuild administrator context without mandatory complete-source actor binding. |
+| QCL-2 | medium | carried QF-1 defer | carried — Same location and claim as `QF-1` (`deferred-work.md`); legacy unbound queries can still reach the SDK administrator verifier. |
+| QCL-3 | medium | carried QF-2 defer | carried — Same location and claim as `QF-2` (`deferred-work.md`); canonical classification still inspects only `endpoint.RoutePattern.RawText`. |
+| QCL-4 | medium | carried QS-2 defer | carried — Same location and claim as `QS-2` (`deferred-work.md`); `/replay-state` does not compare signed `eventstore:bound-tenant` against `request.TenantId`. |
+| QCL-5 | medium | carried QF-5 defer / defer | carried — `azp` deduplication at `WorkloadAssertionEvaluator.cs:57-68` matches `QF-5`. The `iat`/`exp` `.Distinct()` check at lines 156–163 is also pre-existing at `c1faa0bf` (unchanged in the diff) and is appended to `deferred-work.md`. |
+| QCL-6 | medium | defer | `ConfigureJwtBearerOptions.cs:40-51`, `ForwardedOwnerQueryCaller.cs:31-58`, `QueriesController.cs:177-184`, and `WorkloadJwtBearerEvents.cs:159-166` were introduced by separate commits `1ab34bba5` and `5d0d45230` (not Story 5.5). Deferred to `deferred-work.md` for `JwtBearerEvents` 503/telemetry parity and whitespace-only bearer trimming on the forwarded owner-query scheme. |
+| QCL-7 | false | rejected | `PR #425` explicitly documented `cedd56d543c24930805385d320f04f148c41ee46` as the integrated gateway boundary under review, the sole maintainer merged both `PR #425` and `PR #428`, and all seven required checks passed on exact `main` commit `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969`. No code defect. |
+| QCL-8 | low | rejected | Plan-file length and tracking metadata name no code defect; `deferred-work.md` hygiene is already logged at line 7224, and `workflow_checkpoint` is updated at Step 5 closeout. |
+| QCL-9 | low | rejected | `DaprProjectionChangeNotifier.cs:40-54` preserved the pre-existing primary constructor's null-check behavior from `c1faa0bf`; DI supplies non-null services (`daprClient` and `provenanceIssuer` are retained compatibility parameters), and fixing would add new guards. |
+| QCL-10 | false | rejected | `ProviderVerificationHost.cs:101-112, 314` is a Pact test host that intentionally strips `IHostedService`; the line 105 comment scopes `UseRetiredProjectionNotificationRefusal()` middleware ordering, while full documented package composition with `UseEventStoreHttpHostSecurity()` and startup inventory is verified in `ProjectionSubscriptionMetadataTests.cs`. |
+| QCL-11 | low | rejected | `ConfigureJwtBearerOptions.cs:23,26` is from unrelated commit `1ab34bba5`; `ProjectionChangeNotifierOptionsTests.cs:50,95` and `ETagActorIntegrationTests.cs:307,314,337` are object/collection initializers that build with zero warnings under `.editorconfig` and `-warnaserror` in CI run `47647103127`. |
 
 ## Plan Change Log
 
@@ -1442,6 +1458,34 @@ installs Dapr 1.19.3 from the base branch configuration, while its PF-02
 fixture requires 1.18.7. The [base branch job](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47635374161)
 failed with the same mismatch. Required green checks and explicit
 maintainer approval or merge are still required for `done`.
+
+### Hosted CI and Integration Tests closure verification — 2026-12-06
+
+Both closure pull requests are merged into `main`:
+- [PR #425](https://github.com/Hexalith/Hexalith.EventStore/pull/425) (`test(gateway): verify retired callback trust boundary`) merged head `69b05b967b52fc39e8ee0c3bd71a85ad2f38e53b` at [`1f600ed8978cd78d5e18d7795c30278dacd048df`](https://github.com/Hexalith/Hexalith.EventStore/commit/1f600ed8978cd78d5e18d7795c30278dacd048df) on `2026-12-06T11:41:57Z`.
+- [PR #428](https://github.com/Hexalith/Hexalith.EventStore/pull/428) (`test(projections): qualify redis transaction rejection`) merged head `d359fd39f86bd79f9f82de27986cd5a908092e3f` at [`22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969`](https://github.com/Hexalith/Hexalith.EventStore/commit/22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969) on `2026-12-06T12:03:22Z`, resolving the Dapr 1.19.3 standalone Redis transaction qualification mismatch without changing Story 5.5 production behavior or checks.
+
+Verified hosted runs and required branch-protection checks (`gh api repos/Hexalith/Hexalith.EventStore/rules/branches/main`, `gh run list`, `gh run view`, `gh api .../commits/22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969/check-runs --paginate`, and downloaded TRX artifacts):
+
+```bash
+gh api repos/Hexalith/Hexalith.EventStore/rules/branches/main
+gh run list -R Hexalith/Hexalith.EventStore --commit 22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969 --json databaseId,workflowName,status,conclusion,url,event,headSha
+gh run view 47647103127 -R Hexalith/Hexalith.EventStore --json databaseId,workflowName,status,conclusion,url,headSha,jobs
+gh run view 47647102877 -R Hexalith/Hexalith.EventStore --json databaseId,workflowName,status,conclusion,url,headSha,jobs
+gh pr checks 425 -R Hexalith/Hexalith.EventStore
+gh pr checks 428 -R Hexalith/Hexalith.EventStore
+```
+
+All seven required `main` checks are green:
+- `ci / build-and-test` — **success** in [CI run 47647103127 / job 146074442175](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647103127/job/146074442175) on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969`. The `blocking-test-results` artifact records **18,491 passed, 0 failed, 57 not executed** across 20 test projects (including `Server.Tests`: 8,976 passed / 0 failed / 25 not executed; `DomainService.Tests`: 1,634 passed / 0 failed / 9 not executed; `AppHost.Tests`: 418 passed / 0 failed / 0 not executed; `ProviderVerification.Tests`: 83 passed / 0 failed / 0 not executed; `ServiceDefaults.Tests`: 160 passed / 0 failed / 0 not executed; `SignalR.Tests`: 69 passed / 0 failed / 0 not executed; `QueryRouting.Tests`: 17 passed / 0 failed / 0 not executed; `Admin.Server.Tests`: 868 passed / 0 failed / 13 not executed; `Admin.Server.Host.Tests`: 70 passed / 0 failed / 0 not executed; `Testing.Integration.Tests`: 72 passed / 0 failed / 0 not executed). Package consumer reference validation and the tracked-content secret scan passed.
+- `ci / tenants-source-mode` — **success** in [CI run 47647103127 / job 146074442121](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647103127/job/146074442121) on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969` (`tenants-source-mode-test-results`: **7 passed, 0 failed, 0 not executed**).
+- `live-sidecar` — **success** in [Integration Tests run 47647102877 / job 146074439530](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647102877/job/146074439530) on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969` (`live-sidecar-test-results`: `live-sidecar-results.trx` **369 passed, 0 failed, 4 not executed**; `integration-parallelization-results.trx` **1 passed, 0 failed, 0 not executed**). Also **success** on [PR #428 / job 146074378408](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647085160/job/146074378408).
+- `advisory` — **success** in [Advisory Tests run 47647102816 / job 146074438643](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647102816/job/146074438643) on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969`.
+- `codeql / analyze` — **success** in [CodeQL run 47647103160 / job 146074441344](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647103160/job/146074441344) on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969`.
+- `commitlint / commitlint` — **success** in [Commitlint run 47647103283 / job 146074440758](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647103283/job/146074440758) on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969`.
+- `dependency-review / dependency-review` (pull-request-only check) — **success** on both [PR #425 / job 146040129224](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47636292619/job/146040129224) and [PR #428 / job 146074379749](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647085500/job/146074379749).
+
+Additional non-required jobs on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969` also succeeded, including `ci / contracts`, `ci / folded-snapshot-compatibility`, `ci / checkpointed process packages`, `ci / semantic-release-governance`, `published-compatibility` ([run 47647102877 / job 146074439192](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647102877/job/146074439192)), `payload-protection`, and `payload-protection-lifecycle`. The sole failing non-required workflow on `22a3557acda9fb4d1a1a7dbf7a68660a9b2f1969` is the retired legacy [Phase 4 gate risk matrix](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47647102838) (`Ran 0 tests`, exit 5), which is outside required branch protection.
 
 ## Migrated epic acceptance criteria
 
