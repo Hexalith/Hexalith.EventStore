@@ -113,12 +113,13 @@ public sealed class HttpHostSecurityLiveTests(ITestOutputHelper output)
             };
             output.WriteLine(JsonSerializer.Serialize(new { stage = "application-owned", endpoint = client.BaseAddress!.AbsoluteUri }));
             string actorPath = "/actors/HttpHostSecurityLiveActor/" + id + "/method/RecordAsync";
+            const string deniedDeliveryPath = "/story514/delivery?marker=denied";
             int activations = HttpHostSecurityLiveActor.Activations;
-            foreach (string path in new[] { "/dapr/config", "/dapr/subscribe", "/healthz", "/story514/delivery", actorPath })
+            foreach (string path in new[] { "/dapr/config", "/dapr/subscribe", "/healthz", deniedDeliveryPath, actorPath })
             {
                 foreach (string credential in new[] { "missing", "wrong", "duplicate" })
                 {
-                    bool post = path == actorPath || path == "/story514/delivery";
+                    bool post = path == actorPath || path == deniedDeliveryPath;
                     using var request = new HttpRequestMessage(path == actorPath ? HttpMethod.Put : post ? HttpMethod.Post : HttpMethod.Get, path);
                     if (post) request.Content = JsonContent.Create("denied");
                     if (credential != "missing") request.Headers.TryAddWithoutValidation(DaprAppChannelToken.HeaderName,

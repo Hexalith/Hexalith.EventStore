@@ -42,14 +42,31 @@ public sealed class HttpHostSecurityTests
         client.DefaultRequestHeaders.Authorization = null;
         using HttpResponseMessage denied = await client.GetAsync(path, TestContext.Current.CancellationToken).ConfigureAwait(true);
         denied.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
-        {
-            Issuer = "hexalith-dev", Audience = "hexalith-eventstore", Expires = DateTime.UtcNow.AddMinutes(5),
-            Claims = new Dictionary<string, object> { ["sub"] = "operator" },
-            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(AuthenticationTestEnvironment.SigningKey)), SecurityAlgorithms.HmacSha256),
-        }));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", SignedToken());
         using HttpResponseMessage admitted = await client.GetAsync(path, TestContext.Current.CancellationToken).ConfigureAwait(true);
         admitted.StatusCode.ShouldBe(path.StartsWith("/api/", StringComparison.Ordinal) ? HttpStatusCode.BadRequest : HttpStatusCode.OK);
+    }
+
+    /// <summary>Forbids authenticated workload and mixed credentials on Swagger pages and assets.</summary>
+    [Theory]
+    [InlineData("/swagger/index.html", false)]
+    [InlineData("/swagger/index.html", true)]
+    [InlineData("/swagger/swagger-ui.css", false)]
+    [InlineData("/swagger/swagger-ui.css", true)]
+    public async Task SwaggerRejectsAuthenticatedWorkloadAndMixedCredentials(string path, bool mixed)
+    {
+        await using var factory = new OpenApiWebApplicationFactory();
+        using HttpClient client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        string workload = SignedToken(workload: true);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", mixed ? SignedToken() : workload);
+        if (mixed)
+        {
+            request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, workload);
+        }
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(true);
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
     }
 
     /// <summary>Verifies framework Routes Deny Direct Untokened Requests.</summary>
@@ -64,5 +81,23 @@ public sealed class HttpHostSecurityTests
         client.DefaultRequestHeaders.Authorization = null;
         using HttpResponseMessage response = await client.GetAsync(path, TestContext.Current.CancellationToken).ConfigureAwait(true);
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    private static string SignedToken(bool workload = false)
+    {
+        var claims = new Dictionary<string, object> { ["sub"] = workload ? "workload" : "operator" };
+        if (workload)
+        {
+            claims[EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType] = "documentation-workload";
+        }
+
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "hexalith-dev",
+            Audience = "hexalith-eventstore",
+            Expires = DateTime.UtcNow.AddMinutes(5),
+            Claims = claims,
+            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(AuthenticationTestEnvironment.SigningKey)), SecurityAlgorithms.HmacSha256),
+        });
     }
 }

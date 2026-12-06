@@ -2,13 +2,17 @@
 title: 5.14 Authenticated fallback and Dapr framework-route protection
 type: feature
 created: '2026-10-29'
-status: in-progress
+status: built
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 route: dispatch
 review_loop_iteration: 0
 story_id: '5.14'
 story_key: 5-14-authenticated-fallback-and-dapr-framework-route-protection
 planning_baseline: 5945ba8b3575f76597075e460bb9a973453272ea
 baseline_commit: 5945ba8b3575f76597075e460bb9a973453272ea
+baseline_revision: 53fd020f1ce1820fe2a1812911c2f3cc3bfd9b25
 context:
 - _bmad-output/initiative-eventstore/archive-v6/implementation/epic-5-context.md
 - _bmad-output/project-context.md
@@ -86,6 +90,8 @@ Prefixes: `S=src/Hexalith.EventStore`, `D=S.ServiceDefaults`, `O=S.Operations`, 
 
 The approved EventStore-owned milestone is implemented; the parent story remains **in progress**. No frozen intent was changed.
 
+The December 6 resume is built for the bounded HTTP-host review fixes only. This status does not close the parent story or qualify unverified runtime paths.
+
 - Shared HTTP security installs a named bearer-only human policy, an independently denying fallback, resolved single-scheme endpoint inventory, startup refusal for missing runtime enrollment, and request-time refusal of late unclassified endpoints. Only exact `/health`, `/alive`, and `/ready` paths are anonymous. Gateway, Admin API host, generated sample API, SDK, Operations, documentation middleware, SignalR, subscription discovery, delivery, and actor HTTP handlers adopt explicit classifications. SDK request-time validation also retains canonical POST catalog guards across endpoint replacement.
 - Every environment requires an actual channel token. Embedded authority activation is rejected on conforming hosts; bootstrap survives only in explicitly flagged nonconforming Development fixtures and retains HTTPS/form/credential boundaries. Production and Staging refusal controls remain explicit; no conforming anonymous issuer exception was added.
 - Operations independently validates the shared human JWT profile and existing Admin role mapping, checks channel proof and operation policy, rejects missing/duplicate/conflicting/noncanonical/reserved/unauthorized tenant scope before actor work, and derives action attribution from the validated subject. Caller app headers can only deny mismatches. Capture, delivery acknowledgment, Admin bearer forwarding, dependency versions, and submodules were not changed.
@@ -97,6 +103,13 @@ The approved EventStore-owned milestone is implemented; the parent story remains
 ## Spec Change Log
 
 ## Review Triage Log
+
+### Resumed quick review (2026-12-06)
+
+| Finding | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| D-1 evidence on the executable Gateway and Operations hosts (R5/FR28, R8/NFR1/AD-16) | `medium` | defer | The owned live fixture builds a separate application and synthetic actor. Gateway checks denial status for discovery/health, while the Operations token-positive actor row uses POST and accepts any non-401 outcome. The existing evidence cannot establish unchanged durable state and no handler/actor work on both named hosts. This is a pre-existing parent-story evidence gap, not a regression in the reviewed test patch. |
+| Fail-closed Operations identity-provider role mapping | `medium` | patch | The new count-route controls positively matched each IdP claim but only exercised denials via the separate explicit `eventstore:admin-role` branch. Added four signed non-admin controls covering `role`, both forms of `roles`, and `is_global_admin=false`. Each returns 403 with zero actor calls. |
 
 ### Review 1 (2026-10-29)
 
@@ -206,6 +219,34 @@ The exact capacity-method exclusion and earlier 180-second exit 124 remain discl
 
 The workflow's local commit is prepared in an isolated checkout on `fix/story-5-14-http-host-protection`, preserving the shared main checkout and unrelated edits. Exact candidate validation with the repository-pinned commitlint **21.1.0** succeeded: `node node_modules/@commitlint/cli/cli.js --edit /tmp/story514-commit-message.txt --verbose` reported zero problems and zero warnings (`/tmp/story514-commitlint-preflight.log`). No push or pull-request mutation is part of this run.
 
+### Resumed Review 2 verification (2026-12-06)
+
+All 12 open Review 2 patches are applied across 13 test files. The quick review added four signed non-admin denial cases to the Operations count-route theory. No product code, dependency or submodule changed. This is the approved HTTP-host milestone follow-up, not a new parent-story or production qualification. Local evidence uses baseline `53fd020f1ce1820fe2a1812911c2f3cc3bfd9b25` plus the uncommitted changes. CI was not run and no CI link exists for this working tree.
+
+Each project built using `dotnet build "tests/$project/$project.csproj" -c Debug -p:UseHexalithProjectReferences=true --artifacts-path "$TMPDIR/artifacts" --disable-build-servers -m:1` in a `run-with-temp bash` job with `MSBUILDDISABLENODEREUSE=1`. Tests used `dotnet "$TMPDIR/artifacts/bin/$project/debug/$project.dll"` with the filters below.
+
+| Project suffix (prefix `Hexalith.EventStore.`) | Runner arguments | Result |
+| --- | --- | --- |
+| `Operations.Tests` | none | 152 passed |
+| `ServiceDefaults.Tests` | none | 160 passed |
+| `Server.Tests` | `-class '*HttpHostSecurityTests' -class '*WorkloadBindingAuthorityTests'` | 105 passed |
+| `DomainService.Tests` | `-class '*DomainServiceTrustBoundaryTests' -class '*EventStoreReminderCompositionTests' -class '*EventStoreDomainServiceExtensionsTests'` | 254 passed |
+| `RestApi.Generators.Tests` | none | 322 passed |
+| `Server.LiveSidecar.Tests` | `-class '*HttpHostSecurityLiveTests' -showLiveOutput` | 1 passed |
+| `IntegrationTests` | not run | Build passed. The two Tier-3 helpers were compile-checked only because their fixture runs a writer cutover against shared Redis. |
+
+**Final independent rerun:** 994 passed, zero failures or skips. `python3 tools/prepare-route-catalog-tools.py` staged the checksum-pinned sidecar. The live test used `EVENTSTORE_ROUTE_CATALOG_DAPRD="$TMPDIR/route-catalog-tools/daprd"`, confirmed that bindable denied requests left Redis state unchanged, verified positive writes, and cleaned up its own Redis, sidecar and scratch directory. `git diff --check` and `bash scripts/check-committed-files.sh` passed (10,072 tracked files). Final rerun logs are under `docs/evidence/story514-review2-verify/parent/` and are not tracked.
+
+| Frozen matrix row | Executed coverage on this resume |
+| --- | --- |
+| Unclassified route | `LateUnclassifiedEndpointDeniesEveryCredentialBeforeHandler` and `StartupRejectsMissingOrIneffectiveClassification` in ServiceDefaults. |
+| Framework delivery | `FrameworkDeliveryRequiresActualChannelTokenInDevelopment` and `FrameworkDeliveryRejectsDuplicateAndMixedCredentialsBeforeHandler` in ServiceDefaults, plus the isolated persisted-state test in LiveSidecar. |
+| Operations relay | Credential and tenant rejection tests, Admin reserved-tenant denial, and `ValidHumanRelayPreservesTenantAndUsesValidatedAttribution` in Operations. |
+| Probes | `AnonymousInventoryAcceptsOnlyExactProbes` and `ProbeRequestPathMustMatchExactly` in ServiceDefaults. |
+| New endpoint | `StartupRejectsMissingOrIneffectiveClassification` and `MissingRuntimeInventoryEnrollmentFailsStartup` in ServiceDefaults, plus `LateCanonicalReplacementWithoutCatalogGuardIsDeniedBeforeHandler` in the SDK. |
+
+The pre-edit isolated Aspire AppHost started. `run-with-temp timeout -k 5s 45s aspire wait eventstore --apphost src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj --non-interactive` exited 124 while the gateway waited and Keycloak was still starting. The AppHost was stopped. This is not a healthy full-topology baseline. Executable Gateway and Operations durable-state evidence for D-1, actor execution context/peer qualification, resumable audit, external/UI conformance, and maintainer PR approval remain open.
+
 ### Review Findings
 
 Code review 2026-10-29, chunk A of 4 (`src/Hexalith.EventStore.ServiceDefaults`, baseline `5945ba8b3`..`7e136f7e0`). Chunks B (Gateway/SDK/REST generator/Sample), C (Operations/Admin) and D (tests/docs) are not yet reviewed.
@@ -273,18 +314,18 @@ Code review 2026-10-29, chunk B+C of 4 (all `src/` production code, baseline `59
 
 Scope: the 5.14-owned HTTP-host tests and fixtures (43 files). Owner decision (2026-10-30): the ext-protection test riders (`PayloadProtection.Tests`, `Server.Tests/Security`, LiveSidecar `ProjectionBoundedIdentity*`) and `tools/ext_protection_1*` are not reviewed under 5.14; this chunk closes the 5.14 review. Layers: Blind Hunter, Edge Case Hunter, Verification Gap, Acceptance Auditor.
 
-- [ ] [Review][Patch] Operations `DaprAppChannelSecurity.ValidateConfiguration` lost its only test with the deleted `DaprAppChannelTokenMiddlewareTests.cs`, yet `Program.cs:15` still calls it; removing its Production throw fails no test. Restore Production/Staging null/blank-token refusal. [tests/Hexalith.EventStore.Operations.Tests/EventStoreOperationsHostTests.cs; src/Hexalith.EventStore.Operations/Security/DaprAppChannelSecurity.cs:12]
-- [ ] [Review][Patch] The 403 branch of `UseEventStoreHumanSurface` (authenticated workload or mixed credential on Swagger) is untested on every host; reducing it to `!result.Succeeded` fails no test. Add workload and mixed rows on gateway documentation routes expecting 403. [tests/Hexalith.EventStore.Server.Tests/HttpHostSecurityTests.cs:37]
-- [ ] [Review][Patch] Reserved `system` tenant is never rejected for an Admin: Admins skip the grant check, so `tenant != "system"` in `IsCanonicalTenant` is their only guard and deleting it fails no test. Add Admin list/action rows with `tenantId=system` expecting 403 and zero actor calls. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.Review.cs:72; src/Hexalith.EventStore.Operations/Security/OperationsHttpSecurityExtensions.cs:124]
-- [ ] [Review][Patch] Operations `ResolveRole` identity-provider claims (`role`, `roles`, `is_global_admin`) are untested; only `eventstore:admin-role` and `global_admin` are exercised, so an Admin identified by IdP roles could regress to 403 unnoticed. Add role-claim rows on the Admin-only count route. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.Review.cs:92; src/Hexalith.EventStore.Operations/Security/OperationsHttpSecurityExtensions.cs:154]
-- [ ] [Review][Patch] List endpoint never receives an unauthorized (`tenant-b`) or reserved (`system`) tenant; only missing/duplicate/valid rows exist. Add both rows expecting 403. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.cs:121]
-- [ ] [Review][Patch] Live test's rejected `/story514/delivery` requests carry no `?marker=`, so an admitted request would fail binding and write nothing; the delivery durable-state assertion cannot fail. Send `?marker=denied` on rejected deliveries. [tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/HttpHostSecurityLiveTests.cs:119]
-- [ ] [Review][Patch] `GetAuthorizedAsync` disposes its `HttpRequestMessage` while the resilience-handler client may still be sending it (non-async `using` returning `SendAsync`). Make it `async` and await. [tests/Hexalith.EventStore.IntegrationTests/ContractTests/LiveCommandSurfaceSmokeTests.cs:35; tests/Hexalith.EventStore.IntegrationTests/ContractTests/OpenApiE2ETests.cs:27]
-- [ ] [Review][Patch] `ValidHumanRelayPreservesTenantAndUsesValidatedAttribution` never asserts which actor method ran; `/skip` wired to `RetryAsync` would pass. Assert the received method name. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.cs:109]
-- [ ] [Review][Patch] Renamed nonconforming-fixture issuer tests keep dead `Environments.Production` substitutes and "The production issuer" wording, implying Production coverage they no longer have. Delete the dead setup and correct the summary. [tests/Hexalith.EventStore.Server.Tests/Authentication/WorkloadBindingAuthorityTests.cs:60,65,217]
-- [ ] [Review][Patch] Two DomainService test summaries describe pre-5.14 fallback behavior (`PreMappedActorHandlersAreNotDuplicated`, `EndpointInventory_NeverClassifiesEndpointsUsingFallback`). [tests/Hexalith.EventStore.DomainService.Tests/EventStoreReminderCompositionTests.cs:182; tests/Hexalith.EventStore.DomainService.Tests/EventStoreDomainServiceExtensionsTests.cs:1534]
-- [ ] [Review][Patch] `calls.ShouldBe(0)` after an expected startup throw cannot fail (no request is sent). Delete it. [tests/Hexalith.EventStore.DomainService.Tests/DomainServiceTrustBoundaryTests.cs:813; tests/Hexalith.EventStore.ServiceDefaults.Tests/HttpHostSecurityTests.Review.cs:87]
-- [ ] [Review][Patch] Stray `" );` formatting artifact. [tests/Hexalith.EventStore.RestApi.Generators.Tests/RestApiControllerGenerationTests.cs:26]
+- [x] [Review][Patch] Operations `DaprAppChannelSecurity.ValidateConfiguration` lost its only test with the deleted `DaprAppChannelTokenMiddlewareTests.cs`, yet `Program.cs:15` still calls it; removing its Production throw fails no test. Restore Production/Staging null/blank-token refusal. [tests/Hexalith.EventStore.Operations.Tests/EventStoreOperationsHostTests.cs; src/Hexalith.EventStore.Operations/Security/DaprAppChannelSecurity.cs:12]
+- [x] [Review][Patch] The 403 branch of `UseEventStoreHumanSurface` (authenticated workload or mixed credential on Swagger) is untested on every host; reducing it to `!result.Succeeded` fails no test. Add workload and mixed rows on gateway documentation routes expecting 403. [tests/Hexalith.EventStore.Server.Tests/HttpHostSecurityTests.cs:37]
+- [x] [Review][Patch] Reserved `system` tenant is never rejected for an Admin: Admins skip the grant check, so `tenant != "system"` in `IsCanonicalTenant` is their only guard and deleting it fails no test. Add Admin list/action rows with `tenantId=system` expecting 403 and zero actor calls. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.Review.cs:72; src/Hexalith.EventStore.Operations/Security/OperationsHttpSecurityExtensions.cs:124]
+- [x] [Review][Patch] Operations `ResolveRole` identity-provider claims (`role`, `roles`, `is_global_admin`) are untested; only `eventstore:admin-role` and `global_admin` are exercised, so an Admin identified by IdP roles could regress to 403 unnoticed. Add role-claim rows on the Admin-only count route. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.Review.cs:92; src/Hexalith.EventStore.Operations/Security/OperationsHttpSecurityExtensions.cs:154]
+- [x] [Review][Patch] List endpoint never receives an unauthorized (`tenant-b`) or reserved (`system`) tenant; only missing/duplicate/valid rows exist. Add both rows expecting 403. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.cs:121]
+- [x] [Review][Patch] Live test's rejected `/story514/delivery` requests carry no `?marker=`, so an admitted request would fail binding and write nothing; the delivery durable-state assertion cannot fail. Send `?marker=denied` on rejected deliveries. [tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/HttpHostSecurityLiveTests.cs:119]
+- [x] [Review][Patch] `GetAuthorizedAsync` disposes its `HttpRequestMessage` while the resilience-handler client may still be sending it (non-async `using` returning `SendAsync`). Make it `async` and await. [tests/Hexalith.EventStore.IntegrationTests/ContractTests/LiveCommandSurfaceSmokeTests.cs:35; tests/Hexalith.EventStore.IntegrationTests/ContractTests/OpenApiE2ETests.cs:27]
+- [x] [Review][Patch] `ValidHumanRelayPreservesTenantAndUsesValidatedAttribution` never asserts which actor method ran; `/skip` wired to `RetryAsync` would pass. Assert the received method name. [tests/Hexalith.EventStore.Operations.Tests/HttpHostSecurityTests.cs:109]
+- [x] [Review][Patch] Renamed nonconforming-fixture issuer tests keep dead `Environments.Production` substitutes and "The production issuer" wording, implying Production coverage they no longer have. Delete the dead setup and correct the summary. [tests/Hexalith.EventStore.Server.Tests/Authentication/WorkloadBindingAuthorityTests.cs:60,65,217]
+- [x] [Review][Patch] Two DomainService test summaries describe pre-5.14 fallback behavior (`PreMappedActorHandlersAreNotDuplicated`, `EndpointInventory_NeverClassifiesEndpointsUsingFallback`). [tests/Hexalith.EventStore.DomainService.Tests/EventStoreReminderCompositionTests.cs:182; tests/Hexalith.EventStore.DomainService.Tests/EventStoreDomainServiceExtensionsTests.cs:1534]
+- [x] [Review][Patch] `calls.ShouldBe(0)` after an expected startup throw cannot fail (no request is sent). Delete it. [tests/Hexalith.EventStore.DomainService.Tests/DomainServiceTrustBoundaryTests.cs:813; tests/Hexalith.EventStore.ServiceDefaults.Tests/HttpHostSecurityTests.Review.cs:87]
+- [x] [Review][Patch] Stray `" );` formatting artifact. [tests/Hexalith.EventStore.RestApi.Generators.Tests/RestApiControllerGenerationTests.cs:26]
 - [x] [Review][Defer] Sample API host never registers `AddEventStoreRouteCatalog`, so `GeneratedRouteCatalogFilter` never installs the validator and every generated action refuses dispatch (503) in the real host and AppHost `sample-api`; the 5.14 Sample tests inject `SampleApiCatalogTestStartupFilter`, hiding it. [samples/Hexalith.EventStore.Sample.Api/Program.cs; tests/Hexalith.EventStore.Sample.Tests/SampleApiCatalogTestStartupFilter.cs] — deferred: pre-existing since 5.13 `00ace9281` (generated-action catalog gate); medium; settle by deciding whether Sample.Api registers the route catalog (5.13 consumer migration), then add one real-host Sample test without the stub.
 
 ##### Rejected (pass 2, tests/ T1)

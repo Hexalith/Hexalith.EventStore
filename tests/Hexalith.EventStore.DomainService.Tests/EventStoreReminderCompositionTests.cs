@@ -180,9 +180,8 @@ public sealed class EventStoreReminderCompositionTests
     }
 
     /// <summary>
-    /// A host that already mapped the Dapr actor handlers with the sidecar-channel policy, the supported
-    /// self-mapping shape, stays authoritative: the routes are not duplicated and the registered fallback
-    /// protects an ordinary custom route without explicit authorization metadata.
+    /// The SDK does not duplicate actor handlers already mapped with the named sidecar-channel policy.
+    /// Custom routes must still name their own policy.
     /// </summary>
     [Fact]
     public void PreMappedActorHandlersAreNotDuplicated()

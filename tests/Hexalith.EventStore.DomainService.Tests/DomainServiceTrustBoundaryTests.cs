@@ -1000,7 +1000,6 @@ public sealed partial class DomainServiceTrustBoundaryTests
         if (!guarded)
         {
             await Should.ThrowAsync<InvalidOperationException>(() => StartAsync(beforeSdk: MapOverride));
-            calls.ShouldBe(0);
             return;
         }
         await using WebApplication app = await StartAsync(beforeSdk: MapOverride);

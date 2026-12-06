@@ -6,6 +6,7 @@ using Hexalith.EventStore.Operations.Security;
 
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 
 using Shouldly;
 
@@ -16,6 +17,29 @@ namespace Hexalith.EventStore.Operations.Tests;
 /// </summary>
 public sealed class EventStoreOperationsHostTests
 {
+    /// <summary>Refuses to start outside Development when the receiver's channel token is unset or blank.</summary>
+    [Theory]
+    [InlineData("Production", null)]
+    [InlineData("Production", "")]
+    [InlineData("Production", " ")]
+    [InlineData("Staging", null)]
+    [InlineData("Staging", "")]
+    [InlineData("Staging", " ")]
+    public void MissingChannelTokenRefusesHostStartup(string environment, string? token)
+    {
+        using var factory = new WebApplicationFactory<Program>()
+            .WithWebHostBuilder(builder =>
+            {
+                _ = builder.UseEnvironment(environment);
+                OperationsTestCredentials.Configure(builder);
+                _ = builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                    new Dictionary<string, string?> { [DaprAppChannelSecurity.ConfigurationKey] = token }));
+            });
+
+        Should.Throw<InvalidOperationException>(() => factory.CreateClient())
+            .Message.ShouldBe("The Dapr application-channel token must be configured outside Development.");
+    }
+
     /// <summary>Verifies the sidecar discovers exactly the configured capture subscription.</summary>
     [Fact]
     public async Task SubscribeDocumentContainsExactDeadLetterMapping()

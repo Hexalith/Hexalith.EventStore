@@ -81,10 +81,8 @@ public sealed partial class HttpHostSecurityTests
         await using var app = Build(services => services.PostConfigure<AuthorizationOptions>(options =>
             options.AddPolicy(EventStoreHttpHostSecurityExtensions.HumanPolicy,
                 new AuthorizationPolicyBuilder(JwtBearerDefaults.AuthenticationScheme).RequireAuthenticatedUser().Build())));
-        int calls = 0;
-        app.MapGet("/human", () => { calls++; return Results.Ok(); }).RequireAuthorization(EventStoreHttpHostSecurityExtensions.HumanPolicy);
+        app.MapGet("/human", static () => Results.Ok()).RequireAuthorization(EventStoreHttpHostSecurityExtensions.HumanPolicy);
         await Should.ThrowAsync<InvalidOperationException>(() => app.StartAsync(TestContext.Current.CancellationToken)).ConfigureAwait(true);
-        calls.ShouldBe(0);
     }
 
     /// <summary>Preserves the internal human requirement when a named policy composes additional constraints.</summary>

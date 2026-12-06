@@ -1570,8 +1570,7 @@ public sealed class EventStoreDomainServiceExtensionsTests {
     }
 
     /// <summary>
-    /// Story 5.5 (P-7): a fallback policy counts only when it denies anonymous callers; one that admits them protects
-    /// nothing, so endpoints without metadata are still violations.
+    /// Endpoints without a named policy fail inventory validation regardless of the fallback policy.
     /// </summary>
     [Fact]
     public void EndpointInventory_NeverClassifiesEndpointsUsingFallback() {

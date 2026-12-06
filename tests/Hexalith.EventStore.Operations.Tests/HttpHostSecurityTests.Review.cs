@@ -84,18 +84,49 @@ public sealed partial class HttpHostSecurityTests
         actor.ReceivedCalls().Count().ShouldBe(allowed ? 1 : 0);
     }
 
+    /// <summary>Rejects the reserved system tenant before actor work even for a validated Admin.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdminCannotListOrActOnReservedSystemTenant(bool action)
+    {
+        var actor = Substitute.For<Actors.IDeadLetterDrainActor>();
+        await using var factory = Factory(actor, isolatedRecovery: true);
+        using var client = factory.CreateClient();
+        using var request = RoleRequest(action ? HttpMethod.Post : HttpMethod.Get,
+            action ? "/internal/dead-letters/retry" : "/internal/dead-letters?tenantId=system", "Admin");
+        if (action)
+        {
+            request.Content = JsonContent.Create(new { tenantId = "system", messageIds = new[] { "message-a" } });
+        }
+
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(true);
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        actor.ReceivedCalls().ShouldBeEmpty();
+    }
+
     /// <summary>Requires the Admin role for the actual global count receiver, with a real channel token.</summary>
     [Theory]
-    [InlineData("ReadOnly", false)]
-    [InlineData("Operator", false)]
-    [InlineData("Admin", true)]
-    public async Task GlobalCountRequiresAdminAndReturnsActorCount(string role, bool allowed)
+    [InlineData("eventstore:admin-role", "ReadOnly", false)]
+    [InlineData("eventstore:admin-role", "Operator", false)]
+    [InlineData("eventstore:admin-role", "Admin", true)]
+    [InlineData("role", "GlobalAdministrator", true)]
+    [InlineData("role", "member", false)]
+    [InlineData("roles", "member,global-admin", true)]
+    [InlineData("roles", "member,reader", false)]
+    [InlineData("roles", "[\"member\",\"global-administrator\"]", true)]
+    [InlineData("roles", "[\"member\",\"reader\"]", false)]
+    [InlineData("is_global_admin", "true", true)]
+    [InlineData("is_global_admin", "false", false)]
+    public async Task GlobalCountRequiresAdminAndReturnsActorCount(string claimType, string claimValue, bool allowed)
     {
         var actor = Substitute.For<Actors.IDeadLetterDrainActor>();
         actor.ListAsync(Arg.Any<DeadLetterListRequest>()).Returns(new DeadLetterListResult([], 37, null));
         await using var factory = Factory(actor);
         using var client = factory.CreateClient();
-        using var request = RoleRequest(HttpMethod.Get, "/internal/dead-letters/count", role);
+        using var request = Authorized(HttpMethod.Get, "/internal/dead-letters/count");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token(
+            additional: new Dictionary<string, object> { [claimType] = claimValue }));
         using var response = await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(true);
         response.StatusCode.ShouldBe(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden);
         if (allowed)
