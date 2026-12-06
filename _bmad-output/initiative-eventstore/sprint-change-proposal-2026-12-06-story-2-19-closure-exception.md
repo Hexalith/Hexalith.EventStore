@@ -20,6 +20,8 @@ Allow [Story 2.19 — Classify and Redact Query Adapter Failures](tickets/epic-a
 
 ## Adoption and closeout
 
-The exception takes effect when the maintainer explicitly approves and merges the PR containing this proposal after its required checks pass. That PR records the exception. It does not retroactively approve or merge the original implementation through a PR.
+For this one-time exception, the sole maintainer records explicit adoption in a comment on the PR from their GitHub account. The comment must identify Story 2.19 and implementation commit `a318c0d8ff045ed2721a7eec3749d0af60ba3d15`. GitHub does not let the author formally approve their own PR, so the comment is a record of the maintainer's decision, not an approving review or evidence of independent review. This procedure applies only to this exception and does not replace any required GitHub review or check.
+
+The exception takes effect when the PR carrying that decision is merged with its required checks passing. The merge adopts the exception. It does not retroactively approve or merge the original implementation through a PR.
 
 After adoption, link the merged exception PR in the story plan's **Verification** section and set Story 2.19 to `done` in both the plan and the ticket store. Until then, leave it `in-review`. No product code, release tag, or repository history needs to change.
