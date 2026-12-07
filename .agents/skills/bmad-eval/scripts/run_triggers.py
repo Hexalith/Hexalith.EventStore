@@ -111,14 +111,14 @@ def run_query_once(
     query: str, skill_name: str, description: str, harness: dict, attempt_dir: Path, timeout: int
 ) -> tuple[bool | None, str]:
     """One attempt: (loaded, "") when it completed, (None, why) when it did not."""
-    canary = CANARY_PREFIX + uuid.uuid4().hex[:8]
+    token = CANARY_PREFIX + uuid.uuid4().hex[:8]
 
     def stage(cwd: Path) -> None:
-        write_synthetic_skill(cwd / harness.get("skill_dir", DEFAULT_SKILL_DIR), skill_name, description, canary)
+        write_synthetic_skill(cwd / harness.get("skill_dir", DEFAULT_SKILL_DIR), skill_name, description, token)
 
     run = run_in_clean_room(harness, attempt_dir, query, timeout, stage)
     accounting = account_transcript(run["stdout"])
-    loaded = detect_load(run["stdout"], canary) if run["status"] == "ok" else None
+    loaded = detect_load(run["stdout"], token) if run["status"] == "ok" else None
     write_json(
         attempt_dir / "timing.json",
         {

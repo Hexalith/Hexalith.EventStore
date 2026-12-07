@@ -16,7 +16,7 @@ Subcommands:
       Cross-check inline [n] markers against the source-appendix table:
       dangling markers (no appendix row), orphaned rows (never cited) and
       duplicate rows (two rows with one id). A [n] inside code never counts.
-  ledger FOLDER [--field NAME=VALUE ...]
+  ledger FOLDER [--field KEY=VALUE ...]
       The run's ledger, FOLDER/claims.md: where it is, whether it exists,
       its frontmatter fields and entry count. With --field and no ledger
       yet, create it with those fields; an existing ledger is never
@@ -855,7 +855,7 @@ def main(argv: list[str] | None = None) -> int:
 
     pl = sub.add_parser("ledger", help="the run's claims.md: its state, or create it with --field")
     pl.add_argument("folder", help="the run folder")
-    pl.add_argument("--field", action="append", metavar="NAME=VALUE", help="frontmatter for a new ledger (repeatable)")
+    pl.add_argument("--field", action="append", metavar="KEY=VALUE", help="frontmatter for a new ledger (repeatable)")
     pl.set_defaults(func=cmd_ledger)
 
     pw = sub.add_parser("log", help="add one entry at the end of the ledger")

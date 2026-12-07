@@ -35,12 +35,10 @@ The `apiRequest` utility provides:
 import { test } from '@seontechnologies/playwright-utils/api-request/fixtures';
 
 test('should fetch user data', async ({ apiRequest }) => {
-  const auth = process.env.TEST_ACCESS_TOKEN;
-  if (!auth) throw new Error('Set TEST_ACCESS_TOKEN for this test');
   const { status, body } = await apiRequest<User>({
     method: 'GET',
     path: '/api/users/123',
-    headers: { Authorization: `Bearer ${auth}` },
+    headers: { Authorization: 'Bearer token' },
   });
 
   expect(status).toBe(200);
@@ -118,8 +116,6 @@ test('should validate response schema (Zod)', async ({ apiRequest }) => {
 
 ```typescript
 test('should create user', async ({ apiRequest }) => {
-  const auth = process.env.TEST_ACCESS_TOKEN;
-  if (!auth) throw new Error('Set TEST_ACCESS_TOKEN for this test');
   const newUser = {
     name: 'Jane Doe',
     email: 'jane@example.com',
@@ -129,7 +125,7 @@ test('should create user', async ({ apiRequest }) => {
     method: 'POST',
     path: '/api/users',
     body: newUser, // Automatically sent as JSON
-    headers: { Authorization: `Bearer ${auth}` },
+    headers: { Authorization: 'Bearer token' },
   });
 
   expect(status).toBe(201);
