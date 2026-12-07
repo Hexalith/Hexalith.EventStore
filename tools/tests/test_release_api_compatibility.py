@@ -114,6 +114,35 @@ class ArchiveContractTests(unittest.TestCase):
                 gate.compare(["apicompat"], self.work / "a.dll", self.work / "b.dll",
                              self.work / "old", self.work / "new", self.work / "compare.log")
 
+    def test_apicompat_proposal_only_authorizes_genuine_cp0xxx_exit_2(self):
+        # Genuine CP0002 with exit code 2 passes ONLY when allow_breaking_proposal=True
+        genuine = subprocess.CompletedProcess([], 2, "CP0002: Member 'Foo' exists on left but not on right", "")
+        with patch.object(gate, "run", return_value=genuine):
+            (self.work / "cp2.log").write_text(genuine.stdout, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "API compatibility refused"):
+                gate.compare(["apicompat"], self.work / "a.dll", self.work / "b.dll",
+                             self.work / "old", self.work / "new", self.work / "cp2.log",
+                             allow_breaking_proposal=False)
+            ok = gate.compare(["apicompat"], self.work / "a.dll", self.work / "b.dll",
+                              self.work / "old", self.work / "new", self.work / "cp2.log",
+                              allow_breaking_proposal=True)
+            self.assertTrue(ok["breaking"])
+            self.assertEqual(ok["diagnostics"], ["CP0002"])
+
+        # Non-CP0xxx crash, exit code != 2, or unresolved reference MUST refuse even with approved proposal (F9)
+        for bad_result in (
+            subprocess.CompletedProcess([], 1, "CP0002: wrong exit code", ""),
+            subprocess.CompletedProcess([], 2, "Unhandled exception: System.BadImageFormatException", ""),
+            subprocess.CompletedProcess([], 2, "No diagnostics emitted at all", ""),
+            subprocess.CompletedProcess([], 2, "CP0002: Member missing\nCP1001: Could not resolve assembly", ""),
+        ):
+            with self.subTest(bad_result=bad_result):
+                with patch.object(gate, "run", return_value=bad_result):
+                    with self.assertRaisesRegex(ValueError, "API compatibility refused"):
+                        gate.compare(["apicompat"], self.work / "a.dll", self.work / "b.dll",
+                                     self.work / "old", self.work / "new", self.work / "crash.log",
+                                     allow_breaking_proposal=True)
+
     def test_every_comparison_enforces_public_parameter_names(self):
         def execute(command, cwd, log, *, check):
             self.assertIn("--enable-rule-cannot-change-parameter-name", command)
@@ -209,7 +238,7 @@ class ArchiveContractTests(unittest.TestCase):
 
     def test_canonical_baseline_tag_is_checked_before_candidate_source(self):
         with patch.object(gate, "git", return_value="d" * 40):
-            with self.assertRaisesRegex(ValueError, "canonical v4.2.0"):
+            with self.assertRaisesRegex(ValueError, "canonical v6.0.0"):
                 gate.verify_source(ROOT, self.source)
 
 

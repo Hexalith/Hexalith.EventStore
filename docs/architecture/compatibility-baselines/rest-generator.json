@@ -1,0 +1,249 @@
+{
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v6.0.0",
+  "schema_version": 1,
+  "surfaces": {
+    "rest-generator:attributes": {
+      "RestApiAttribute": {
+        "constructors": [
+          "string routePrefix, string? tag = null, RestTenantSource tenantSource = RestTenantSource.Claims"
+        ],
+        "properties": [
+          {
+            "name": "RoutePrefix",
+            "type": "string"
+          },
+          {
+            "name": "Tag",
+            "type": "string?"
+          },
+          {
+            "name": "TenantSource",
+            "type": "RestTenantSource"
+          }
+        ]
+      },
+      "RestQueryBindingAttribute": {
+        "constructors": [
+          "RestQueryBindingSource aggregateSource, string aggregateValue, RestQueryBindingSource entitySource = RestQueryBindingSource.None, string? entityValue = null"
+        ],
+        "properties": [
+          {
+            "name": "AggregateSource",
+            "type": "RestQueryBindingSource"
+          },
+          {
+            "name": "AggregateValue",
+            "type": "string"
+          },
+          {
+            "name": "EntitySource",
+            "type": "RestQueryBindingSource"
+          },
+          {
+            "name": "EntityValue",
+            "type": "string?"
+          }
+        ]
+      },
+      "RestRouteAttribute": {
+        "constructors": [
+          "RestVerb verb, string template"
+        ],
+        "properties": [
+          {
+            "name": "Verb",
+            "type": "RestVerb"
+          },
+          {
+            "name": "TenantSource",
+            "type": "RestTenantSource"
+          },
+          {
+            "name": "Template",
+            "type": "string"
+          },
+          {
+            "name": "ApiScope",
+            "type": "string?"
+          }
+        ]
+      }
+    },
+    "rest-generator:diagnostics": {
+      "diagnostics": {
+        "HESREST001": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "MissingRouteTenant",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Route tenant source requires a tenant route parameter"
+        },
+        "HESREST002": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "AmbiguousQueryRoute",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Query route parameters are ambiguous"
+        },
+        "HESREST003": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "DuplicateRoute",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Generated REST route is duplicated"
+        },
+        "HESREST004": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "DuplicateParameter",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Generated action identifiers are duplicated"
+        },
+        "HESREST005": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "UnsupportedQueryParameter",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Query parameter type is not supported"
+        },
+        "HESREST006": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "UnsupportedContractShape",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "REST contract shape is not supported"
+        },
+        "HESREST007": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "InvalidRouteTemplate",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "REST route template is invalid"
+        },
+        "HESREST008": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "UnsupportedRestVerb",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "REST route verb is not supported"
+        },
+        "HESREST009": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "UnmappedRouteParameter",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Command route parameter cannot be mapped"
+        },
+        "HESREST010": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "DuplicateJsonName",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "REST payload JSON name is duplicated"
+        },
+        "HESREST011": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "UnmappedQueryBindingRouteParameter",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Query binding route parameter cannot be mapped"
+        },
+        "HESREST012": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "InvalidQueryBinding",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Query binding metadata is invalid"
+        },
+        "HESREST013": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "AmbiguousRoutePropertyMatch",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "REST route parameter matches multiple properties"
+        },
+        "HESREST014": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "UnsupportedTenantSource",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "REST tenant source is not supported"
+        },
+        "HESREST015": {
+          "category": "Hexalith.EventStore.RestApi",
+          "field": "InvalidTypedGatewayQuery",
+          "severity": "DiagnosticSeverity.Error",
+          "title": "Typed Gateway query contract is invalid"
+        },
+        "HXRESTSDK001": {
+          "category": "MSBuild",
+          "field": "RequireEventStoreRestGeneratorCompilerHost",
+          "severity": "Error",
+          "title": "Unsupported .NET SDK host for RestApi.Generators"
+        }
+      },
+      "minimum_sdk": "11.0.100"
+    },
+    "rest-generator:enums": {
+      "RestQueryBindingSource": [
+        {
+          "name": "None",
+          "value": 0
+        },
+        {
+          "name": "Constant",
+          "value": 1
+        },
+        {
+          "name": "Route",
+          "value": 2
+        }
+      ],
+      "RestTenantSource": [
+        {
+          "name": "Inherit",
+          "value": -1
+        },
+        {
+          "name": "Claims",
+          "value": 0
+        },
+        {
+          "name": "Route",
+          "value": 1
+        },
+        {
+          "name": "System",
+          "value": 2
+        },
+        {
+          "name": "Platform",
+          "value": 3
+        }
+      ],
+      "RestVerb": [
+        {
+          "name": "Get",
+          "value": 0
+        },
+        {
+          "name": "Post",
+          "value": 1
+        },
+        {
+          "name": "Put",
+          "value": 2
+        },
+        {
+          "name": "Patch",
+          "value": 3
+        },
+        {
+          "name": "Delete",
+          "value": 4
+        }
+      ]
+    },
+    "rest-generator:status-link-contract": {
+      "bridge_message_id_version_key_present": true,
+      "manifest_type": "Hexalith.EventStore.RestApi.Generated.RestApiGeneratorManifest",
+      "message_id_grammar_is_valid_present": true,
+      "no_correlation_id_status_fallback": true,
+      "story_2_15_classifications": {
+        "Contracts.Identity.MessageIdGrammar": "additive-minor",
+        "GeneratedRouteCatalogFilter": "internal-behavior-no-api-change",
+        "RouteCatalogGeneratedAction.MessageIdVersionKey": "additive-minor",
+        "RouteCatalogGeneratedAction.TrySelectStatusMessageId": "additive-minor",
+        "generated_202_location": "compatible-behavioral-tightening"
+      },
+      "uses_try_select_status_message_id": true
+    }
+  }
+}

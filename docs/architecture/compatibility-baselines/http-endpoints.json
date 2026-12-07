@@ -1,0 +1,1029 @@
+{
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v6.0.0",
+  "schema_version": 1,
+  "surfaces": {
+    "http:admin-openapi": {
+      "document_version": "v1",
+      "spec_version": "OpenApi3_1",
+      "title": "Hexalith EventStore Admin API"
+    },
+    "http:admin-routes": [
+      {
+        "action": "GetBackupJobs",
+        "body_limit": null,
+        "controller": "AdminBackupsController",
+        "method": "GET",
+        "path": "/api/v1/admin/backups",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "SubmitAdmission",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/admissions",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetAdmission",
+        "body_limit": null,
+        "controller": "AdminBackupsController",
+        "method": "GET",
+        "path": "/api/v1/admin/backups/admissions/{tenantId}/{admissionId}",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "SubmitAdmissionDecision",
+        "body_limit": null,
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/admissions/{tenantId}/{admissionId}/decision",
+        "policy": "Admin"
+      },
+      {
+        "action": "SubmitCryptoShreddingWorkflow",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/crypto-shredding/workflows",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetCryptoShreddingWorkflow",
+        "body_limit": null,
+        "controller": "AdminBackupsController",
+        "method": "GET",
+        "path": "/api/v1/admin/backups/crypto-shredding/workflows/{tenantId}/{workflowId}",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ExportStream",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/export-stream",
+        "policy": "Admin"
+      },
+      {
+        "action": "ImportStream",
+        "body_limit": "BackupImportJsonBody",
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/import-stream",
+        "policy": "Admin"
+      },
+      {
+        "action": "TriggerRestore",
+        "body_limit": null,
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/{backupId}/restore",
+        "policy": "Admin"
+      },
+      {
+        "action": "ValidateBackup",
+        "body_limit": null,
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/{backupId}/validate",
+        "policy": "Admin"
+      },
+      {
+        "action": "TriggerBackup",
+        "body_limit": null,
+        "controller": "AdminBackupsController",
+        "method": "POST",
+        "path": "/api/v1/admin/backups/{tenantId}",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetChecks",
+        "body_limit": null,
+        "controller": "AdminConsistencyController",
+        "method": "GET",
+        "path": "/api/v1/admin/consistency/checks",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "TriggerCheck",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminConsistencyController",
+        "method": "POST",
+        "path": "/api/v1/admin/consistency/checks",
+        "policy": "Operator"
+      },
+      {
+        "action": "GetCheckResult",
+        "body_limit": null,
+        "controller": "AdminConsistencyController",
+        "method": "GET",
+        "path": "/api/v1/admin/consistency/checks/{checkId}",
+        "policy": "Admin"
+      },
+      {
+        "action": "CancelCheck",
+        "body_limit": null,
+        "controller": "AdminConsistencyController",
+        "method": "POST",
+        "path": "/api/v1/admin/consistency/checks/{checkId}/cancel",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetActorRuntimeInfoAsync",
+        "body_limit": null,
+        "controller": "AdminDaprController",
+        "method": "GET",
+        "path": "/api/v1/admin/dapr/actors",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetActorInstanceStateAsync",
+        "body_limit": null,
+        "controller": "AdminDaprController",
+        "method": "GET",
+        "path": "/api/v1/admin/dapr/actors/{actorType}/state",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetComponents",
+        "body_limit": null,
+        "controller": "AdminDaprController",
+        "method": "GET",
+        "path": "/api/v1/admin/dapr/components",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetInfrastructureOverview",
+        "body_limit": null,
+        "controller": "AdminDaprController",
+        "method": "GET",
+        "path": "/api/v1/admin/dapr/overview",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetPubSubOverviewAsync",
+        "body_limit": null,
+        "controller": "AdminDaprController",
+        "method": "GET",
+        "path": "/api/v1/admin/dapr/pubsub",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetResiliencySpecAsync",
+        "body_limit": null,
+        "controller": "AdminDaprController",
+        "method": "GET",
+        "path": "/api/v1/admin/dapr/resiliency",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetSidecar",
+        "body_limit": null,
+        "controller": "AdminDaprController",
+        "method": "GET",
+        "path": "/api/v1/admin/dapr/sidecar",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ListDeadLetters",
+        "body_limit": null,
+        "controller": "AdminDeadLettersController",
+        "method": "GET",
+        "path": "/api/v1/admin/dead-letters",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetDeadLetterCount",
+        "body_limit": null,
+        "controller": "AdminDeadLettersController",
+        "method": "GET",
+        "path": "/api/v1/admin/dead-letters/count",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ArchiveDeadLetters",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminDeadLettersController",
+        "method": "POST",
+        "path": "/api/v1/admin/dead-letters/{tenantId}/archive",
+        "policy": "Operator"
+      },
+      {
+        "action": "RetryDeadLetters",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminDeadLettersController",
+        "method": "POST",
+        "path": "/api/v1/admin/dead-letters/{tenantId}/retry",
+        "policy": "Operator"
+      },
+      {
+        "action": "SkipDeadLetters",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminDeadLettersController",
+        "method": "POST",
+        "path": "/api/v1/admin/dead-letters/{tenantId}/skip",
+        "policy": "Operator"
+      },
+      {
+        "action": "GetSystemHealth",
+        "body_limit": null,
+        "controller": "AdminHealthController",
+        "method": "GET",
+        "path": "/api/v1/admin/health",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetDaprComponentStatus",
+        "body_limit": null,
+        "controller": "AdminHealthController",
+        "method": "GET",
+        "path": "/api/v1/admin/health/dapr",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetComponentHealthHistoryAsync",
+        "body_limit": null,
+        "controller": "AdminHealthController",
+        "method": "GET",
+        "path": "/api/v1/admin/health/dapr/history",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ListProjections",
+        "body_limit": null,
+        "controller": "AdminProjectionsController",
+        "method": "GET",
+        "path": "/api/v1/admin/projections",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetProjectionDetail",
+        "body_limit": null,
+        "controller": "AdminProjectionsController",
+        "method": "GET",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "PauseProjection",
+        "body_limit": null,
+        "controller": "AdminProjectionsController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/pause",
+        "policy": "Operator"
+      },
+      {
+        "action": "ReplayProjection",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminProjectionsController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/replay",
+        "policy": "Operator"
+      },
+      {
+        "action": "ResetProjection",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminProjectionsController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/reset",
+        "policy": "Operator"
+      },
+      {
+        "action": "ResumeProjection",
+        "body_limit": null,
+        "controller": "AdminProjectionsController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/resume",
+        "policy": "Operator"
+      },
+      {
+        "action": "GetCompactionJobs",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "GET",
+        "path": "/api/v1/admin/storage/compaction-jobs",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetHotStreams",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "GET",
+        "path": "/api/v1/admin/storage/hot-streams",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetStorageOverview",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "GET",
+        "path": "/api/v1/admin/storage/overview",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetSnapshotPolicies",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "GET",
+        "path": "/api/v1/admin/storage/snapshot-policies",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "TriggerCompaction",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "POST",
+        "path": "/api/v1/admin/storage/{tenantId}/compact",
+        "policy": "Operator"
+      },
+      {
+        "action": "CreateSnapshot",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "POST",
+        "path": "/api/v1/admin/storage/{tenantId}/{domain}/{aggregateId}/snapshot",
+        "policy": "Operator"
+      },
+      {
+        "action": "DeleteSnapshotPolicy",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "DELETE",
+        "path": "/api/v1/admin/storage/{tenantId}/{domain}/{aggregateType}/snapshot-policy",
+        "policy": "Operator"
+      },
+      {
+        "action": "SetSnapshotPolicy",
+        "body_limit": null,
+        "controller": "AdminStorageController",
+        "method": "PUT",
+        "path": "/api/v1/admin/storage/{tenantId}/{domain}/{aggregateType}/snapshot-policy",
+        "policy": "Operator"
+      },
+      {
+        "action": "GetRecentlyActiveStreamsAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/GetRecentlyActiveStreams",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetRecentCommandsAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/commands",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "BisectAggregateStateAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/bisect",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetAggregateBlameAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/blame",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "TraceCausationChainAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/causation",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "DiffAggregateStateAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/diff",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetEventDetailAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/events/{sequenceNumber}",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "SandboxCommandAsync",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminStreamsController",
+        "method": "POST",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/sandbox",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetAggregateStateAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/state",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetEventStepFrameAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/step",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "GetStreamTimelineAsync",
+        "body_limit": null,
+        "controller": "AdminStreamsController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/timeline",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ListTenantsAsync",
+        "body_limit": null,
+        "controller": "AdminTenantsController",
+        "method": "GET",
+        "path": "/api/v1/admin/tenants",
+        "policy": "Admin"
+      },
+      {
+        "action": "CreateTenantAsync",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminTenantsController",
+        "method": "POST",
+        "path": "/api/v1/admin/tenants",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetTenantDetailAsync",
+        "body_limit": null,
+        "controller": "AdminTenantsController",
+        "method": "GET",
+        "path": "/api/v1/admin/tenants/{tenantId}",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ChangeUserRoleAsync",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminTenantsController",
+        "method": "POST",
+        "path": "/api/v1/admin/tenants/{tenantId}/change-role",
+        "policy": "Admin"
+      },
+      {
+        "action": "DisableTenantAsync",
+        "body_limit": null,
+        "controller": "AdminTenantsController",
+        "method": "POST",
+        "path": "/api/v1/admin/tenants/{tenantId}/disable",
+        "policy": "Admin"
+      },
+      {
+        "action": "EnableTenantAsync",
+        "body_limit": null,
+        "controller": "AdminTenantsController",
+        "method": "POST",
+        "path": "/api/v1/admin/tenants/{tenantId}/enable",
+        "policy": "Admin"
+      },
+      {
+        "action": "RemoveUserFromTenantAsync",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminTenantsController",
+        "method": "POST",
+        "path": "/api/v1/admin/tenants/{tenantId}/remove-user",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetTenantUsersAsync",
+        "body_limit": null,
+        "controller": "AdminTenantsController",
+        "method": "GET",
+        "path": "/api/v1/admin/tenants/{tenantId}/users",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "AddUserToTenantAsync",
+        "body_limit": "OrdinaryJsonBody",
+        "controller": "AdminTenantsController",
+        "method": "POST",
+        "path": "/api/v1/admin/tenants/{tenantId}/users",
+        "policy": "Admin"
+      },
+      {
+        "action": "GetCorrelationTraceMap",
+        "body_limit": null,
+        "controller": "AdminTracesController",
+        "method": "GET",
+        "path": "/api/v1/admin/traces/{tenantId}/{correlationId}",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ListAggregateTypes",
+        "body_limit": null,
+        "controller": "AdminTypeCatalogController",
+        "method": "GET",
+        "path": "/api/v1/admin/types/aggregates",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ListCommandTypes",
+        "body_limit": null,
+        "controller": "AdminTypeCatalogController",
+        "method": "GET",
+        "path": "/api/v1/admin/types/commands",
+        "policy": "ReadOnly"
+      },
+      {
+        "action": "ListEventTypes",
+        "body_limit": null,
+        "controller": "AdminTypeCatalogController",
+        "method": "GET",
+        "path": "/api/v1/admin/types/events",
+        "policy": "ReadOnly"
+      }
+    ],
+    "http:domain-service-probes": [
+      "/alive",
+      "/health",
+      "/ready"
+    ],
+    "http:domain-service-routes": [
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceMetadata",
+        "policy": "EventStoreDomainServicePolicies.Metadata",
+        "route": "/admin/operational-index-metadata"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProcess",
+        "policy": "EventStoreDomainServicePolicies.Process",
+        "route": "/process"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/abort/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/commit/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/part/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/reclaim-guarded/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/reclaim-recovery/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/shared/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/stage/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/rebuild/verify/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/source-guard/applied-receipt/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/source-guard/owner-proof/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/source-guard/reconcile-applied-receipt/v1"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/v2"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceProject",
+        "policy": "EventStoreDomainServicePolicies.Project",
+        "route": "/project/v2/reconcile"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceQuery",
+        "policy": "EventStoreDomainServicePolicies.Query",
+        "route": "/query"
+      },
+      {
+        "operation": "EventStoreWorkloadOperations.DomainServiceReplayState",
+        "policy": "EventStoreDomainServicePolicies.ReplayState",
+        "route": "/replay-state"
+      }
+    ],
+    "http:gateway-routes": [
+      {
+        "action": "ActivateDeliveryWriterProtocolAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/delivery-writer-protocol/activate"
+      },
+      {
+        "action": "ReconcileGlobalAdministratorsDeliveryFromEventStoreAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/platform/global-administrators/delivery-reconciliation"
+      },
+      {
+        "action": "ActivateSourceGuardAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/source-guard/{domain}/{aggregateId}/{projectionName}/activate"
+      },
+      {
+        "action": "QualifySourceGuardAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/source-guard/{domain}/{aggregateId}/{projectionName}/qualify"
+      },
+      {
+        "action": "BootstrapSourceProofAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/source-proof/{domain}/{aggregateId}/bootstrap"
+      },
+      {
+        "action": "RebuildSharedSource",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{domain}/{projectionType}/shared-source-rebuild/{operationId}"
+      },
+      {
+        "action": "CancelProjection",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/cancel"
+      },
+      {
+        "action": "ReconcileDeliveryFromEventStoreAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/delivery-reconciliation/{domain}/{aggregateId}"
+      },
+      {
+        "action": "EraseProjectionAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/erase"
+      },
+      {
+        "action": "PauseProjection",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/pause"
+      },
+      {
+        "action": "GetRebuildStatus",
+        "controller": "AdminProjectionRebuildController",
+        "method": "GET",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/rebuild-status"
+      },
+      {
+        "action": "ReplayProjection",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/replay"
+      },
+      {
+        "action": "ResetProjection",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/reset"
+      },
+      {
+        "action": "ResumeProjection",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/resume"
+      },
+      {
+        "action": "RetryProjection",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/{projectionName}/retry"
+      },
+      {
+        "action": "CreateSnapshot",
+        "controller": "AdminStorageCommandController",
+        "method": "POST",
+        "path": "/api/v1/admin/storage/snapshot"
+      },
+      {
+        "action": "DeleteSnapshotPolicy",
+        "controller": "AdminStorageCommandController",
+        "method": "DELETE",
+        "path": "/api/v1/admin/storage/snapshot-policy"
+      },
+      {
+        "action": "SetSnapshotPolicy",
+        "controller": "AdminStorageCommandController",
+        "method": "PUT",
+        "path": "/api/v1/admin/storage/snapshot-policy"
+      },
+      {
+        "action": "GetRecentCommands",
+        "controller": "AdminCommandsQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/commands"
+      },
+      {
+        "action": "BisectAggregateStateAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/bisect"
+      },
+      {
+        "action": "GetAggregateBlameAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/blame"
+      },
+      {
+        "action": "TraceCausationChainAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/causation"
+      },
+      {
+        "action": "DiffAggregateStateAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/diff"
+      },
+      {
+        "action": "GetEventDetailAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/events/{sequenceNumber}"
+      },
+      {
+        "action": "SandboxCommandAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "POST",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/sandbox"
+      },
+      {
+        "action": "GetAggregateStateAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/state"
+      },
+      {
+        "action": "GetEventStepFrameAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/step"
+      },
+      {
+        "action": "GetStreamTimelineAsync",
+        "controller": "AdminStreamQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/streams/{tenantId}/{domain}/{aggregateId}/timeline"
+      },
+      {
+        "action": "GetCorrelationTraceMap",
+        "controller": "AdminTraceQueryController",
+        "method": "GET",
+        "path": "/api/v1/admin/traces/{tenantId}/{correlationId}"
+      },
+      {
+        "action": "Submit",
+        "controller": "CommandsController",
+        "method": "POST",
+        "path": "/api/v1/commands"
+      },
+      {
+        "action": "SubmitBoundWorkload",
+        "controller": "CommandsController",
+        "method": "POST",
+        "path": "/api/v1/commands/bound/workload"
+      },
+      {
+        "action": "SubmitAsync",
+        "controller": "GovernedCommandsController",
+        "method": "POST",
+        "path": "/api/v1/commands/bound/workload/governed"
+      },
+      {
+        "action": "LookupAsync",
+        "controller": "GovernedCommandsController",
+        "method": "POST",
+        "path": "/api/v1/commands/bound/workload/governed/receipt"
+      },
+      {
+        "action": "Replay",
+        "controller": "ReplayController",
+        "method": "POST",
+        "path": "/api/v1/commands/replay/{correlationId}"
+      },
+      {
+        "action": "GetWorkloadStatus",
+        "controller": "CommandStatusController",
+        "method": "GET",
+        "path": "/api/v1/commands/status/workload/{tenant}/{messageId}"
+      },
+      {
+        "action": "GetStatus",
+        "controller": "CommandStatusController",
+        "method": "GET",
+        "path": "/api/v1/commands/status/{messageId}"
+      },
+      {
+        "action": "Submit",
+        "controller": "CommandsController",
+        "method": "POST",
+        "path": "/api/v1/commands/submit"
+      },
+      {
+        "action": "Validate",
+        "controller": "CommandValidationController",
+        "method": "POST",
+        "path": "/api/v1/commands/validate"
+      },
+      {
+        "action": "SubmitWorkload",
+        "controller": "CommandsController",
+        "method": "POST",
+        "path": "/api/v1/commands/workload"
+      },
+      {
+        "action": "ReadAsync",
+        "controller": "RetainedIdentityHistoryController",
+        "method": "POST",
+        "path": "/api/v1/identity-history/read"
+      },
+      {
+        "action": "Submit",
+        "controller": "QueriesController",
+        "method": "POST",
+        "path": "/api/v1/queries"
+      },
+      {
+        "action": "SubmitBoundOwnerAuthorityAsync",
+        "controller": "QueriesController",
+        "method": "POST",
+        "path": "/api/v1/queries/owner-authority/workload"
+      },
+      {
+        "action": "Submit",
+        "controller": "QueriesController",
+        "method": "POST",
+        "path": "/api/v1/queries/submit"
+      },
+      {
+        "action": "Validate",
+        "controller": "QueryValidationController",
+        "method": "POST",
+        "path": "/api/v1/queries/validate"
+      },
+      {
+        "action": "Get",
+        "controller": "RoutingCatalogMetadataController",
+        "method": "GET",
+        "path": "/api/v1/routing/catalog"
+      },
+      {
+        "action": "ReadStreamAsync",
+        "controller": "StreamsController",
+        "method": "POST",
+        "path": "/api/v1/streams/read"
+      },
+      {
+        "action": "ReadWorkloadStreamAsync",
+        "controller": "StreamsController",
+        "method": "POST",
+        "path": "/api/v1/streams/read/workload"
+      },
+      {
+        "action": "ReadNativeSourceScanPageAsync",
+        "controller": "StreamsController",
+        "method": "POST",
+        "path": "/api/v1/streams/scan/workload"
+      },
+      {
+        "action": "SubmitAsync",
+        "controller": "TrustedEffectsController",
+        "method": "POST",
+        "path": "/api/v1/trusted-effects"
+      },
+      {
+        "action": "OnProjectionChanged",
+        "controller": "ProjectionNotificationController",
+        "method": "POST",
+        "path": "/projections/changed"
+      }
+    ],
+    "http:headers": {
+      "custom_hexalith_headers": [
+        "X-Hexalith-Authorization-Denial",
+        "X-Hexalith-Bound-Governed-Command-Proof",
+        "X-Hexalith-Bound-Owner-Query-Proof",
+        "X-Hexalith-Bound-Stream-Read-Proof",
+        "X-Hexalith-Bound-Workload-Command-Proof",
+        "X-Hexalith-Command-Admission",
+        "X-Hexalith-Is-Degraded",
+        "X-Hexalith-Is-Stale",
+        "X-Hexalith-Native-Source-Scan-Proof",
+        "X-Hexalith-Next-Cursor",
+        "X-Hexalith-Page-Has-More",
+        "X-Hexalith-Page-Offset",
+        "X-Hexalith-Page-Size",
+        "X-Hexalith-Page-Total-Count",
+        "X-Hexalith-Projection-Lifecycle",
+        "X-Hexalith-Projection-Version",
+        "X-Hexalith-Query-Provenance",
+        "X-Hexalith-Route-Catalog-Binding",
+        "X-Hexalith-Route-Catalog-Epoch",
+        "X-Hexalith-Route-Catalog-Process-Binding",
+        "X-Hexalith-Route-Catalog-Root",
+        "X-Hexalith-Runtime-Proof-Token",
+        "X-Hexalith-Scope",
+        "X-Hexalith-Served-At",
+        "X-Hexalith-Tenant",
+        "X-Hexalith-Warning-Codes",
+        "X-Hexalith-Workload-Assertion"
+      ],
+      "standard_protocol_headers": [
+        "ETag",
+        "Idempotency-Key",
+        "If-None-Match",
+        "Location",
+        "Retry-After",
+        "X-Correlation-ID",
+        "dapr-api-token"
+      ]
+    },
+    "http:problem-details": [
+      "https://hexalith.io/problems/authentication-required",
+      "https://hexalith.io/problems/backpressure-exceeded",
+      "https://hexalith.io/problems/bad-request",
+      "https://hexalith.io/problems/command-correlation-ambiguous",
+      "https://hexalith.io/problems/command-identity-conflict",
+      "https://hexalith.io/problems/command-status-not-found",
+      "https://hexalith.io/problems/concurrency-conflict",
+      "https://hexalith.io/problems/crypto-shredding-workflow-conflict",
+      "https://hexalith.io/problems/domain-rejections",
+      "https://hexalith.io/problems/domain-rejections/party-command-validation-rejected",
+      "https://hexalith.io/problems/forbidden",
+      "https://hexalith.io/problems/idempotency-admission-failure",
+      "https://hexalith.io/problems/idempotency-conflict",
+      "https://hexalith.io/problems/idempotency-key-expired",
+      "https://hexalith.io/problems/internal-server-error",
+      "https://hexalith.io/problems/not-found",
+      "https://hexalith.io/problems/not-implemented",
+      "https://hexalith.io/problems/owner-command-refused",
+      "https://hexalith.io/problems/rate-limit-exceeded",
+      "https://hexalith.io/problems/restored-backup-admission-conflict",
+      "https://hexalith.io/problems/service-unavailable",
+      "https://hexalith.io/problems/token-expired",
+      "https://hexalith.io/problems/unreadable-protected-data",
+      "https://hexalith.io/problems/unsupported-api-version",
+      "https://hexalith.io/problems/validation-error"
+    ]
+  }
+}

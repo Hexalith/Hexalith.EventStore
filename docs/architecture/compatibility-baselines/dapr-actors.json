@@ -1,0 +1,911 @@
+{
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v6.0.0",
+  "schema_version": 1,
+  "surfaces": {
+    "dapr:actor:IAggregateActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IAggregateActor.cs",
+      "interface": "IAggregateActor",
+      "methods": [
+        {
+          "name": "BootstrapSourceProofAsync",
+          "parameters": "SourceProofBootstrapRequest request",
+          "return_type": "Task<SourceProofInspection>"
+        },
+        {
+          "name": "CreateManualSnapshotAsync",
+          "parameters": "string? correlationId",
+          "return_type": "Task<ManualSnapshotResult>"
+        },
+        {
+          "name": "EraseTrustedEffectEvidenceAsync",
+          "parameters": "TrustedEffectAggregateErasure request",
+          "return_type": "Task"
+        },
+        {
+          "name": "FenceTrustedEffectsAsync",
+          "parameters": "TrustedEffectAggregateErasure request",
+          "return_type": "Task"
+        },
+        {
+          "name": "GetCurrentSequenceAsync",
+          "parameters": "",
+          "return_type": "Task<long>"
+        },
+        {
+          "name": "GetEventsAsync",
+          "parameters": "long fromSequence",
+          "return_type": "Task<EventEnvelope[]>"
+        },
+        {
+          "name": "GetRetainedFloorAsync",
+          "parameters": "",
+          "return_type": "Task<long?>"
+        },
+        {
+          "name": "GetStreamMetadataAsync",
+          "parameters": "",
+          "return_type": "Task<AggregateStreamMetadata>"
+        },
+        {
+          "name": "InspectSourceMetadataPairAsync",
+          "parameters": "",
+          "return_type": "Task<SourceProofInspectionPair>"
+        },
+        {
+          "name": "InspectSourceProofAsync",
+          "parameters": "",
+          "return_type": "Task<SourceProofInspection>"
+        },
+        {
+          "name": "ProcessAuthorizedCommandAsync",
+          "parameters": "AuthorizedCommandEnvelope request",
+          "return_type": "Task<CommandProcessingResult>"
+        },
+        {
+          "name": "ProcessCommandAsync",
+          "parameters": "CommandEnvelope command",
+          "return_type": "Task<CommandProcessingResult>"
+        },
+        {
+          "name": "ProcessFencedCommandAsync",
+          "parameters": "FencedCommandEnvelope request",
+          "return_type": "Task<CommandProcessingResult>"
+        },
+        {
+          "name": "ProcessTrustedEffectAsync",
+          "parameters": "TrustedEffectSubmission submission, TrustedEffectContext context, string gatewayProof",
+          "return_type": "Task<TrustedEffectResult>"
+        },
+        {
+          "name": "ReadEventsBoundedRangeAsync",
+          "parameters": "long fromSequence, long toSequence, int maxCount, int maxBytes",
+          "return_type": "Task<EventEnvelope[]>"
+        },
+        {
+          "name": "ReadEventsRangeAsync",
+          "parameters": "long fromSequence, long? toSequence, int maxCount",
+          "return_type": "Task<EventEnvelope[]>"
+        },
+        {
+          "name": "ReadMeasuredEventsBoundedRangeAsync",
+          "parameters": "long fromSequence, long toSequence, int maxCount, int maxBytes",
+          "return_type": "Task<SourceEventRange>"
+        },
+        {
+          "name": "ReadNativeEventsBoundedRangeAsync",
+          "parameters": "long fromSequence, long toSequence, int maxCount, int maxBytes",
+          "return_type": "Task<SourceEventRange>"
+        },
+        {
+          "name": "ReadNativeSourceBatchAsync",
+          "parameters": "long fromSequence, long? toSequence, int maxCount, int maxBytes, bool metadataOnly",
+          "return_type": "Task<SourceNativeReadBatch>"
+        },
+        {
+          "name": "ReconcileFencedCommandAsync",
+          "parameters": "FencedCommandEnvelope request",
+          "return_type": "Task<IdempotencyCheckResult>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:ICoordinatedCommandActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/ICoordinatedCommandActor.cs",
+      "interface": "ICoordinatedCommandActor",
+      "methods": [
+        {
+          "name": "ProcessAuthorizedCommandAsync",
+          "parameters": "AuthorizedCommandEnvelope request",
+          "return_type": "Task<CommandProcessingResult>"
+        },
+        {
+          "name": "ProcessCommandAsync",
+          "parameters": "CommandEnvelope command",
+          "return_type": "Task<CommandProcessingResult>"
+        },
+        {
+          "name": "ProcessFencedCommandAsync",
+          "parameters": "FencedCommandEnvelope request",
+          "return_type": "Task<CommandProcessingResult>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IDaprProjectionActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IDaprProjectionActor.cs",
+      "interface": "IDaprProjectionActor",
+      "methods": [
+        {
+          "name": "QueryAsync",
+          "parameters": "Hexalith.EventStore.Contracts.Queries.QueryEnvelope envelope",
+          "return_type": "Task<Hexalith.EventStore.Contracts.Queries.QueryResult>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IDeletionConsumptionActor": {
+      "file": "src/Hexalith.EventStore.Server/Security/IDeletionConsumptionActor.cs",
+      "interface": "IDeletionConsumptionActor",
+      "methods": [
+        {
+          "name": "ActivateAsync",
+          "parameters": "DeletionReattestationActivation activation",
+          "return_type": "Task<DeletionConsumptionOutcome>"
+        },
+        {
+          "name": "BlockAsync",
+          "parameters": "DeletionBatchBlockRequest request",
+          "return_type": "Task<DeletionConsumptionOutcome>"
+        },
+        {
+          "name": "LookupAsync",
+          "parameters": "string tenantId, string batchId",
+          "return_type": "Task<DeletionConsumptionOutcome>"
+        },
+        {
+          "name": "LookupRevocationAsync",
+          "parameters": "DeletionCapabilityRevocationEnvelope envelope",
+          "return_type": "Task<DeletionCapabilityRevocationReceipt?>"
+        },
+        {
+          "name": "ReadActivationComparisonAsync",
+          "parameters": "string tenantId, string batchId, string replacementKeyVersion",
+          "return_type": "Task<DeletionActivationComparison?>"
+        },
+        {
+          "name": "ReadActivationOriginalAsync",
+          "parameters": "DeletionReattestationActivation activation",
+          "return_type": "Task<DeletionConsumptionOriginal<DeletionReattestationActivation>?>"
+        },
+        {
+          "name": "ReadBlockOriginalAsync",
+          "parameters": "DeletionBatchBlockRequest request",
+          "return_type": "Task<DeletionConsumptionOriginal<DeletionBatchBlockRequest>?>"
+        },
+        {
+          "name": "ReadBlockedReplacementAsync",
+          "parameters": "DeletionBatchCapabilityV1 capability",
+          "return_type": "Task<DeletionBlockedReplacementResult?>"
+        },
+        {
+          "name": "ReadRegistrationOriginalAsync",
+          "parameters": "DeletionBatchConsumptionRequest request",
+          "return_type": "Task<DeletionConsumptionOriginal<DeletionBatchConsumptionRequest>?>"
+        },
+        {
+          "name": "ReadReservationOriginalAsync",
+          "parameters": "DeletionBatchConsumptionRequest request",
+          "return_type": "Task<DeletionConsumptionOriginal<DeletionBatchConsumptionRequest>?>"
+        },
+        {
+          "name": "ReadReservedManifestOriginalAsync",
+          "parameters": "string tenantId, string batchId, string reservationReceiptId",
+          "return_type": "Task<DeletionReservedManifestOriginal?>"
+        },
+        {
+          "name": "ReconcileBlockedReplacementAsync",
+          "parameters": "DeletionBlockedReplacementReconciliation request",
+          "return_type": "Task<DeletionConsumptionOutcome>"
+        },
+        {
+          "name": "RegisterAsync",
+          "parameters": "DeletionBatchConsumptionRequest request",
+          "return_type": "Task<DeletionConsumptionOutcome>"
+        },
+        {
+          "name": "RegisterRevocationAsync",
+          "parameters": "DeletionCapabilityRevocationEnvelope envelope",
+          "return_type": "Task<DeletionCapabilityRevocationReceipt?>"
+        },
+        {
+          "name": "ReserveAndConsumeAsync",
+          "parameters": "DeletionBatchConsumptionRequest request",
+          "return_type": "Task<DeletionConsumptionOutcome>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IDirectoryMigrationBoundaryActor": {
+      "file": "src/Hexalith.EventStore.Server/Security/IDirectoryMigrationBoundaryActor.cs",
+      "interface": "IDirectoryMigrationBoundaryActor",
+      "methods": [
+        {
+          "name": "ActivateAsync",
+          "parameters": "DirectoryEpochActivation activation",
+          "return_type": "Task<DirectoryBoundaryOutcome>"
+        },
+        {
+          "name": "InstallAsync",
+          "parameters": "DirectoryEpochInstallation installation",
+          "return_type": "Task<DirectoryBoundaryOutcome>"
+        },
+        {
+          "name": "LookupAsync",
+          "parameters": "string tenantId, string operationId, string requestDigest",
+          "return_type": "Task<DirectoryBoundaryOutcome?>"
+        },
+        {
+          "name": "ReadAsync",
+          "parameters": "string tenantId",
+          "return_type": "Task<DirectoryEpochLedger?>"
+        },
+        {
+          "name": "RecordDrainAsync",
+          "parameters": "DirectoryRepairDrainReceipt receipt",
+          "return_type": "Task<DirectoryBoundaryOutcome>"
+        },
+        {
+          "name": "RepairAsync",
+          "parameters": "DirectoryRepairBoundary boundary",
+          "return_type": "Task<DirectoryBoundaryOutcome>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IETagActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IETagActor.cs",
+      "interface": "IETagActor",
+      "methods": [
+        {
+          "name": "GetCurrentETagAsync",
+          "parameters": "",
+          "return_type": "Task<string?>"
+        },
+        {
+          "name": "RegenerateAsync",
+          "parameters": "",
+          "return_type": "Task<string>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IGlobalPositionActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IGlobalPositionActor.cs",
+      "interface": "IGlobalPositionActor",
+      "methods": [
+        {
+          "name": "AllocateAsync",
+          "parameters": "int count",
+          "return_type": "Task<long>"
+        },
+        {
+          "name": "GetCurrentAsync",
+          "parameters": "",
+          "return_type": "Task<long>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IIdempotencyAdmissionActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IIdempotencyAdmissionActor.cs",
+      "interface": "IIdempotencyAdmissionActor",
+      "methods": [
+        {
+          "name": "AcknowledgePromotionAsync",
+          "parameters": "IdempotencyAdmissionPromotionAcknowledgementRequest request",
+          "return_type": "Task<IdempotencyAdmissionPromotionAcknowledgement>"
+        },
+        {
+          "name": "ActivatePromotionAsync",
+          "parameters": "IdempotencyAdmissionPromotionActivationRequest request",
+          "return_type": "Task"
+        },
+        {
+          "name": "AdmitAsync",
+          "parameters": "IdempotencyAdmissionRequest request",
+          "return_type": "Task<IdempotencyAdmissionResult>"
+        },
+        {
+          "name": "BeginAsync",
+          "parameters": "IdempotencyAdmissionTransitionRequest request",
+          "return_type": "Task"
+        },
+        {
+          "name": "CompleteAsync",
+          "parameters": "IdempotencyAdmissionCompletionRequest request",
+          "return_type": "Task"
+        },
+        {
+          "name": "EvaluateAuthorityAsync",
+          "parameters": "IdempotencyAdmissionAuthorityRequest request",
+          "return_type": "Task<IdempotencyAdmissionAuthorityDecision>"
+        },
+        {
+          "name": "InspectAsync",
+          "parameters": "",
+          "return_type": "Task<IdempotencyAdmissionInspection>"
+        },
+        {
+          "name": "MarkRecoveryAsync",
+          "parameters": "IdempotencyAdmissionRecoveryRequest request",
+          "return_type": "Task"
+        },
+        {
+          "name": "PreparePromotionAsync",
+          "parameters": "IdempotencyAdmissionPromotionImportRequest request",
+          "return_type": "Task"
+        },
+        {
+          "name": "PurgeTombstoneAsync",
+          "parameters": "IdempotencyAdmissionPurgeRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "RollbackPromotionAsync",
+          "parameters": "IdempotencyAdmissionPromotionRollbackRequest request",
+          "return_type": "Task"
+        },
+        {
+          "name": "SetRedirectAsync",
+          "parameters": "IdempotencyAdmissionRedirectRequest request",
+          "return_type": "Task"
+        },
+        {
+          "name": "ValidateAuthorityAsync",
+          "parameters": "IdempotencyAdmissionAuthorityRequest request",
+          "return_type": "Task"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IIdempotencyAdmissionDirectoryActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IIdempotencyAdmissionDirectoryActor.cs",
+      "interface": "IIdempotencyAdmissionDirectoryActor",
+      "methods": [
+        {
+          "name": "AdvanceAsync",
+          "parameters": "IdempotencyAdmissionDirectoryAdvanceRequest request",
+          "return_type": "Task<IdempotencyAdmissionDirectoryResult>"
+        },
+        {
+          "name": "PurgeAliasAsync",
+          "parameters": "IdempotencyAdmissionDirectoryAlias alias",
+          "return_type": "Task"
+        },
+        {
+          "name": "ResolveAsync",
+          "parameters": "IdempotencyAdmissionDirectoryRequest request",
+          "return_type": "Task<IdempotencyAdmissionDirectoryResult>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IIdempotencyLegacyInventoryActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IIdempotencyLegacyInventoryActor.cs",
+      "interface": "IIdempotencyLegacyInventoryActor",
+      "methods": [
+        {
+          "name": "AdvanceAsync",
+          "parameters": "IdempotencyLegacyMigrationAdvanceRequest request",
+          "return_type": "Task<IdempotencyLegacyInventoryEntry>"
+        },
+        {
+          "name": "CloseAsync",
+          "parameters": "IdempotencyLegacyInventoryClosure closure",
+          "return_type": "Task"
+        },
+        {
+          "name": "InspectAsync",
+          "parameters": "IdempotencyAdmissionDirectoryAlias[] aliases",
+          "return_type": "Task<IdempotencyLegacyInventoryInspection>"
+        },
+        {
+          "name": "InventoryAsync",
+          "parameters": "IdempotencyLegacyInventoryEntry entry",
+          "return_type": "Task"
+        },
+        {
+          "name": "PurgeAsync",
+          "parameters": "IdempotencyAdmissionDirectoryAlias alias",
+          "return_type": "Task"
+        },
+        {
+          "name": "RollbackAsync",
+          "parameters": "IdempotencyLegacyMigrationRollbackRequest request",
+          "return_type": "Task<IdempotencyLegacyInventoryEntry>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IIdempotencyTenantLifecycleActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IIdempotencyTenantLifecycleActor.cs",
+      "interface": "IIdempotencyTenantLifecycleActor",
+      "methods": [
+        {
+          "name": "AcknowledgePurgeAsync",
+          "parameters": "string actorId",
+          "return_type": "Task<IdempotencyTenantLifecycleRecord>"
+        },
+        {
+          "name": "AdmitAsync",
+          "parameters": "IdempotencyTenantLifecycleAdmissionRequest request",
+          "return_type": "Task<IdempotencyAdmissionResult>"
+        },
+        {
+          "name": "CompleteTrustedEffectAsync",
+          "parameters": "EffectIdentity identity",
+          "return_type": "Task"
+        },
+        {
+          "name": "EnterDeletionAsync",
+          "parameters": "DateTimeOffset approvedAt",
+          "return_type": "Task<IdempotencyTenantLifecycleRecord>"
+        },
+        {
+          "name": "GetAsync",
+          "parameters": "",
+          "return_type": "Task<IdempotencyTenantLifecycleRecord>"
+        },
+        {
+          "name": "PlaceLegalHoldAsync",
+          "parameters": "DateTimeOffset observedAt",
+          "return_type": "Task<IdempotencyTenantLifecycleRecord>"
+        },
+        {
+          "name": "PurgeAsync",
+          "parameters": "int maximumCount",
+          "return_type": "Task<IdempotencyTenantLifecycleRecord>"
+        },
+        {
+          "name": "RegisterAsync",
+          "parameters": "IdempotencyTenantLifecycleReference[] references",
+          "return_type": "Task"
+        },
+        {
+          "name": "RegisterTrustedEffectAsync",
+          "parameters": "EffectIdentity identity",
+          "return_type": "Task"
+        },
+        {
+          "name": "ReleaseLegalHoldAsync",
+          "parameters": "DateTimeOffset observedAt",
+          "return_type": "Task<IdempotencyTenantLifecycleRecord>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IIdentityActorRegistryActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IIdentityActorRegistryActor.cs",
+      "interface": "IIdentityActorRegistryActor",
+      "methods": [
+        {
+          "name": "MutateAsync",
+          "parameters": "ActorRegistryMutation mutation, string proof",
+          "return_type": "Task<ActorRegistryEntry>"
+        },
+        {
+          "name": "ReadAsync",
+          "parameters": "string lookup, bool byAlias, string messageId, string proof",
+          "return_type": "Task<ActorRegistryEntry?>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IInteractionOccurrenceRegistryActor": {
+      "file": "src/Hexalith.EventStore.Server/Security/IInteractionOccurrenceRegistryActor.cs",
+      "interface": "IInteractionOccurrenceRegistryActor",
+      "methods": [
+        {
+          "name": "CompleteWriterAsync",
+          "parameters": "InteractionOccurrenceIdentity identity, string keyReference, string proofId, bool persisted",
+          "return_type": "Task<InteractionOccurrenceReservationResult>"
+        },
+        {
+          "name": "LookupAsync",
+          "parameters": "InteractionOccurrenceIdentity identity",
+          "return_type": "Task<InteractionOccurrenceReservationResult>"
+        },
+        {
+          "name": "ReserveAsync",
+          "parameters": "InteractionOccurrenceRequest request",
+          "return_type": "Task<InteractionOccurrenceReservationResult>"
+        },
+        {
+          "name": "RetainSealedAsync",
+          "parameters": "InteractionOccurrenceIdentity identity, InteractionOccurrenceSealedResult sealedResult",
+          "return_type": "Task<InteractionOccurrenceReservationResult>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IProjectionBoundReplayCompletionActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IProjectionBoundReplayCompletionActor.cs",
+      "interface": "IProjectionBoundReplayCompletionActor",
+      "methods": [
+        {
+          "name": "ReconcileBoundReplayCompletionAsync",
+          "parameters": "ProjectionReplayPublicationRequest request",
+          "return_type": "Task<bool>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IProjectionDeliveryLeaseActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IProjectionDeliveryLeaseActor.cs",
+      "interface": "IProjectionDeliveryLeaseActor",
+      "methods": [
+        {
+          "name": "OwnsDeliveryLeaseAsync",
+          "parameters": "ProjectionDeliveryLeaseProof request",
+          "return_type": "Task<bool>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IProjectionLifecycleActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IProjectionLifecycleActor.cs",
+      "interface": "IProjectionLifecycleActor",
+      "methods": [
+        {
+          "name": "BeginDeliveryWriteAsync",
+          "parameters": "ProjectionDeliveryLifecycleRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "BeginEraseAsync",
+          "parameters": "ProjectionEraseBeginRequest request",
+          "return_type": "Task<ProjectionEraseAdmission>"
+        },
+        {
+          "name": "BeginRebuildAsync",
+          "parameters": "ProjectionRebuildLifecycleRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "BeginRebuildPromotionAsync",
+          "parameters": "ProjectionRebuildLifecycleRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "CompleteDeliveryWriteAsync",
+          "parameters": "ProjectionDeliveryLifecycleRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "CompleteEraseAsync",
+          "parameters": "ProjectionEraseCompleteRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "CompleteRebuildAsync",
+          "parameters": "ProjectionRebuildLifecycleRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "CompleteRebuildPromotionAsync",
+          "parameters": "ProjectionRebuildLifecycleRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "ReadPhaseAsync",
+          "parameters": "",
+          "return_type": "Task<ProjectionLifecyclePhase>"
+        },
+        {
+          "name": "ReadSnapshotAsync",
+          "parameters": "",
+          "return_type": "Task<ProjectionLifecycleSnapshot>"
+        },
+        {
+          "name": "RecordTargetOutcomeAsync",
+          "parameters": "ProjectionTargetOutcomeRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "TryAdmitDeliveryWriteAsync",
+          "parameters": "",
+          "return_type": "Task<ProjectionDeliveryAdmission>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IProjectionRebuildInspectionActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IProjectionRebuildInspectionActor.cs",
+      "interface": "IProjectionRebuildInspectionActor",
+      "methods": [
+        {
+          "name": "InspectProjectionRebuildAsync",
+          "parameters": "ProjectionRebuildCandidateOperation request",
+          "return_type": "Task<ProjectionRebuildInspection>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IProjectionRebuildWriteActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IProjectionRebuildWriteActor.cs",
+      "interface": "IProjectionRebuildWriteActor",
+      "methods": [
+        {
+          "name": "DiscardProjectionAsync",
+          "parameters": "ProjectionRebuildCandidateOperation request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "FinalizeProjectionAsync",
+          "parameters": "ProjectionRebuildCandidateOperation request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "PromoteProjectionAsync",
+          "parameters": "ProjectionRebuildCandidateOperation request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "ReadProjectionStateAsync",
+          "parameters": "",
+          "return_type": "Task<ProjectionState?>"
+        },
+        {
+          "name": "RollbackProjectionAsync",
+          "parameters": "ProjectionRebuildCandidateOperation request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "StageProjectionAsync",
+          "parameters": "ProjectionRebuildCandidate request",
+          "return_type": "Task"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IProjectionReplayPublicationActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IProjectionReplayPublicationActor.cs",
+      "interface": "IProjectionReplayPublicationActor",
+      "methods": [
+        {
+          "name": "FinalizeReplayAsync",
+          "parameters": "ProjectionReplayPublicationRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "PromoteReplayAsync",
+          "parameters": "ProjectionReplayPublicationRequest request",
+          "return_type": "Task<ProjectionRebuildInspection>"
+        },
+        {
+          "name": "ReadReplayCompletionAsync",
+          "parameters": "ProjectionReplayPublicationRequest request",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "StageReplayAsync",
+          "parameters": "ProjectionReplayPublicationRequest request",
+          "return_type": "Task<ProjectionRebuildInspection>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IProjectionWriteActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/IProjectionWriteActor.cs",
+      "interface": "IProjectionWriteActor",
+      "methods": [
+        {
+          "name": "UpdateProjectionAsync",
+          "parameters": "ProjectionState state",
+          "return_type": "Task"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IRbacValidatorActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/Authorization/IRbacValidatorActor.cs",
+      "interface": "IRbacValidatorActor",
+      "methods": [
+        {
+          "name": "ValidatePermissionAsync",
+          "parameters": "RbacValidationRequest request",
+          "return_type": "Task<ActorValidationResponse>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:IReminderActor": {
+      "file": "src/Hexalith.EventStore.DomainService/IReminderActor.cs",
+      "interface": "IReminderActor",
+      "methods": [
+        {
+          "name": "ConvergeAsync",
+          "parameters": "ReminderTarget target",
+          "return_type": "Task<ReminderConvergenceResult>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.DomainService"
+    },
+    "dapr:actor:ISharedProjectionSourceRosterActor": {
+      "file": "src/Hexalith.EventStore.Server/Projections/SharedProjectionSourceRosterActor.cs",
+      "interface": "ISharedProjectionSourceRosterActor",
+      "methods": [
+        {
+          "name": "AbortRejectedCaptureAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "AbortUnsealedCaptureAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "BeginCaptureAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<long?>"
+        },
+        {
+          "name": "BeginWriteAsync",
+          "parameters": "AggregateIdentity identity, string intentId, bool isErasure",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "CompleteCaptureAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "CompleteWriteAsync",
+          "parameters": "AggregateIdentity identity, string intentId",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "InstallAsync",
+          "parameters": "SharedProjectionSourceInstallation installation",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "MarkOwnersAccumulatedAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "ReadCaptureProgressAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<SharedProjectionSourceCaptureProgress?>"
+        },
+        {
+          "name": "ReadCapturedPageAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId, int partition",
+          "return_type": "Task<SharedProjectionCapturedSourcePage?>"
+        },
+        {
+          "name": "ReadPageAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId, int partition",
+          "return_type": "Task<SharedProjectionSourceRosterPage?>"
+        },
+        {
+          "name": "ReadPendingWritesAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<IReadOnlyList<SharedProjectionSourcePendingWrite>?>"
+        },
+        {
+          "name": "ReleaseAppendFenceAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "SealCaptureAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId, string fingerprint, string projectionType, string catalogFingerprint",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "WriteCapturedPageAsync",
+          "parameters": "SharedProjectionSourceScope scope, string operationId, int partition, IReadOnlyList<SharedProjectionCapturedSourceOwner> owners",
+          "return_type": "Task<bool>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:ISourcePublicationAuthorityActor": {
+      "file": "src/Hexalith.EventStore.Server/Streams/ISourcePublicationAuthorityActor.cs",
+      "interface": "ISourcePublicationAuthorityActor",
+      "methods": [
+        {
+          "name": "CallAsync",
+          "parameters": "SourcePublicationAuthorityCall call",
+          "return_type": "Task<byte[]?>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:ISourcePublicationIndexActor": {
+      "file": "src/Hexalith.EventStore.Server/Streams/ISourcePublicationIndexActor.cs",
+      "interface": "ISourcePublicationIndexActor",
+      "methods": [
+        {
+          "name": "AdvanceDispatchProgressAsync",
+          "parameters": "SourcePublicationDispatchAdvance advance",
+          "return_type": "Task<SourcePublicationDispatchProgress?>"
+        },
+        {
+          "name": "AdvanceReconciliationProgressAsync",
+          "parameters": "SourcePublicationReconciliationAdvance advance",
+          "return_type": "Task<SourcePublicationReconciliationProgress?>"
+        },
+        {
+          "name": "InvokeAuthenticatedAsync",
+          "parameters": "SourcePublicationAuthorityCall call",
+          "return_type": "Task<byte[]?>"
+        },
+        {
+          "name": "ReadAsync",
+          "parameters": "SourcePublicationScope scope",
+          "return_type": "Task<SourcePublicationIndexState?>"
+        },
+        {
+          "name": "ReadDispatchProgressAsync",
+          "parameters": "SourcePublicationCheckpoint cut",
+          "return_type": "Task<SourcePublicationDispatchProgress?>"
+        },
+        {
+          "name": "ReadReconciliationProgressAsync",
+          "parameters": "SourcePublicationCut cut",
+          "return_type": "Task<SourcePublicationReconciliationProgress?>"
+        },
+        {
+          "name": "TryWriteAsync",
+          "parameters": "SourcePublicationIndexWrite write",
+          "return_type": "Task<bool>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:ISourcePublicationNamespaceActor": {
+      "file": "src/Hexalith.EventStore.Server/Streams/ISourcePublicationNamespaceActor.cs",
+      "interface": "ISourcePublicationNamespaceActor",
+      "methods": [
+        {
+          "name": "InstallAsync",
+          "parameters": "SourcePublicationNamespaceState installation",
+          "return_type": "Task<bool>"
+        },
+        {
+          "name": "InvokeAuthenticatedAsync",
+          "parameters": "SourcePublicationAuthorityCall call",
+          "return_type": "Task<byte[]?>"
+        },
+        {
+          "name": "ReadAsync",
+          "parameters": "SourcePublicationScope scope",
+          "return_type": "Task<SourcePublicationNamespaceState?>"
+        },
+        {
+          "name": "RegisterAsync",
+          "parameters": "SourcePublicationScope scope, long expectedRevision, AggregateIdentity identity",
+          "return_type": "Task<bool>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    },
+    "dapr:actor:ITenantValidatorActor": {
+      "file": "src/Hexalith.EventStore.Server/Actors/Authorization/ITenantValidatorActor.cs",
+      "interface": "ITenantValidatorActor",
+      "methods": [
+        {
+          "name": "ValidateTenantAccessAsync",
+          "parameters": "TenantValidationRequest request",
+          "return_type": "Task<ActorValidationResponse>"
+        }
+      ],
+      "package_id": "Hexalith.EventStore.Server"
+    }
+  }
+}
