@@ -106,10 +106,13 @@ internal sealed class TechnicalHttpCatalogFixture : IAsyncDisposable
             foreach (string name in new[] { AdminAuthorizationPolicies.ReadOnly, AdminAuthorizationPolicies.Operator, AdminAuthorizationPolicies.Admin })
                 options.AddPolicy(name, new AuthorizationPolicyBuilder(options.GetPolicy(name)!).Combine(EventStoreHttpHostSecurityExtensions.CreateHumanPolicy()).Build());
         });
-        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options => options.TokenValidationParameters = new()
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options => {
+            options.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync;
+            options.TokenValidationParameters = new()
         {
             ValidateIssuer = true, ValidIssuer = "technical-fixture", ValidateAudience = true, ValidAudience = "technical-fixture",
             ValidateIssuerSigningKey = true, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_key)), ValidateLifetime = true, ClockSkew = TimeSpan.Zero,
+        };
         });
         builder.Services.AddAuthentication().AddEventStoreWorkloadScheme(RouteCatalogEndpointExtensions.WorkloadScheme, "Authentication:RouteCatalogWorkload",
             (options, _) => { options.Audience = "technical-fixture"; options.AllowedCallers = ["eventstore"]; });
@@ -194,7 +197,10 @@ internal sealed class TechnicalHttpCatalogFixture : IAsyncDisposable
     {
         Client.DefaultRequestHeaders.Clear();
         if (channel) Client.DefaultRequestHeaders.Add(DaprAppChannelToken.HeaderName, _channel);
-        List<Claim> claims = [new("sub", "technical-user"), new("eventstore:tenant", "tenant-a"), new("eventstore:admin-role", role)];
+        List<Claim> claims = [new("sub", "technical-user"), new("eventstore:tenant", "tenant-a")];
+        if (role == "Admin") claims.Add(new("global_admin", "true", ClaimValueTypes.Boolean));
+        if (role is "ReadOnly" or "Operator")
+            claims.Add(new("eventstore:permission", role == "Operator" ? "command:replay" : "admin:read"));
         if (surface is not null) claims.Add(new("eventstore:surface", surface));
         if (duplicate) claims.Add(new("eventstore:surface", surface!));
         var jwt = new JwtSecurityToken("technical-fixture", "technical-fixture", claims, expires: DateTime.UtcNow.AddMinutes(2),

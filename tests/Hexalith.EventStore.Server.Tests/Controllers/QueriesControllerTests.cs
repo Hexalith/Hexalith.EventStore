@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 
 using System.Diagnostics;
 using System.Security.Claims;
@@ -250,8 +251,9 @@ public partial class QueriesControllerTests {
         _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(
-            [new Claim("sub", "admin-user"), new Claim(ClaimTypes.Role, "GlobalAdministrator")], "test"));
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"admin-user","global_admin":true}""");
+        ClaimsPrincipal principal = credential.Principal.ShouldNotBeNull();
+        principal.Identities.Single().AddClaim(new Claim("sub", "admin-user"));
         QueriesController controller = CreateController(mediator, principal: principal);
 
         // Act

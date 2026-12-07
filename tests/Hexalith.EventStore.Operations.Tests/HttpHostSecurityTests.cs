@@ -105,7 +105,7 @@ public sealed partial class HttpHostSecurityTests
         actor.ArchiveAsync(Arg.Any<DeadLetterActionRequest>()).Returns(new DeadLetterActorActionResult(true, "accepted") { OperationId = "operation-a", State = "completed" });
         await using WebApplicationFactory<Program> factory = Factory(actor, isolatedRecovery: true);
         using HttpClient client = factory.CreateClient();
-        using var request = Authorized(HttpMethod.Post, "/internal/dead-letters/" + operation);
+        using var request = Authorized(HttpMethod.Post, "/internal/dead-letters/" + operation, "alias-operator");
         request.Content = JsonContent.Create(new { tenantId = "tenant-a", messageIds = new[] { "message-a" }, requestedBy = "forged" });
         using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(true);
         response.StatusCode.ShouldBe(operation == "retry" ? HttpStatusCode.Accepted : HttpStatusCode.OK);
@@ -135,7 +135,7 @@ public sealed partial class HttpHostSecurityTests
         actor.ListAsync(Arg.Any<DeadLetterListRequest>()).Returns(new DeadLetterListResult([], 0, null));
         await using WebApplicationFactory<Program> factory = Factory(actor);
         using HttpClient client = factory.CreateClient();
-        using var request = Authorized(HttpMethod.Get, path, "read-only");
+        using var request = Authorized(HttpMethod.Get, path, "alias-reader");
         using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(true);
         response.StatusCode.ShouldBe(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden);
         actor.ReceivedCalls().Count().ShouldBe(allowed ? 1 : 0);
@@ -377,9 +377,24 @@ public sealed partial class HttpHostSecurityTests
 
     private static string Token(string scenario = "valid", IReadOnlyDictionary<string, object>? additional = null)
     {
-        var claims = new Dictionary<string, object>
-        { ["sub"] = "validated-human", ["eventstore:tenant"] = "tenant-a" };
-        if (scenario != "read-only") claims["eventstore:permission"] = "command:replay";
+        var claims = new Dictionary<string, object> { ["sub"] = "validated-human" };
+        switch (scenario)
+        {
+            case "alias-reader":
+            case "alias-operator":
+                claims["tenant_id"] = "TENANT-A";
+                claims["permissions"] = scenario == "alias-reader" ? "admin:read" : "command:replay";
+                break;
+            case "custom":
+                break;
+            default:
+                claims["eventstore:tenant"] = "tenant-a";
+                if (scenario != "tenant-only")
+                {
+                    claims["eventstore:permission"] = scenario == "read-only" ? "admin:read" : "command:replay";
+                }
+                break;
+        }
         if (scenario == "workload") claims[EventStoreWorkloadAuthenticationDefaults.OperationClaimType] = "retry";
         foreach (var claim in additional ?? new Dictionary<string, object>()) claims[claim.Key] = claim.Value;
         string keyMaterial = scenario == "signature" ? Key + "wrong" : Key;

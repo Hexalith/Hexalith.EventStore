@@ -1,0 +1,466 @@
+{
+  "schema_version": 1,
+  "authority": "AD-11 / NFR12 (R19) single manifest-governed public-surface compatibility authority",
+  "manifest": "tools/release-packages.json",
+  "baseline_tag": "v6.0.0",
+  "baseline_version": "6.0.0",
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "governance_control": {
+    "policy": "_bmad-output/initiative-eventstore/sprint-change-proposal-2026-11-29.md",
+    "mechanism": "GitHub PR + green required CI on exact commit SHA + explicit maintainer PR approval/merge",
+    "supersedes": "retired G-HIGH-RISK custom seal machinery"
+  },
+  "excluded_non_manifest_packages": [
+    {
+      "id": "Hexalith.EventStore.Operations",
+      "reason": "Non-manifest host project; excluded from the 14-package release inventory."
+    },
+    {
+      "id": "Hexalith.EventStore.PayloadProtection",
+      "reason": "Non-packable internal core linked into Hexalith.EventStore.Server until Story 8.8."
+    },
+    {
+      "id": "Hexalith.EventStore.PayloadProtection.AzureKeyVault",
+      "reason": "Deferred non-packable companion (Story 8.6)."
+    }
+  ],
+  "packages": [
+    {
+      "id": "Hexalith.EventStore.Contracts",
+      "project": "src/Hexalith.EventStore.Contracts/Hexalith.EventStore.Contracts.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Contracts",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Contracts",
+      "surface_families": [
+        "dotnet-api",
+        "rest-generator-and-http",
+        "wire-envelopes",
+        "dapr-signalr-cloudevents",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Client",
+      "project": "src/Hexalith.EventStore.Client/Hexalith.EventStore.Client.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Client",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Client",
+      "surface_families": [
+        "dotnet-api",
+        "rest-generator-and-http",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Server",
+      "project": "src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Server",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Server",
+      "surface_families": [
+        "dotnet-api",
+        "wire-envelopes",
+        "dapr-signalr-cloudevents",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.SignalR",
+      "project": "src/Hexalith.EventStore.SignalR/Hexalith.EventStore.SignalR.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.SignalR",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.SignalR",
+      "surface_families": [
+        "dotnet-api",
+        "dapr-signalr-cloudevents",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Testing",
+      "project": "src/Hexalith.EventStore.Testing/Hexalith.EventStore.Testing.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Testing",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Testing",
+      "surface_families": [
+        "dotnet-api",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Testing.Integration",
+      "project": "src/Hexalith.EventStore.Testing.Integration/Hexalith.EventStore.Testing.Integration.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Testing.Integration",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Testing.Integration",
+      "surface_families": [
+        "dotnet-api",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Aspire",
+      "project": "src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Aspire",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Aspire",
+      "surface_families": [
+        "dotnet-api",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.ServiceDefaults",
+      "project": "src/Hexalith.EventStore.ServiceDefaults/Hexalith.EventStore.ServiceDefaults.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.ServiceDefaults",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.ServiceDefaults",
+      "surface_families": [
+        "dotnet-api",
+        "rest-generator-and-http",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.DomainService",
+      "project": "src/Hexalith.EventStore.DomainService/Hexalith.EventStore.DomainService.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.DomainService",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.DomainService",
+      "surface_families": [
+        "dotnet-api",
+        "http-endpoints",
+        "dapr-signalr-cloudevents",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.RestApi.Generators",
+      "project": "src/Hexalith.EventStore.RestApi.Generators/Hexalith.EventStore.RestApi.Generators.csproj",
+      "kind": "analyzer-generator",
+      "target_framework": "netstandard2.0",
+      "api_surface_id": "api:Hexalith.EventStore.RestApi.Generators",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.RestApi.Generators",
+      "surface_families": [
+        "dotnet-api",
+        "rest-generator-and-http",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Gateway",
+      "project": "src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Gateway",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Gateway",
+      "surface_families": [
+        "dotnet-api",
+        "rest-generator-and-http",
+        "http-endpoints",
+        "dapr-signalr-cloudevents",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Admin.Abstractions",
+      "project": "src/Hexalith.EventStore.Admin.Abstractions/Hexalith.EventStore.Admin.Abstractions.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Admin.Abstractions",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Admin.Abstractions",
+      "surface_families": [
+        "dotnet-api",
+        "wire-envelopes",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Admin.Cli",
+      "project": "src/Hexalith.EventStore.Admin.Cli/Hexalith.EventStore.Admin.Cli.csproj",
+      "kind": "dotnet-tool",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Admin.Cli",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Admin.Cli",
+      "surface_families": [
+        "dotnet-api",
+        "nuget-packages"
+      ]
+    },
+    {
+      "id": "Hexalith.EventStore.Admin.Server",
+      "project": "src/Hexalith.EventStore.Admin.Server/Hexalith.EventStore.Admin.Server.csproj",
+      "kind": "library",
+      "target_framework": "net11.0",
+      "api_surface_id": "api:Hexalith.EventStore.Admin.Server",
+      "nuget_surface_id": "nuget:Hexalith.EventStore.Admin.Server",
+      "surface_families": [
+        "dotnet-api",
+        "rest-generator-and-http",
+        "http-endpoints",
+        "nuget-packages"
+      ]
+    }
+  ],
+  "surface_families": {
+    "dotnet-api": {
+      "nfr12_family": 1,
+      "description": ".NET source/binary APIs, abstractions, and [Obsolete] deprecation contracts",
+      "baseline_mechanism": "Microsoft.DotNet.ApiCompat.Tool (signed v6.0.0 NuGet baseline) + obsolete symbol scan",
+      "surface_ids": [
+        "api:Hexalith.EventStore.Admin.Abstractions",
+        "api:Hexalith.EventStore.Admin.Cli",
+        "api:Hexalith.EventStore.Admin.Server",
+        "api:Hexalith.EventStore.Aspire",
+        "api:Hexalith.EventStore.Client",
+        "api:Hexalith.EventStore.Contracts",
+        "api:Hexalith.EventStore.DomainService",
+        "api:Hexalith.EventStore.Gateway",
+        "api:Hexalith.EventStore.RestApi.Generators",
+        "api:Hexalith.EventStore.Server",
+        "api:Hexalith.EventStore.ServiceDefaults",
+        "api:Hexalith.EventStore.SignalR",
+        "api:Hexalith.EventStore.Testing",
+        "api:Hexalith.EventStore.Testing.Integration",
+        "obsolete-symbols"
+      ]
+    },
+    "rest-generator-and-http": {
+      "nfr12_family": 2,
+      "description": "Generator attributes, enums, diagnostics (HESREST001-HESREST015, HXRESTSDK001), generated source/Story 2.15 status-link contract, headers, Problem Details URIs, and Admin OpenAPI",
+      "baseline_files": [
+        "docs/architecture/compatibility-baselines/rest-generator.json",
+        "docs/architecture/compatibility-baselines/http-endpoints.json"
+      ],
+      "surface_ids": [
+        "http:admin-openapi",
+        "http:headers",
+        "http:problem-details",
+        "rest-generator:attributes",
+        "rest-generator:diagnostics",
+        "rest-generator:enums",
+        "rest-generator:status-link-contract"
+      ]
+    },
+    "http-endpoints": {
+      "nfr12_family": 3,
+      "description": "Gateway, Admin.Server, and DomainService HTTP endpoints and anonymous probe routes",
+      "baseline_files": [
+        "docs/architecture/compatibility-baselines/http-endpoints.json"
+      ],
+      "surface_ids": [
+        "http:admin-routes",
+        "http:domain-service-probes",
+        "http:domain-service-routes",
+        "http:gateway-routes"
+      ]
+    },
+    "wire-envelopes": {
+      "nfr12_family": 4,
+      "description": "Event, command, query, result, Admin actor-lookup, and FR37 stream-read envelopes and serialization formats",
+      "baseline_files": [
+        "docs/architecture/compatibility-baselines/wire-envelopes.json"
+      ],
+      "surface_ids": [
+        "wire:envelope:AggregateMetadata",
+        "wire:envelope:CommandEnvelope",
+        "wire:envelope:CommandStatusQueryResponse",
+        "wire:envelope:DaprActorInstanceState",
+        "wire:envelope:DaprActorLookupStatus",
+        "wire:envelope:DaprActorStateEntry",
+        "wire:envelope:DomainResult",
+        "wire:envelope:DomainServiceWireEvent",
+        "wire:envelope:DomainServiceWireResult",
+        "wire:envelope:EventEnvelope",
+        "wire:envelope:EventMetadata",
+        "wire:envelope:ProjectionChangedNotification",
+        "wire:envelope:QueryEnvelope",
+        "wire:envelope:ServerEventEnvelope",
+        "wire:envelope:SubmitCommandRequest",
+        "wire:envelope:SubmitCommandResponse",
+        "wire:envelope:SubmitQueryRequest",
+        "wire:envelope:SubmitQueryResponse",
+        "wire:fr37:StreamReadEvent",
+        "wire:fr37:StreamReadMetadata",
+        "wire:fr37:StreamReadPage",
+        "wire:fr37:StreamReadRequest"
+      ]
+    },
+    "dapr-signalr-cloudevents": {
+      "nfr12_family": 5,
+      "description": "Manifest-package DAPR actor interfaces/methods, pub/sub topic contracts, CloudEvents 1.0 bindings, and SignalR signal-only hub/client contracts and metadata ceilings",
+      "baseline_files": [
+        "docs/architecture/compatibility-baselines/dapr-actors.json",
+        "docs/architecture/compatibility-baselines/wire-envelopes.json"
+      ],
+      "surface_ids": [
+        "dapr:actor:IAggregateActor",
+        "dapr:actor:ICoordinatedCommandActor",
+        "dapr:actor:IDaprProjectionActor",
+        "dapr:actor:IDeletionConsumptionActor",
+        "dapr:actor:IDirectoryMigrationBoundaryActor",
+        "dapr:actor:IETagActor",
+        "dapr:actor:IGlobalPositionActor",
+        "dapr:actor:IIdempotencyAdmissionActor",
+        "dapr:actor:IIdempotencyAdmissionDirectoryActor",
+        "dapr:actor:IIdempotencyLegacyInventoryActor",
+        "dapr:actor:IIdempotencyTenantLifecycleActor",
+        "dapr:actor:IIdentityActorRegistryActor",
+        "dapr:actor:IInteractionOccurrenceRegistryActor",
+        "dapr:actor:IProjectionBoundReplayCompletionActor",
+        "dapr:actor:IProjectionDeliveryLeaseActor",
+        "dapr:actor:IProjectionLifecycleActor",
+        "dapr:actor:IProjectionRebuildInspectionActor",
+        "dapr:actor:IProjectionRebuildWriteActor",
+        "dapr:actor:IProjectionReplayPublicationActor",
+        "dapr:actor:IProjectionWriteActor",
+        "dapr:actor:IRbacValidatorActor",
+        "dapr:actor:IReminderActor",
+        "dapr:actor:ISharedProjectionSourceRosterActor",
+        "dapr:actor:ISourcePublicationAuthorityActor",
+        "dapr:actor:ISourcePublicationIndexActor",
+        "dapr:actor:ISourcePublicationNamespaceActor",
+        "dapr:actor:ITenantValidatorActor",
+        "wire:cloudevents",
+        "wire:pubsub-topics",
+        "wire:signalr"
+      ]
+    },
+    "nuget-packages": {
+      "nfr12_family": 6,
+      "description": "NuGet package identities, package types, TFMs, archive asset prefixes (lib/, analyzers/, buildTransitive/, tools/<tfm>/<rid>/), and direct dependencies",
+      "baseline_files": [
+        "docs/architecture/compatibility-baselines/nuget-packages.json"
+      ],
+      "surface_ids": [
+        "nuget:Hexalith.EventStore.Admin.Abstractions",
+        "nuget:Hexalith.EventStore.Admin.Cli",
+        "nuget:Hexalith.EventStore.Admin.Server",
+        "nuget:Hexalith.EventStore.Aspire",
+        "nuget:Hexalith.EventStore.Client",
+        "nuget:Hexalith.EventStore.Contracts",
+        "nuget:Hexalith.EventStore.DomainService",
+        "nuget:Hexalith.EventStore.Gateway",
+        "nuget:Hexalith.EventStore.RestApi.Generators",
+        "nuget:Hexalith.EventStore.Server",
+        "nuget:Hexalith.EventStore.ServiceDefaults",
+        "nuget:Hexalith.EventStore.SignalR",
+        "nuget:Hexalith.EventStore.Testing",
+        "nuget:Hexalith.EventStore.Testing.Integration"
+      ]
+    }
+  },
+  "ac4_classification_ref": "docs/architecture/dapr-platform-compatibility-classification.json",
+  "ac4_surface_ids": [
+    "ac4-admin-actor-lookup",
+    "ac4-descriptor-bindings",
+    "ac4-stream-reader"
+  ],
+  "proposal_registry_ref": "docs/architecture/breaking-change-proposals/registry.json",
+  "surface_ids": [
+    "ac4-admin-actor-lookup",
+    "ac4-descriptor-bindings",
+    "ac4-stream-reader",
+    "api:Hexalith.EventStore.Admin.Abstractions",
+    "api:Hexalith.EventStore.Admin.Cli",
+    "api:Hexalith.EventStore.Admin.Server",
+    "api:Hexalith.EventStore.Aspire",
+    "api:Hexalith.EventStore.Client",
+    "api:Hexalith.EventStore.Contracts",
+    "api:Hexalith.EventStore.DomainService",
+    "api:Hexalith.EventStore.Gateway",
+    "api:Hexalith.EventStore.RestApi.Generators",
+    "api:Hexalith.EventStore.Server",
+    "api:Hexalith.EventStore.ServiceDefaults",
+    "api:Hexalith.EventStore.SignalR",
+    "api:Hexalith.EventStore.Testing",
+    "api:Hexalith.EventStore.Testing.Integration",
+    "dapr:actor:IAggregateActor",
+    "dapr:actor:ICoordinatedCommandActor",
+    "dapr:actor:IDaprProjectionActor",
+    "dapr:actor:IDeletionConsumptionActor",
+    "dapr:actor:IDirectoryMigrationBoundaryActor",
+    "dapr:actor:IETagActor",
+    "dapr:actor:IGlobalPositionActor",
+    "dapr:actor:IIdempotencyAdmissionActor",
+    "dapr:actor:IIdempotencyAdmissionDirectoryActor",
+    "dapr:actor:IIdempotencyLegacyInventoryActor",
+    "dapr:actor:IIdempotencyTenantLifecycleActor",
+    "dapr:actor:IIdentityActorRegistryActor",
+    "dapr:actor:IInteractionOccurrenceRegistryActor",
+    "dapr:actor:IProjectionBoundReplayCompletionActor",
+    "dapr:actor:IProjectionDeliveryLeaseActor",
+    "dapr:actor:IProjectionLifecycleActor",
+    "dapr:actor:IProjectionRebuildInspectionActor",
+    "dapr:actor:IProjectionRebuildWriteActor",
+    "dapr:actor:IProjectionReplayPublicationActor",
+    "dapr:actor:IProjectionWriteActor",
+    "dapr:actor:IRbacValidatorActor",
+    "dapr:actor:IReminderActor",
+    "dapr:actor:ISharedProjectionSourceRosterActor",
+    "dapr:actor:ISourcePublicationAuthorityActor",
+    "dapr:actor:ISourcePublicationIndexActor",
+    "dapr:actor:ISourcePublicationNamespaceActor",
+    "dapr:actor:ITenantValidatorActor",
+    "http:admin-openapi",
+    "http:admin-routes",
+    "http:domain-service-probes",
+    "http:domain-service-routes",
+    "http:gateway-routes",
+    "http:headers",
+    "http:problem-details",
+    "nuget:Hexalith.EventStore.Admin.Abstractions",
+    "nuget:Hexalith.EventStore.Admin.Cli",
+    "nuget:Hexalith.EventStore.Admin.Server",
+    "nuget:Hexalith.EventStore.Aspire",
+    "nuget:Hexalith.EventStore.Client",
+    "nuget:Hexalith.EventStore.Contracts",
+    "nuget:Hexalith.EventStore.DomainService",
+    "nuget:Hexalith.EventStore.Gateway",
+    "nuget:Hexalith.EventStore.RestApi.Generators",
+    "nuget:Hexalith.EventStore.Server",
+    "nuget:Hexalith.EventStore.ServiceDefaults",
+    "nuget:Hexalith.EventStore.SignalR",
+    "nuget:Hexalith.EventStore.Testing",
+    "nuget:Hexalith.EventStore.Testing.Integration",
+    "obsolete-symbols",
+    "rest-generator:attributes",
+    "rest-generator:diagnostics",
+    "rest-generator:enums",
+    "rest-generator:status-link-contract",
+    "wire:cloudevents",
+    "wire:envelope:AggregateMetadata",
+    "wire:envelope:CommandEnvelope",
+    "wire:envelope:CommandStatusQueryResponse",
+    "wire:envelope:DaprActorInstanceState",
+    "wire:envelope:DaprActorLookupStatus",
+    "wire:envelope:DaprActorStateEntry",
+    "wire:envelope:DomainResult",
+    "wire:envelope:DomainServiceWireEvent",
+    "wire:envelope:DomainServiceWireResult",
+    "wire:envelope:EventEnvelope",
+    "wire:envelope:EventMetadata",
+    "wire:envelope:ProjectionChangedNotification",
+    "wire:envelope:QueryEnvelope",
+    "wire:envelope:ServerEventEnvelope",
+    "wire:envelope:SubmitCommandRequest",
+    "wire:envelope:SubmitCommandResponse",
+    "wire:envelope:SubmitQueryRequest",
+    "wire:envelope:SubmitQueryResponse",
+    "wire:fr37:StreamReadEvent",
+    "wire:fr37:StreamReadMetadata",
+    "wire:fr37:StreamReadPage",
+    "wire:fr37:StreamReadRequest",
+    "wire:pubsub-topics",
+    "wire:signalr"
+  ]
+}

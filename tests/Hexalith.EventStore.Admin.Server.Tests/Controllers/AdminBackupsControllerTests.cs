@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
@@ -7,6 +8,7 @@ using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Controllers;
 using Hexalith.EventStore.Contracts.Security;
 using Hexalith.EventStore.Testing.Security;
+using Hexalith.EventStore.Tests.Shared;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -42,29 +44,6 @@ public class AdminBackupsControllerTests {
 
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
         okResult.Value.ShouldBe(expected);
-    }
-
-    [Fact]
-    public async Task GetBackupJobs_AdminWithNullTenantId_PassesNullToService() {
-        IReadOnlyList<BackupJob> expected = [];
-        _ = _queryService.GetBackupJobsAsync(null, Arg.Any<CancellationToken>())
-            .Returns(expected);
-
-        IActionResult result = await _sut.GetBackupJobs(null);
-        _ = result.ShouldBeOfType<OkObjectResult>();
-        _ = await _queryService.Received(1).GetBackupJobsAsync(null, Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task GetBackupJobs_NonAdminWithNullTenantId_ResolvesToUserTenant() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-x");
-        IReadOnlyList<BackupJob> expected = [];
-        _ = _queryService.GetBackupJobsAsync("tenant-x", Arg.Any<CancellationToken>())
-            .Returns(expected);
-
-        IActionResult result = await _sut.GetBackupJobs(null);
-        _ = result.ShouldBeOfType<OkObjectResult>();
-        _ = await _queryService.Received(1).GetBackupJobsAsync("tenant-x", Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -246,32 +225,7 @@ public class AdminBackupsControllerTests {
         okResult.Value.ShouldBe(expected);
     }
 
-    [Fact]
-    public async Task ExportStream_NonAdminWithMatchingTenant_Succeeds() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
-        var expected = new StreamExportResult(true, "tenant-a", "Counter", "c-1", 10, "{}", "export.json", null);
-        _ = _commandService.ExportStreamAsync(Arg.Any<StreamExportRequest>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
-
-        IActionResult result = await _sut.ExportStream(
-            new StreamExportRequest("tenant-a", "Counter", "c-1"));
-
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
-    }
-
-    [Fact]
-    public async Task ExportStream_NonAdminWithMismatchedTenant_Returns403() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
-
-        IActionResult result = await _sut.ExportStream(
-            new StreamExportRequest("tenant-b", "Counter", "c-1"));
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
-    }
-
-    // === ImportStream (SEC-2: manual tenant validation) ===
+    // === ImportStream ===
 
     [Fact]
     public async Task ImportStream_AdminRole_AllowsAnyTenant() {
@@ -286,17 +240,6 @@ public class AdminBackupsControllerTests {
     }
 
     [Fact]
-    public async Task ImportStream_NonAdminWithMatchingTenant_Succeeds() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
-        var expected = new AdminOperationResult(true, "op-5", "Import done", null);
-        _ = _commandService.ImportStreamAsync("tenant-a", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
-
-        IActionResult result = await _sut.ImportStream("tenant-a", "{}");
-        _ = result.ShouldBeOfType<AcceptedResult>();
-    }
-
-    [Fact]
     public async Task ImportStream_ReturnsOkWithTypedResult_WhenOperationDeferred() {
         var expected = new AdminOperationResult(false, "deferred-backup-import-stream", "Stream import is deferred.", "Deferred");
         _ = _commandService.ImportStreamAsync("tenant-a", Arg.Any<string>(), Arg.Any<CancellationToken>())
@@ -306,16 +249,6 @@ public class AdminBackupsControllerTests {
 
         OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
         okResult.Value.ShouldBe(expected);
-    }
-
-    [Fact]
-    public async Task ImportStream_NonAdminWithMismatchedTenant_Returns403() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
-
-        IActionResult result = await _sut.ImportStream("tenant-b", "{}");
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
     }
 
     // === Story 22.7c admission/workflow endpoints ===
@@ -366,19 +299,12 @@ public class AdminBackupsControllerTests {
     }
 
     [Fact]
-    public async Task GetAdmission_NonAdminMismatchedTenant_Returns403WithoutLookup() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
-
-        IActionResult result = await _sut.GetAdmission("tenant-b", "admission-1");
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
-        _ = await _queryService.DidNotReceiveWithAnyArgs()
-            .GetRestoreAdmissionAsync(default!, default!, Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task SubmitAdmissionDecision_PassesTenantAndDecisionToService() {
+    public async Task SubmitAdmissionDecision_PassesVerifiedNameIdentifierToAuditSeam() {
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync(JsonSerializer.Serialize(new Dictionary<string, object> {
+            ["global_admin"] = true,
+            [ClaimTypes.NameIdentifier] = "verified-operator",
+        }));
+        _sut.ControllerContext.HttpContext.User = credential.Principal.ShouldNotBeNull();
         var admission = new RestoredBackupAdmissionResult(
             "admission-1",
             RestoredBackupAdmissionState.Accepted,
@@ -403,7 +329,7 @@ public class AdminBackupsControllerTests {
                 "tenant-a",
                 "admission-1",
                 RestoredBackupAdmissionState.Accepted,
-                Arg.Any<string>(),
+                "verified-operator",
                 Arg.Any<CancellationToken>())
             .Returns(admission);
 
@@ -411,6 +337,19 @@ public class AdminBackupsControllerTests {
 
         OkObjectResult ok = result.ShouldBeOfType<OkObjectResult>();
         ok.Value.ShouldBe(admission);
+        _ = await _commandService.Received(1).SubmitRestoreAdmissionDecisionAsync(
+            "tenant-a", "admission-1", RestoredBackupAdmissionState.Accepted, "verified-operator", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SubmitAdmissionDecision_WithoutVerifiedSubjectDoesNotMutate() {
+        _sut.ControllerContext.HttpContext.User = new ClaimsPrincipal(
+            new ClaimsIdentity([new Claim("sub", "unverified-operator")], "Test"));
+
+        IActionResult result = await _sut.SubmitAdmissionDecision("tenant-a", "admission-1", RestoredBackupAdmissionState.Accepted);
+
+        result.ShouldBeOfType<ObjectResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -435,19 +374,6 @@ public class AdminBackupsControllerTests {
         ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
         objectResult.StatusCode.ShouldBe(StatusCodes.Status202Accepted);
         objectResult.Value.ShouldBe(decision);
-    }
-
-    [Fact]
-    public async Task SubmitCryptoShreddingWorkflow_NonAdminMismatchedTenant_Returns403() {
-        _sut.ControllerContext.HttpContext.User = CreatePrincipal("ReadOnly", "tenant-a");
-        CryptoShreddingWorkflowRequest request = ValidWorkflowRequest() with {
-            Identity = ValidWorkflowRequest().Identity with { TenantId = "tenant-b" },
-        };
-
-        IActionResult result = await _sut.SubmitCryptoShreddingWorkflow(request);
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
     }
 
     // === Error code mapping ===

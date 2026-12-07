@@ -1,0 +1,424 @@
+{
+  "schema_version": 1,
+  "story": "3.18",
+  "requirement": "R19-AC4",
+  "authority": "_bmad-output/initiative-eventstore/sprint-change-proposal-2026-11-09.md (P4.D)",
+  "baseline_tag": "v6.0.0",
+  "baseline_version": "6.0.0",
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "overall_status": "blocked-unresolved",
+  "downstream_blocked_stories": [
+    "7.11",
+    "5.6",
+    "5.7",
+    "7.19"
+  ],
+  "release_policy": "Unresolved AC4 changes remain blocked until downstream stories deliver approved SemVer-major breaking-change proposals in docs/architecture/breaking-change-proposals/registry.json and pass isolated 14-package consumer proofs without any forbidden migration shortcut.",
+  "surfaces": {
+    "ac4-stream-reader": {
+      "surface_id": "ac4-stream-reader",
+      "status": "blocked-unresolved",
+      "owning_package": "Hexalith.EventStore.Testing.Integration",
+      "downstream_stories": [
+        "7.11"
+      ],
+      "source_files": [
+        "src/Hexalith.EventStore.Testing.Integration/TestEnvironmentStreamReader.cs",
+        "src/Hexalith.EventStore.Testing.Integration/Hexalith.EventStore.Testing.Integration.csproj"
+      ],
+      "compatibility_classification": "breaking-major-when-redis-removed-or-signature-changed",
+      "affected_signatures": [
+        "public static async Task<(AggregateMetadata Metadata, EventEnvelope[] Events)> TestEnvironmentStreamReader.ReadStoredStreamAsync(TestEnvironmentDescriptor descriptor, string resourceId, string moduleId, AggregateIdentity identity, CancellationToken cancellationToken)"
+      ],
+      "returned_metadata": {
+        "type": "Hexalith.EventStore.Server.Events.AggregateMetadata",
+        "fields": [
+          "CurrentSequence (long)",
+          "LastModified (DateTimeOffset)",
+          "ETag (string?)",
+          "RetainedFloor (long, default 1)",
+          "SourceProof (SourceProof?)",
+          "SourceErasurePending (bool)",
+          "StateRevision (long)"
+        ],
+        "events_type": "Hexalith.EventStore.Server.Events.EventEnvelope[]",
+        "compatibility_note": "AggregateMetadata exposes authoritative storage fields (LastModified, ETag, RetainedFloor, SourceProof, SourceErasurePending, StateRevision) that narrower actor read responses such as GetStreamMetadataAsync do not supply. Fabricating legacy metadata values to preserve the tuple return type is strictly forbidden."
+      },
+      "endpoint_meaning": {
+        "current_endpoint_name": "tcp",
+        "current_protocol": "Direct StackExchange.Redis TCP connection scanning Dapr private actor keys '*||AggregateActor||{actorId}||{metadataKey}' and reading Redis hash field 'data'",
+        "breaking_impact": "Silently reinterpreting endpoint_name=='tcp' to an HTTP/Dapr invocation transport when StackExchange.Redis is removed is forbidden (silent-endpoint-reinterpretation). Replacing StackExchange.Redis also removes a direct NuGet dependency from Hexalith.EventStore.Testing.Integration."
+      },
+      "failure_behavior": [
+        "ArgumentNullException / ArgumentException on null/blank descriptor, identity, resourceId, or moduleId",
+        "InvalidOperationException before network access when identity.TenantId != descriptor.SyntheticTenantId",
+        "TestEnvironmentDescriptorException (HXT109) when (resourceId, moduleId, 'tcp') binding is absent or non-loopback",
+        "30-second linked CancellationToken timeout (OperationCanceledException / TimeoutException)",
+        "InvalidOperationException on ambiguous actor key suffix (>1 match), missing metadata key, unreadable metadata, sequence bounds violation (<1 or >100 or RetainedFloor != 1), or missing/unreadable event key",
+        "Replacement must never turn denial, timeout, unavailable metadata, or missing credentials into an empty successful stream, NotFound, or fabricated metadata"
+      ],
+      "lookup_source_values": [],
+      "serialized_payloads": {
+        "metadata_json": "AggregateMetadata serialized via System.Text.Json (JsonSerializerDefaults.Web) stored in Redis hash field 'data'",
+        "event_json": "Server.Events.EventEnvelope serialized via System.Text.Json (JsonSerializerDefaults.Web) stored per sequence in Redis hash field 'data'"
+      },
+      "forbidden_migration_patterns": [
+        "broadened-actor-state-grant",
+        "fabricated-legacy-metadata",
+        "forced-package-or-catalog-update",
+        "provider-dependent-shim",
+        "silent-endpoint-reinterpretation"
+      ],
+      "v6_baseline_snapshot": {
+        "signature": "public static async Task<(AggregateMetadata Metadata, EventEnvelope[] Events)> ReadStoredStreamAsync(TestEnvironmentDescriptor descriptor, string resourceId, string moduleId, AggregateIdentity identity, CancellationToken cancellationToken)",
+        "endpoint_name": "tcp",
+        "uses_stackexchange_redis": true,
+        "uses_stackexchange_redis_package": true,
+        "scans_actor_keys": true
+      }
+    },
+    "ac4-descriptor-bindings": {
+      "surface_id": "ac4-descriptor-bindings",
+      "status": "blocked-unresolved",
+      "owning_package": "Hexalith.EventStore.Testing",
+      "companion_package": "Hexalith.EventStore.Testing.Integration",
+      "downstream_stories": [
+        "7.11",
+        "5.6",
+        "5.7"
+      ],
+      "source_files": [
+        "src/Hexalith.EventStore.Testing/TestEnvironmentDescriptorReader.cs",
+        "src/Hexalith.EventStore.Testing/TestEnvironmentDescriptor.cs",
+        "src/Hexalith.EventStore.Testing/TestEnvironmentEndpointCredentials.cs",
+        "src/Hexalith.EventStore.Testing.Integration/TestEnvironmentEndpoint.cs"
+      ],
+      "compatibility_classification": "additive-preferred-breaking-major-if-schema-or-error-codes-change",
+      "affected_signatures": [
+        "public const string TestEnvironmentDescriptorReader.DescriptorSchema = \"hexalith.test-environment.v1\"",
+        "public const string TestEnvironmentDescriptorReader.PolicyId = \"hexalith.platform.candidate-and-attachment-policy.v1\"",
+        "public const int TestEnvironmentDescriptorReader.MaximumDocumentBytes = 1048576",
+        "public const int TestEnvironmentDescriptorReader.MaximumDepth = 64",
+        "public static TestEnvironmentDescriptor TestEnvironmentDescriptorReader.ReadDescriptor(string path, CancellationToken cancellationToken = default)",
+        "public static TestEnvironmentDescriptor TestEnvironmentDescriptorReader.ReadFromEnvironment()",
+        "public Uri TestEnvironmentDescriptor.GetEndpoint(string resourceId, string moduleId, string endpointName)",
+        "public HttpClient TestEnvironmentDescriptor.CreateHttpClient(string resourceId, string moduleId, string endpointName, TimeSpan timeout, bool authenticated = true)",
+        "public HttpClient TestEnvironmentDescriptor.CreateDaprInvocationClient(string resourceId, string moduleId, string endpointName, TimeSpan timeout)",
+        "public Uri TestEnvironmentDescriptor.GetDaprInvocationEndpoint(string resourceId, string moduleId, string endpointName)",
+        "public sealed record TestEnvironmentEndpoint(string ResourceId, string ModuleId, string EndpointName, TimeSpan Timeout, bool Authenticated = true) { public bool DaprInvocation { get; init; } }"
+      ],
+      "returned_metadata": {
+        "descriptor_properties": [
+          "RunId",
+          "OwnerRunId",
+          "EnvironmentId",
+          "OriginalAttachmentRequestId",
+          "AttachmentExpiresAtUtc",
+          "SyntheticTenantId",
+          "DataIsolationId",
+          "RequestCancellation"
+        ],
+        "credential_channel": {
+          "schema": "hexalith.test-endpoint-credentials.v1",
+          "sibling_file": "native-endpoint-credentials.json",
+          "env_var": "HEXALITH_TEST_ENDPOINT_CREDENTIALS_PATH",
+          "header_name": "dapr-api-token",
+          "maximum_bytes": 65536
+        }
+      },
+      "endpoint_meaning": {
+        "get_endpoint": "Resolves exact declared (resourceId, moduleId, endpointName) loopback URI with no fallback",
+        "get_dapr_invocation_endpoint": "Validates loopback HTTP/HTTPS URI matching '/v1.0/invoke/{appId}/method/.../' and exact matching private dapr-api-token credential entry",
+        "breaking_impact": "Additive logical Dapr/owning-actor endpoint declarations are preferred; altering DescriptorSchema, PolicyId, hexalith.test-endpoint-credentials.v1 required fields, invocation URI grammar, or HXT101-HXT110 error-code semantics requires an approved SemVer-major proposal and Platform contract coordination."
+      },
+      "failure_behavior": [
+        "HXT101: unsupported or missing descriptor schema version",
+        "HXT102: policyId does not match hexalith.platform.candidate-and-attachment-policy.v1",
+        "HXT103: invalid UTF-8 JSON, duplicate properties, non-finite numbers, or depth > 64",
+        "HXT104: schema violation, non-integer counts, or inconsistent run/resource/diagnostic bindings",
+        "HXT105: non-seekable or > 1 MiB descriptor file",
+        "HXT106: non-absolute, missing, or unreadable local descriptor path",
+        "HXT107: inconsistent hold timing, deadlines, or attached terminal outcome",
+        "HXT108: environment not ready, missing isolation/composition/catalog, failed required startup task, or inactive/expired attached hold",
+        "HXT109: non-loopback endpoint or missing exact (resourceId, moduleId, endpointName) tuple",
+        "HXT110: non-HTTP transport, invalid timeout (<=0 or >5m), missing/invalid bearer token, invalid/non-0600 private credential file, mismatched run/tenant/isolation, or missing invocation credential",
+        "ObjectDisposedException / OperationCanceledException after disposal or hold expiry"
+      ],
+      "lookup_source_values": [],
+      "serialized_payloads": {
+        "descriptor_json": "hexalith.test-environment.v1 JSON document (max 1 MiB, max depth 64)",
+        "endpoint_credentials_json": "hexalith.test-endpoint-credentials.v1 JSON document with exact properties: schema, runId, syntheticTenantId, dataIsolationId, endpoints[{resourceId, moduleId, endpointName, uri, headerName, value}]"
+      },
+      "forbidden_migration_patterns": [
+        "broadened-actor-state-grant",
+        "fabricated-legacy-metadata",
+        "forced-package-or-catalog-update",
+        "provider-dependent-shim",
+        "silent-endpoint-reinterpretation"
+      ],
+      "v6_baseline_snapshot": {
+        "descriptor_schema": "hexalith.test-environment.v1",
+        "policy_id": "hexalith.platform.candidate-and-attachment-policy.v1",
+        "endpoint_credentials_schema": "hexalith.test-endpoint-credentials.v1",
+        "endpoint_credentials_file": "native-endpoint-credentials.json",
+        "endpoint_credentials_env_var": "HEXALITH_TEST_ENDPOINT_CREDENTIALS_PATH",
+        "error_codes": [
+          "HXT101",
+          "HXT102",
+          "HXT103",
+          "HXT104",
+          "HXT105",
+          "HXT106",
+          "HXT107",
+          "HXT108",
+          "HXT109",
+          "HXT110"
+        ],
+        "public_methods": [
+          "TestEnvironmentDescriptor.CreateDaprInvocationClient(string resourceId, string moduleId, string endpointName, TimeSpan timeout) -> HttpClient",
+          "TestEnvironmentDescriptor.CreateHttpClient(string resourceId, string moduleId, string endpointName, TimeSpan timeout, bool authenticated = true) -> HttpClient",
+          "TestEnvironmentDescriptor.GetDaprInvocationEndpoint(string resourceId, string moduleId, string endpointName) -> Uri",
+          "TestEnvironmentDescriptor.GetEndpoint(string resourceId, string moduleId, string endpointName) -> Uri",
+          "TestEnvironmentDescriptorReader.ReadDescriptor(string path, CancellationToken cancellationToken = default) -> TestEnvironmentDescriptor",
+          "TestEnvironmentDescriptorReader.ReadFromEnvironment() -> TestEnvironmentDescriptor"
+        ],
+        "test_environment_endpoint_record": {
+          "kind": "record",
+          "name": "TestEnvironmentEndpoint",
+          "primary_constructor_parameters": [
+            {
+              "name": "ResourceId",
+              "type": "string",
+              "has_default": false
+            },
+            {
+              "name": "ModuleId",
+              "type": "string",
+              "has_default": false
+            },
+            {
+              "name": "EndpointName",
+              "type": "string",
+              "has_default": false
+            },
+            {
+              "name": "Timeout",
+              "type": "TimeSpan",
+              "has_default": false
+            },
+            {
+              "name": "Authenticated",
+              "type": "bool",
+              "has_default": true
+            }
+          ],
+          "public_properties": [
+            {
+              "name": "Authenticated",
+              "type": "bool"
+            },
+            {
+              "name": "DaprInvocation",
+              "type": "bool"
+            },
+            {
+              "name": "EndpointName",
+              "type": "string"
+            },
+            {
+              "name": "ModuleId",
+              "type": "string"
+            },
+            {
+              "name": "ResourceId",
+              "type": "string"
+            },
+            {
+              "name": "Timeout",
+              "type": "TimeSpan"
+            }
+          ]
+        }
+      }
+    },
+    "ac4-admin-actor-lookup": {
+      "surface_id": "ac4-admin-actor-lookup",
+      "status": "blocked-unresolved",
+      "owning_package": "Hexalith.EventStore.Admin.Abstractions",
+      "companion_package": "Hexalith.EventStore.Admin.Server",
+      "downstream_stories": [
+        "5.6",
+        "5.7",
+        "7.19"
+      ],
+      "source_files": [
+        "src/Hexalith.EventStore.Admin.Abstractions/Models/Dapr/DaprActorInstanceState.cs",
+        "src/Hexalith.EventStore.Admin.Abstractions/Models/Dapr/DaprActorLookupStatus.cs",
+        "src/Hexalith.EventStore.Admin.Server/Services/DaprInfrastructureQueryService.cs"
+      ],
+      "compatibility_classification": "behavioral-and-wire-breaking-when-fallback-removed-or-default-lookup-source-changed",
+      "affected_signatures": [
+        "public record DaprActorInstanceState(string ActorType, string ActorId, IReadOnlyList<DaprActorStateEntry> StateEntries, long TotalSizeBytes, DateTimeOffset InspectedAtUtc, DaprActorLookupStatus LookupStatus = DaprActorLookupStatus.LookupUnavailable, string OwnerAppId = \"eventstore\", string StateStoreName = \"statestore\", string LookupSource = \"DaprStateStoreActorKeys\", string? Message = null)",
+        "public enum DaprActorLookupStatus { Available = 0, NotFound = 1, LookupUnavailable = 2 }",
+        "public Task<DaprActorInstanceState?> DaprInfrastructureQueryService.GetActorInstanceStateAsync(string actorType, string actorId, CancellationToken ct = default)"
+      ],
+      "returned_metadata": {
+        "record": "DaprActorInstanceState",
+        "default_parameter_values": {
+          "LookupStatus": "DaprActorLookupStatus.LookupUnavailable",
+          "OwnerAppId": "eventstore",
+          "StateStoreName": "statestore",
+          "LookupSource": "DaprStateStoreActorKeys",
+          "Message": null
+        },
+        "compatibility_note": "Changing constructor parameter defaults, removing parameters, or renumbering DaprActorLookupStatus ordinals breaks source/binary/wire compatibility. Removing the private-key fallback changes runtime behavior when EventStoreDaprHttpEndpoint is unset (yielding LookupUnavailable instead of reading composed private actor keys from generic Dapr state store)."
+      },
+      "endpoint_meaning": {
+        "owner_sidecar_path": "GET {EventStoreDaprHttpEndpoint}/v1.0/actors/{actorType}/{actorId}/state/{key} via DevelopmentActorStateTransport",
+        "legacy_fallback_path_to_retire": "ComposeActorStateKey(appId, actorType, actorId, key) -> '{appId}||{actorType}||{actorId}||{key}' via generic DaprClient.GetStateAsync(StateStoreName, composedKey)",
+        "breaking_impact": "Stories 5.6/5.7 must remove the ComposeActorStateKey generic GetStateAsync fallback and return LookupUnavailable when no owner binding is configured, without broadening actor-state store grants or misreporting absent owner binding as NotFound or empty Available state."
+      },
+      "failure_behavior": [
+        "Unknown actorType returns null",
+        "5-second linked CancellationToken timeout returns LookupStatus=LookupUnavailable with bounded timeout message",
+        "Owner sidecar 404/204 or null body returns entry Found=false (contributing to NotFound when all keys are definitively absent)",
+        "Owner sidecar non-2xx or transport error returns LookupStatus=LookupUnavailable with redacted snapshot logging (FailureClass=SnapshotReadUnavailable)",
+        "Post-migration requirement (Stories 5.6/7.19): absent owner binding must yield LookupStatus=LookupUnavailable with zero generic actor-storage reads, never Available or NotFound"
+      ],
+      "lookup_source_values": [
+        "DaprStateStoreActorKeys",
+        "RemoteOwnerSidecarActorStateApi"
+      ],
+      "serialized_payloads": {
+        "json_contract": "DaprActorInstanceState serialized as JSON with string-enum LookupStatus ('Available' | 'NotFound' | 'LookupUnavailable'), OwnerAppId, StateStoreName, LookupSource, StateEntries[{Key, JsonValue, EstimatedSizeBytes, Found}], TotalSizeBytes, InspectedAtUtc, Message. Snapshot keys are redacted before serialization and report EstimatedSizeBytes=0."
+      },
+      "forbidden_migration_patterns": [
+        "broadened-actor-state-grant",
+        "fabricated-legacy-metadata",
+        "forced-package-or-catalog-update",
+        "provider-dependent-shim",
+        "silent-endpoint-reinterpretation"
+      ],
+      "v6_baseline_snapshot": {
+        "default_lookup_source": "DaprStateStoreActorKeys",
+        "emitted_lookup_sources": [
+          "DaprStateStoreActorKeys",
+          "RemoteOwnerSidecarActorStateApi"
+        ],
+        "has_private_actor_key_fallback": true,
+        "lookup_status_enum": [
+          {
+            "name": "Available",
+            "value": 0
+          },
+          {
+            "name": "NotFound",
+            "value": 1
+          },
+          {
+            "name": "LookupUnavailable",
+            "value": 2
+          }
+        ],
+        "instance_state_record": {
+          "kind": "record",
+          "name": "DaprActorInstanceState",
+          "primary_constructor_parameters": [
+            {
+              "name": "ActorType",
+              "type": "string",
+              "has_default": false
+            },
+            {
+              "name": "ActorId",
+              "type": "string",
+              "has_default": false
+            },
+            {
+              "name": "StateEntries",
+              "type": "IReadOnlyList<DaprActorStateEntry>",
+              "has_default": false
+            },
+            {
+              "name": "TotalSizeBytes",
+              "type": "long",
+              "has_default": false
+            },
+            {
+              "name": "InspectedAtUtc",
+              "type": "DateTimeOffset",
+              "has_default": false
+            },
+            {
+              "name": "LookupStatus",
+              "type": "DaprActorLookupStatus",
+              "has_default": true
+            },
+            {
+              "name": "OwnerAppId",
+              "type": "string",
+              "has_default": true
+            },
+            {
+              "name": "StateStoreName",
+              "type": "string",
+              "has_default": true
+            },
+            {
+              "name": "LookupSource",
+              "type": "string",
+              "has_default": true
+            },
+            {
+              "name": "Message",
+              "type": "string?",
+              "has_default": true
+            }
+          ],
+          "public_properties": [
+            {
+              "name": "ActorId",
+              "type": "string"
+            },
+            {
+              "name": "ActorType",
+              "type": "string"
+            },
+            {
+              "name": "InspectedAtUtc",
+              "type": "DateTimeOffset"
+            },
+            {
+              "name": "LookupSource",
+              "type": "string"
+            },
+            {
+              "name": "LookupStatus",
+              "type": "DaprActorLookupStatus"
+            },
+            {
+              "name": "Message",
+              "type": "string?"
+            },
+            {
+              "name": "OwnerAppId",
+              "type": "string"
+            },
+            {
+              "name": "StateEntries",
+              "type": "IReadOnlyList<DaprActorStateEntry>"
+            },
+            {
+              "name": "StateStoreName",
+              "type": "string"
+            },
+            {
+              "name": "TotalSizeBytes",
+              "type": "long"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

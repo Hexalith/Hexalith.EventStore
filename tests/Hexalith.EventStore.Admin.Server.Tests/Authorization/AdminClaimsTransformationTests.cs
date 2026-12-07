@@ -1,133 +1,83 @@
 using System.Security.Claims;
 
 using Hexalith.EventStore.Admin.Server.Authorization;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
+using Hexalith.EventStore.Tests.Shared;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Hexalith.EventStore.Admin.Server.Tests.Authorization;
 
-public class AdminClaimsTransformationTests {
+public class AdminClaimsTransformationTests
+{
     private readonly AdminClaimsTransformation _sut = new(NullLogger<AdminClaimsTransformation>.Instance);
 
     [Fact]
-    public async Task TransformAsync_GlobalAdminClaim_AddsAdminRole() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim("global_admin", "true"));
+    public async Task SharedShapesMatchGatewayOnBothPasses()
+    {
+        var context = await HumanClaimsFixtures.ValidateShapeAsync(HumanClaimsFixtures.MixedShapes);
+        context.Result.ShouldBeNull();
+        ClaimsPrincipal principal = context.Principal.ShouldNotBeNull();
+        ClaimsIdentity source = principal.Identities.Single();
 
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(AdminClaimTypes.AdminRole, "Admin").ShouldBeTrue();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            (await _sut.TransformAsync(principal)).ShouldBeSameAs(principal);
+            principal.Identities.Single().ShouldBeSameAs(source);
+            HumanClaimsFixtures.Snapshot(source).ShouldBe(HumanClaimsFixtures.ExpectedSnapshot());
+            source.FindAll(AdminClaimTypes.AdminRole).Select(claim => claim.Value).ShouldBe(["Operator"]);
+        }
     }
 
     [Fact]
-    public async Task TransformAsync_IsGlobalAdminClaim_AddsAdminRole() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim("is_global_admin", "true"));
+    public async Task SharedMalformedShapesAreRejectedBeforeRoleProjection()
+    {
+        foreach (string input in HumanClaimsFixtures.InvalidShapes)
+        {
+            var context = await HumanClaimsFixtures.ValidateShapeAsync(input);
+            context.Result?.Failure.ShouldNotBeNull();
+            ClaimsPrincipal principal = context.Principal.ShouldNotBeNull();
+            _ = await _sut.TransformAsync(principal);
+            _ = await _sut.TransformAsync(principal);
+            principal.FindAll(AdminClaimTypes.AdminRole).ShouldBeEmpty();
+        }
+    }
 
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
+    [Theory]
+    [InlineData("""{"sub":"user","global_admin":true}""", "Admin")]
+    [InlineData("""{"sub":"user","global_admin":false,"tenants":["tenant-a"],"permissions":["command:replay","admin:read"]}""", "Operator")]
+    [InlineData("""{"sub":"user","tenants":["tenant-a"],"permissions":["Command:Replay","admin:read"]}""", "ReadOnly")]
+    [InlineData("""{"sub":"user","tenants":["tenant-a"],"permissions":["command:submit"]}""", null)]
+    [InlineData("""{"sub":"user","permissions":["command:replay","admin:read"]}""", null)]
+    [InlineData("""{"sub":"user","tenants":["tenant-a"]}""", null)]
+    [InlineData("""{"sub":"user","roles":["GlobalAdministrator"],"is_global_admin":true,"eventstore:admin-role":"Admin"}""", null)]
+    public async Task RoleRequiresExactAuthority(string payload, string? role)
+    {
+        var validated = await HumanClaimsFixtures.ValidateShapeAsync(payload);
+        validated.Result.ShouldBeNull();
+        ClaimsPrincipal principal = validated.Principal.ShouldNotBeNull();
 
-        result.HasClaim(AdminClaimTypes.AdminRole, "Admin").ShouldBeTrue();
+        _ = await _sut.TransformAsync(principal);
+        _ = await _sut.TransformAsync(principal);
+
+        principal.FindAll(AdminClaimTypes.AdminRole).Select(c => c.Value).ShouldBe(role is null ? [] : [role]);
     }
 
     [Fact]
-    public async Task TransformAsync_RoleClaimGlobalAdministrator_AddsAdminRole() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim(ClaimTypes.Role, "GlobalAdministrator"));
+    public async Task UntrustedAndDistinctIdentitiesCannotSupplyRoleOrTenantAuthority()
+    {
+        var validated = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"user","permissions":"admin:read"}""");
+        ClaimsPrincipal principal = validated.Principal.ShouldNotBeNull();
+        var second = new ClaimsIdentity([new Claim("tenants", "tenant-a"), new Claim(AdminClaimTypes.AdminRole, "Admin")], "other");
+        var unauthenticated = new ClaimsIdentity([new Claim(AdminClaimTypes.AdminRole, "Admin")]);
+        principal.AddIdentity(second);
+        principal.AddIdentity(unauthenticated);
 
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
+        _ = await _sut.TransformAsync(principal);
+        _ = await _sut.TransformAsync(principal);
 
-        result.HasClaim(AdminClaimTypes.AdminRole, "Admin").ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task TransformAsync_RoleClaimGlobalDashAdmin_AddsAdminRole() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim("role", "global-admin"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(AdminClaimTypes.AdminRole, "Admin").ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task TransformAsync_RolesClaimJsonArray_AddsAdminRole() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim("roles", "[\"user\",\"GlobalAdministrator\"]"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(AdminClaimTypes.AdminRole, "Admin").ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task TransformAsync_CommandReplayPermission_AddsOperatorRole() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim("eventstore:permission", "command:replay"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(AdminClaimTypes.AdminRole, "Operator").ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task TransformAsync_CommandSubmitOnly_AddsReadOnlyNotOperator() {
-        ClaimsPrincipal principal = CreatePrincipal(
-            new Claim("eventstore:permission", "command:submit"),
-            new Claim(AdminClaimTypes.Tenant, "tenant-a"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(AdminClaimTypes.AdminRole, "ReadOnly").ShouldBeTrue();
-        result.HasClaim(AdminClaimTypes.AdminRole, "Operator").ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task TransformAsync_TenantClaimOnly_AddsReadOnlyRole() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim(AdminClaimTypes.Tenant, "tenant-a"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(AdminClaimTypes.AdminRole, "ReadOnly").ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task TransformAsync_NoRelevantClaims_NoAdminRoleAdded() {
-        ClaimsPrincipal principal = CreatePrincipal(new Claim("sub", "user1"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(c => c.Type == AdminClaimTypes.AdminRole).ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task TransformAsync_Idempotency_NoDuplicateAdminRole() {
-        ClaimsPrincipal principal = CreatePrincipal(
-            new Claim(AdminClaimTypes.AdminRole, "Admin"),
-            new Claim("global_admin", "true"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.FindAll(AdminClaimTypes.AdminRole).Count().ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task TransformAsync_UnauthenticatedIdentity_ReturnsUnchanged() {
-        var identity = new ClaimsIdentity(); // no auth type = unauthenticated
-        var principal = new ClaimsPrincipal(identity);
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        result.HasClaim(c => c.Type == AdminClaimTypes.AdminRole).ShouldBeFalse();
-    }
-
-    [Fact]
-    public async Task TransformAsync_ExceptionSafety_ReturnsIdentityUnchanged() {
-        // Use a principal that would normally get a role, but mock a logger that throws
-        // Instead, just verify exception-safety conceptually — the implementation wraps in try/catch
-        // The fact that we get here without exception proves exception-safety
-        ClaimsPrincipal principal = CreatePrincipal(new Claim(AdminClaimTypes.Tenant, "tenant-a"));
-
-        ClaimsPrincipal result = await _sut.TransformAsync(principal);
-
-        _ = result.ShouldNotBeNull();
-    }
-
-    private static ClaimsPrincipal CreatePrincipal(params Claim[] claims) {
-        var identity = new ClaimsIdentity(claims, "TestAuth");
-        return new ClaimsPrincipal(identity);
+        HumanAdminPolicyRequirement.GetRole(principal).ShouldBeNull();
+        second.FindAll(AdminClaimTypes.AdminRole).ShouldBeEmpty();
+        unauthenticated.FindAll(AdminClaimTypes.AdminRole).Single().Value.ShouldBe("Admin");
     }
 }

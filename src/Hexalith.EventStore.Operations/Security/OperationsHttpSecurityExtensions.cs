@@ -24,7 +24,8 @@ internal static class OperationsHttpSecurityExtensions
             .BindConfiguration(EventStoreWorkloadAuthenticationDefaults.JwtContractSection).ValidateOnStart();
         services.AddSingleton<IValidateOptions<JwtBearerAuthenticationOptions>, ValidateJwtBearerAuthenticationOptions>();
         services.AddSingleton<IConfigureOptions<JwtBearerOptions>, ConfigureJwtBearerAuthenticationOptions>();
-        services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+        services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
+            options.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync);
         services.AddEventStoreHttpHostSecurity();
         services.AddAuthorization(options =>
         {
@@ -112,12 +113,15 @@ internal static class OperationsHttpSecurityExtensions
 
     /// <summary>Authorizes one explicit canonical tenant without selecting scope from a caller's grants.</summary>
     internal static bool CanAccessTenant(ClaimsPrincipal principal, string? tenant)
-        => IsCanonicalTenant(tenant)
-            && (IsAdministrator(principal)
-                || tenant != DeadLetterSafeIdentity.UnidentifiedTenantId && principal.HasClaim("eventstore:tenant", tenant!));
+    {
+        HumanClaimsAuthority authority = HumanClaimsNormalization.ForPrincipal(principal);
+        return authority.IsValid && authority.IsHumanBearer && IsCanonicalTenant(tenant)
+            && (authority.IsGlobalAdministrator
+                || tenant != DeadLetterSafeIdentity.UnidentifiedTenantId && authority.Tenants.Contains(tenant!));
+    }
 
     /// <summary>Checks the independently validated principal's effective Admin role.</summary>
-    internal static bool IsAdministrator(ClaimsPrincipal principal) => ResolveRole(principal) == "Admin";
+    internal static bool IsAdministrator(ClaimsPrincipal principal) => HumanAdminPolicyRequirement.GetRole(principal) == "Admin";
 
     /// <summary>Validates canonical tenant syntax, including the reserved system scope.</summary>
     internal static bool IsCanonicalTenant(string? tenant)
@@ -149,42 +153,8 @@ internal static class OperationsHttpSecurityExtensions
             return false;
         }
 
-        string? role = ResolveRole(context.User);
+        string? role = HumanAdminPolicyRequirement.GetRole(context.User);
         return role == "Admin" || role == requiredRole || role == "Operator" && requiredRole == "ReadOnly";
     }
 
-    // Preserve Admin.Server's mapping of signed human claims at this independent receiver boundary.
-    private static string? ResolveRole(ClaimsPrincipal principal)
-    {
-        string[] explicitRoles = [.. principal.FindAll("eventstore:admin-role").Select(static claim => claim.Value)];
-        if (explicitRoles.Length > 0)
-        {
-            return explicitRoles.Contains("Admin", StringComparer.Ordinal) ? "Admin"
-                : explicitRoles.Contains("Operator", StringComparer.Ordinal) ? "Operator"
-                : explicitRoles.Contains("ReadOnly", StringComparer.Ordinal) ? "ReadOnly" : null;
-        }
-        if (principal.Claims.Any(static claim => claim.Type is "global_admin" or "is_global_admin"
-            && bool.TryParse(claim.Value, out bool admin) && admin
-            || claim.Type is "role" or ClaimTypes.Role && IsAdminRole(claim.Value)
-            || claim.Type == "roles" && ContainsAdminRole(claim.Value)))
-        {
-            return "Admin";
-        }
-        return principal.HasClaim("eventstore:permission", "command:replay") ? "Operator"
-            : principal.HasClaim(static claim => claim.Type == "eventstore:tenant" && !string.IsNullOrWhiteSpace(claim.Value)) ? "ReadOnly" : null;
-    }
-
-    private static bool ContainsAdminRole(string value)
-    {
-        if (value.StartsWith('['))
-        {
-            try { return JsonSerializer.Deserialize<string[]>(value)?.Any(IsAdminRole) == true; }
-            catch (JsonException) { return false; }
-        }
-        return value.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries).Any(IsAdminRole);
-    }
-
-    private static bool IsAdminRole(string value) => string.Equals(value, "GlobalAdministrator", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(value, "global-administrator", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(value, "global-admin", StringComparison.OrdinalIgnoreCase);
 }

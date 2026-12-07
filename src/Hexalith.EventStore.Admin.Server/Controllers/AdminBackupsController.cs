@@ -5,6 +5,7 @@ using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Contracts.Problems;
 using Hexalith.EventStore.Contracts.Security;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -26,11 +27,11 @@ public class AdminBackupsController(
     IBackupCommandService backupCommandService,
     ILogger<AdminBackupsController> logger) : ControllerBase {
     /// <summary>
-    /// Gets backup jobs, optionally filtered by tenant.
+    /// Gets backup jobs, for the explicit tenant.
     /// </summary>
     [HttpGet]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(IReadOnlyList<BackupJob>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -39,9 +40,8 @@ public class AdminBackupsController(
         [FromQuery] string? tenantId,
         CancellationToken ct = default) {
         try {
-            string? effectiveTenantId = ResolveTenantScope(tenantId);
             IReadOnlyList<BackupJob> result = await backupQueryService
-                .GetBackupJobsAsync(effectiveTenantId, ct)
+                .GetBackupJobsAsync(tenantId, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -58,7 +58,7 @@ public class AdminBackupsController(
     /// </summary>
     [HttpPost("{tenantId:regex(^(?!export-stream$|import-stream$).+$)}")]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -143,6 +143,7 @@ public class AdminBackupsController(
     /// Exports a single stream as downloadable content.
     /// </summary>
     [HttpPost("export-stream")]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(StreamExportResult), StatusCodes.Status200OK)]
@@ -155,15 +156,6 @@ public class AdminBackupsController(
         CancellationToken ct = default) {
         try {
             ArgumentNullException.ThrowIfNull(request);
-
-            // SEC-2: Validate tenant access from request body (filter only checks route/query params)
-            if (!User.HasClaim(AdminClaimTypes.AdminRole, nameof(AdminRole.Admin))
-                && !User.HasClaim(AdminClaimTypes.Tenant, request.TenantId)) {
-                return CreateProblemResult(
-                    StatusCodes.Status403Forbidden,
-                    "Tenant Access Denied",
-                    "Not authorized to export streams for the requested tenant.");
-            }
 
             StreamExportResult result = await backupCommandService
                 .ExportStreamAsync(request, ct)
@@ -182,6 +174,7 @@ public class AdminBackupsController(
     /// Imports events into a stream from exported content.
     /// </summary>
     [HttpPost("import-stream")]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [RequestSizeLimit(AdminRequestSizeLimits.BackupImportJsonBody)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
@@ -195,15 +188,6 @@ public class AdminBackupsController(
         [FromBody] string content,
         CancellationToken ct = default) {
         try {
-            // SEC-2: Validate tenant access from query param (filter only checks route params)
-            if (!User.HasClaim(AdminClaimTypes.AdminRole, nameof(AdminRole.Admin))
-                && !User.HasClaim(AdminClaimTypes.Tenant, tenantId)) {
-                return CreateProblemResult(
-                    StatusCodes.Status403Forbidden,
-                    "Tenant Access Denied",
-                    "Not authorized to import streams for the requested tenant.");
-            }
-
             AdminOperationResult result = await backupCommandService
                 .ImportStreamAsync(tenantId, content, ct)
                 .ConfigureAwait(false);
@@ -227,6 +211,7 @@ public class AdminBackupsController(
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The admission result or a ProblemDetails describing the conflict.</returns>
     [HttpPost("admissions")]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(RestoredBackupAdmissionResult), StatusCodes.Status200OK)]
@@ -244,15 +229,6 @@ public class AdminBackupsController(
                     StatusCodes.Status400BadRequest,
                     "Invalid Admission Request",
                     rejectionReason);
-            }
-
-            // SEC-2: validate tenant access from request body
-            if (!User.HasClaim(AdminClaimTypes.AdminRole, nameof(AdminRole.Admin))
-                && !User.HasClaim(AdminClaimTypes.Tenant, request.TenantId)) {
-                return CreateProblemResult(
-                    StatusCodes.Status403Forbidden,
-                    "Tenant Access Denied",
-                    "Not authorized to admit restored backups for the requested tenant.");
             }
 
             RestoredBackupAdmissionResult result = await backupCommandService
@@ -280,6 +256,7 @@ public class AdminBackupsController(
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The updated admission result.</returns>
     [HttpPost("admissions/{tenantId}/{admissionId}/decision")]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [ProducesResponseType(typeof(RestoredBackupAdmissionResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
@@ -290,11 +267,11 @@ public class AdminBackupsController(
         [FromQuery] RestoredBackupAdmissionState decision,
         CancellationToken ct = default) {
         try {
-            if (!CanAccessTenant(tenantId)) {
-                return TenantDenied("submit restored-backup admission decisions for");
+            HumanClaimsAuthority authority = HumanClaimsNormalization.ForPrincipal(User);
+            if (!authority.IsHumanBearer || authority.Subject is not { } operatorActorId) {
+                return AdminAuthorizationDenial.Forbidden(HttpContext);
             }
 
-            string operatorActorId = User.FindFirst("sub")?.Value ?? "anonymous";
             RestoredBackupAdmissionResult result = await backupCommandService
                 .SubmitRestoreAdmissionDecisionAsync(tenantId, admissionId, decision, operatorActorId, ct)
                 .ConfigureAwait(false);
@@ -326,7 +303,7 @@ public class AdminBackupsController(
     /// <returns>The admission status, or 404 when no record exists.</returns>
     [HttpGet("admissions/{tenantId}/{admissionId}")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(RestoredBackupAdmissionResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetAdmission(
@@ -334,10 +311,6 @@ public class AdminBackupsController(
         string admissionId,
         CancellationToken ct = default) {
         try {
-            if (!CanAccessTenant(tenantId)) {
-                return TenantDenied("read restored-backup admissions for");
-            }
-
             RestoredBackupAdmissionResult? result = await backupQueryService
                 .GetRestoreAdmissionAsync(tenantId, admissionId, ct)
                 .ConfigureAwait(false);
@@ -362,6 +335,7 @@ public class AdminBackupsController(
     /// Story 22.7c — records an operator-initiated crypto-shredding workflow request.
     /// </summary>
     [HttpPost("crypto-shredding/workflows")]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(CryptoShreddingWorkflowDecision), StatusCodes.Status202Accepted)]
@@ -377,10 +351,6 @@ public class AdminBackupsController(
                     StatusCodes.Status400BadRequest,
                     "Invalid Crypto-Shredding Workflow Request",
                     rejectionReason);
-            }
-
-            if (!CanAccessTenant(request.Identity.TenantId)) {
-                return TenantDenied("submit crypto-shredding workflows for");
             }
 
             CryptoShreddingWorkflowDecision result = await backupCommandService
@@ -404,7 +374,7 @@ public class AdminBackupsController(
     /// </summary>
     [HttpGet("crypto-shredding/workflows/{tenantId}/{workflowId}")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(CryptoShreddingWorkflowDecision), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetCryptoShreddingWorkflow(
@@ -412,10 +382,6 @@ public class AdminBackupsController(
         string workflowId,
         CancellationToken ct = default) {
         try {
-            if (!CanAccessTenant(tenantId)) {
-                return TenantDenied("read crypto-shredding workflows for");
-            }
-
             CryptoShreddingWorkflowDecision? result = await backupQueryService
                 .GetCryptoShreddingWorkflowAsync(tenantId, workflowId, ct)
                 .ConfigureAwait(false);
@@ -524,28 +490,6 @@ public class AdminBackupsController(
         }
 
         return StatusCode(statusCode, problem);
-    }
-
-    private bool CanAccessTenant(string tenantId)
-        => User.HasClaim(AdminClaimTypes.AdminRole, nameof(AdminRole.Admin))
-            || User.HasClaim(AdminClaimTypes.Tenant, tenantId);
-
-    private ObjectResult TenantDenied(string action)
-        => CreateProblemResult(
-            StatusCodes.Status403Forbidden,
-            "Tenant Access Denied",
-            $"Not authorized to {action} the requested tenant.");
-
-    private string? ResolveTenantScope(string? requestedTenantId) {
-        if (requestedTenantId is not null) {
-            return requestedTenantId;
-        }
-
-        if (User.HasClaim(AdminClaimTypes.AdminRole, nameof(AdminRole.Admin))) {
-            return null;
-        }
-
-        return User.FindFirst(AdminClaimTypes.Tenant)?.Value;
     }
 
     private IActionResult MapAsyncOperationResult(AdminOperationResult? result) {

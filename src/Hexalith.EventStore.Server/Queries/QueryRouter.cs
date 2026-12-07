@@ -268,7 +268,7 @@ public partial class QueryRouter : IQueryRouter {
         }
         catch (Exception ex) {
             string diagnostic = ProtectedDataDiagnosticRedactor.RedactException(ex, "ActorInvocationFailed");
-            Log.ActorInvocationFailed(_logger, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, query.QueryType, actorId, diagnostic);
+            Log.ActorInvocationFailed(_logger, query.CorrelationId, query.Tenant, query.Domain, query.AggregateId, query.QueryType, actorId, ex.GetType().Name, diagnostic);
             return new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: QueryAdapterFailureReason.QueryExecutionFailure);
         }
     }
@@ -575,7 +575,7 @@ public partial class QueryRouter : IQueryRouter {
         [LoggerMessage(
             EventId = 1202,
             Level = LogLevel.Error,
-            Message = "Projection actor invocation failed: CorrelationId={CorrelationId}, TenantId={TenantId}, Domain={Domain}, AggregateId={AggregateId}, QueryType={QueryType}, ActorId={ActorId}, Diagnostic={Diagnostic}, Stage=ActorInvocationFailed")]
+            Message = "Projection actor invocation failed: CorrelationId={CorrelationId}, TenantId={TenantId}, Domain={Domain}, AggregateId={AggregateId}, QueryType={QueryType}, ActorId={ActorId}, ExceptionType={ExceptionType}, Diagnostic={Diagnostic}, Stage=ActorInvocationFailed")]
         public static partial void ActorInvocationFailed(
             ILogger logger,
             string correlationId,
@@ -584,6 +584,7 @@ public partial class QueryRouter : IQueryRouter {
             string aggregateId,
             string queryType,
             string actorId,
+            string exceptionType,
             string diagnostic);
 
         [LoggerMessage(

@@ -391,6 +391,8 @@ public class QueryRouterTests {
     [InlineData("actor-not-found-infrastructure: ", QueryAdapterFailureReason.ReadModelUnavailable)]
     [InlineData("Config key not found: ", "unknown-adapter-failure")]
     [InlineData("Not implemented: ", "unknown-adapter-failure")]
+    [InlineData(QueryAdapterFailureReason.SafeDenialForbidden + ": ", "unknown-adapter-failure")]
+    [InlineData(QueryAdapterFailureReason.SafeDenialMissingProjectionState + ": ", "unknown-adapter-failure")]
     public async Task RouteQueryAsync_AdapterFailure_LogsOnlyCanonicalToken(string prefix, string token)
     {
         const string marker = "protected-router-marker";
@@ -436,6 +438,8 @@ public class QueryRouterTests {
         result.ErrorMessage.ShouldBe(QueryAdapterFailureReason.QueryExecutionFailure);
         result.NotFound.ShouldBeFalse();
         var entry = logs.Entries.Single(item => item.EventId.Id == 1202);
+        entry.Properties.Single(property => property.Key == "ExceptionType").Value
+            .ShouldBe(wrapped ? nameof(ActorMethodInvocationException) : nameof(InvalidOperationException));
         string diagnostic = entry.Properties.Single(property => property.Key == "Diagnostic").Value.ShouldBeOfType<string>();
         diagnostic.ShouldContain("protected-data-diagnostic-redacted");
         diagnostic.ShouldContain("Stage=ActorInvocationFailed.");

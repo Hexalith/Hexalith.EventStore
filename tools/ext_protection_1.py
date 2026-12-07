@@ -159,6 +159,10 @@ def accepted_record(register):
     return fields
 
 
+def accepted_agents_record(agents_root):
+    return accepted_record(agents_root / '_bmad-output/initiative-agents/external-dependency-register.md')
+
+
 def require_owner_command(record, argv, profile, evidence_root, recover):
     """Bind the sole installed qualification invocation; recovery cannot qualify."""
     live = ['--mode', 'Live', '--profile', str(profile), '--evidence-root', str(evidence_root)]
@@ -2446,7 +2450,7 @@ def main(argv=None):
     attempt = args.evidence_root / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex)
     attempt.mkdir(parents=True, exist_ok=False)
     try:
-        record = accepted_record(Path.cwd() / '_bmad-output/planning-artifacts/external-dependency-register.md')
+        record = accepted_agents_record(Path.cwd())
         require_owner_command(record, argv, args.profile, args.evidence_root, args.recover_journal)
         exact_checkout(ROOT, record['TargetVersionOrCommit'])
         plan, plan_sha = qualification_plan()

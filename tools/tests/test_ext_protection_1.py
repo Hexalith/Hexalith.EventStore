@@ -80,6 +80,26 @@ class ExtProtectionPolicyTests(unittest.TestCase):
                     path.write_text(f'{start}\n{body}\n{end}\n', encoding='utf-8')
                     v.accepted_record(path)
 
+    def test_only_the_current_agents_register_can_authorize_qualification(self):
+        body = '### EXT-PROTECTION-1 — Engine\n' + '\n'.join(f'| `{k}` | {value} |' for k, value in self.commitment().items())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            current = root / '_bmad-output/initiative-agents/external-dependency-register.md'
+            retired = root / '_bmad-output/planning-artifacts/external-dependency-register.md'
+            for path in (current, retired):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            current.write_text(body, encoding='utf-8')
+            self.assertEqual('a' * 40, v.accepted_agents_record(root)['TargetVersionOrCommit'])
+
+            retired.write_text(body, encoding='utf-8')
+            current.write_text(body.replace('`Committed`', '`Uncommitted`'), encoding='utf-8')
+            with self.assertRaisesRegex(v.Blocked, 'DependencyNotAvailable:EXT-PROTECTION-1'):
+                v.accepted_agents_record(root)
+
+            current.unlink()
+            with self.assertRaises(FileNotFoundError):
+                v.accepted_agents_record(root)
+
     def test_live_invocation_requires_exact_accepted_path_and_argument_shape(self):
         record = self.parse_commitment(self.commitment())
         profile, evidence, recovery = map(Path, ('/evidence/profile.json', '/evidence/attempts', '/evidence/attempts/old/original-operations'))

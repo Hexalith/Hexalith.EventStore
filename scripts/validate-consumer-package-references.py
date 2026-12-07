@@ -98,6 +98,7 @@ def write_consumer_project(
         if package_id in {
             "Hexalith.EventStore.Client", "Hexalith.EventStore.DomainService",
             "Hexalith.EventStore.Gateway", "Hexalith.EventStore.Server",
+            "Hexalith.EventStore.ServiceDefaults", "Hexalith.EventStore.Admin.Server",
         }
         else ""
     )
@@ -122,12 +123,181 @@ def write_consumer_project(
     )
     probes = {
         "Hexalith.EventStore.Gateway": textwrap.dedent("""\
+            using Hexalith.EventStore.ErrorHandling;
             using Hexalith.EventStore.Extensions;
+            using Hexalith.EventStore.SignalRHub;
             using Microsoft.AspNetCore.Builder;
 
-            // Compile the documented gateway guard against the candidate package without friend access.
+            // Exercise the documented gateway guard and public constants without friend access.
             await using WebApplication app = WebApplication.CreateSlimBuilder().Build();
             app.UseRetiredProjectionNotificationRefusal();
+            if (ProblemTypeUris.ValidationError != "https://hexalith.io/problems/validation-error"
+                || ProjectionChangedHub.HubPath != "/hubs/projection-changes")
+                throw new InvalidOperationException("Gateway public contract constants changed.");
+            """),
+        "Hexalith.EventStore.Server": textwrap.dedent("""\
+            using Hexalith.EventStore.Contracts.Identity;
+            using Hexalith.EventStore.Server.Actors;
+            using Hexalith.EventStore.Server.Configuration;
+            using Hexalith.EventStore.Server.Events;
+
+            var identity = new AggregateIdentity("tenant-a", "orders", "order-1");
+            var options = new EventPublisherOptions();
+            if (options.PubSubName != "pubsub"
+                || options.DeadLetterTopicPrefix != "deadletter"
+                || options.GetPubSubTopic(identity) != "tenant-a.orders.events"
+                || options.GetDeadLetterTopic(identity) != "deadletter.tenant-a.orders.events")
+                throw new InvalidOperationException("Server EventPublisherOptions contract changed.");
+
+            var metadata = new AggregateMetadata(1, DateTimeOffset.UtcNow, "etag-1");
+            if (metadata.CurrentSequence != 1 || metadata.RetainedFloor != 1)
+                throw new InvalidOperationException("Server AggregateMetadata contract changed.");
+
+            var envelope = new EventEnvelope(
+                "msg-1", "order-1", "Order", "tenant-a", "orders", 1, 1,
+                DateTimeOffset.UtcNow, "corr-1", "cause-1", "user-1", "1.0.0",
+                "OrderCreated", 1, "json", [123, 125], null);
+            if (!envelope.ToString().Contains("[REDACTED]", StringComparison.Ordinal)
+                || typeof(IAggregateActor).GetMethod("ProcessCommandAsync") is null)
+                throw new InvalidOperationException("Server EventEnvelope or IAggregateActor contract changed.");
+            """),
+        "Hexalith.EventStore.SignalR": textwrap.dedent("""\
+            using Hexalith.EventStore.SignalR;
+
+            bool invalidRejected = false;
+            try
+            {
+                await using var _ = new EventStoreSignalRClient(new EventStoreSignalRClientOptions { HubUrl = "not-an-absolute-url" });
+            }
+            catch (ArgumentException)
+            {
+                invalidRejected = true;
+            }
+            if (!invalidRejected)
+                throw new InvalidOperationException("SignalR client accepted a non-absolute HubUrl.");
+
+            await using var client = new EventStoreSignalRClient(new EventStoreSignalRClientOptions
+            {
+                HubUrl = "https://localhost:5001/hubs/projection-changes",
+            });
+            if (client.IsConnected || client.RecoveryGeneration != 0)
+                throw new InvalidOperationException("SignalR client initial state contract changed.");
+            """),
+        "Hexalith.EventStore.Testing": textwrap.dedent("""\
+            using Hexalith.EventStore.Contracts.Commands;
+            using Hexalith.EventStore.Testing;
+            using Hexalith.EventStore.Testing.Fakes;
+            using System.Text.Json;
+
+            if (TestEnvironmentDescriptorReader.DescriptorSchema != "hexalith.test-environment.v1"
+                || TestEnvironmentDescriptorReader.PolicyId != "hexalith.platform.candidate-and-attachment-policy.v1")
+                throw new InvalidOperationException("TestEnvironmentDescriptorReader constants changed.");
+
+            bool refused = false;
+            try
+            {
+                _ = TestEnvironmentDescriptorReader.ReadDescriptor("relative/descriptor.json");
+            }
+            catch (TestEnvironmentDescriptorException ex) when (ex.Rule == "HXT106")
+            {
+                refused = true;
+            }
+            if (!refused)
+                throw new InvalidOperationException("TestEnvironmentDescriptorReader did not fail closed with HXT106.");
+
+            var fake = new FakeEventStoreGatewayClient();
+            using var payload = JsonDocument.Parse("{}");
+            var response = await fake.SubmitCommandAsync(
+                new SubmitCommandRequest("msg-1", "tenant-a", "orders", "order-1", "CreateOrder", payload.RootElement));
+            if (string.IsNullOrWhiteSpace(response.CorrelationId) || fake.SubmittedCommands.Count != 1)
+                throw new InvalidOperationException("FakeEventStoreGatewayClient command submission contract changed.");
+            """),
+        "Hexalith.EventStore.Testing.Integration": textwrap.dedent("""\
+            using Hexalith.EventStore.Contracts.Identity;
+            using Hexalith.EventStore.Testing.Integration;
+
+            var endpoint = new TestEnvironmentEndpoint("eventstore", "eventstore", "http", TimeSpan.FromSeconds(30))
+            {
+                DaprInvocation = true,
+            };
+            if (!endpoint.Authenticated || !endpoint.DaprInvocation || endpoint.ResourceId != "eventstore")
+                throw new InvalidOperationException("TestEnvironmentEndpoint public contract changed.");
+
+            bool nullRejected = false;
+            try
+            {
+                _ = await TestEnvironmentStreamReader.ReadStoredStreamAsync(
+                    null!, "redis", "eventstore", new AggregateIdentity("tenant-a", "orders", "order-1"), CancellationToken.None);
+            }
+            catch (ArgumentNullException)
+            {
+                nullRejected = true;
+            }
+            if (!nullRejected)
+                throw new InvalidOperationException("TestEnvironmentStreamReader did not reject null descriptor.");
+            """),
+        "Hexalith.EventStore.Aspire": textwrap.dedent("""\
+            using Hexalith.EventStore.Aspire;
+
+            var options = new AspireDaprDomainModuleOptions("orders", AspireDaprInfrastructureMode.Shared)
+            {
+                EnableAppHealthCheck = true,
+                AppHealthCheckPath = "/health",
+            };
+            if (options.AppId != "orders"
+                || options.InfrastructureMode != AspireDaprInfrastructureMode.Shared
+                || !options.EnableAppHealthCheck
+                || options.AppHealthCheckPath != "/health")
+                throw new InvalidOperationException("AspireDaprDomainModuleOptions public contract changed.");
+            """),
+        "Hexalith.EventStore.ServiceDefaults": textwrap.dedent("""\
+            using Hexalith.EventStore.ServiceDefaults.Authentication;
+
+            if (JwtBearerAuthenticationContract.HumanPermissionClaimType != "eventstore:permission"
+                || EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName != "X-Hexalith-Workload-Assertion"
+                || string.IsNullOrWhiteSpace(EventStoreWorkloadOperations.DomainServiceProcess))
+                throw new InvalidOperationException("ServiceDefaults authentication contract constants changed.");
+            """),
+        "Hexalith.EventStore.Admin.Abstractions": textwrap.dedent("""\
+            using Hexalith.EventStore.Admin.Abstractions.Models.Dapr;
+            using System.Text.Json;
+
+            var entry = new DaprActorStateEntry("metadata", "{}", 2, true);
+            var state = new DaprActorInstanceState("AggregateActor", "tenant-a:orders:order-1", [entry], 2, DateTimeOffset.UtcNow);
+            if (state.LookupStatus != DaprActorLookupStatus.LookupUnavailable
+                || state.OwnerAppId != "eventstore"
+                || state.StateStoreName != "statestore"
+                || state.LookupSource != "DaprStateStoreActorKeys")
+                throw new InvalidOperationException("DaprActorInstanceState default contract changed.");
+
+            string json = JsonSerializer.Serialize(state);
+            if (!json.Contains("LookupUnavailable", StringComparison.Ordinal))
+                throw new InvalidOperationException("DaprActorLookupStatus JSON string-enum serialization changed.");
+            """),
+        "Hexalith.EventStore.Admin.Server": textwrap.dedent("""\
+            using Dapr.Client;
+            using Hexalith.EventStore.Admin.Abstractions.Services;
+            using Hexalith.EventStore.Admin.Server.Authorization;
+            using Hexalith.EventStore.Admin.Server.Configuration;
+            using Microsoft.Extensions.Configuration;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.Options;
+
+            if (AdminAuthorizationPolicies.ReadOnly != "AdminReadOnly"
+                || AdminAuthorizationPolicies.Operator != "AdminOperator"
+                || AdminAuthorizationPolicies.Admin != "AdminFull")
+                throw new InvalidOperationException("AdminAuthorizationPolicies contract changed.");
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton(_ => new DaprClientBuilder().Build());
+            IConfiguration config = new ConfigurationBuilder().Build();
+            services.AddAdminServer(config);
+            using ServiceProvider provider = services.BuildServiceProvider();
+            AdminServerOptions opts = provider.GetRequiredService<IOptions<AdminServerOptions>>().Value;
+            IDaprInfrastructureQueryService querySvc = provider.GetRequiredService<IDaprInfrastructureQueryService>();
+            if (opts.StateStoreName != "statestore" || opts.EventStoreAppId != "eventstore" || querySvc is null)
+                throw new InvalidOperationException("Admin.Server DI registration or defaults changed.");
             """),
         "Hexalith.EventStore.RestApi.Generators": textwrap.dedent("""\
             using Hexalith.EventStore.Contracts.Rest;
@@ -570,10 +740,7 @@ def write_consumer_project(
             """),
     }
     (consumer_dir / "ConsumerProbe.cs").write_text(
-        probes.get(
-            package_id,
-            "namespace Hexalith.EventStore.PackageConsumer;\n\npublic static class ConsumerProbe { public static void Main() {} }\n",
-        ),
+        probes[package_id],
         encoding="utf-8",
     )
     if package_id in {"Hexalith.EventStore.Client", "Hexalith.EventStore.DomainService", "Hexalith.EventStore.Server"}:
@@ -602,7 +769,8 @@ def run(
     cwd: pathlib.Path = ROOT,
     packages_folder: pathlib.Path | None = None,
     expected_error_code: str | None = None,
-) -> None:
+    capture: bool = False,
+) -> subprocess.CompletedProcess[str]:
     """Run one consumer command and preserve its diagnostic output."""
 
     env = {
@@ -611,19 +779,25 @@ def run(
     }
     if packages_folder is not None:
         env["NUGET_PACKAGES"] = str(packages_folder)
+    should_capture = capture or expected_error_code is not None
     completed = subprocess.run(command, cwd=cwd, check=False, env=env,
-                               capture_output=expected_error_code is not None, text=expected_error_code is not None)
+                               capture_output=should_capture, text=should_capture)
     if expected_error_code is not None:
         output = (completed.stdout or "") + (completed.stderr or "")
         print(output, end="" if output.endswith("\n") else "\n", flush=True)
         if completed.returncode == 0 or expected_error_code not in output or "CS8784" in output:
             raise ValueError(f"Unsupported compiler host did not refuse with {expected_error_code} before analyzer initialization.")
     elif completed.returncode != 0:
+        if should_capture:
+            output = (completed.stdout or "") + (completed.stderr or "")
+            if output:
+                print(output, file=sys.stderr, flush=True)
         raise subprocess.CalledProcessError(completed.returncode, completed.args)
+    return completed
 
 
-def assert_assets_use_packages(project_path: pathlib.Path, package_id: str, version: str) -> None:
-    """Reject project-backed or unresolved direct references in restored assets."""
+def assert_assets_use_packages(project_path: pathlib.Path, package_id: str, version: str) -> int:
+    """Reject project-backed or unresolved direct references in restored assets; return project ref count (0)."""
 
     assets_path = project_path.parent / "obj" / "project.assets.json"
     with assets_path.open("r", encoding="utf-8") as handle:
@@ -648,13 +822,14 @@ def assert_assets_use_packages(project_path: pathlib.Path, package_id: str, vers
     expected_key = f"{package_id}/{version}".casefold()
     if expected_key not in library_keys:
         raise ValueError(f"Consumer restore did not resolve {package_id} at {version}.")
+    return len(project_libraries)
 
 
 def validate_library_package(
     package: PackageMetadata,
     package_path: pathlib.Path,
-) -> None:
-    """Restore and run one isolated package consumer with no project references."""
+) -> dict[str, object]:
+    """Restore, build, and execute one isolated package consumer with zero project references."""
 
     with tempfile.TemporaryDirectory(prefix="eventstore-package-consumer-") as temp_dir_name:
         consumer_dir = pathlib.Path(temp_dir_name)
@@ -683,14 +858,9 @@ def validate_library_package(
                 "-p:UseHexalithProjectReferences=false",
             ]
         )
-        if package.package_id in {
-            "Hexalith.EventStore.Contracts",
-            "Hexalith.EventStore.Client",
-            "Hexalith.EventStore.DomainService",
-            "Hexalith.EventStore.RestApi.Generators",
-        }:
-            run(["dotnet", "run", "--no-build", "--configuration", "Release", "--project", str(project_path)])
-        assert_assets_use_packages(project_path, package.package_id, package.version)
+        run(["dotnet", "run", "--no-build", "--configuration", "Release", "--project", str(project_path)])
+        project_ref_count = assert_assets_use_packages(project_path, package.package_id, package.version)
+        detail = "compile+run"
         if package.package_id == "Hexalith.EventStore.RestApi.Generators":
             # The new major generator requires SDK11 despite its netstandard packaging.
             # Verify SDK10 refuses clearly, independently of NET11 product references.
@@ -701,7 +871,16 @@ def validate_library_package(
             run(["dotnet", "build", str(legacy_project), "--no-restore", "--configuration", "Release",
                  "-t:Rebuild", "-warnaserror", "-p:UseHexalithProjectReferences=false"], cwd=legacy_project.parent,
                 expected_error_code="HXRESTSDK001")
-            assert_assets_use_packages(legacy_project, package.package_id, package.version)
+            project_ref_count += assert_assets_use_packages(legacy_project, package.package_id, package.version)
+            detail = "compile+run+HXRESTSDK001"
+        return {
+            "packageId": package.package_id,
+            "version": package.version,
+            "kind": "library",
+            "probeExecuted": True,
+            "projectReferenceCount": project_ref_count,
+            "detail": detail,
+        }
 
 
 def write_legacy_generator_host_project(consumer_dir: pathlib.Path, current_project: pathlib.Path) -> pathlib.Path:
@@ -733,21 +912,49 @@ def write_legacy_generator_host_project(consumer_dir: pathlib.Path, current_proj
     return project
 
 
+ADMIN_CLI_REQUIRED_COMMANDS = (
+    "health",
+    "stream",
+    "projection",
+    "tenant",
+    "snapshot",
+    "backup",
+    "config",
+)
+
+
+def verify_admin_cli_output(version_stdout: str, help_stdout: str, expected_version: str) -> None:
+    """Assert Admin.Cli --version matches package.version and --help lists all 7 commands."""
+
+    reported = version_stdout.strip()
+    if reported != expected_version and not reported.startswith(expected_version + "+"):
+        raise ValueError(
+            f"eventstore-admin --version reported {reported!r}; expected {expected_version!r} "
+            f"(or '{expected_version}+<metadata>')."
+        )
+    import re as _re
+    missing_commands = [
+        cmd for cmd in ADMIN_CLI_REQUIRED_COMMANDS
+        if _re.search(rf"(?m)^\s*{_re.escape(cmd)}\b", help_stdout) is None
+    ]
+    if missing_commands:
+        raise ValueError(
+            "eventstore-admin --help is missing required subcommands: " + ", ".join(missing_commands)
+        )
+
+
 def validate_dotnet_tool_package(
     package: PackageMetadata,
     package_path: pathlib.Path,
-) -> None:
-    """Install one tool package in its own manifest and source boundary."""
+) -> dict[str, object]:
+    """Install one tool package into an isolated --tool-path and verify --version and --help."""
 
     with tempfile.TemporaryDirectory(prefix="eventstore-package-tool-consumer-") as temp_dir_name:
         consumer_dir = pathlib.Path(temp_dir_name)
         config_path = write_nuget_config(consumer_dir, package_path)
-        # `dotnet tool install` has no `--packages` switch, so the global packages
-        # folder is redirected instead. Without it a cached archive at the same
-        # fixed CI version would satisfy the install and the archive under test
-        # would never be read.
         packages_folder = consumer_dir / "packages"
-        run(["dotnet", "new", "tool-manifest", "--force"], cwd=consumer_dir)
+        tool_path = consumer_dir / "tool-bin"
+        tool_path.mkdir()
         run(
             [
                 "dotnet",
@@ -758,10 +965,27 @@ def validate_dotnet_tool_package(
                 package.version,
                 "--configfile",
                 str(config_path),
+                "--tool-path",
+                str(tool_path),
             ],
             cwd=consumer_dir,
             packages_folder=packages_folder,
         )
+        exe_name = "eventstore-admin.exe" if os.name == "nt" else "eventstore-admin"
+        tool_exe = tool_path / exe_name
+        if not tool_exe.is_file():
+            raise ValueError(f"Installed tool executable not found at {tool_exe}")
+        version_result = run([str(tool_exe), "--version"], cwd=consumer_dir, capture=True)
+        help_result = run([str(tool_exe), "--help"], cwd=consumer_dir, capture=True)
+        verify_admin_cli_output(version_result.stdout or "", help_result.stdout or "", package.version)
+        return {
+            "packageId": package.package_id,
+            "version": package.version,
+            "kind": "dotnet-tool",
+            "probeExecuted": True,
+            "projectReferenceCount": 0,
+            "detail": f"tool-install+version({(version_result.stdout or '').strip()})+help(7-commands)",
+        }
 
 
 def main() -> int:
@@ -776,6 +1000,11 @@ def main() -> int:
             "Run only this package's consumer probe; repeatable. The whole inventory is "
             "still validated, and an id outside the manifest is an error."
         ),
+    )
+    parser.add_argument(
+        "--receipt",
+        type=pathlib.Path,
+        help="Optional path to write structured JSON consumer-probe receipt evidence.",
     )
     args = parser.parse_args()
 
@@ -794,23 +1023,38 @@ def main() -> int:
     tool_packages = [package for package in packages if package.package_id in TOOL_PACKAGE_IDS]
     library_packages = [package for package in packages if package.package_id not in TOOL_PACKAGE_IDS]
 
+    results: list[dict[str, object]] = []
     for package in library_packages:
         print(f"Validating isolated package-only consumer for {package.package_id}...", flush=True)
         try:
-            validate_library_package(package, package_path)
+            results.append(validate_library_package(package, package_path))
         except Exception as error:
             raise ValueError(f"Package-only consumer failed for {package.package_id}: {error}") from error
 
     for package in tool_packages:
         print(f"Validating isolated tool consumer for {package.package_id}...", flush=True)
         try:
-            validate_dotnet_tool_package(package, package_path)
+            results.append(validate_dotnet_tool_package(package, package_path))
         except Exception as error:
             raise ValueError(f"Tool-package consumer failed for {package.package_id}: {error}") from error
 
+    total_project_refs = sum(int(row["projectReferenceCount"]) for row in results)
+    if args.receipt is not None:
+        receipt_path = args.receipt if args.receipt.is_absolute() else ROOT / args.receipt
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        receipt = {
+            "status": "pass",
+            "version": version,
+            "packageCount": len(results),
+            "projectReferenceCount": total_project_refs,
+            "packages": results,
+        }
+        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
     print(
         f"Validated {len(library_packages)} isolated package-only consumers and "
-        f"{len(tool_packages)} isolated tool consumers at version {version}."
+        f"{len(tool_packages)} isolated tool consumers at version {version} "
+        f"(projectReferenceCount={total_project_refs})."
     )
     return 0
 

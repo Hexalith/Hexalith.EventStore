@@ -6,7 +6,6 @@ using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Models;
-using Hexalith.EventStore.Contracts.Identity;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -38,6 +37,7 @@ public class AdminDeadLettersController(
     /// Gets the authorized dead-letter count and optionally returns the oldest failure age.
     /// </summary>
     [HttpGet("count")]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
     [ProducesResponseType(typeof(int), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(DeadLetterSummary), StatusCodes.Status200OK)]
@@ -47,19 +47,12 @@ public class AdminDeadLettersController(
     public async Task<IActionResult> GetDeadLetterCount(
         [FromQuery] string? tenantId = null, [FromQuery] bool detailed = false, CancellationToken ct = default) {
         try {
-            if (!TryResolveTenantScope(tenantId, out string? effectiveTenantId)) {
-                return CreateProblemResult(StatusCodes.Status403Forbidden, "Forbidden", "Not authorized for the requested dead letters.");
+            if (!AdminRequestScope.TryAuthorizeTenant(HttpContext, tenantId, out string tenant)) {
+                return AdminAuthorizationDenial.Forbidden(HttpContext);
             }
 
-            if (detailed || effectiveTenantId is not null) {
-                DeadLetterSummary summary = await deadLetterQueryService.GetDeadLetterSummaryAsync(effectiveTenantId, ct).ConfigureAwait(false);
-                return detailed ? Ok(summary) : Ok(summary.Count);
-            }
-
-            int count = await deadLetterQueryService
-                .GetDeadLetterCountAsync(ct)
-                .ConfigureAwait(false);
-            return Ok(count);
+            DeadLetterSummary summary = await deadLetterQueryService.GetDeadLetterSummaryAsync(tenant, ct).ConfigureAwait(false);
+            return detailed ? Ok(summary) : Ok(summary.Count);
         }
         catch (UnauthorizedAccessException) {
             return CreateProblemResult(StatusCodes.Status403Forbidden, "Forbidden", "Not authorized for the requested dead letters.");
@@ -73,9 +66,10 @@ public class AdminDeadLettersController(
     }
 
     /// <summary>
-    /// Lists dead-letter entries, optionally filtered by tenant.
+    /// Lists dead-letter entries, for the explicit tenant.
     /// </summary>
     [HttpGet]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
     [ProducesResponseType(typeof(PagedResult<DeadLetterEntry>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
@@ -88,11 +82,8 @@ public class AdminDeadLettersController(
         [FromQuery] string? continuationToken = null,
         CancellationToken ct = default) {
         try {
-            if (!TryResolveTenantScope(tenantId, out string? effectiveTenantId)) {
-                return CreateProblemResult(
-                    StatusCodes.Status403Forbidden,
-                    "Tenant Access Denied",
-                    "Not authorized for the requested tenant.");
+            if (!AdminRequestScope.TryAuthorizeTenant(HttpContext, tenantId, out string tenant)) {
+                return AdminAuthorizationDenial.Forbidden(HttpContext);
             }
 
             if (count <= 0) {
@@ -100,7 +91,7 @@ public class AdminDeadLettersController(
             }
 
             PagedResult<DeadLetterEntry> result = await deadLetterQueryService
-                .ListDeadLettersAsync(effectiveTenantId, count, continuationToken, ct)
+                .ListDeadLettersAsync(tenant, count, continuationToken, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -123,7 +114,7 @@ public class AdminDeadLettersController(
     /// </summary>
     [HttpPost("{tenantId}/retry")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
@@ -158,7 +149,7 @@ public class AdminDeadLettersController(
     /// </summary>
     [HttpPost("{tenantId}/skip")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -191,7 +182,7 @@ public class AdminDeadLettersController(
     /// </summary>
     [HttpPost("{tenantId}/archive")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -236,42 +227,6 @@ public class AdminDeadLettersController(
     private IActionResult InvalidListRequest()
         => CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Dead Letter List Request",
             "Supply a positive count and a continuation token for this view.");
-
-    private bool TryResolveTenantScope(string? requestedTenantId, out string? effectiveTenantId)
-    {
-        effectiveTenantId = null;
-        if (Request.Query["tenantId"].Count > 1 || Request.Query.ContainsKey("tenantId") && requestedTenantId is null
-            || Request.Headers.ContainsKey("X-Hexalith-Scope") || Request.Headers.ContainsKey("X-Hexalith-Tenant")
-            || !TenantCanonicalizer.TryCanonicalizeGrants(User.FindAll(AdminClaimTypes.Tenant).Select(claim => claim.Value), out IReadOnlySet<string> grants))
-        {
-            return false;
-        }
-
-        bool global = User.HasClaim(AdminClaimTypes.AdminRole, nameof(Abstractions.Models.Common.AdminRole.Admin));
-        if (requestedTenantId is not null)
-        {
-            if (!TenantCanonicalizer.TryCanonicalize(requestedTenantId, out string tenantId) || !global && !grants.Contains(tenantId))
-            {
-                return false;
-            }
-
-            effectiveTenantId = tenantId;
-            return true;
-        }
-
-        if (global)
-        {
-            return true;
-        }
-
-        if (grants.Count == 1)
-        {
-            effectiveTenantId = grants.Single();
-            return true;
-        }
-
-        return false;
-    }
 
     private IActionResult MapOperationResult(AdminOperationResult? result) {
         if (result is null) {

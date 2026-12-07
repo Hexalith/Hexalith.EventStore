@@ -54,6 +54,7 @@ public class ConfigureJwtBearerOptions(
             {
                 // Only the explicitly invoked owner-query scheme accepts this audience.
                 JwtBearerAuthenticationContract.Configure(options, authOptions.Value with { Audience = audience, ValidAudiences = [] });
+                options.Events.OnTokenValidated = HumanClaimsNormalization.OnForwardedTokenValidatedAsync;
                 options.SaveToken = false;
                 options.IncludeErrorDetails = false;
             }
@@ -75,6 +76,7 @@ public class ConfigureJwtBearerOptions(
 
         // Configure events for failure logging and ProblemDetails responses
         options.Events = new JwtBearerEvents {
+            OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync,
             OnAuthenticationFailed = async context => {
                 string correlationId = context.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString() ?? "unknown";
                 string sourceIp = context.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";

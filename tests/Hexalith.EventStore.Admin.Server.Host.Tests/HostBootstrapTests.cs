@@ -305,7 +305,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         using HttpClient client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(
             new Claim("sub", "admin-user"),
-            new Claim("global_admin", "true"),
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean),
             new Claim("eventstore:tenant", "test-tenant")));
 
         HttpResponseMessage response = await client.GetAsync("/api/v1/admin/streams/GetRecentlyActiveStreams?tenantId=test-tenant");
@@ -323,7 +323,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateTokenWithAlgorithm(
             SecurityAlgorithms.HmacSha384Signature,
             new Claim("sub", "admin-user"),
-            new Claim("global_admin", "true")));
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean)));
 
         using HttpResponseMessage response = await client.GetAsync(
             "/api/v1/admin/streams/GetRecentlyActiveStreams?tenantId=test-tenant");
@@ -336,7 +336,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         Claim[] claims =
         [
             new Claim("sub", "admin-user"),
-            new Claim("global_admin", "true"),
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean),
         ];
         string signingKey = Convert.ToBase64String(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
@@ -379,7 +379,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         Claim[] claims =
         [
             new Claim("sub", "authority-mode-admin"),
-            new Claim("global_admin", "true"),
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean),
             new Claim("eventstore:tenant", "test-tenant"),
         ];
 
@@ -414,6 +414,13 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         string symmetricKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
         (string Scenario, string Token)[] invalidTokens =
         [
+            ("string global claim", CreateAuthorityToken(signingKey, authorityIssuer, audience,
+                [new Claim("sub", "authority-mode-admin"), new Claim("global_admin", "true")])),
+            ("repeated global claim", CreateAuthorityToken(signingKey, authorityIssuer, audience,
+                [new Claim("sub", "authority-mode-admin"), new Claim("global_admin", "true", ClaimValueTypes.Boolean),
+                 new Claim("global_admin", "true", ClaimValueTypes.Boolean)])),
+            ("reserved tenant", CreateAuthorityToken(signingKey, authorityIssuer, audience,
+                [new Claim("sub", "authority-mode-admin"), new Claim("eventstore:tenant", "system")])),
             ("unsigned", CreateAuthorityToken(signingKey, authorityIssuer, audience, claims, signed: false)),
             ("missing expiry", CreateAuthorityToken(signingKey, authorityIssuer, audience, claims, includeExpiry: false)),
             ("expired", CreateAuthorityToken(
@@ -476,6 +483,8 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         _factory.StreamService.ClearReceivedCalls();
         using HttpClient client = _factory.CreateClient();
 
+        const string correlation = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        client.DefaultRequestHeaders.Add(CorrelationIdMiddleware.HeaderName, correlation);
         HttpResponseMessage response = await client.GetAsync(
             "/api/v1/admin/streams/private-tenant/orders/private-aggregate/state");
 
@@ -484,6 +493,10 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
             HttpStatusCode.Unauthorized,
             "private-tenant",
             "private-aggregate");
+        response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).ShouldBe([correlation]);
+        response.Headers.WwwAuthenticate.Select(value => value.Scheme).ShouldBe(["Bearer"]);
+        using JsonDocument denial = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        denial.RootElement.GetProperty("correlationId").GetString().ShouldBe(correlation);
         _ = await _factory.StreamService.DidNotReceiveWithAnyArgs()
             .GetAggregateStateAtPositionAsync(default!, default!, default!, default, default);
     }
@@ -514,7 +527,8 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         using HttpClient client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(
             new Claim("sub", "readonly-user"),
-            new Claim(AdminClaimTypes.Tenant, "allowed-tenant")));
+            new Claim(AdminClaimTypes.Tenant, "allowed-tenant"),
+            new Claim("eventstore:permission", "admin:read")));
 
         HttpResponseMessage response = await client.GetAsync("/api/v1/admin/streams/GetRecentlyActiveStreams?tenantId=blocked-tenant");
 
@@ -533,7 +547,8 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         using HttpClient client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(
             new Claim("sub", "readonly-user"),
-            new Claim(AdminClaimTypes.Tenant, "allowed-tenant")));
+            new Claim(AdminClaimTypes.Tenant, "allowed-tenant"),
+            new Claim("eventstore:permission", "admin:read")));
 
         HttpResponseMessage response = await client.GetAsync(route);
 
@@ -564,7 +579,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         using HttpClient client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(
             new Claim("sub", "operator-user"),
-            new Claim(AdminClaimTypes.AdminRole, "Operator")));
+            new Claim("eventstore:permission", "command:replay"), new Claim("eventstore:tenant", "test-tenant")));
 
         using var request = new HttpRequestMessage(
             operation == "check-result" || operation == "actor-state" ? HttpMethod.Get : HttpMethod.Post,

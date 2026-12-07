@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Tests.Shared;
 #pragma warning disable CS8620 // Nullability mismatch in NSubstitute Returns() with nullable Dapr client methods
 
 using System.Reflection;
@@ -213,10 +214,10 @@ public class DaprStreamQueryServiceTests {
     [InlineData(true, false)]
     public async Task GlobalHealthMetrics_RequireAdmittedScopeBeforeNestedListReads(bool includeScope, bool includePermission) {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        var httpContext = new DefaultHttpContext {
-            User = new ClaimsPrincipal(new ClaimsIdentity(includePermission
-                ? [new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission)] : [], "Test")),
-        };
+        var credential = await HumanClaimsFixtures.ValidateShapeAsync(includePermission
+            ? """{"sub":"reader","permissions":"admin:read"}"""
+            : """{"sub":"reader"}""");
+        var httpContext = new DefaultHttpContext { User = credential.Principal.ShouldNotBeNull() };
         string testToken = Guid.NewGuid().ToString("N");
         httpContext.Request.Headers.Authorization = "Bearer " + testToken;
         if (includeScope) {

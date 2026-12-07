@@ -99,8 +99,7 @@ public sealed class ForwardedOwnerQueryCallerTests
         {
             AuthenticateResult bearer = await context.AuthenticateAsync(ForwardedOwnerQueryCaller.Scheme);
             bearer.Succeeded.ShouldBeTrue();
-            bearer.Principal.ShouldNotBeNull().Identities.Single(identity => !identity.IsAuthenticated)
-                .FindFirst("eventstore:tenant").ShouldNotBeNull().Value.ShouldBe("tenant-a");
+            bearer.Principal.ShouldNotBeNull().FindAll("eventstore:tenant").ShouldBeEmpty();
         }
         QueryCallerAuthority? authority = await ForwardedOwnerQueryCaller.AuthenticateAsync(context, request,
             tenantScope || scenario == "invalid-scope" ? "tenant" : "tenant-subject");

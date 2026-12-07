@@ -1,0 +1,72 @@
+{
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v6.0.0",
+  "schema_version": 1,
+  "surfaces": {
+    "obsolete-symbols": [
+      {
+        "file": "src/Hexalith.EventStore.Client/Events/IV1Downserializer.cs",
+        "is_error": false,
+        "message": "Legacy downserialization compatibility contract; no new downserialization API is provided.",
+        "package_id": "Hexalith.EventStore.Client",
+        "symbol": "Hexalith.EventStore.Client.Events.IV1Downserializer"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Client/Events/V1DownserializeResult.cs",
+        "is_error": false,
+        "message": "Legacy downserialization compatibility contract; no new downserialization API is provided.",
+        "package_id": "Hexalith.EventStore.Client",
+        "symbol": "Hexalith.EventStore.Client.Events.V1DownserializeResult"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Contracts/Events/AuthenticatedRawEvent.cs",
+        "is_error": false,
+        "message": "Legacy event evolution compatibility contract.",
+        "package_id": "Hexalith.EventStore.Contracts",
+        "symbol": "Hexalith.EventStore.Contracts.Events.AuthenticatedRawEvent"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Contracts/Events/AuthenticatedRawEventPage.cs",
+        "is_error": false,
+        "message": "Legacy event evolution compatibility contract.",
+        "package_id": "Hexalith.EventStore.Contracts",
+        "symbol": "Hexalith.EventStore.Contracts.Events.AuthenticatedRawEventPage"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Contracts/Events/IAuthenticatedRawEventSource.cs",
+        "is_error": false,
+        "message": "Legacy event evolution compatibility contract.",
+        "package_id": "Hexalith.EventStore.Contracts",
+        "symbol": "Hexalith.EventStore.Contracts.Events.IAuthenticatedRawEventSource"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Contracts/Queries/QueryAdapterFailureReason.cs",
+        "is_error": false,
+        "message": "Use QueryExecutionFailure; the legacy wire value is unchanged.",
+        "package_id": "Hexalith.EventStore.Contracts",
+        "symbol": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ActorException"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Contracts/Queries/QueryAdapterFailureReason.cs",
+        "is_error": false,
+        "message": "Use ReadModelUnavailable; the legacy wire value is unchanged.",
+        "package_id": "Hexalith.EventStore.Contracts",
+        "symbol": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ActorNotFoundInfrastructure"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Contracts/Queries/QueryAdapterFailureReason.cs",
+        "is_error": false,
+        "message": "Use ResponseMismatch; the legacy wire value is unchanged.",
+        "package_id": "Hexalith.EventStore.Contracts",
+        "symbol": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ActorResponseMismatch"
+      },
+      {
+        "file": "src/Hexalith.EventStore.Server/Events/IAuthenticatedRawEventSource.cs",
+        "is_error": false,
+        "message": "Legacy event evolution compatibility contract.",
+        "package_id": "Hexalith.EventStore.Server",
+        "symbol": "Hexalith.EventStore.Server.Events.IAuthenticatedRawEventSource"
+      }
+    ]
+  }
+}

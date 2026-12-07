@@ -57,11 +57,11 @@ public class AdminConsistencyController(
     }
 
     /// <summary>
-    /// Gets consistency check summaries, optionally filtered by tenant.
+    /// Gets consistency check summaries, for the explicit tenant.
     /// </summary>
     [HttpGet("checks")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(IReadOnlyList<ConsistencyCheckSummary>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -70,9 +70,8 @@ public class AdminConsistencyController(
         [FromQuery] string? tenantId,
         CancellationToken ct = default) {
         try {
-            string? effectiveTenantId = ResolveTenantScope(tenantId);
             IReadOnlyList<ConsistencyCheckSummary> result = await queryService
-                .GetChecksAsync(effectiveTenantId, ct)
+                .GetChecksAsync(tenantId, ct)
                 .ConfigureAwait(false);
             return Ok(result);
         }
@@ -89,7 +88,7 @@ public class AdminConsistencyController(
     /// </summary>
     [HttpPost("checks")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
     [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -102,12 +101,8 @@ public class AdminConsistencyController(
         CancellationToken ct = default) {
         try {
             ArgumentNullException.ThrowIfNull(request);
-            if (!TryResolveTenantScopeForBody(request.TenantId, out string? effectiveTenantId)) {
-                return TenantDenied();
-            }
-
             AdminOperationResult result = await commandService
-                .TriggerCheckAsync(effectiveTenantId, request.Domain, request.CheckTypes, ct)
+                .TriggerCheckAsync(request.TenantId, request.Domain, request.CheckTypes, ct)
                 .ConfigureAwait(false);
             return MapAsyncOperationResult(result);
         }
@@ -144,54 +139,6 @@ public class AdminConsistencyController(
         catch (Exception ex) when (ex is not OperationCanceledException) {
             return UnexpectedError(nameof(CancelCheck), ex);
         }
-    }
-
-    private string? ResolveTenantScope(string? requestedTenantId) {
-        if (requestedTenantId is not null) {
-            return requestedTenantId;
-        }
-
-        if (User.HasClaim(AdminClaimTypes.AdminRole, nameof(Abstractions.Models.Common.AdminRole.Admin))) {
-            return null;
-        }
-
-        return User.FindFirst(AdminClaimTypes.Tenant)?.Value;
-    }
-
-    private bool TryResolveTenantScopeForBody(string? requestedTenantId, out string? effectiveTenantId) {
-        if (User.HasClaim(AdminClaimTypes.AdminRole, nameof(Abstractions.Models.Common.AdminRole.Admin))) {
-            effectiveTenantId = requestedTenantId;
-            return true;
-        }
-
-        string[] tenantClaims = User
-            .FindAll(AdminClaimTypes.Tenant)
-            .Select(claim => claim.Value)
-            .Where(value => !string.IsNullOrWhiteSpace(value))
-            .ToArray();
-        if (tenantClaims.Length == 0) {
-            effectiveTenantId = null;
-            return false;
-        }
-
-        if (requestedTenantId is null) {
-            effectiveTenantId = tenantClaims[0];
-            return true;
-        }
-
-        effectiveTenantId = requestedTenantId;
-        return tenantClaims.Contains(requestedTenantId, StringComparer.Ordinal);
-    }
-
-    private ObjectResult TenantDenied() {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString() ?? "unknown";
-        logger.LogWarning("Admin consistency tenant access denied. CorrelationId={CorrelationId}", correlationId);
-        return new ObjectResult(new ProblemDetails {
-            Status = StatusCodes.Status403Forbidden,
-            Title = "Forbidden",
-            Detail = "The request is not authorized for the requested scope.",
-            Extensions = { ["correlationId"] = correlationId },
-        }) { StatusCode = StatusCodes.Status403Forbidden };
     }
 
     private IActionResult MapOperationResult(AdminOperationResult? result) {

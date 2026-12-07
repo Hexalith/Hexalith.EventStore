@@ -2,7 +2,8 @@
 
 This is the protocol implemented by `tools/verify-ext-protection-1.py`. It is a qualification harness, not a custody provider or an independently installed observer. The owner acceptance packet records outstanding installation and qualification requirements. Source mode and offline unit tests do not execute Live.
 
-From the Agents repository root, the proposed entry point is:
+From the Agents repository root, the proposed entry point is below. It reads
+`_bmad-output/initiative-agents/external-dependency-register.md` in that checkout.
 
 ```bash
 python3 ../eventstore/tools/verify-ext-protection-1.py --mode Live --profile /home/administrator/hexalith-protection-evidence/ext-protection-1/accepted-profile.json --evidence-root /home/administrator/hexalith-protection-evidence/ext-protection-1/attempts

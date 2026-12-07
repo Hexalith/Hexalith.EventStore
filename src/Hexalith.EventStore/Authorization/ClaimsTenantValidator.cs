@@ -3,6 +3,7 @@ using System.Security.Claims;
 
 using Hexalith.EventStore.Contracts.Authorization;
 using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 namespace Hexalith.EventStore.Authorization;
 
@@ -31,17 +32,17 @@ public class ClaimsTenantValidator : ITenantValidator {
                 "Tenant is invalid or reserved.", AuthorizationFailureReason.TenantMismatch));
         }
 
-        string[] tenantClaims = user.FindAll("eventstore:tenant").Select(c => c.Value).ToArray();
+        HumanClaimsAuthority authority = HumanClaimsNormalization.ForPrincipal(user);
+        if (!authority.IsValid) {
+            return Task.FromResult(TenantValidationResult.Denied(
+                "Tenant authorization claims are invalid or ambiguous.", AuthorizationFailureReason.TenantAmbiguous));
+        }
 
-        if (tenantClaims.Length == 0) {
+        IReadOnlySet<string> canonicalGrants = authority.Tenants;
+        if (canonicalGrants.Count == 0) {
             return Task.FromResult(TenantValidationResult.Denied(
                 "No tenant authorization claims found. Access denied.",
                 AuthorizationFailureReason.PrincipalNotMember));
-        }
-
-        if (!TenantCanonicalizer.TryCanonicalizeGrants(tenantClaims, out IReadOnlySet<string> canonicalGrants)) {
-            return Task.FromResult(TenantValidationResult.Denied(
-                "Tenant authorization claims are invalid or ambiguous.", AuthorizationFailureReason.TenantAmbiguous));
         }
 
         if (!canonicalGrants.Contains(canonicalTenant)) {

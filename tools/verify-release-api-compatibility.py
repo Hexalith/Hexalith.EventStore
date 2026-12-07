@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Compare all release APIs with the signed public 4.2.0 baseline.
+"""Compare all release public surfaces and APIs with the signed public v6.0.0 baseline.
 
-The runtime contract deliberately moves from net10.0 to net11.0. Assembly
-comparison preserves its public members without claiming old-runtime support.
-Each family gets its own freshly resolved candidate consumer context. The old
-side uses the old framework references and the selected current external APIs;
-the new side uses the new framework references. No suppression or cache-wide
-assembly search is permitted.
+Runs the full 3-stage G-COMPAT release gate:
+1. Manifest-governed non-assembly public-surface compatibility, SemVer/deprecation/
+   breaking-change proposal policy, and AC4 Dapr/Platform classification guard
+   (``tools/public_surface_compatibility.py``).
+2. Signed ``v6.0.0`` (``net11.0``; generator stays ``netstandard2.0``) assembly
+   ``ApiCompat`` plus real ``CP0002``/``CP0017`` controls.
+3. Isolated 14-package zero-project-reference consumer compile/run/tool probes
+   (``scripts/validate-consumer-package-references.py``).
 """
 
 from __future__ import annotations
@@ -28,15 +30,22 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+from public_surface_compatibility import (
+    BASELINE_COMMIT as PSC_BASELINE_COMMIT,
+    BASELINE_VERSION as PSC_BASELINE_VERSION,
+    PROPOSAL_REGISTRY_RELATIVE_PATH,
+    evaluate_compatibility,
+    find_approved_proposals_for_surfaces,
+)
 from release_package_contract import load_release_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE_VERSION = "4.2.0"
-BASELINE_COMMIT = "aa16227bd07f0564a3026d619a5abd973e02656f"
+BASELINE_VERSION = PSC_BASELINE_VERSION
+BASELINE_COMMIT = PSC_BASELINE_COMMIT
 REPOSITORY_URL = "https://github.com/Hexalith/Hexalith.EventStore"
 APICOMPAT_VERSION = "11.0.100"
-FRAMEWORK_VERSIONS = {"net10.0": "10.0.15", "net11.0": "11.0.0"}
+FRAMEWORK_VERSIONS = {"net11.0": "11.0.0"}
 PACKAGE_IDS = frozenset("Hexalith.EventStore." + name for name in (
     "Contracts", "Client", "Server", "SignalR", "Testing", "Testing.Integration",
     "Aspire", "ServiceDefaults", "DomainService", "RestApi.Generators", "Gateway",
@@ -45,6 +54,12 @@ PACKAGE_IDS = frozenset("Hexalith.EventStore." + name for name in (
 GENERATOR = "Hexalith.EventStore.RestApi.Generators"
 TOOL = "Hexalith.EventStore.Admin.Cli"
 UNRESOLVED = re.compile(r"could not resolve|unable to resolve|cannot resolve|CP100[12]", re.I)
+CP_DIAGNOSTIC = re.compile(r"\bCP0\d{3}\b")
+APICOMPAT_FATAL = re.compile(
+    r"unhandled exception|fatal error|badimageformat|filenotfound|could not load|"
+    r"invalidoption|unrecognized option|nullreferenceexception|argumentexception",
+    re.I,
+)
 
 
 def digest(path: Path) -> str:
@@ -68,7 +83,7 @@ def git(root: Path, *arguments: str) -> str:
 def verify_source(root: Path, candidate_commit: str | None) -> str:
     """Require canonical Git identities, including the immutable public tag."""
     if git(root, "rev-parse", f"v{BASELINE_VERSION}^{{commit}}") != BASELINE_COMMIT:
-        raise ValueError("The canonical v4.2.0 Git tag does not match the pinned public baseline.")
+        raise ValueError(f"The canonical v{BASELINE_VERSION} Git tag does not match the pinned public baseline.")
     source = candidate_commit or git(root, "rev-parse", "HEAD")
     if not re.fullmatch(r"[0-9a-f]{40}", source) or git(root, "rev-parse", source + "^{commit}") != source:
         raise ValueError("Candidate source must be an existing canonical full Git commit.")
@@ -328,24 +343,85 @@ def api_tool_command(dll: Path) -> list[str]:
     return ["dotnet", "exec", "--fx-version", runtime, str(dll)]
 
 
-def compare(tool: list[str], left: Path, right: Path, left_refs: Path, right_refs: Path, log: Path) -> dict:
+def compare(
+    tool: list[str],
+    left: Path,
+    right: Path,
+    left_refs: Path,
+    right_refs: Path,
+    log: Path,
+    *,
+    allow_breaking_proposal: bool = False,
+) -> dict:
     command = [*tool, "--left", str(left), "--right", str(right),
                "--left-assembly-references", str(left_refs), "--right-assembly-references", str(right_refs),
                "--enable-rule-cannot-change-parameter-name"]
     result = run(command, log.parent, log, check=False)
     text = result.stdout + result.stderr
-    if result.returncode or UNRESOLVED.search(text):
+    if UNRESOLVED.search(text) or APICOMPAT_FATAL.search(text):
         raise ValueError(f"API compatibility refused {left.name}; exit={result.returncode}; see {log}:\n{text[-4000:]}")
-    return {"command": command, "exit": result.returncode, "log": str(log), "logSha256": digest(log)}
+    if result.returncode == 0:
+        return {"command": command, "exit": result.returncode, "breaking": False, "diagnostics": [],
+                "log": str(log), "logSha256": digest(log)}
+
+    diagnostics = sorted(set(CP_DIAGNOSTIC.findall(text)))
+    is_genuine_cp_break = result.returncode == 2 and bool(diagnostics)
+    if allow_breaking_proposal and is_genuine_cp_break:
+        return {
+            "command": command,
+            "exit": result.returncode,
+            "breaking": True,
+            "diagnostics": diagnostics,
+            "log": str(log),
+            "logSha256": digest(log),
+        }
+
+    raise ValueError(
+        f"API compatibility refused {left.name}; exit={result.returncode}; "
+        f"diagnostics={diagnostics}; see {log}:\n{text[-4000:]}"
+    )
+
+
+def run_consumer_probes(root: Path, directory: Path, work: Path) -> dict:
+    """Execute isolated 14-package zero-project-reference consumer probes."""
+    receipt_path = work / "consumer-probes-receipt.json"
+    log_path = work / "consumer-probes.log"
+    command = [
+        sys.executable,
+        str(root / "scripts/validate-consumer-package-references.py"),
+        str(directory),
+        "--receipt",
+        str(receipt_path),
+    ]
+    run(command, root, log_path)
+    if not receipt_path.is_file():
+        raise ValueError(f"Consumer probe runner did not write receipt: {receipt_path}")
+    probe_receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if (
+        probe_receipt.get("status") != "pass"
+        or probe_receipt.get("packageCount") != len(PACKAGE_IDS)
+        or probe_receipt.get("projectReferenceCount") != 0
+    ):
+        raise ValueError(f"Consumer probe receipt failed invariants: {probe_receipt}")
+    return {
+        "status": "pass",
+        "packageCount": probe_receipt["packageCount"],
+        "projectReferenceCount": probe_receipt["projectReferenceCount"],
+        "receipt": str(receipt_path),
+        "receiptSha256": digest(receipt_path),
+        "log": str(log_path),
+        "logSha256": digest(log_path),
+        "packages": probe_receipt.get("packages", []),
+    }
 
 
 def control(tool: list[str], frameworks: dict[str, list[Path]], work: Path, *, evidence: Path | None = None) -> dict:
-    """Real cross-framework compatible, removed-member and named-argument controls."""
+    """Real net11.0 compatible, removed-member (CP0002), and named-argument (CP0017) controls."""
     evidence = evidence or work
     evidence.mkdir(parents=True, exist_ok=True)
     built = []
     for name, framework, required, parameter in (
-        ("baseline", "net10.0", True, "tenantId"), ("compatible", "net11.0", True, "tenantId"),
+        ("baseline", "net11.0", True, "tenantId"), ("compatible", "net11.0", True, "tenantId"),
         ("removed", "net11.0", False, "tenantId"), ("renamed", "net11.0", True, "accountId"),
     ):
         directory = work / name
@@ -370,7 +446,7 @@ def control(tool: list[str], frameworks: dict[str, list[Path]], work: Path, *, e
         run(["dotnet", str(compiler), "@" + str(response)], directory, logs / "build.log")
         built.append(directory / "Control.dll")
     old_refs, new_refs = work / "old-refs", work / "new-refs"
-    old_rows = stage_references(frameworks["net10.0"], old_refs)
+    old_rows = stage_references(frameworks["net11.0"], old_refs)
     new_rows = stage_references(frameworks["net11.0"], new_refs)
     (evidence / "reference-inventory.json").write_text(json.dumps({"leftReferences": old_rows,
         "rightReferences": new_rows, "assemblies": [{"path": str(path), "sha256": digest(path)} for path in built]}, indent=2) + "\n", encoding="utf-8")
@@ -462,24 +538,67 @@ def verify(args: argparse.Namespace, work: Path) -> int:
     shutil.copyfile(scratch / "NuGet.Config", work / "NuGet.Config")
     cache = Path(os.environ.get("NUGET_PACKAGES", str(Path.home() / ".nuget/packages")))
     receipt = {"baselineVersion": BASELINE_VERSION, "baselineSource": BASELINE_COMMIT, "candidateVersion": args.version,
-               "candidateSource": source, "apiCompatVersion": APICOMPAT_VERSION, "scope": "Public API metadata preservation; intentional net10-to-net11 runtime break; generator stays netstandard2.0.",
-               "baseline": [], "frameworks": [], "packages": [], "status": "in-progress"}
+               "candidateSource": source, "apiCompatVersion": APICOMPAT_VERSION,
+               "scope": "Full G-COMPAT release gate: signed v6.0.0 net11.0 ApiCompat (generator stays netstandard2.0), non-assembly NFR12 baselines, SemVer/deprecation/proposal policy, AC4 classification guard, and 14 isolated package-only consumer probes.",
+               "publicSurfaceCompatibility": None, "baseline": [], "frameworks": [], "packages": [],
+               "consumerProbes": None, "status": "in-progress"}
     receipt["selectedSdk"] = run(["dotnet", "--version"], scratch, work / "selected-sdk.log").stdout.strip()
     receipt["globalJsonSha256"] = digest(work / "global.json")
     if args.package_catalog:
         args.package_catalog = args.package_catalog.resolve()
         receipt["explicitPackageCatalog"] = {"path": str(args.package_catalog), "sha256": digest(args.package_catalog)}
     (work / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+    # Stage 1a: Authenticate and stage the 14 signed v6.0.0 baseline archives so both
+    # non-assembly NuGet closure comparison and ApiCompat compare against exact signed v6.0.0 bytes.
+    baseline_dir = scratch / "baseline"
     left, right = scratch / "baseline-assemblies", scratch / "candidate-assemblies"
     for package in manifest:
         name = package.package_id
         cached = args.baseline_directory / f"{name}.{BASELINE_VERSION}.nupkg" if args.baseline_directory else cache / name.lower() / BASELINE_VERSION / f"{name.lower()}.{BASELINE_VERSION}.nupkg"
-        archive = scratch / "baseline" / f"{name}.{BASELINE_VERSION}.nupkg"
+        archive = baseline_dir / f"{name}.{BASELINE_VERSION}.nupkg"
         receipt["baseline"].append(official_archive(name, BASELINE_VERSION, archive, cached, BASELINE_COMMIT,
             signature_log=work / "signatures" / f"{name}.{BASELINE_VERSION}.log"))
         (work / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-        extract_member(archive, member(name, "net10.0"), left / f"{name}.dll")
+        extract_member(archive, member(name, "net11.0"), left / f"{name}.dll")
         extract_member(candidates[name], member(name, "net11.0"), right / f"{name}.dll")
+
+    # Stage 1b: Manifest-governed non-assembly public-surface compatibility, SemVer/proposal policy, and AC4 guard.
+    psc_report = evaluate_compatibility(
+        root,
+        args.version,
+        package_directory=directory,
+        baseline_package_directory=baseline_dir,
+    )
+    psc_report_path = work / "public-surface-compatibility.json"
+    psc_report_path.write_text(json.dumps(psc_report, indent=2) + "\n", encoding="utf-8")
+    receipt["publicSurfaceCompatibility"] = {
+        "status": psc_report["status"],
+        "report": str(psc_report_path),
+        "reportSha256": digest(psc_report_path),
+        "inventorySha256": psc_report["inventorySha256"],
+        "registrySha256": psc_report["registrySha256"],
+        "ac4ClassificationSha256": psc_report["ac4ClassificationSha256"],
+        "surfaceCount": psc_report["surfaceCount"],
+        "additiveChangeCount": len(psc_report["additiveChanges"]),
+        "breakingChangeCount": len(psc_report["breakingChanges"]),
+        "authorizedProposals": psc_report["authorizedProposals"],
+        "ac4Status": psc_report["ac4"]["status"],
+    }
+    (work / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    if psc_report["status"] != "pass":
+        raise ValueError(
+            "Public-surface compatibility check failed: " + "; ".join(psc_report["errors"])
+        )
+    print(
+        f"Public-surface compatibility pass: {psc_report['surfaceCount']} surfaces "
+        f"(AC4={psc_report['ac4']['status']})",
+        flush=True,
+    )
+
+    registry = json.loads((root / PROPOSAL_REGISTRY_RELATIVE_PATH).read_text(encoding="utf-8"))
+
+    # Stage 2: Signed v6.0.0 ApiCompat + real CP0002/CP0017 controls.
     tool_name = "Microsoft.DotNet.ApiCompat.Tool"
     tool_archive = scratch / "tool.nupkg"
     receipt["tool"] = official_archive(tool_name, APICOMPAT_VERSION, tool_archive,
@@ -527,7 +646,7 @@ def verify(args: argparse.Namespace, work: Path) -> int:
             old_refs.append(left / path.name if family in PACKAGE_IDS else path)
             new_refs.append(right / path.name if family in PACKAGE_IDS else path)
         if framework != "netstandard2.0":
-            old_refs = with_framework(old_refs, frameworks["net10.0"])
+            old_refs = with_framework(old_refs, frameworks["net11.0"])
             new_refs = with_framework(new_refs, frameworks["net11.0"])
         context = work / "contexts" / name
         reference_cache = scratch / "contexts" / name
@@ -535,15 +654,34 @@ def verify(args: argparse.Namespace, work: Path) -> int:
         new_rows = stage_references(new_refs, reference_cache / "right-refs")
         (context / "reference-inventory.json").write_text(json.dumps({"leftReferences": old_rows,
             "rightReferences": new_rows}, indent=2) + "\n", encoding="utf-8")
-        result = compare(tool, left / f"{name}.dll", right / f"{name}.dll", reference_cache / "left-refs", reference_cache / "right-refs", context / "apicompat.log")
+        authorized_api_proposals, api_prop_errors = find_approved_proposals_for_surfaces(
+            registry, args.version, {f"api:{name}"}, baseline_version=BASELINE_VERSION
+        )
+        allow_api_break = not api_prop_errors and bool(authorized_api_proposals)
+        result = compare(
+            tool,
+            left / f"{name}.dll",
+            right / f"{name}.dll",
+            reference_cache / "left-refs",
+            reference_cache / "right-refs",
+            context / "apicompat.log",
+            allow_breaking_proposal=allow_api_break,
+        )
         receipt["packages"].append({"id": name, "candidateArchiveSha256": original_hashes[name],
             "baselineAssemblySha256": digest(left / f"{name}.dll"), "candidateAssemblySha256": digest(right / f"{name}.dll"),
             "sourceProjectEvaluationSha256": digest(context / "project-evaluation.log"),
             "currentResolvedReferencesSha256": digest(context / "references.log"),
             "currentCentralVersionsSha256": digest(context / "Directory.Packages.props"),
-            "targetFramework": framework, "leftReferences": old_rows, "rightReferences": new_rows, **result})
+            "targetFramework": framework, "leftReferences": old_rows, "rightReferences": new_rows,
+            "authorizedProposals": authorized_api_proposals if result.get("breaking") else [],
+            **result})
         (work / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-        print(f"API compatible: {name}", flush=True)
+        print(f"API compatible: {name}" if not result.get("breaking") else f"API major break authorized ({authorized_api_proposals}): {name}", flush=True)
+
+    # Stage 3: Isolated 14-package zero-project-reference consumer probes.
+    receipt["consumerProbes"] = run_consumer_probes(root, directory, work)
+    (work / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(f"Verified 14 isolated package-only consumer probes (projectReferenceCount=0).", flush=True)
     if {name: digest(path) for name, path in candidate_inventory(directory, args.version, source).items()} != original_hashes:
         raise ValueError("Candidate packages changed during API verification.")
     if verify_source(root, args.candidate_commit) != source:

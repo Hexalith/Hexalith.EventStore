@@ -94,20 +94,16 @@ internal static class TechnicalHttpActionObservation
             if (policy is null || !policy.AuthenticationSchemes.SequenceEqual([JwtBearerDefaults.AuthenticationScheme], StringComparer.Ordinal)
                 || !policy.Requirements.Any(requirement => requirement is DenyAnonymousAuthorizationRequirement)
                 || !policy.Requirements.Any(requirement => requirement is EventStoreHumanCredentialRequirement)
-                || policy.Requirements.Any(requirement => requirement is not (DenyAnonymousAuthorizationRequirement or EventStoreHumanCredentialRequirement or ClaimsAuthorizationRequirement))) throw new RouteCatalogUnavailableException("technical-http-effective-human-policy");
-            string[]? roles = name switch
-            {
-                "AdminReadOnly" => ["Admin", "Operator", "ReadOnly"],
-                "AdminOperator" => ["Admin", "Operator"],
-                "AdminFull" => ["Admin"],
-                _ => null,
-            };
-            var claims = policy.Requirements.OfType<ClaimsAuthorizationRequirement>().ToArray();
-            if (name == EventStoreHttpHostSecurityExtensions.HumanPolicy ? claims.Length != 0
-                : roles is null || claims.Length != 1 || claims[0].ClaimType != "eventstore:admin-role"
-                    || claims[0].AllowedValues?.Order(StringComparer.Ordinal).SequenceEqual(roles, StringComparer.Ordinal) != true) throw new RouteCatalogUnavailableException("technical-http-effective-admin-policy");
+                || policy.Requirements.Any(requirement => requirement is not (DenyAnonymousAuthorizationRequirement
+                    or EventStoreHumanCredentialRequirement or HumanAdminPolicyRequirement)))
+                throw new RouteCatalogUnavailableException("technical-http-effective-human-policy");
+            var adminRequirements = policy.Requirements.OfType<HumanAdminPolicyRequirement>().ToArray();
+            if (name == EventStoreHttpHostSecurityExtensions.HumanPolicy ? adminRequirements.Length != 0
+                : name is not ("AdminReadOnly" or "AdminOperator" or "AdminFull")
+                    || adminRequirements.Length != 1 || adminRequirements[0].Policy != name)
+                throw new RouteCatalogUnavailableException("technical-http-effective-admin-policy");
             effectivePolicies.Add(new { name, schemes = policy.AuthenticationSchemes, requirements = policy.Requirements.Select(requirement =>
-                requirement is ClaimsAuthorizationRequirement claim ? $"claim:{claim.ClaimType}:{string.Join(',', claim.AllowedValues!.Order(StringComparer.Ordinal))}"
+                requirement is HumanAdminPolicyRequirement admin ? $"human-admin:{admin.Policy}:{pass.AssemblyIdentity(admin.GetType().Assembly)}"
                     : requirement.GetType().AssemblyQualifiedName).Order(StringComparer.Ordinal).ToArray() });
         }
         var expectedFilters = action.ControllerTypeInfo.GetCustomAttributes<ServiceFilterAttribute>()

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "baseline_tag": "v6.0.0",
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "proposals": [],
+  "deprecations": [
+    {
+      "symbol": "Hexalith.EventStore.Client.Events.IV1Downserializer",
+      "package_id": "Hexalith.EventStore.Client",
+      "replacement": "Hexalith.EventStore.Client.Events.IEventUpcaster (forward n -> n + 1 upcasting pipeline)",
+      "migration_path": "Migrate legacy event consumers from V1 downserialization to forward-only EventPayloadVersionAttribute and contiguous IEventUpcaster chains (AD-13 / Story 6.6)."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Client.Events.V1DownserializeResult",
+      "package_id": "Hexalith.EventStore.Client",
+      "replacement": "Hexalith.EventStore.Client.Events.IEventUpcaster (forward n -> n + 1 upcasting pipeline)",
+      "migration_path": "Remove dependencies on V1DownserializeResult and migrate domain event evolution to contiguous forward JSON upcasters."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Contracts.Events.AuthenticatedRawEvent",
+      "package_id": "Hexalith.EventStore.Contracts",
+      "replacement": "Hexalith.EventStore.Contracts.Streams.StreamReadEvent",
+      "migration_path": "Use StreamReadEvent via the FR37 stream-read contracts (IEventStoreGatewayClient.ReadStreamAsync / ReadWorkloadStreamAsync) instead of legacy raw-event evolution records."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Contracts.Events.AuthenticatedRawEventPage",
+      "package_id": "Hexalith.EventStore.Contracts",
+      "replacement": "Hexalith.EventStore.Contracts.Streams.StreamReadPage",
+      "migration_path": "Use StreamReadPage via the FR37 stream-read contracts instead of legacy AuthenticatedRawEventPage."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Contracts.Events.IAuthenticatedRawEventSource",
+      "package_id": "Hexalith.EventStore.Contracts",
+      "replacement": "Hexalith.EventStore.Client.Gateway.IEventStoreGatewayClient (ReadStreamAsync / ReadWorkloadStreamAsync)",
+      "migration_path": "Replace IAuthenticatedRawEventSource calls with the supported FR37 stream-read client APIs."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ActorException",
+      "package_id": "Hexalith.EventStore.Contracts",
+      "replacement": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.QueryExecutionFailure",
+      "migration_path": "Replace references to ActorException with QueryExecutionFailure; the underlying wire/enum value is preserved for compatibility."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ActorNotFoundInfrastructure",
+      "package_id": "Hexalith.EventStore.Contracts",
+      "replacement": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ReadModelUnavailable",
+      "migration_path": "Replace references to ActorNotFoundInfrastructure with ReadModelUnavailable; the underlying wire/enum value is preserved for compatibility."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ActorResponseMismatch",
+      "package_id": "Hexalith.EventStore.Contracts",
+      "replacement": "Hexalith.EventStore.Contracts.Queries.QueryAdapterFailureReason.ResponseMismatch",
+      "migration_path": "Replace references to ActorResponseMismatch with ResponseMismatch; the underlying wire/enum value is preserved for compatibility."
+    },
+    {
+      "symbol": "Hexalith.EventStore.Server.Events.IAuthenticatedRawEventSource",
+      "package_id": "Hexalith.EventStore.Server",
+      "replacement": "Hexalith.EventStore.Server.Actors.IAggregateActor logical stream read APIs",
+      "migration_path": "Read persisted event streams through the owning IAggregateActor boundary and FR37 stream-read contracts rather than the legacy raw-event source interface."
+    }
+  ]
+}

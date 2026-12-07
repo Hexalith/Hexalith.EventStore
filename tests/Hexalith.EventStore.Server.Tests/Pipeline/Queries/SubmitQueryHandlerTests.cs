@@ -204,6 +204,29 @@ public class SubmitQueryHandlerTests {
     }
 
     [Theory]
+    [InlineData(QueryAdapterFailureReason.SafeDenialForbidden)]
+    [InlineData(QueryAdapterFailureReason.SafeDenialForbidden + ": private-marker")]
+    [InlineData(QueryAdapterFailureReason.SafeDenialMissingProjectionState)]
+    [InlineData(QueryAdapterFailureReason.SafeDenialMissingProjectionState + ": private-marker")]
+    public async Task Handle_InternalOnlySafeDenialMarkerOnWire_Throws500WithNullAdapterFailureReason(string failureReason) {
+        // Arrange
+        IQueryRouter router = Substitute.For<IQueryRouter>();
+        _ = router.RouteQueryAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(new QueryRouterResult(Success: false, Payload: null, NotFound: false, ErrorMessage: failureReason));
+
+        var handler = new SubmitQueryHandler(router, NullLogger<SubmitQueryHandler>.Instance);
+
+        // Act & Assert
+        QueryExecutionFailedException ex = await Should.ThrowAsync<QueryExecutionFailedException>(
+            () => handler.Handle(CreateTestQuery(), CancellationToken.None));
+
+        ex.StatusCode.ShouldBe(500);
+        ex.ReasonCode.ShouldBe(QueryProblemReasonCodes.InternalError);
+        ex.Detail.ShouldBe("Projection query execution failed.");
+        ex.AdapterFailureReason.ShouldBeNull();
+    }
+
+    [Theory]
     [InlineData(QueryAdapterFailureReason.UnsupportedQueryType)]
     [InlineData(QueryAdapterFailureReason.UnknownQueryType)]
     public async Task Handle_NotImplementedFailureReason_ThrowsQueryExecutionFailedExceptionWith501(string failureReason) {

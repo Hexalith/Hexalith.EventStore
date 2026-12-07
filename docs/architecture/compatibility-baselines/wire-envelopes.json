@@ -1,0 +1,1706 @@
+{
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v6.0.0",
+  "schema_version": 1,
+  "surfaces": {
+    "wire:cloudevents": {
+      "id_binding": "eventEnvelope.MessageId",
+      "source_template": "$\"hexalith-eventstore/{identity.TenantId}/{identity.Domain}\"",
+      "spec_version": "1.0",
+      "type_binding": "eventEnvelope.EventTypeName"
+    },
+    "wire:envelope:AggregateMetadata": {
+      "kind": "record",
+      "name": "AggregateMetadata",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "CurrentSequence",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "LastModified",
+          "type": "DateTimeOffset"
+        },
+        {
+          "has_default": false,
+          "name": "ETag",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "RetainedFloor",
+          "type": "long"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "CurrentSequence",
+          "type": "long"
+        },
+        {
+          "name": "ETag",
+          "type": "string?"
+        },
+        {
+          "name": "LastModified",
+          "type": "DateTimeOffset"
+        },
+        {
+          "name": "RetainedFloor",
+          "type": "long"
+        },
+        {
+          "name": "SourceErasurePending",
+          "type": "bool"
+        },
+        {
+          "name": "SourceProof",
+          "type": "SourceProof?"
+        },
+        {
+          "name": "StateRevision",
+          "type": "long"
+        }
+      ]
+    },
+    "wire:envelope:CommandEnvelope": {
+      "kind": "record",
+      "name": "CommandEnvelope",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "CommandType",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "has_default": false,
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "CausationId",
+          "type": "string?"
+        },
+        {
+          "has_default": false,
+          "name": "UserId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Extensions",
+          "type": "Dictionary<string, string>?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "name": "AggregateIdentity",
+          "type": "AggregateIdentity"
+        },
+        {
+          "name": "CausationId",
+          "type": "string?"
+        },
+        {
+          "name": "CommandType",
+          "type": "string"
+        },
+        {
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "Extensions",
+          "type": "Dictionary<string, string>?"
+        },
+        {
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "name": "UserId",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:CommandStatusQueryResponse": {
+      "kind": "record",
+      "name": "CommandStatusQueryResponse",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Status",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "StatusCode",
+          "type": "int"
+        },
+        {
+          "has_default": true,
+          "name": "RejectionEventType",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "MessageId",
+          "type": "string?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string?"
+        },
+        {
+          "name": "CommittedEventSequence",
+          "type": "long?"
+        },
+        {
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "name": "Domain",
+          "type": "string?"
+        },
+        {
+          "name": "EventCount",
+          "type": "int?"
+        },
+        {
+          "name": "FailureReason",
+          "type": "string?"
+        },
+        {
+          "name": "IsRejected",
+          "type": "bool"
+        },
+        {
+          "name": "MessageId",
+          "type": "string?"
+        },
+        {
+          "name": "RejectionEventType",
+          "type": "string?"
+        },
+        {
+          "name": "Retryable",
+          "type": "bool?"
+        },
+        {
+          "name": "Status",
+          "type": "string"
+        },
+        {
+          "name": "StatusCode",
+          "type": "int"
+        },
+        {
+          "name": "TenantId",
+          "type": "string?"
+        }
+      ]
+    },
+    "wire:envelope:DaprActorInstanceState": {
+      "kind": "record",
+      "name": "DaprActorInstanceState",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "ActorType",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "ActorId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "StateEntries",
+          "type": "IReadOnlyList<DaprActorStateEntry>"
+        },
+        {
+          "has_default": false,
+          "name": "TotalSizeBytes",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "InspectedAtUtc",
+          "type": "DateTimeOffset"
+        },
+        {
+          "has_default": true,
+          "name": "LookupStatus",
+          "type": "DaprActorLookupStatus"
+        },
+        {
+          "has_default": true,
+          "name": "OwnerAppId",
+          "type": "string"
+        },
+        {
+          "has_default": true,
+          "name": "StateStoreName",
+          "type": "string"
+        },
+        {
+          "has_default": true,
+          "name": "LookupSource",
+          "type": "string"
+        },
+        {
+          "has_default": true,
+          "name": "Message",
+          "type": "string?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "ActorId",
+          "type": "string"
+        },
+        {
+          "name": "ActorType",
+          "type": "string"
+        },
+        {
+          "name": "InspectedAtUtc",
+          "type": "DateTimeOffset"
+        },
+        {
+          "name": "LookupSource",
+          "type": "string"
+        },
+        {
+          "name": "LookupStatus",
+          "type": "DaprActorLookupStatus"
+        },
+        {
+          "name": "Message",
+          "type": "string?"
+        },
+        {
+          "name": "OwnerAppId",
+          "type": "string"
+        },
+        {
+          "name": "StateEntries",
+          "type": "IReadOnlyList<DaprActorStateEntry>"
+        },
+        {
+          "name": "StateStoreName",
+          "type": "string"
+        },
+        {
+          "name": "TotalSizeBytes",
+          "type": "long"
+        }
+      ]
+    },
+    "wire:envelope:DaprActorLookupStatus": {
+      "kind": "enum",
+      "members": [
+        {
+          "name": "Available",
+          "value": 0
+        },
+        {
+          "name": "NotFound",
+          "value": 1
+        },
+        {
+          "name": "LookupUnavailable",
+          "value": 2
+        }
+      ],
+      "name": "DaprActorLookupStatus"
+    },
+    "wire:envelope:DaprActorStateEntry": {
+      "kind": "record",
+      "name": "DaprActorStateEntry",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "Key",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "JsonValue",
+          "type": "string?"
+        },
+        {
+          "has_default": false,
+          "name": "EstimatedSizeBytes",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "Found",
+          "type": "bool"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "EstimatedSizeBytes",
+          "type": "long"
+        },
+        {
+          "name": "Found",
+          "type": "bool"
+        },
+        {
+          "name": "JsonValue",
+          "type": "string?"
+        },
+        {
+          "name": "Key",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:DomainResult": {
+      "kind": "record",
+      "name": "DomainResult",
+      "primary_constructor_parameters": [],
+      "public_properties": [
+        {
+          "name": "Events",
+          "type": "IReadOnlyList<IEventPayload>"
+        },
+        {
+          "name": "IsNoOp",
+          "type": "bool"
+        },
+        {
+          "name": "IsRejection",
+          "type": "bool"
+        },
+        {
+          "name": "IsSuccess",
+          "type": "bool"
+        },
+        {
+          "name": "PostCommandStateJson",
+          "type": "string?"
+        },
+        {
+          "name": "ResultPayload",
+          "type": "string?"
+        }
+      ]
+    },
+    "wire:envelope:DomainServiceWireEvent": {
+      "kind": "record",
+      "name": "DomainServiceWireEvent",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "has_default": true,
+          "name": "SerializationFormat",
+          "type": "string"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "EventContractType",
+          "type": "string?"
+        },
+        {
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "name": "MetadataVersion",
+          "type": "int?"
+        },
+        {
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "name": "PayloadVersion",
+          "type": "int?"
+        },
+        {
+          "name": "SerializationFormat",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:DomainServiceWireResult": {
+      "kind": "record",
+      "name": "DomainServiceWireResult",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "IsRejection",
+          "type": "bool"
+        },
+        {
+          "has_default": false,
+          "name": "Events",
+          "type": "IReadOnlyList<DomainServiceWireEvent>"
+        },
+        {
+          "has_default": true,
+          "name": "ResultPayload",
+          "type": "string?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "Events",
+          "type": "IReadOnlyList<DomainServiceWireEvent>"
+        },
+        {
+          "name": "IsRejection",
+          "type": "bool"
+        },
+        {
+          "name": "PostCommandStateJson",
+          "type": "string?"
+        },
+        {
+          "name": "RegistryFingerprint",
+          "type": "string?"
+        },
+        {
+          "name": "ResultPayload",
+          "type": "string?"
+        },
+        {
+          "name": "WriterMode",
+          "type": "string?"
+        }
+      ]
+    },
+    "wire:envelope:EventEnvelope": {
+      "kind": "record",
+      "name": "EventEnvelope",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "Metadata",
+          "type": "EventMetadata"
+        },
+        {
+          "has_default": false,
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "has_default": false,
+          "name": "Extensions",
+          "type": "IReadOnlyDictionary<string, string>?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "Extensions",
+          "type": "IReadOnlyDictionary<string, string>"
+        },
+        {
+          "name": "Metadata",
+          "type": "EventMetadata"
+        },
+        {
+          "name": "Payload",
+          "type": "byte[]"
+        }
+      ]
+    },
+    "wire:envelope:EventMetadata": {
+      "kind": "record",
+      "name": "EventMetadata",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateType",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "SequenceNumber",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "GlobalPosition",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "Timestamp",
+          "type": "DateTimeOffset"
+        },
+        {
+          "has_default": false,
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "CausationId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "UserId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "DomainServiceVersion",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "MetadataVersion",
+          "type": "int"
+        },
+        {
+          "has_default": false,
+          "name": "SerializationFormat",
+          "type": "string"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "name": "AggregateType",
+          "type": "string"
+        },
+        {
+          "name": "CausationId",
+          "type": "string"
+        },
+        {
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "DomainServiceVersion",
+          "type": "string"
+        },
+        {
+          "name": "EventContractType",
+          "type": "string?"
+        },
+        {
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "name": "GlobalPosition",
+          "type": "long"
+        },
+        {
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "name": "MetadataVersion",
+          "type": "int"
+        },
+        {
+          "name": "PayloadVersion",
+          "type": "int?"
+        },
+        {
+          "name": "SequenceNumber",
+          "type": "long"
+        },
+        {
+          "name": "SerializationFormat",
+          "type": "string"
+        },
+        {
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "name": "Timestamp",
+          "type": "DateTimeOffset"
+        },
+        {
+          "name": "UserId",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:ProjectionChangedNotification": {
+      "kind": "record",
+      "name": "ProjectionChangedNotification",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "ProjectionType",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "has_default": true,
+          "name": "EntityId",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "GroupScope",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "Metadata",
+          "type": "IReadOnlyDictionary<string, string>?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "EntityId",
+          "type": "string?"
+        },
+        {
+          "name": "GroupScope",
+          "type": "string?"
+        },
+        {
+          "name": "Metadata",
+          "type": "IReadOnlyDictionary<string, string>?"
+        },
+        {
+          "name": "ProjectionType",
+          "type": "string"
+        },
+        {
+          "name": "Provenance",
+          "type": "string?"
+        },
+        {
+          "name": "TenantId",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:QueryEnvelope": {
+      "kind": "record",
+      "name": "QueryEnvelope",
+      "primary_constructor_parameters": [],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "name": "AggregateIdentity",
+          "type": "AggregateIdentity"
+        },
+        {
+          "name": "Audience",
+          "type": "IReadOnlyList<string>?"
+        },
+        {
+          "name": "AuthenticatedWorkloadId",
+          "type": "string?"
+        },
+        {
+          "name": "CallerAuthority",
+          "type": "QueryCallerAuthority?"
+        },
+        {
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "name": "DelegationId",
+          "type": "string?"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "EntityId",
+          "type": "string?"
+        },
+        {
+          "name": "IdentityAdmissionProof",
+          "type": "string?"
+        },
+        {
+          "name": "IsDelegated",
+          "type": "bool"
+        },
+        {
+          "name": "IsGlobalAdmin",
+          "type": "bool"
+        },
+        {
+          "name": "OriginalActorId",
+          "type": "string?"
+        },
+        {
+          "name": "Paging",
+          "type": "QueryPagingOptions?"
+        },
+        {
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "name": "QueryType",
+          "type": "string"
+        },
+        {
+          "name": "Scopes",
+          "type": "IReadOnlyList<string>?"
+        },
+        {
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "name": "UserId",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:ServerEventEnvelope": {
+      "kind": "record",
+      "name": "EventEnvelope",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateType",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "SequenceNumber",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "GlobalPosition",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "Timestamp",
+          "type": "DateTimeOffset"
+        },
+        {
+          "has_default": false,
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "CausationId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "UserId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "DomainServiceVersion",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "MetadataVersion",
+          "type": "int"
+        },
+        {
+          "has_default": false,
+          "name": "SerializationFormat",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "has_default": false,
+          "name": "Extensions",
+          "type": "IDictionary<string, string>?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "name": "AggregateType",
+          "type": "string"
+        },
+        {
+          "name": "ApplicationPayloadDigest",
+          "type": "string?"
+        },
+        {
+          "name": "CausationId",
+          "type": "string"
+        },
+        {
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "DomainServiceVersion",
+          "type": "string"
+        },
+        {
+          "name": "EventContractType",
+          "type": "string?"
+        },
+        {
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "name": "Extensions",
+          "type": "IDictionary<string, string>?"
+        },
+        {
+          "name": "GlobalPosition",
+          "type": "long"
+        },
+        {
+          "name": "Identity",
+          "type": "AggregateIdentity"
+        },
+        {
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "name": "MetadataVersion",
+          "type": "int"
+        },
+        {
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "name": "PayloadVersion",
+          "type": "int?"
+        },
+        {
+          "name": "SequenceNumber",
+          "type": "long"
+        },
+        {
+          "name": "SerializationFormat",
+          "type": "string"
+        },
+        {
+          "name": "TenantId",
+          "type": "string"
+        },
+        {
+          "name": "Timestamp",
+          "type": "DateTimeOffset"
+        },
+        {
+          "name": "UserId",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:SubmitCommandRequest": {
+      "kind": "record",
+      "name": "SubmitCommandRequest",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Tenant",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "CommandType",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Payload",
+          "type": "JsonElement"
+        },
+        {
+          "has_default": true,
+          "name": "CorrelationId",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "Extensions",
+          "type": "Dictionary<string, string>?"
+        },
+        {
+          "has_default": true,
+          "name": "IdempotencyKey",
+          "type": "string?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "name": "CommandType",
+          "type": "string"
+        },
+        {
+          "name": "CorrelationId",
+          "type": "string?"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "Extensions",
+          "type": "Dictionary<string, string>?"
+        },
+        {
+          "name": "IdempotencyKey",
+          "type": "string?"
+        },
+        {
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "name": "Payload",
+          "type": "JsonElement"
+        },
+        {
+          "name": "Tenant",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:SubmitCommandResponse": {
+      "kind": "record",
+      "name": "SubmitCommandResponse",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "has_default": true,
+          "name": "ResultPayload",
+          "type": "JsonElement?"
+        },
+        {
+          "has_default": true,
+          "name": "MessageId",
+          "type": "string?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "name": "MessageId",
+          "type": "string?"
+        },
+        {
+          "name": "ResultPayload",
+          "type": "JsonElement?"
+        },
+        {
+          "name": "ResultPayloadOmissionReason",
+          "type": "ResultPayloadOmissionReason?"
+        }
+      ]
+    },
+    "wire:envelope:SubmitQueryRequest": {
+      "kind": "record",
+      "name": "SubmitQueryRequest",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "Tenant",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "QueryType",
+          "type": "string"
+        },
+        {
+          "has_default": true,
+          "name": "ProjectionType",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "Payload",
+          "type": "JsonElement?"
+        },
+        {
+          "has_default": true,
+          "name": "EntityId",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "ProjectionActorType",
+          "type": "string?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AdditionalProperties",
+          "type": "IDictionary<string, JsonElement>?"
+        },
+        {
+          "name": "AggregateId",
+          "type": "string"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "EntityId",
+          "type": "string?"
+        },
+        {
+          "name": "Filters",
+          "type": "IReadOnlyList<QueryFilter>?"
+        },
+        {
+          "name": "Freshness",
+          "type": "QueryFreshnessPolicy?"
+        },
+        {
+          "name": "OrderBy",
+          "type": "IReadOnlyList<QuerySort>?"
+        },
+        {
+          "name": "Paging",
+          "type": "QueryPagingOptions?"
+        },
+        {
+          "name": "Payload",
+          "type": "JsonElement?"
+        },
+        {
+          "name": "ProjectionActorType",
+          "type": "string?"
+        },
+        {
+          "name": "ProjectionType",
+          "type": "string?"
+        },
+        {
+          "name": "QueryType",
+          "type": "string"
+        },
+        {
+          "name": "Search",
+          "type": "string?"
+        },
+        {
+          "name": "Tenant",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:envelope:SubmitQueryResponse": {
+      "kind": "record",
+      "name": "SubmitQueryResponse",
+      "primary_constructor_parameters": [],
+      "public_properties": [
+        {
+          "name": "CorrelationId",
+          "type": "string"
+        },
+        {
+          "name": "ErrorMessage",
+          "type": "string?"
+        },
+        {
+          "name": "Metadata",
+          "type": "QueryResponseMetadata?"
+        },
+        {
+          "name": "Payload",
+          "type": "JsonElement"
+        },
+        {
+          "name": "Success",
+          "type": "bool"
+        }
+      ]
+    },
+    "wire:fr37:StreamReadEvent": {
+      "kind": "record",
+      "name": "StreamReadEvent",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "SequenceNumber",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "has_default": false,
+          "name": "SerializationFormat",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "MetadataVersion",
+          "type": "int"
+        },
+        {
+          "has_default": false,
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "CorrelationId",
+          "type": "string?"
+        },
+        {
+          "has_default": false,
+          "name": "CausationId",
+          "type": "string?"
+        },
+        {
+          "has_default": false,
+          "name": "Timestamp",
+          "type": "DateTimeOffset"
+        },
+        {
+          "has_default": false,
+          "name": "UserId",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "ProtectionMetadata",
+          "type": "EventStorePayloadProtectionMetadata?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "CausationId",
+          "type": "string?"
+        },
+        {
+          "name": "CorrelationId",
+          "type": "string?"
+        },
+        {
+          "name": "EventTypeName",
+          "type": "string"
+        },
+        {
+          "name": "GlobalPosition",
+          "type": "long"
+        },
+        {
+          "name": "MessageId",
+          "type": "string"
+        },
+        {
+          "name": "MetadataVersion",
+          "type": "int"
+        },
+        {
+          "name": "NativeEventDigest",
+          "type": "string?"
+        },
+        {
+          "name": "Payload",
+          "type": "byte[]"
+        },
+        {
+          "name": "PayloadVersion",
+          "type": "int?"
+        },
+        {
+          "name": "ProtectionMetadata",
+          "type": "EventStorePayloadProtectionMetadata?"
+        },
+        {
+          "name": "SequenceNumber",
+          "type": "long"
+        },
+        {
+          "name": "SerializationFormat",
+          "type": "string"
+        },
+        {
+          "name": "Timestamp",
+          "type": "DateTimeOffset"
+        },
+        {
+          "name": "UserId",
+          "type": "string?"
+        }
+      ]
+    },
+    "wire:fr37:StreamReadMetadata": {
+      "kind": "record",
+      "name": "StreamReadMetadata",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "FromSequence",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "ToSequence",
+          "type": "long?"
+        },
+        {
+          "has_default": false,
+          "name": "LastSequenceReturned",
+          "type": "long?"
+        },
+        {
+          "has_default": false,
+          "name": "LatestSequence",
+          "type": "long"
+        },
+        {
+          "has_default": false,
+          "name": "EventCount",
+          "type": "int"
+        },
+        {
+          "has_default": false,
+          "name": "IsTruncated",
+          "type": "bool"
+        },
+        {
+          "has_default": false,
+          "name": "NextContinuationToken",
+          "type": "ReplayContinuationToken?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "EventCount",
+          "type": "int"
+        },
+        {
+          "name": "FromSequence",
+          "type": "long"
+        },
+        {
+          "name": "IsTruncated",
+          "type": "bool"
+        },
+        {
+          "name": "LastSequenceReturned",
+          "type": "long?"
+        },
+        {
+          "name": "LatestSequence",
+          "type": "long"
+        },
+        {
+          "name": "NativeProof",
+          "type": "NativeSourceProof?"
+        },
+        {
+          "name": "NextContinuationToken",
+          "type": "ReplayContinuationToken?"
+        },
+        {
+          "name": "ToSequence",
+          "type": "long?"
+        }
+      ]
+    },
+    "wire:fr37:StreamReadPage": {
+      "kind": "record",
+      "name": "StreamReadPage",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "Tenant",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "AggregateId",
+          "type": "string?"
+        },
+        {
+          "has_default": false,
+          "name": "Events",
+          "type": "IReadOnlyList<StreamReadEvent>"
+        },
+        {
+          "has_default": false,
+          "name": "Metadata",
+          "type": "StreamReadMetadata"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string?"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "Events",
+          "type": "IReadOnlyList<StreamReadEvent>"
+        },
+        {
+          "name": "Metadata",
+          "type": "StreamReadMetadata"
+        },
+        {
+          "name": "Tenant",
+          "type": "string"
+        }
+      ]
+    },
+    "wire:fr37:StreamReadRequest": {
+      "kind": "record",
+      "name": "StreamReadRequest",
+      "primary_constructor_parameters": [
+        {
+          "has_default": false,
+          "name": "Tenant",
+          "type": "string"
+        },
+        {
+          "has_default": false,
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "has_default": true,
+          "name": "AggregateId",
+          "type": "string?"
+        },
+        {
+          "has_default": true,
+          "name": "FromSequence",
+          "type": "long"
+        },
+        {
+          "has_default": true,
+          "name": "ToSequence",
+          "type": "long?"
+        },
+        {
+          "has_default": true,
+          "name": "Checkpoint",
+          "type": "ProjectionRebuildCheckpoint?"
+        },
+        {
+          "has_default": true,
+          "name": "ContinuationToken",
+          "type": "ReplayContinuationToken?"
+        },
+        {
+          "has_default": true,
+          "name": "PageSize",
+          "type": "int"
+        },
+        {
+          "has_default": true,
+          "name": "ProjectionName",
+          "type": "string?"
+        }
+      ],
+      "public_properties": [
+        {
+          "name": "AggregateId",
+          "type": "string?"
+        },
+        {
+          "name": "Checkpoint",
+          "type": "ProjectionRebuildCheckpoint?"
+        },
+        {
+          "name": "ContinuationToken",
+          "type": "ReplayContinuationToken?"
+        },
+        {
+          "name": "Domain",
+          "type": "string"
+        },
+        {
+          "name": "FromSequence",
+          "type": "long"
+        },
+        {
+          "name": "PageSize",
+          "type": "int"
+        },
+        {
+          "name": "ProjectionName",
+          "type": "string?"
+        },
+        {
+          "name": "RequireNativeProof",
+          "type": "bool"
+        },
+        {
+          "name": "Tenant",
+          "type": "string"
+        },
+        {
+          "name": "ToSequence",
+          "type": "long?"
+        }
+      ]
+    },
+    "wire:pubsub-topics": {
+      "aggregate_identity_pubsub_topic_expression": "TenantId == \"system\" ? $\"{Domain}.events\" : $\"{TenantId}.{Domain}.events\"",
+      "dead_letter_topic_expression": "$\"{DeadLetterTopicPrefix}.{GetPubSubTopic(identity)}\"",
+      "default_dead_letter_topic_prefix": "deadletter",
+      "default_pubsub_name": "pubsub"
+    },
+    "wire:signalr": {
+      "client_methods": [
+        {
+          "name": "ProjectionChanged",
+          "parameters": "string projectionType, string tenantId",
+          "return_type": "Task"
+        },
+        {
+          "name": "ProjectionChangedDetail",
+          "parameters": "string projectionType, string tenantId, string? groupScope, IReadOnlyDictionary<string, string> metadata",
+          "return_type": "Task"
+        }
+      ],
+      "hub_methods": [
+        {
+          "name": "GetProjectionMembershipProtocol",
+          "parameters": "",
+          "return_type": "int"
+        },
+        {
+          "name": "JoinGroup",
+          "parameters": "string projectionType, string tenantId",
+          "return_type": "Task"
+        },
+        {
+          "name": "JoinGroupScoped",
+          "parameters": "string projectionType, string tenantId, string? scope",
+          "return_type": "Task"
+        },
+        {
+          "name": "LeaveGroup",
+          "parameters": "string projectionType, string tenantId",
+          "return_type": "Task"
+        },
+        {
+          "name": "LeaveGroupScoped",
+          "parameters": "string projectionType, string tenantId, string? scope",
+          "return_type": "Task"
+        },
+        {
+          "name": "ReconcileProjectionMembership",
+          "parameters": "long generation, string[][] groups",
+          "return_type": "Task<long>"
+        },
+        {
+          "name": "ValidateProjectionGroup",
+          "parameters": "string projectionType, string tenantId, string? scope",
+          "return_type": "Task"
+        }
+      ],
+      "hub_path": "/hubs/projection-changes",
+      "metadata_ceilings": {
+        "maximum_entries": 16,
+        "maximum_serialized_utf8_bytes": 2048,
+        "minimum_serialized_utf8_bytes": 2
+      }
+    }
+  }
+}

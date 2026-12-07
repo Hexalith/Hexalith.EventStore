@@ -1,0 +1,1400 @@
+{
+  "schema": "hexalith.eventstore.p1r-source-only-case-map.v1",
+  "predecessorReceiptSha256": "50f69010b8d84bf52b7d7abd31350ba5b3380bc1cd10d6f752500f2271b379e3",
+  "cases": [
+    {
+      "prior": [
+        "checkout",
+        "package-to-exact-tag-source"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Archive-to-tag parity. Retain the persisted state comparison using independent exact-source launches.",
+      "source": {
+        "scenario": "checkout",
+        "case": "primary-to-independent-source",
+        "minAssertions": 139,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "failure-cleanup",
+        "cancellation-and-startup-failure"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "failure-cleanup",
+        "case": "cancellation-and-startup-failure",
+        "minAssertions": 7,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "failure-cleanup",
+        "matrix-cleanup-twice"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "failure-cleanup",
+        "case": "matrix-cleanup-twice",
+        "minAssertions": 2,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "failure-cleanup",
+        "timeout-and-detached-descendant"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "failure-cleanup",
+        "case": "timeout-and-detached-descendant",
+        "minAssertions": 7,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "full-replay",
+        "5.8.0-to-tagged-source"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "full-replay",
+        "case": "source-primary-to-source-independent",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "full-replay",
+        "tagged-source-to-5.8.0"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "full-replay",
+        "case": "source-independent-to-source-primary",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-floor-0-tenant-a"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-floor-0-tenant-a",
+        "minAssertions": 98,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-floor-0-tenant-b"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-floor-0-tenant-b",
+        "minAssertions": 98,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-floor-14-tenant-a"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-floor-14-tenant-a",
+        "minAssertions": 98,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-floor-14-tenant-b"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-floor-14-tenant-b",
+        "minAssertions": 98,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-head12-floor0"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-head12-floor0",
+        "minAssertions": 109,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-head12-floor14"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-head12-floor14",
+        "minAssertions": 109,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-protected-mismatch-tenant-a"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-protected-mismatch-tenant-a",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-protected-mismatch-tenant-b"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-protected-mismatch-tenant-b",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-unknown-type-tenant-a"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-unknown-type-tenant-a",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-unknown-type-tenant-b"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-unknown-type-tenant-b",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-unreadable-tenant-a"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-unreadable-tenant-a",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-unreadable-tenant-b"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-unreadable-tenant-b",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-version-987-tenant-a"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-version-987-tenant-a",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Debug-version-987-tenant-b"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-independent-version-987-tenant-b",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-floor-0-tenant-a"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-floor-0-tenant-a",
+        "minAssertions": 164,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-floor-0-tenant-b"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-floor-0-tenant-b",
+        "minAssertions": 164,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-floor-14-tenant-a"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-floor-14-tenant-a",
+        "minAssertions": 164,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-floor-14-tenant-b"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-floor-14-tenant-b",
+        "minAssertions": 164,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-head12-floor0"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-head12-floor0",
+        "minAssertions": 175,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-head12-floor14"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-head12-floor14",
+        "minAssertions": 175,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-protected-mismatch-tenant-a"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-protected-mismatch-tenant-a",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-protected-mismatch-tenant-b"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-protected-mismatch-tenant-b",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-unknown-type-tenant-a"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-unknown-type-tenant-a",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-unknown-type-tenant-b"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-unknown-type-tenant-b",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-unreadable-tenant-a"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-unreadable-tenant-a",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-unreadable-tenant-b"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-unreadable-tenant-b",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-version-987-tenant-a"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-version-987-tenant-a",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "invalid-evidence",
+        "5.8.0-Release-version-987-tenant-b"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "invalid-evidence",
+        "case": "source-primary-version-987-tenant-b",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "legacy-metadata",
+        "5.8.0-False"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "legacy-metadata",
+        "case": "source-primary-False",
+        "minAssertions": 4,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "legacy-metadata",
+        "5.8.0-True"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "legacy-metadata",
+        "case": "source-primary-True",
+        "minAssertions": 4,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "legacy-metadata",
+        "5.8.0-package-Probe-three-argument-constructor"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "legacy-metadata",
+        "case": "source-primary-Probe-three-argument-constructor",
+        "minAssertions": 4,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "legacy-metadata",
+        "5.8.0-source-Probe-three-argument-constructor"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "legacy-metadata",
+        "case": "source-independent-Probe-three-argument-constructor",
+        "minAssertions": 4,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "metadata-read",
+        "5.8.0-floor-0"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "metadata-read",
+        "case": "source-primary-floor-0",
+        "minAssertions": 2,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "metadata-read",
+        "5.8.0-floor-1"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "metadata-read",
+        "case": "source-primary-floor-1",
+        "minAssertions": 2,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "metadata-read",
+        "5.8.0-floor-14"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "metadata-read",
+        "case": "source-primary-floor-14",
+        "minAssertions": 2,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "metadata-read",
+        "5.8.0-floor-5"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "metadata-read",
+        "case": "source-primary-floor-5",
+        "minAssertions": 2,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "5.8.0-Debug-head12-floor1"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-independent-head12-floor1",
+        "minAssertions": 166,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "5.8.0-Debug-head12-floor13"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-independent-head12-floor13",
+        "minAssertions": 166,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "5.8.0-Debug-head12-floor5"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-independent-head12-floor5",
+        "minAssertions": 166,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "5.8.0-Release-head12-floor1"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-primary-head12-floor1",
+        "minAssertions": 265,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "5.8.0-Release-head12-floor13"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-primary-head12-floor13",
+        "minAssertions": 265,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "5.8.0-Release-head12-floor5"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-primary-head12-floor5",
+        "minAssertions": 265,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "5.8.0-to-tagged-source-metadata-write"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-primary-to-source-independent-metadata-write",
+        "minAssertions": 205,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "metadata-write",
+        "tagged-source-to-5.8.0-metadata-write"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "metadata-write",
+        "case": "source-independent-to-source-primary-metadata-write",
+        "minAssertions": 238,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "missing-event",
+        "5.8.0-to-tagged-source-missing-event"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "missing-event",
+        "case": "source-primary-to-source-independent-missing-event",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "missing-event",
+        "5.8.0-to-tagged-source-missing-event-tail"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "missing-event",
+        "case": "source-primary-to-source-independent-missing-event-tail",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "missing-event",
+        "tagged-source-to-5.8.0-missing-event"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "missing-event",
+        "case": "source-independent-to-source-primary-missing-event",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "missing-event",
+        "tagged-source-to-5.8.0-missing-event-tail"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "missing-event",
+        "case": "source-independent-to-source-primary-missing-event-tail",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "5.8.0-Debug"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "source-independent",
+        "minAssertions": 112,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "5.8.0-Debug-persisted-status-tristate"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "source-independent-persisted-status-tristate",
+        "minAssertions": 98,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "5.8.0-Release"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "source-primary",
+        "minAssertions": 178,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "5.8.0-Release-persisted-status-tristate"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "source-primary-persisted-status-tristate",
+        "minAssertions": 164,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "5.8.0-package-Probe-cursor"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "source-primary-Probe-cursor",
+        "minAssertions": 10,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "5.8.0-source-Probe-cursor"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "source-independent-Probe-cursor",
+        "minAssertions": 10,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "client-5.8.0-Debug-to-host-5.8.0-Release"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "client-source-independent-to-host-source-primary",
+        "minAssertions": 299,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "mixed-api",
+        "client-5.8.0-Release-to-host-5.8.0-Debug"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "mixed-api",
+        "case": "client-source-primary-to-host-source-independent",
+        "minAssertions": 323,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "natural-reminder",
+        "Debug"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "natural-reminder",
+        "case": "source-independent",
+        "minAssertions": 99,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "natural-reminder",
+        "Release"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "natural-reminder",
+        "case": "source-primary",
+        "minAssertions": 165,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "post-upgrade-restore",
+        "5.8.0"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "post-upgrade-restore",
+        "case": "source-primary",
+        "minAssertions": 282,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "post-upgrade-restore",
+        "tagged-source"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "post-upgrade-restore",
+        "case": "source-independent",
+        "minAssertions": 216,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "pre-upgrade-restore",
+        "5.8.0"
+      ],
+      "disposition": "containment",
+      "source": {
+        "scenario": "pre-upgrade-restore",
+        "case": "source-primary",
+        "minAssertions": 150,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "pre-upgrade-restore",
+        "tagged-source"
+      ],
+      "disposition": "containment",
+      "source": {
+        "scenario": "pre-upgrade-restore",
+        "case": "source-independent",
+        "minAssertions": 150,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "projection-wire",
+        "5.8.0-package-Probe-to-5.8.0-source-Probe-json"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "projection-wire",
+        "case": "source-primary-Probe-to-source-independent-Probe-json",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "projection-wire",
+        "5.8.0-package-Probe-to-5.8.0-source-Probe-xml"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "projection-wire",
+        "case": "source-primary-Probe-to-source-independent-Probe-xml",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "projection-wire",
+        "5.8.0-source-Probe-to-5.8.0-package-Probe-json"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "projection-wire",
+        "case": "source-independent-Probe-to-source-primary-Probe-json",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "projection-wire",
+        "5.8.0-source-Probe-to-5.8.0-package-Probe-xml"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "projection-wire",
+        "case": "source-independent-Probe-to-source-primary-Probe-xml",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "projection-wire",
+        "Debug-durably-applied-watermark-cursor"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "projection-wire",
+        "case": "source-independent-durably-applied-watermark-cursor",
+        "minAssertions": 101,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "projection-wire",
+        "Release-durably-applied-watermark-cursor"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "projection-wire",
+        "case": "source-primary-durably-applied-watermark-cursor",
+        "minAssertions": 167,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "provenance",
+        "5.8.0-package-Domain"
+      ],
+      "disposition": "package-tag-only",
+      "reason": "Released EventStore archive signature, version, and assembly-to-tag identity cannot be asserted without released packages."
+    },
+    {
+      "prior": [
+        "provenance",
+        "5.8.0-package-Host"
+      ],
+      "disposition": "package-tag-only",
+      "reason": "Released EventStore archive signature, version, and assembly-to-tag identity cannot be asserted without released packages."
+    },
+    {
+      "prior": [
+        "provenance",
+        "5.8.0-package-Probe"
+      ],
+      "disposition": "package-tag-only",
+      "reason": "Released EventStore archive signature, version, and assembly-to-tag identity cannot be asserted without released packages."
+    },
+    {
+      "prior": [
+        "provenance",
+        "5.8.0-source-Domain"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "provenance",
+        "case": "source-primary-Domain",
+        "minAssertions": 20,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "provenance",
+        "5.8.0-source-Host"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "provenance",
+        "case": "source-primary-Host",
+        "minAssertions": 20,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "provenance",
+        "5.8.0-source-Probe"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "provenance",
+        "case": "source-primary-Probe",
+        "minAssertions": 20,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "5.8.0-package-Probe-to-5.8.0-source-Probe-json"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-primary-Probe-to-source-independent-Probe-json",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "5.8.0-package-Probe-to-5.8.0-source-Probe-xml"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-primary-Probe-to-source-independent-Probe-xml",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "5.8.0-source-Probe-to-5.8.0-package-Probe-json"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-independent-Probe-to-source-primary-Probe-json",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "5.8.0-source-Probe-to-5.8.0-package-Probe-xml"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-independent-Probe-to-source-primary-Probe-xml",
+        "minAssertions": 19,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "Debug-production-declared-handler-discovery-transport"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-independent-production-declared-handler-discovery-transport",
+        "minAssertions": 76,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "Debug-supported-handler-and-actor-routes"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-independent-supported-handler-and-actor-routes",
+        "minAssertions": 78,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "Release-production-declared-handler-discovery-transport"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-primary-production-declared-handler-discovery-transport",
+        "minAssertions": 109,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "Release-supported-handler-and-actor-routes"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "query-wire",
+        "case": "source-primary-supported-handler-and-actor-routes",
+        "minAssertions": 111,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "query-wire",
+        "real-signed-admission-and-refusals"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "query-wire",
+        "case": "real-signed-admission-and-refusals",
+        "minAssertions": 6,
+        "live": false
+      }
+    },
+    {
+      "prior": [
+        "registered-evolution",
+        "Debug"
+      ],
+      "disposition": "supported",
+      "source": {
+        "scenario": "registered-evolution",
+        "case": "source-independent",
+        "minAssertions": 51,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "registered-evolution",
+        "Debug-registered-manifest-production-hop"
+      ],
+      "disposition": "refusal",
+      "source": {
+        "scenario": "registered-evolution",
+        "case": "source-independent-registered-manifest-production-hop",
+        "minAssertions": 99,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "registered-evolution",
+        "Release"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "registered-evolution",
+        "case": "source-primary",
+        "minAssertions": 84,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "registered-evolution",
+        "Release-registered-manifest-production-hop"
+      ],
+      "disposition": "refusal",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "registered-evolution",
+        "case": "source-primary-registered-manifest-production-hop",
+        "minAssertions": 165,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "retained-covered",
+        "5.8.0-to-tagged-source-retained-covered"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "retained-covered",
+        "case": "source-primary-to-source-independent-retained-covered",
+        "minAssertions": 144,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "retained-covered",
+        "tagged-source-to-5.8.0-retained-covered"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "retained-covered",
+        "case": "source-independent-to-source-primary-retained-covered",
+        "minAssertions": 144,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "retained-uncovered",
+        "5.8.0-to-tagged-source-retained-uncovered"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "retained-uncovered",
+        "case": "source-primary-to-source-independent-retained-uncovered",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "retained-uncovered",
+        "5.8.0-to-tagged-source-retained-uncovered-absent"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "retained-uncovered",
+        "case": "source-primary-to-source-independent-retained-uncovered-absent",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "retained-uncovered",
+        "tagged-source-to-5.8.0-retained-uncovered"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "retained-uncovered",
+        "case": "source-independent-to-source-primary-retained-uncovered",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "retained-uncovered",
+        "tagged-source-to-5.8.0-retained-uncovered-absent"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "retained-uncovered",
+        "case": "source-independent-to-source-primary-retained-uncovered-absent",
+        "minAssertions": 143,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "snapshot-tail",
+        "5.8.0-to-tagged-source-snapshot-tail"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "snapshot-tail",
+        "case": "source-primary-to-source-independent-snapshot-tail",
+        "minAssertions": 144,
+        "live": true
+      }
+    },
+    {
+      "prior": [
+        "snapshot-tail",
+        "tagged-source-to-5.8.0-snapshot-tail"
+      ],
+      "disposition": "supported",
+      "excludedClaim": "Package/tag or Release/Debug parity. The source analogue measures only the named behavior.",
+      "source": {
+        "scenario": "snapshot-tail",
+        "case": "source-independent-to-source-primary-snapshot-tail",
+        "minAssertions": 144,
+        "live": true
+      }
+    }
+  ],
+  "additionalSourceCases": [
+    {
+      "scenario": "provenance",
+      "case": "source-independent-Domain",
+      "minAssertions": 20,
+      "live": false,
+      "boundary": "supported"
+    },
+    {
+      "scenario": "provenance",
+      "case": "source-independent-Host",
+      "minAssertions": 20,
+      "live": false,
+      "boundary": "supported"
+    },
+    {
+      "scenario": "provenance",
+      "case": "source-independent-Probe",
+      "minAssertions": 20,
+      "live": false,
+      "boundary": "supported"
+    },
+    {
+      "scenario": "runtime-initialization",
+      "case": "Redis-Dapr-1.19.3",
+      "minAssertions": 1,
+      "live": true,
+      "boundary": "supported"
+    },
+    {
+      "scenario": "failure-cleanup",
+      "case": "recovery-before-restore",
+      "minAssertions": 1,
+      "live": false,
+      "boundary": "supported"
+    },
+    {
+      "scenario": "failure-cleanup",
+      "case": "recovery-after-restore",
+      "minAssertions": 1,
+      "live": false,
+      "boundary": "supported"
+    }
+  ]
+}

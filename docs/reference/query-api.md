@@ -241,7 +241,7 @@ The query submission handler classifies the outcomes it receives after routing. 
 | `unsupported-query-type` or `unknown-query-type` | `501 /problems/not-implemented` | `query_not_implemented` | The requested operation is not yet implemented. |
 | `missing-payload`, `actor-response-mismatch`, `serialization-failure`, `actor-exception`, `actor-not-found-infrastructure`, or unrecognized failure | `500 /problems/internal-server-error` | `query_internal_error` | Projection query execution failed. |
 
-The gateway recognizes paging, envelope, missing-state, unsupported-query, and infrastructure sentinels either bare or followed by a colon. It discards the suffix before producing response details or routing and submission logs. Paging responses include the canonical sentinel as `reason`, and adapter permission denials include `tenantId`. Adapter `500` responses include `Retry-After: 30`, `retryAfter: "30"`, `degradation: "projection-query-unavailable"`, and a fixed retry explanation in `reason`.
+The gateway recognizes paging, envelope, missing-state, unsupported-query, and infrastructure sentinels either bare or followed by a colon using ordinal case-sensitive matching (only `Forbidden` and the legacy allowlist below are case-insensitive). It discards the suffix before producing response details or routing and submission logs. Paging responses include the canonical sentinel as `reason`, and adapter permission denials include `tenantId`. Adapter `500` responses include `Retry-After: 30`, `retryAfter: "30"`, `degradation: "projection-query-unavailable"`, and a fixed retry explanation in `reason`.
 
 The legacy values `Tenant not found`, `No projection state available`, and `Not found` map to `404`. The legacy values `Not implemented` and `Not yet implemented` map to `501`. These matches are case-insensitive and require the complete string. Their log tokens are `legacy-not-found` and `legacy-not-implemented`.
 
@@ -288,7 +288,7 @@ public sealed class PartyProjectionActor : Actor, IPartyProjectionActor
 | `serialization-failure`          | Payload bytes could not be serialized/deserialized as the public shape.  |
 | `actor-exception`                | Actor invocation failed before a valid adapter response was returned.    |
 | `unknown-query-type`             | Query type is unknown to the projection adapter.                         |
-| `actor-not-found-infrastructure` | DAPR actor runtime reported missing actor registration or actor address. |
+| `actor-not-found-infrastructure` | Read model or query infrastructure is unavailable (missing DAPR actor registration/address or unregistered domain-service query endpoint; exposed as `ReadModelUnavailable`). |
 | `Forbidden`                      | The caller lacks permission to execute the query.                        |
 | `No projection state available for this aggregate` | The target aggregate has no projection state.       |
 

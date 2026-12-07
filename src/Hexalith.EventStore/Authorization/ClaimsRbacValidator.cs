@@ -3,6 +3,7 @@ using System.Security.Claims;
 
 using Hexalith.EventStore.Contracts.Authorization;
 using Hexalith.EventStore.Pipeline;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 namespace Hexalith.EventStore.Authorization;
 
@@ -31,47 +32,45 @@ public class ClaimsRbacValidator : IRbacValidator {
         CancellationToken cancellationToken,
         string? aggregateId = null) {
         ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(domain);
 
-        // Global administrators bypass domain and permission checks
-        if (GlobalAdministratorHelper.IsGlobalAdministrator(user)) {
+        HumanClaimsAuthority authority = HumanClaimsNormalization.ForPrincipal(user);
+        if (!authority.IsValid) {
+            return Task.FromResult(RbacValidationResult.Denied(
+                "Authorization claims are invalid.", AuthorizationFailureReason.InsufficientPermission));
+        }
+
+        // Global administrators bypass domain and permission checks.
+        if (authority.IsGlobalAdministrator) {
             return Task.FromResult(RbacValidationResult.Allowed);
         }
 
         // Domain authorization: only enforce if user has domain claims
-        var domainClaims = user.FindAll("eventstore:domain")
-            .Select(c => c.Value)
-            .Where(v => !string.IsNullOrWhiteSpace(v))
-            .ToList();
-
-        if (domainClaims.Count > 0 && !domainClaims.Any(d => string.Equals(d, domain, StringComparison.OrdinalIgnoreCase))) {
+        IReadOnlySet<string> domainClaims = authority.Domains;
+        if (authority.HasDomainRestriction && !domainClaims.Contains(domain.ToLowerInvariant())) {
             return Task.FromResult(RbacValidationResult.Denied(
                 $"Not authorized for domain '{domain}'.",
                 AuthorizationFailureReason.InsufficientRole));
         }
 
         // Permission authorization: only enforce if user has permission claims
-        var permissionClaims = user.FindAll("eventstore:permission")
-            .Select(c => c.Value)
-            .Where(v => !string.IsNullOrWhiteSpace(v))
-            .ToList();
+        IReadOnlySet<string> permissionClaims = authority.Permissions;
 
-        if (permissionClaims.Count > 0) {
+        if (authority.HasPermissionRestriction) {
             bool isQuery = string.Equals(messageCategory, "query", StringComparison.OrdinalIgnoreCase);
             bool hasWildcard;
             bool hasCategoryPermission;
 
             if (isQuery) {
-                hasWildcard = permissionClaims.Any(p => string.Equals(p, AuthorizationConstants.QueryWildcardPermission, StringComparison.OrdinalIgnoreCase));
-                hasCategoryPermission = permissionClaims.Any(p =>
-                    string.Equals(p, AuthorizationConstants.ReadPermission, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(p, LegacyQueryPermission, StringComparison.OrdinalIgnoreCase));
+                hasWildcard = permissionClaims.Contains(AuthorizationConstants.QueryWildcardPermission);
+                hasCategoryPermission = permissionClaims.Contains(AuthorizationConstants.ReadPermission) || permissionClaims.Contains(LegacyQueryPermission);
             }
             else {
-                hasWildcard = permissionClaims.Any(p => string.Equals(p, AuthorizationConstants.WildcardPermission, StringComparison.OrdinalIgnoreCase));
-                hasCategoryPermission = permissionClaims.Any(p => string.Equals(p, AuthorizationConstants.SubmitPermission, StringComparison.OrdinalIgnoreCase));
+                hasWildcard = permissionClaims.Contains(AuthorizationConstants.WildcardPermission);
+                hasCategoryPermission = permissionClaims.Contains(AuthorizationConstants.SubmitPermission);
             }
 
-            bool hasSpecific = permissionClaims.Any(p => string.Equals(p, messageType, StringComparison.OrdinalIgnoreCase));
+            bool hasSpecific = permissionClaims.Contains(messageType);
             string typeLabel = isQuery ? "query type" : "command type";
 
             if (!hasWildcard && !hasCategoryPermission && !hasSpecific) {

@@ -27,7 +27,7 @@ public class AdminTracesController(
     /// Gets the correlation trace map for a given correlation ID, showing the complete command lifecycle.
     /// </summary>
     [HttpGet("{tenantId}/{correlationId}")]
-    [ServiceFilter(typeof(AdminTenantAuthorizationFilter))]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(CorrelationTraceMap), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]

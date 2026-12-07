@@ -1,0 +1,261 @@
+{
+  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v6.0.0",
+  "schema_version": 1,
+  "surfaces": {
+    "nuget:Hexalith.EventStore.Admin.Abstractions": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Hexalith.EventStore.Contracts"
+      ],
+      "package_id": "Hexalith.EventStore.Admin.Abstractions",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Admin.Cli": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "tools/net11.0/any/"
+      ],
+      "dependencies": [],
+      "package_id": "Hexalith.EventStore.Admin.Cli",
+      "package_types": [
+        "DotnetTool"
+      ],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Admin.Server": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Dapr.Client",
+        "Hexalith.EventStore.Admin.Abstractions",
+        "Hexalith.EventStore.Contracts",
+        "Hexalith.Tenants.Contracts",
+        "Microsoft.AspNetCore.OpenApi",
+        "Swashbuckle.AspNetCore.SwaggerUI",
+        "YamlDotNet"
+      ],
+      "package_id": "Hexalith.EventStore.Admin.Server",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Aspire": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Aspire.Hosting",
+        "Aspire.Hosting.Keycloak",
+        "Aspire.Hosting.Redis",
+        "CommunityToolkit.Aspire.Hosting.Dapr",
+        "Hexalith.EventStore.Client",
+        "Hexalith.EventStore.Contracts",
+        "Hexalith.EventStore.ServiceDefaults"
+      ],
+      "package_id": "Hexalith.EventStore.Aspire",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Client": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Dapr.Client",
+        "Hexalith.EventStore.Contracts",
+        "Microsoft.AspNetCore.DataProtection.Abstractions",
+        "Microsoft.Extensions.Configuration.Binder",
+        "Microsoft.Extensions.Http"
+      ],
+      "package_id": "Hexalith.EventStore.Client",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Contracts": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Hexalith.Commons.UniqueIds"
+      ],
+      "package_id": "Hexalith.EventStore.Contracts",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.DomainService": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Dapr.Actors.AspNetCore",
+        "Dapr.AspNetCore",
+        "Hexalith.EventStore.Client",
+        "Hexalith.EventStore.ServiceDefaults"
+      ],
+      "package_id": "Hexalith.EventStore.DomainService",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Gateway": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Dapr.AspNetCore",
+        "FluentValidation.DependencyInjectionExtensions",
+        "Hexalith.EventStore.Admin.Abstractions",
+        "Hexalith.EventStore.Contracts",
+        "Hexalith.EventStore.Server",
+        "Hexalith.EventStore.ServiceDefaults",
+        "MediatR",
+        "Microsoft.AspNetCore.Authentication.JwtBearer",
+        "Microsoft.AspNetCore.OpenApi",
+        "Microsoft.AspNetCore.SignalR.StackExchangeRedis",
+        "Swashbuckle.AspNetCore.SwaggerUI"
+      ],
+      "package_id": "Hexalith.EventStore.Gateway",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.RestApi.Generators": {
+      "asset_prefixes": [
+        "analyzers/dotnet/cs/",
+        "buildTransitive/"
+      ],
+      "dependencies": [],
+      "package_id": "Hexalith.EventStore.RestApi.Generators",
+      "package_types": [],
+      "target_frameworks": [
+        "netstandard2.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Server": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Dapr.Actors",
+        "Dapr.Actors.AspNetCore",
+        "Dapr.Client",
+        "Hexalith.EventStore.Client",
+        "Hexalith.EventStore.Contracts",
+        "Hexalith.EventStore.DomainService",
+        "MediatR",
+        "Microsoft.Extensions.Http.Resilience"
+      ],
+      "package_id": "Hexalith.EventStore.Server",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.ServiceDefaults": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Hexalith.EventStore.Contracts",
+        "Microsoft.AspNetCore.Authentication.JwtBearer",
+        "Microsoft.Extensions.Http.Resilience",
+        "Microsoft.Extensions.ServiceDiscovery",
+        "Microsoft.IdentityModel.JsonWebTokens",
+        "Microsoft.IdentityModel.Protocols",
+        "Microsoft.IdentityModel.Protocols.OpenIdConnect",
+        "Microsoft.IdentityModel.Tokens",
+        "OpenTelemetry.Exporter.OpenTelemetryProtocol",
+        "OpenTelemetry.Extensions.Hosting",
+        "OpenTelemetry.Instrumentation.AspNetCore",
+        "OpenTelemetry.Instrumentation.Http",
+        "OpenTelemetry.Instrumentation.Runtime"
+      ],
+      "package_id": "Hexalith.EventStore.ServiceDefaults",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.SignalR": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Hexalith.EventStore.Contracts",
+        "Microsoft.AspNetCore.SignalR.Client"
+      ],
+      "package_id": "Hexalith.EventStore.SignalR",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Testing": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Hexalith.EventStore.Client",
+        "Hexalith.EventStore.Contracts",
+        "Hexalith.EventStore.Server",
+        "JsonSchema.Net",
+        "Shouldly",
+        "xunit.v3.assert"
+      ],
+      "package_id": "Hexalith.EventStore.Testing",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    },
+    "nuget:Hexalith.EventStore.Testing.Integration": {
+      "asset_prefixes": [
+        "buildTransitive/",
+        "lib/net11.0/"
+      ],
+      "dependencies": [
+        "Dapr.Actors.AspNetCore",
+        "Hexalith.EventStore.Client",
+        "Hexalith.EventStore.Server",
+        "Hexalith.EventStore.Testing",
+        "StackExchange.Redis",
+        "xunit.v3.assert",
+        "xunit.v3.extensibility.core"
+      ],
+      "package_id": "Hexalith.EventStore.Testing.Integration",
+      "package_types": [],
+      "target_frameworks": [
+        "net11.0"
+      ]
+    }
+  }
+}

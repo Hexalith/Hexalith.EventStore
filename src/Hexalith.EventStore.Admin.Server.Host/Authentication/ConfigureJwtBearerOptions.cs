@@ -19,6 +19,8 @@ public class ConfigureJwtBearerOptions(IOptions<AdminServerAuthenticationOptions
         AdminServerAuthenticationOptions authConfig = authOptions.Value;
 
         JwtBearerAuthenticationContract.Configure(options, authConfig);
+        options.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync;
+        options.IncludeErrorDetails = false;
     }
 
     public void Configure(JwtBearerOptions options) => Configure(JwtBearerDefaults.AuthenticationScheme, options);

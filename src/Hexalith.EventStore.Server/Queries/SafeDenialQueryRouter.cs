@@ -1,6 +1,7 @@
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
 namespace Hexalith.EventStore.Server.Queries;
@@ -68,9 +69,9 @@ public sealed partial class SafeDenialQueryRouter(
             return result;
         }
 
-        bool isForbidden = string.Equals(result.ErrorMessage, QueryAdapterFailureReason.Forbidden, StringComparison.Ordinal);
-        bool isMissingProjectionState = !isForbidden
-            && string.Equals(result.ErrorMessage, QueryAdapterFailureReason.MissingProjectionState, StringComparison.Ordinal);
+        var failure = QueryAdapterFailureClassifier.Classify(result.ErrorMessage);
+        bool isForbidden = failure.StatusCode == StatusCodes.Status403Forbidden;
+        bool isMissingProjectionState = !isForbidden && failure.IsNotFound;
 
         if (!isForbidden && !isMissingProjectionState) {
             return result;
