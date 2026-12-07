@@ -2,7 +2,20 @@
   "schema_version": 1,
   "baseline_tag": "v6.0.0",
   "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
-  "proposals": [],
+  "proposals": [
+    {
+      "proposal_id": "BCP-2026-0506",
+      "status": "approved",
+      "target_major": 7,
+      "affected_surface_ids": [
+        "ac4-admin-actor-lookup"
+      ],
+      "migration_path": "Configure AdminServer:EventStoreDaprHttpEndpoint to bind Admin actor inspection to the owning EventStore sidecar. Absent owner binding now returns DaprActorLookupStatus.LookupUnavailable with zero generic Dapr state store reads instead of composing private Dapr actor keys; DaprActorInstanceState constructor signatures and defaults remain intact for additive consumers.",
+      "approval_pr_url": "https://github.com/Hexalith/Hexalith.EventStore/pull/436",
+      "preserves_inventory": true,
+      "preserves_evidence": true
+    }
+  ],
   "deprecations": [
     {
       "symbol": "Hexalith.EventStore.Client.Events.IV1Downserializer",

@@ -21,4 +21,11 @@ public record HexalithEventStoreResources(
     IResourceBuilder<IDaprComponentResource> PubSub,
     IResourceBuilder<ProjectResource> EventStore,
     IResourceBuilder<ProjectResource>? AdminServer,
-    IResourceBuilder<ProjectResource>? AdminUI = null);
+    IResourceBuilder<ProjectResource>? AdminUI = null)
+{
+    /// <summary>
+    /// Gets the optional isolated non-actor operational state store component resource builder
+    /// (for example <c>operational-statestore</c>), or <see langword="null"/> in legacy single-store mode.
+    /// </summary>
+    public IResourceBuilder<IDaprComponentResource>? OperationalStateStore { get; init; }
+}

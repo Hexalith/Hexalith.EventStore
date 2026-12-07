@@ -78,9 +78,19 @@
                 "reference": "statestorecomponentpath"
               },
               {
+                "key": "EventStore:OperationalStateStoreComponentPath",
+                "source": "configuration",
+                "reference": "operationalstatestorecomponentpath"
+              },
+              {
                 "key": "EventStore:PubSubComponentPath",
                 "source": "configuration",
                 "reference": "pubsubcomponentpath"
+              },
+              {
+                "key": "EventStore:ResiliencyConfigPath",
+                "source": "configuration",
+                "reference": "resiliencyconfigpath"
               },
               {
                 "key": "Authentication:JwtBearer:Authority",

@@ -28,6 +28,14 @@ public static class AspireDaprDomainModuleAspireExtensions {
             throw new InvalidOperationException("Shared DAPR infrastructure mode requires shared state-store and pub/sub components.");
         }
 
+        AspireDaprLocalServiceEndpoints.ValidateConfiguredEndpoints(
+            options.PlacementHostAddress,
+            options.SchedulerHostAddress);
+
+        foreach (IResourceBuilder<IDaprComponentResource> component in options.ComponentReferences) {
+            ArgumentNullException.ThrowIfNull(component);
+        }
+
         foreach (IResourceBuilder<ProjectResource> reference in options.References) {
             ArgumentNullException.ThrowIfNull(reference);
             _ = project.WithReference(reference);
@@ -40,10 +48,19 @@ public static class AspireDaprDomainModuleAspireExtensions {
 
         _ = project.WithDaprSidecar(sidecar => {
             IResourceBuilder<IDaprSidecarResource> configured = sidecar.WithOptions(CreateSidecarOptions(options));
+            HashSet<string> attachedComponents = new(StringComparer.Ordinal);
             if (options.InfrastructureMode == AspireDaprInfrastructureMode.Shared) {
                 configured = configured
                     .WithReference(options.SharedComponents!.StateStore)
                     .WithReference(options.SharedComponents.PubSub);
+                _ = attachedComponents.Add(options.SharedComponents.StateStore.Resource.Name);
+                _ = attachedComponents.Add(options.SharedComponents.PubSub.Resource.Name);
+            }
+
+            foreach (IResourceBuilder<IDaprComponentResource> component in options.ComponentReferences) {
+                if (attachedComponents.Add(component.Resource.Name)) {
+                    configured = configured.WithReference(component);
+                }
             }
         });
 

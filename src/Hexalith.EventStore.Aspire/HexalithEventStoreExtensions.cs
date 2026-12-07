@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 
@@ -11,6 +13,8 @@ namespace Hexalith.EventStore.Aspire;
 /// to an Aspire distributed application.
 /// </summary>
 public static class HexalithEventStoreExtensions {
+    private const string DaprAppHealthCheckPath = "/alive";
+    private const string DefaultOperationalStateStoreName = "operational-statestore";
     /// <summary>
     /// Adds the Hexalith EventStore topology to the distributed application builder.
     /// This configures DAPR state store (Redis-backed with actor support), DAPR pub/sub,
@@ -177,7 +181,79 @@ public static class HexalithEventStoreExtensions {
         string? daprSchedulerHostAddress,
         string? pubSubComponentPath,
         string stateStoreComponentName,
-        string pubSubComponentName) {
+        string pubSubComponentName)
+        => AddHexalithEventStore(
+            builder,
+            eventStore,
+            adminServer,
+            adminUI,
+            eventStoreDaprConfigPath,
+            adminServerDaprConfigPath,
+            resiliencyConfigPath,
+            stateStoreComponentPath,
+            eventStoreDaprHttpPort,
+            daprPlacementHostAddress,
+            daprSchedulerHostAddress,
+            pubSubComponentPath,
+            stateStoreComponentName,
+            pubSubComponentName,
+            operationalStateStoreComponentPath: null);
+
+    /// <summary>
+    /// Adds the Hexalith EventStore topology with isolated actor state (<c>statestore</c>), separate
+    /// non-actor operational state (<c>operational-statestore</c>), mounted DAPR resiliency, and isolated
+    /// empty resource paths for service-invocation-only sidecars while preserving backward-compatible overloads.
+    /// </summary>
+    /// <param name="builder">The distributed application builder.</param>
+    /// <param name="eventStore">The gateway resource.</param>
+    /// <param name="adminServer">The optional admin resource.</param>
+    /// <param name="adminUI">The optional admin UI.</param>
+    /// <param name="eventStoreDaprConfigPath">The gateway Dapr policy.</param>
+    /// <param name="adminServerDaprConfigPath">The optional admin Dapr policy.</param>
+    /// <param name="resiliencyConfigPath">The optional resiliency file path for Admin.Server inspection.</param>
+    /// <param name="stateStoreComponentPath">The optional actor state component file.</param>
+    /// <param name="eventStoreDaprHttpPort">The gateway sidecar listener port.</param>
+    /// <param name="daprPlacementHostAddress">The validated placement address.</param>
+    /// <param name="daprSchedulerHostAddress">The validated scheduler address.</param>
+    /// <param name="pubSubComponentPath">The optional pubsub component file.</param>
+    /// <param name="stateStoreComponentName">The assigned actor state component name.</param>
+    /// <param name="pubSubComponentName">The assigned pubsub component name.</param>
+    /// <param name="operationalStateStoreComponentPath">
+    /// Optional isolated DAPR YAML for non-actor operational/read-model/Admin state (<c>actorStateStore: "false"</c>).
+    /// When supplied, <c>eventstore-admin</c> mounts only this store and never mounts <paramref name="stateStoreComponentName"/>.
+    /// </param>
+    /// <param name="operationalStateStoreComponentName">
+    /// Optional component name for the non-actor operational state store. Defaults to <c>"operational-statestore"</c>
+    /// when <paramref name="operationalStateStoreComponentPath"/> is provided, or aliases <paramref name="stateStoreComponentName"/>
+    /// in legacy single-store overloads.
+    /// </param>
+    /// <param name="resiliencyResourcesPath">
+    /// Optional isolated directory containing <c>resiliency.yaml</c>, mounted into owning sidecars via <c>--resources-path</c>.
+    /// </param>
+    /// <param name="emptyResourcesPath">
+    /// Optional isolated empty directory mounted into service-invocation-only sidecars (such as <c>eventstore-admin-ui</c>)
+    /// to prevent ambient <c>~/.dapr/components</c> discovery.
+    /// </param>
+    /// <returns>The composed gateway resources.</returns>
+    public static HexalithEventStoreResources AddHexalithEventStore(
+        this IDistributedApplicationBuilder builder,
+        IResourceBuilder<ProjectResource> eventStore,
+        IResourceBuilder<ProjectResource>? adminServer,
+        IResourceBuilder<ProjectResource>? adminUI,
+        string? eventStoreDaprConfigPath,
+        string? adminServerDaprConfigPath,
+        string? resiliencyConfigPath,
+        string? stateStoreComponentPath,
+        int eventStoreDaprHttpPort,
+        string? daprPlacementHostAddress,
+        string? daprSchedulerHostAddress,
+        string? pubSubComponentPath,
+        string stateStoreComponentName,
+        string pubSubComponentName,
+        string? operationalStateStoreComponentPath,
+        string? operationalStateStoreComponentName = null,
+        string? resiliencyResourcesPath = null,
+        string? emptyResourcesPath = null) {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(eventStore);
         ArgumentException.ThrowIfNullOrWhiteSpace(stateStoreComponentName);
@@ -189,10 +265,25 @@ public static class HexalithEventStoreExtensions {
         ArgumentOutOfRangeException.ThrowIfLessThan(eventStoreDaprHttpPort, 1024);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(eventStoreDaprHttpPort, 65535);
 
+        AspireDaprLocalServiceEndpoints.ValidateConfiguredEndpoints(daprPlacementHostAddress, daprSchedulerHostAddress);
+
+        if (string.Equals(stateStoreComponentName, pubSubComponentName, StringComparison.Ordinal)) {
+            throw new InvalidDataException(
+                $"Resource 'eventstore' option '{nameof(pubSubComponentName)}' duplicates actor state store component name '{stateStoreComponentName}'.");
+        }
+
         // Must match the authoritative statestore.yaml redisHost value (DaprComponentValidationTests
         // .StateStoreFallbackMetadata_MatchesAuthoritativeYaml enforces this). DAPR does not interpolate
         // the {env:VAR|default} template for redisHost, so the YAML pins the literal dapr-init host.
         const string LocalDaprRedisHost = "localhost:6379";
+
+        string? resolvedEventStoreDaprConfigPath = ValidateOptionalReadableFile(
+            eventStoreDaprConfigPath,
+            "eventstore",
+            nameof(eventStoreDaprConfigPath));
+        string? resolvedAdminServerDaprConfigPath = adminServer is not null
+            ? ValidateOptionalReadableFile(adminServerDaprConfigPath, "eventstore-admin", nameof(adminServerDaprConfigPath))
+            : null;
 
         // Redis is provided by `dapr init` at localhost:6379, not managed by Aspire.
         // The checked-in statestore.yaml is the preferred local source of truth. The
@@ -203,7 +294,7 @@ public static class HexalithEventStoreExtensions {
             : Path.GetFullPath(stateStoreComponentPath);
         if (resolvedStateStoreComponentPath is not null && !File.Exists(resolvedStateStoreComponentPath)) {
             throw new FileNotFoundException(
-                "DAPR state-store component YAML not found.",
+                $"Resource 'eventstore' option '{nameof(stateStoreComponentPath)}': DAPR state-store component YAML not found at '{resolvedStateStoreComponentPath}'.",
                 resolvedStateStoreComponentPath);
         }
 
@@ -216,12 +307,62 @@ public static class HexalithEventStoreExtensions {
             : Path.GetFullPath(pubSubComponentPath);
         if (resolvedPubSubComponentPath is not null && !File.Exists(resolvedPubSubComponentPath)) {
             throw new FileNotFoundException(
-                "DAPR pub/sub component YAML not found.",
+                $"Resource 'eventstore' option '{nameof(pubSubComponentPath)}': DAPR pub/sub component YAML not found at '{resolvedPubSubComponentPath}'.",
                 resolvedPubSubComponentPath);
         }
 
-        ValidateComponentName(resolvedStateStoreComponentPath, stateStoreComponentName);
-        ValidateComponentName(resolvedPubSubComponentPath, pubSubComponentName);
+        string? resolvedOperationalStateStoreComponentPath = string.IsNullOrWhiteSpace(operationalStateStoreComponentPath)
+            ? null
+            : Path.GetFullPath(operationalStateStoreComponentPath);
+        if (resolvedOperationalStateStoreComponentPath is not null && !File.Exists(resolvedOperationalStateStoreComponentPath)) {
+            throw new FileNotFoundException(
+                $"Resource 'eventstore' option '{nameof(operationalStateStoreComponentPath)}': DAPR operational state-store component YAML not found at '{resolvedOperationalStateStoreComponentPath}'.",
+                resolvedOperationalStateStoreComponentPath);
+        }
+
+        if (operationalStateStoreComponentName is not null && string.IsNullOrWhiteSpace(operationalStateStoreComponentName)) {
+            throw new ArgumentException(
+                $"Resource 'eventstore' option '{nameof(operationalStateStoreComponentName)}' must not be whitespace-only.",
+                nameof(operationalStateStoreComponentName));
+        }
+
+        bool hasSeparateOperationalStore = resolvedOperationalStateStoreComponentPath is not null
+            || (!string.IsNullOrWhiteSpace(operationalStateStoreComponentName)
+                && !string.Equals(operationalStateStoreComponentName.Trim(), stateStoreComponentName, StringComparison.Ordinal));
+        string effectiveOperationalStateStoreName = hasSeparateOperationalStore
+            ? (operationalStateStoreComponentName?.Trim() ?? DefaultOperationalStateStoreName)
+            : stateStoreComponentName;
+
+        if (resolvedOperationalStateStoreComponentPath is not null
+            && string.Equals(effectiveOperationalStateStoreName, stateStoreComponentName, StringComparison.Ordinal)) {
+            throw new InvalidDataException(
+                $"Resource 'eventstore' option '{nameof(operationalStateStoreComponentName)}' must differ from actor state store '{stateStoreComponentName}' when an isolated operational state-store component path is supplied.");
+        }
+
+        if (hasSeparateOperationalStore
+            && string.Equals(effectiveOperationalStateStoreName, pubSubComponentName, StringComparison.Ordinal)) {
+            throw new InvalidDataException(
+                $"Resource 'eventstore' option '{nameof(operationalStateStoreComponentName)}' duplicates pub/sub component name '{pubSubComponentName}'.");
+        }
+
+        ValidateComponentName(resolvedStateStoreComponentPath, stateStoreComponentName, "eventstore", nameof(stateStoreComponentPath));
+        ValidateComponentName(resolvedPubSubComponentPath, pubSubComponentName, "eventstore", nameof(pubSubComponentPath));
+        if (hasSeparateOperationalStore) {
+            ValidateComponentName(
+                resolvedOperationalStateStoreComponentPath,
+                effectiveOperationalStateStoreName,
+                "eventstore",
+                nameof(operationalStateStoreComponentPath));
+        }
+
+        string? resolvedResiliencyResourcesPath = ValidateOptionalResiliencyDirectory(
+            resiliencyResourcesPath,
+            "eventstore",
+            nameof(resiliencyResourcesPath));
+        string? resolvedEmptyResourcesPath = ValidateOptionalEmptyDirectory(
+            emptyResourcesPath,
+            "eventstore-admin-ui",
+            nameof(emptyResourcesPath));
 
         IResourceBuilder<IDaprComponentResource> stateStore = string.IsNullOrWhiteSpace(stateStoreComponentPath)
             ? builder
@@ -233,6 +374,20 @@ public static class HexalithEventStoreExtensions {
                 stateStoreComponentName,
                 "state.redis",
                 new DaprComponentOptions { LocalPath = resolvedStateStoreComponentPath });
+
+        IResourceBuilder<IDaprComponentResource>? operationalStateStore = !hasSeparateOperationalStore
+            ? null
+            : resolvedOperationalStateStoreComponentPath is null
+                ? builder
+                    .AddDaprComponent(effectiveOperationalStateStoreName, "state.redis")
+                    .WithMetadata("actorStateStore", "false")
+                    .WithMetadata("redisHost", LocalDaprRedisHost)
+                    .WithMetadata("keyPrefix", "none")
+                : builder.AddDaprComponent(
+                    effectiveOperationalStateStoreName,
+                    "state.redis",
+                    new DaprComponentOptions { LocalPath = resolvedOperationalStateStoreComponentPath });
+
         IResourceBuilder<IDaprComponentResource> pubSub = string.IsNullOrWhiteSpace(pubSubComponentPath)
             ? builder
                 .AddDaprPubSub(pubSubComponentName)
@@ -244,11 +399,15 @@ public static class HexalithEventStoreExtensions {
 
         stateStore.Resource.Annotations.Add(new EventStoreRedisBackendAnnotation(resolvedStateStoreComponentPath, LocalDaprRedisHost));
 
-        _ = eventStore.WithEnvironment("EventStore__CommandStatus__StateStoreName", stateStoreComponentName)
-            .WithEnvironment("EventStore__Projections__CheckpointStateStoreName", stateStoreComponentName)
-            .WithEnvironment("EventStore__Projections__ReadModelStateStoreName", stateStoreComponentName)
+        _ = eventStore.WithEnvironment("EventStore__CommandStatus__StateStoreName", effectiveOperationalStateStoreName)
+            .WithEnvironment("EventStore__Projections__CheckpointStateStoreName", effectiveOperationalStateStoreName)
+            .WithEnvironment("EventStore__Projections__ReadModelStateStoreName", effectiveOperationalStateStoreName)
             .WithEnvironment("EventStore__Publisher__PubSubName", pubSubComponentName)
             .WithEnvironment("EventStore__ProjectionChanges__PubSubName", pubSubComponentName);
+
+        ImmutableHashSet<string> resiliencyPaths = resolvedResiliencyResourcesPath is not null
+            ? ImmutableHashSet.Create(StringComparer.Ordinal, resolvedResiliencyResourcesPath)
+            : ImmutableHashSet<string>.Empty;
 
         // Wire up EventStore with DAPR sidecar and component references.
         // AppPort is intentionally omitted so the CommunityToolkit auto-detects
@@ -256,19 +415,27 @@ public static class HexalithEventStoreExtensions {
         // breaks Aspire Testing, which randomizes project ports.
         // DaprHttpPort is fixed (3501) so Admin.Server can query the EventStore
         // sidecar's metadata endpoint for actor type discovery (story 19-2).
-        // IDaprSidecarResource does not implement IResourceWithEndpoints in
-        // CommunityToolkit 13.0.0, so a dynamic endpoint reference is not possible.
+        // /alive is used for DAPR app-health checks under Story 5.3's explicit anonymous/support-safe contract.
         _ = eventStore
-            .WithDaprSidecar(sidecar => sidecar
-                .WithOptions(new DaprSidecarOptions {
-                    AppId = "eventstore",
-                    DaprHttpPort = eventStoreDaprHttpPort,
-                    Config = eventStoreDaprConfigPath,
-                    PlacementHostAddress = daprPlacementHostAddress,
-                    SchedulerHostAddress = daprSchedulerHostAddress,
-                })
-                .WithReference(stateStore)
-                .WithReference(pubSub));
+            .WithDaprSidecar(sidecar => {
+                IResourceBuilder<IDaprSidecarResource> configured = sidecar
+                    .WithOptions(new DaprSidecarOptions {
+                        AppId = "eventstore",
+                        DaprHttpPort = eventStoreDaprHttpPort,
+                        Config = resolvedEventStoreDaprConfigPath,
+                        PlacementHostAddress = daprPlacementHostAddress,
+                        SchedulerHostAddress = daprSchedulerHostAddress,
+                        EnableAppHealthCheck = true,
+                        AppHealthCheckPath = DaprAppHealthCheckPath,
+                        ResourcesPaths = resiliencyPaths,
+                    })
+                    .WithReference(stateStore);
+                if (operationalStateStore is not null) {
+                    configured = configured.WithReference(operationalStateStore);
+                }
+
+                _ = configured.WithReference(pubSub);
+            });
 
         // The owning topology wires callbacks through an authenticated application channel. Deployment
         // targets supply their token from their own secret store, as for the other application resources.
@@ -282,26 +449,11 @@ public static class HexalithEventStoreExtensions {
         // eventstore-admin / eventstore-admin-ui resources.
         if (adminServer is not null) {
             // Wire Admin.Server with DAPR sidecar.
-            // Admin.Server needs state store for direct reads (health, admin indexes,
-            // tenant projections written by the tenants service).
-            // All services use keyPrefix:none so keys are shared across appIds.
-            // It does not publish or subscribe directly, so it intentionally does not
-            // reference the pub/sub component.
+            // Admin.Server accesses ONLY the non-actor operational state store (never eventstore's
+            // actorStateStore=true statestore when isolated) and does not publish or subscribe directly.
             _ = adminServer.WithReference(eventStore)
-                .WithEnvironment("AdminServer__StateStoreName", stateStoreComponentName);
+                .WithEnvironment("AdminServer__StateStoreName", effectiveOperationalStateStoreName);
 
-            // Aspire-orchestration-only env vars. These resolve to localhost-based endpoints
-            // and the Aspire dashboard, which are valid under `dotnet aspire run` but NOT in
-            // publish mode (aspirate-generated K8s manifests, Aspire publishers, etc.). In
-            // publish mode the operator is responsible for wiring the equivalent values via
-            // their own appsettings / Helm values / kustomize overlay, pointing at the
-            // cluster-resolved endpoints and their actual observability stack (Grafana,
-            // Datadog, Application Insights, etc.). Without this gate, aspirate captures
-            // these dev-mode values and bakes them into production ConfigMaps where they
-            // resolve nowhere -- breaking byte-determinism (host paths) and silently
-            // misrouting observability links (localhost:17017 dashboard URLs).
-            // The Aspire dashboard default port is 17017; override these env vars if you run
-            // the dashboard on a different port.
             if (!builder.ExecutionContext.IsPublishMode) {
                 const string AspireDashboardBaseUrl = "https://localhost:17017";
                 string eventStoreEndpointUrl = "http://localhost:" + eventStoreDaprHttpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -315,33 +467,27 @@ public static class HexalithEventStoreExtensions {
             _ = adminServer.WithDaprSidecar(sidecar => sidecar
                 .WithOptions(new DaprSidecarOptions {
                     AppId = "eventstore-admin",
-                    Config = adminServerDaprConfigPath,
+                    Config = resolvedAdminServerDaprConfigPath,
                     PlacementHostAddress = daprPlacementHostAddress,
                     SchedulerHostAddress = daprSchedulerHostAddress,
+                    EnableAppHealthCheck = true,
+                    AppHealthCheckPath = DaprAppHealthCheckPath,
+                    ResourcesPaths = resiliencyPaths,
                 })
-                .WithReference(stateStore));
+                .WithReference(operationalStateStore ?? stateStore));
 
-            // Auto-inject the resiliency YAML path so /dapr/resiliency works out of the box under
-            // Aspire orchestration. The AppHost owns this path because it knows the absolute on-disk
-            // location of the DAPR resources directory; pushing it through an env var avoids
-            // forcing operators to maintain a duplicated entry in Admin.Server.Host/appsettings.json
-            // and avoids working-directory fragility (the resiliency.yaml lives in the AppHost
-            // project, not the Admin.Server.Host project).
-            // Aspire-orchestration-only: in publish mode the resolved absolute path is the
-            // AppHost machine's home directory, not a container-internal path. Operators
-            // running in K8s mount the resiliency YAML via Volume + ConfigMap and set this
-            // env var in their kustomize overlay or Helm values.
             if (!builder.ExecutionContext.IsPublishMode && !string.IsNullOrWhiteSpace(resiliencyConfigPath)) {
                 _ = adminServer.WithEnvironment("AdminServer__ResiliencyConfigPath", resiliencyConfigPath);
             }
 
-            // Wire Admin.UI. It invokes Admin.Server via DAPR service invocation
-            // (D13, supersedes the ADR-P4 HTTP deviation): the Admin.UI sidecar tags
-            // outbound calls with `dapr-app-id: eventstore-admin`. The sidecar references
-            // no state store / pub/sub component — service invocation only, so it has zero
-            // direct infrastructure access (same isolation rationale as the sample sidecar).
-            // WaitFor(adminServer) is retained so the UI starts after its invocation target.
+            // Wire Admin.UI. It invokes Admin.Server via DAPR service invocation (D13) and mounts
+            // an isolated empty resources directory (when supplied) so ambient ~/.dapr/components
+            // cannot be discovered.
             if (adminUI is not null) {
+                ImmutableHashSet<string> emptyPaths = resolvedEmptyResourcesPath is not null
+                    ? ImmutableHashSet.Create(StringComparer.Ordinal, resolvedEmptyResourcesPath)
+                    : ImmutableHashSet<string>.Empty;
+
                 _ = adminUI
                     .WithReference(adminServer)
                     .WaitFor(adminServer)
@@ -351,16 +497,124 @@ public static class HexalithEventStoreExtensions {
                             AppId = "eventstore-admin-ui",
                             PlacementHostAddress = daprPlacementHostAddress,
                             SchedulerHostAddress = daprSchedulerHostAddress,
+                            ResourcesPaths = emptyPaths,
                         }));
             }
         }
 
-        return new HexalithEventStoreResources(stateStore, pubSub, eventStore, adminServer, adminUI);
+        return new HexalithEventStoreResources(stateStore, pubSub, eventStore, adminServer, adminUI) {
+            OperationalStateStore = operationalStateStore,
+        };
     }
 
-    private static void ValidateComponentName(string? path, string expectedName)
+    private static string? ValidateOptionalReadableFile(string? path, string resourceName, string optionName)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        string resolved = Path.GetFullPath(path);
+        if (!File.Exists(resolved))
+        {
+            throw new FileNotFoundException(
+                $"Resource '{resourceName}' option '{optionName}': DAPR configuration file not found at '{resolved}'.",
+                resolved);
+        }
+
+        EnsureFileReadable(resolved, resourceName, optionName);
+        return resolved;
+    }
+
+    private static string? ValidateOptionalResiliencyDirectory(string? directoryPath, string resourceName, string optionName)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath))
+        {
+            return null;
+        }
+
+        string resolved = Path.GetFullPath(directoryPath);
+        if (!Directory.Exists(resolved))
+        {
+            throw new DirectoryNotFoundException(
+                $"Resource '{resourceName}' option '{optionName}': DAPR resiliency resources directory not found at '{resolved}'.");
+        }
+
+        string[] entries = Directory.GetFileSystemEntries(resolved);
+        if (entries.Length != 1 || !File.Exists(entries[0]))
+        {
+            throw new InvalidDataException(
+                $"Resource '{resourceName}' option '{optionName}': resiliency resources directory '{resolved}' must contain exactly one resiliency YAML file (found {entries.Length} entries).");
+        }
+
+        string yamlPath = entries[0];
+        EnsureFileReadable(yamlPath, resourceName, optionName);
+        try
+        {
+            YamlStream yaml = new();
+            yaml.Load(new StringReader(File.ReadAllText(yamlPath)));
+            if (yaml.Documents.Count != 1
+                || yaml.Documents[0].RootNode is not YamlMappingNode root
+                || !root.Children.TryGetValue(new YamlScalarNode("kind"), out YamlNode? kindNode)
+                || kindNode is not YamlScalarNode kindScalar
+                || !string.Equals(kindScalar.Value, "Resiliency", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("YAML must contain a single 'kind: Resiliency' document.");
+            }
+        }
+        catch (Exception exception) when (exception is YamlDotNet.Core.YamlException or InvalidDataException)
+        {
+            throw new InvalidDataException(
+                $"Resource '{resourceName}' option '{optionName}' ('{yamlPath}'): {exception.Message}",
+                exception);
+        }
+
+        return resolved;
+    }
+
+    private static string? ValidateOptionalEmptyDirectory(string? directoryPath, string resourceName, string optionName)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath))
+        {
+            return null;
+        }
+
+        string resolved = Path.GetFullPath(directoryPath);
+        if (!Directory.Exists(resolved))
+        {
+            throw new DirectoryNotFoundException(
+                $"Resource '{resourceName}' option '{optionName}': empty DAPR resources directory not found at '{resolved}'.");
+        }
+
+        string[] entries = Directory.GetFileSystemEntries(resolved);
+        if (entries.Length > 0)
+        {
+            throw new InvalidDataException(
+                $"Resource '{resourceName}' option '{optionName}': empty DAPR resources directory '{resolved}' must contain zero files (found {entries.Length} entries).");
+        }
+
+        return resolved;
+    }
+
+    private static void EnsureFileReadable(string path, string resourceName, string optionName)
+    {
+        try
+        {
+            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            _ = stream.ReadByte();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"Resource '{resourceName}' option '{optionName}': DAPR file '{path}' is not readable ({exception.GetType().Name}).",
+                exception);
+        }
+    }
+
+    private static void ValidateComponentName(string? path, string expectedName, string resourceName, string optionName)
     {
         if (path is null) return;
+        EnsureFileReadable(path, resourceName, optionName);
         try
         {
             YamlStream yaml = new();
@@ -373,7 +627,9 @@ public static class HexalithEventStoreExtensions {
         }
         catch (Exception exception) when (exception is YamlDotNet.Core.YamlException or InvalidDataException)
         {
-            throw new InvalidDataException($"{path}: metadata.name: {exception.Message}", exception);
+            throw new InvalidDataException(
+                $"Resource '{resourceName}' option '{optionName}' ({path}): metadata.name: {exception.Message}",
+                exception);
         }
     }
 

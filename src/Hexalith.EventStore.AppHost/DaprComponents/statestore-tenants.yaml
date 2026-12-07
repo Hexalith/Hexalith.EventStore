@@ -1,0 +1,25 @@
+# DAPR Tenants State Store Component -- Local Development (AD-5, Story 5.6)
+# ==========================================================================
+# Redis-backed non-actor state store (Redis DB 2) isolated exclusively to the tenants domain service.
+# Follows the {appId}-statestore convention for non-eventstore module stores.
+# Tenants receives neither eventstore's actor statestore nor pubsub.
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: tenants-statestore
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: "localhost:6379"
+    - name: redisPassword
+      value: ""
+    - name: redisDB
+      value: "2"
+    - name: actorStateStore
+      value: "false"
+    - name: keyPrefix
+      value: "none"
+scopes:
+  - tenants
