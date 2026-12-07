@@ -1,6 +1,6 @@
-namespace Hexalith.EventStore.AppHost.Tests.Configuration;
-
 using Hexalith.EventStore.Aspire;
+
+namespace Hexalith.EventStore.AppHost.Tests.Configuration;
 
 /// <summary>
 /// Story 5.6 (R6): validates DAPR placement/scheduler endpoint resolution, host:port format

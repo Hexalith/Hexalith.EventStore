@@ -435,7 +435,7 @@ public class DaprActorQueryServiceTests {
         string actorId = "tenant1:mydomain:aggregate-123";
         IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
         _ = httpClientFactory.CreateClient(Arg.Any<string>())
-            .Returns(_ => new HttpClient(new KeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
                 ["pending_command_count"] = "5",
             })));
 
@@ -465,7 +465,7 @@ public class DaprActorQueryServiceTests {
         string actorId = "t1:domain:agg1";
         IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
         _ = httpClientFactory.CreateClient(Arg.Any<string>())
-            .Returns(_ => new HttpClient(new KeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
                 [$"{actorId}:metadata"] = "{\"seq\":42}",
             })));
 
@@ -496,7 +496,7 @@ public class DaprActorQueryServiceTests {
         const string raw = """{"snapshotEnvelopeVersion":1,"sequenceNumber":7,"state":{"secret":"private"},"protectionMetadata":{"state":0,"metadataVersion":1,"keyAlias":"sensitive-key"}}""";
         IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
         _ = factory.CreateClient(Arg.Any<string>())
-            .Returns(_ => new HttpClient(new KeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
                 [$"{actorId}:snapshot"] = raw,
             })));
         DaprInfrastructureQueryService service = CreateService(
@@ -643,7 +643,7 @@ public class DaprActorQueryServiceTests {
         string actorId = "tenant-a:counter:counter-1";
         IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
         _ = httpClientFactory.CreateClient(Arg.Any<string>())
-            .Returns(_ => new HttpClient(new KeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
                 [$"{actorId}:metadata"] = "{\"sequence\":18}",
             })));
 
@@ -692,22 +692,6 @@ public class DaprActorQueryServiceTests {
             .FirstOrDefault(e => e.Key.Contains("{causationId}"));
         _ = dynamicEntry.ShouldNotBeNull();
         dynamicEntry!.Found.ShouldBeFalse();
-    }
-
-    private sealed class KeyRoutingHandler(IReadOnlyDictionary<string, string> keyResponses) : HttpMessageHandler {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
-            string path = request.RequestUri!.AbsolutePath;
-            int stateIndex = path.LastIndexOf("/state/", StringComparison.Ordinal);
-            string encodedKey = stateIndex >= 0 ? path[(stateIndex + "/state/".Length)..] : string.Empty;
-            string decodedKey = Uri.UnescapeDataString(encodedKey);
-            if (keyResponses.TryGetValue(decodedKey, out string? body)) {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
-                    Content = new StringContent(body, Encoding.UTF8, "application/json"),
-                });
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-        }
     }
 
     private sealed class FakeHandler(HttpStatusCode statusCode, string content) : HttpMessageHandler {

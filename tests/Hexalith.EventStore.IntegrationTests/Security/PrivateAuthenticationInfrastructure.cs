@@ -115,7 +115,12 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
         string components = _directory.CreateSubdirectory("components").FullName;
         foreach (IDaprComponentResource component in builder.Resources.OfType<IDaprComponentResource>().ToArray())
         {
-            string sourceName = component.Name == "subscriber-proof-state" ? "statestore-subscriber-proof" : component.Name;
+            string sourceName = component.Name switch
+            {
+                "subscriber-proof-state" => "statestore-subscriber-proof",
+                "tenants-statestore" => "statestore-tenants",
+                _ => component.Name,
+            };
             string source = Path.Combine(builder.AppHostDirectory, "DaprComponents", sourceName + ".yaml");
             string content = File.ReadAllText(source);
             content = Regex.Replace(content, @"(?m)(^[ \t]*- name: redisHost\r?\n[ \t]*value: )[^\r\n]*", "$1\"" + RedisEndpoint + "\"");

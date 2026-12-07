@@ -1,4 +1,10 @@
-namespace Hexalith.EventStore.AppHost.Tests.Configuration;
+using System.Globalization;
+
+using CommunityToolkit.Aspire.Hosting.Dapr;
+
+using Hexalith.EventStore.Aspire;
+
+using Microsoft.Extensions.DependencyInjection;
 
 using global::Aspire.Hosting;
 using global::Aspire.Hosting.ApplicationModel;
@@ -6,11 +12,7 @@ using global::Aspire.Hosting.Eventing;
 using global::Aspire.Hosting.Lifecycle;
 using global::Aspire.Hosting.Testing;
 
-using CommunityToolkit.Aspire.Hosting.Dapr;
-
-using Hexalith.EventStore.Aspire;
-
-using Microsoft.Extensions.DependencyInjection;
+namespace Hexalith.EventStore.AppHost.Tests.Configuration;
 
 /// <summary>
 /// Story 5.6 (R6 / R9): inspects sidecar annotations, environment bindings, and effective
@@ -92,9 +94,8 @@ public sealed class AppHostSidecarArgumentParityTests
             tenantsEnv["EventStore__Projections__ReadModelStateStoreName"].ShouldBe("tenants-statestore");
             tenantsEnv["EventStore__DataProtection__StateStoreName"].ShouldBe("tenants-statestore");
 
-            // Render effective `dapr run` CLI arguments for every sidecar resource.
-            await using DistributedApplication application = await builder.BuildAsync().ConfigureAwait(true);
-            Dictionary<string, string[]> sidecarArgs = await RenderDaprRunArgsAsync(application, builder.ExecutionContext).ConfigureAwait(true);
+            // Render effective `dapr run` CLI arguments for every sidecar resource without triggering Program.RunAsync.
+            Dictionary<string, string[]> sidecarArgs = await RenderDaprRunArgsAsync(builder).ConfigureAwait(true);
 
             // 1. eventstore: statestore + operational-statestore + pubsub + resiliency, port 3501, /alive, ACL.
             string[] eventStoreCli = sidecarArgs["eventstore"];
@@ -173,8 +174,7 @@ public sealed class AppHostSidecarArgumentParityTests
                 .CreateAsync<Projects.Hexalith_EventStore_AppHost>(["--environment=Development"])
                 .ConfigureAwait(true);
 
-            await using DistributedApplication application = await builder.BuildAsync().ConfigureAwait(true);
-            Dictionary<string, string[]> sidecarArgs = await RenderDaprRunArgsAsync(application, builder.ExecutionContext).ConfigureAwait(true);
+            Dictionary<string, string[]> sidecarArgs = await RenderDaprRunArgsAsync(builder).ConfigureAwait(true);
 
             sidecarArgs.ShouldContainKey("eventstore-test-subscriber");
             string[] subscriberCli = sidecarArgs["eventstore-test-subscriber"];
@@ -263,31 +263,51 @@ public sealed class AppHostSidecarArgumentParityTests
     }
 
     private static async Task<Dictionary<string, string[]>> RenderDaprRunArgsAsync(
-        DistributedApplication application,
-        DistributedApplicationExecutionContext executionContext)
+        IDistributedApplicationTestingBuilder builder)
     {
-        IDistributedApplicationEventing eventing = application.Services.GetRequiredService<IDistributedApplicationEventing>();
-        DistributedApplicationModel model = application.Services.GetRequiredService<DistributedApplicationModel>();
+        await using ServiceProvider services = builder.Services.BuildServiceProvider();
+        DistributedApplicationEventing eventing = new();
+        DistributedApplicationModel model = new(builder.Resources);
 
-        foreach (IDistributedApplicationEventingSubscriber subscriber in application.Services
+        foreach (IDistributedApplicationEventingSubscriber subscriber in services
             .GetServices<IDistributedApplicationEventingSubscriber>()
             .Where(static s => s.GetType().Name == "DaprDistributedApplicationLifecycleHook"))
         {
-            await subscriber.SubscribeAsync(eventing, executionContext, TestContext.Current.CancellationToken).ConfigureAwait(true);
+            await subscriber.SubscribeAsync(eventing, builder.ExecutionContext, TestContext.Current.CancellationToken).ConfigureAwait(true);
         }
 
-        await eventing.PublishAsync(new BeforeStartEvent(application.Services, model), TestContext.Current.CancellationToken).ConfigureAwait(true);
+        await eventing.PublishAsync(new BeforeStartEvent(services, model), TestContext.Current.CancellationToken).ConfigureAwait(true);
 
         Dictionary<string, string[]> result = new(StringComparer.Ordinal);
-        foreach (ExecutableResource executable in model.Resources.OfType<ExecutableResource>())
+        int syntheticPort = 45000;
+        foreach (ExecutableResource executable in model.Resources
+            .OfType<ExecutableResource>()
+            .Where(static resource => resource.Name.EndsWith("-dapr-cli", StringComparison.Ordinal)))
         {
+            foreach (EndpointAnnotation endpoint in executable.Annotations.OfType<EndpointAnnotation>())
+            {
+                int selected = endpoint.Port ?? endpoint.TargetPort ?? syntheticPort++;
+                endpoint.AllocatedEndpoint = new AllocatedEndpoint(
+                    endpoint,
+                    "127.0.0.1",
+                    selected,
+                    targetPortExpression: (endpoint.TargetPort ?? selected).ToString(CultureInfo.InvariantCulture));
+            }
+
             List<object> rawArgs = [];
             foreach (CommandLineArgsCallbackAnnotation callback in executable.Annotations.OfType<CommandLineArgsCallbackAnnotation>())
             {
                 await callback.Callback(new CommandLineArgsCallbackContext(rawArgs, executable, TestContext.Current.CancellationToken)).ConfigureAwait(true);
             }
 
-            string[] args = rawArgs.Select(static a => a?.ToString() ?? string.Empty).ToArray();
+            string[] args = new string[rawArgs.Count];
+            for (int i = 0; i < rawArgs.Count; i++)
+            {
+                args[i] = rawArgs[i] is IValueProvider provider
+                    ? (await provider.GetValueAsync(TestContext.Current.CancellationToken).ConfigureAwait(true)) ?? string.Empty
+                    : rawArgs[i]?.ToString() ?? string.Empty;
+            }
+
             int appIdIndex = Array.IndexOf(args, "--app-id");
             if (appIdIndex >= 0 && appIdIndex + 1 < args.Length)
             {

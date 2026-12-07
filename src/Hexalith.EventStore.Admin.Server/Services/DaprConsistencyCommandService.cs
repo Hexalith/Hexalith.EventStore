@@ -1,7 +1,6 @@
 using Hexalith.EventStore.Contracts.Routing;
 using System.Collections.Concurrent;
 using System.Net;
-using System.Text.Json;
 
 using Dapr.Client;
 

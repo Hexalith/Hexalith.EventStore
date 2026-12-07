@@ -28,9 +28,10 @@ public static class AspireDaprDomainModuleAspireExtensions {
             throw new InvalidOperationException("Shared DAPR infrastructure mode requires shared state-store and pub/sub components.");
         }
 
-        AspireDaprLocalServiceEndpoints.ValidateConfiguredEndpoints(
-            options.PlacementHostAddress,
-            options.SchedulerHostAddress);
+        (string? normalizedPlacementHostAddress, string? normalizedSchedulerHostAddress) =
+            AspireDaprLocalServiceEndpoints.ValidateConfiguredEndpoints(
+                options.PlacementHostAddress,
+                options.SchedulerHostAddress);
 
         foreach (IResourceBuilder<IDaprComponentResource> component in options.ComponentReferences) {
             ArgumentNullException.ThrowIfNull(component);
@@ -47,7 +48,8 @@ public static class AspireDaprDomainModuleAspireExtensions {
         }
 
         _ = project.WithDaprSidecar(sidecar => {
-            IResourceBuilder<IDaprSidecarResource> configured = sidecar.WithOptions(CreateSidecarOptions(options));
+            IResourceBuilder<IDaprSidecarResource> configured = sidecar.WithOptions(
+                CreateSidecarOptions(options, normalizedPlacementHostAddress, normalizedSchedulerHostAddress));
             HashSet<string> attachedComponents = new(StringComparer.Ordinal);
             if (options.InfrastructureMode == AspireDaprInfrastructureMode.Shared) {
                 configured = configured
@@ -67,7 +69,10 @@ public static class AspireDaprDomainModuleAspireExtensions {
         return new AspireDaprDomainModuleResource(project, options.AppId, options.InfrastructureMode);
     }
 
-    private static DaprSidecarOptions CreateSidecarOptions(AspireDaprDomainModuleOptions options) {
+    private static DaprSidecarOptions CreateSidecarOptions(
+        AspireDaprDomainModuleOptions options,
+        string? normalizedPlacementHostAddress,
+        string? normalizedSchedulerHostAddress) {
         HashSet<string> resourcesPaths = new(
             options.ResourcesPaths.Where(static path => !string.IsNullOrWhiteSpace(path)),
             StringComparer.Ordinal);
@@ -78,8 +83,8 @@ public static class AspireDaprDomainModuleAspireExtensions {
             ResourcesPaths = resourcesPaths.ToImmutableHashSet(StringComparer.Ordinal),
             AppHealthCheckPath = options.AppHealthCheckPath,
             EnableAppHealthCheck = options.EnableAppHealthCheck,
-            PlacementHostAddress = options.PlacementHostAddress,
-            SchedulerHostAddress = options.SchedulerHostAddress,
+            PlacementHostAddress = normalizedPlacementHostAddress,
+            SchedulerHostAddress = normalizedSchedulerHostAddress,
             DaprHttpPort = options.DaprHttpPort,
             AppPort = options.AppPort,
         };

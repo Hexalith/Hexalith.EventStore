@@ -62,13 +62,21 @@ public static class AspireDaprLocalServiceEndpoints
         return (resolvedPlacement, resolvedScheduler);
     }
 
-    internal static void ValidateConfiguredEndpoints(
+    /// <summary>
+    /// Validates and normalizes configured DAPR placement and scheduler host addresses,
+    /// rejecting malformed endpoints and conflicting containerized/native local runtime modes.
+    /// </summary>
+    /// <param name="placementHostAddress">The configured placement service host address, if any.</param>
+    /// <param name="schedulerHostAddress">The configured scheduler service host address, if any.</param>
+    /// <returns>The trimmed, null-normalized placement and scheduler host addresses.</returns>
+    internal static (string? PlacementHostAddress, string? SchedulerHostAddress) ValidateConfiguredEndpoints(
         string? placementHostAddress,
         string? schedulerHostAddress)
     {
         string? normalizedPlacement = ValidateOptionalConfiguredAddress(placementHostAddress, PlacementHostAddressKey);
         string? normalizedScheduler = ValidateOptionalConfiguredAddress(schedulerHostAddress, SchedulerHostAddressKey);
         ValidateEndpointPair(normalizedPlacement, normalizedScheduler);
+        return (normalizedPlacement, normalizedScheduler);
     }
 
     private static string? ResolveHostAddress(
@@ -203,11 +211,11 @@ public static class AspireDaprLocalServiceEndpoints
         (string placementHost, int placementPort) = ParseValidatedHostPort(placementHostAddress, PlacementHostAddressKey);
         (string schedulerHost, int schedulerPort) = ParseValidatedHostPort(schedulerHostAddress, SchedulerHostAddressKey);
 
-        LocalRuntimeMode placementMode = ClassifyLocalMode(placementHost, placementPort, ContainerizedPlacementPort, NativePlacementPort);
-        LocalRuntimeMode schedulerMode = ClassifyLocalMode(schedulerHost, schedulerPort, ContainerizedSchedulerPort, NativeSchedulerPort);
+        LocalDaprRuntimeMode placementMode = ClassifyLocalMode(placementHost, placementPort, ContainerizedPlacementPort, NativePlacementPort);
+        LocalDaprRuntimeMode schedulerMode = ClassifyLocalMode(schedulerHost, schedulerPort, ContainerizedSchedulerPort, NativeSchedulerPort);
 
-        if (placementMode != LocalRuntimeMode.Custom
-            && schedulerMode != LocalRuntimeMode.Custom
+        if (placementMode != LocalDaprRuntimeMode.Custom
+            && schedulerMode != LocalDaprRuntimeMode.Custom
             && placementMode != schedulerMode)
         {
             throw new InvalidOperationException(
@@ -217,7 +225,7 @@ public static class AspireDaprLocalServiceEndpoints
         }
     }
 
-    private static LocalRuntimeMode ClassifyLocalMode(
+    private static LocalDaprRuntimeMode ClassifyLocalMode(
         string host,
         int port,
         int containerizedPort,
@@ -225,20 +233,20 @@ public static class AspireDaprLocalServiceEndpoints
     {
         if (!IsLoopbackHost(host))
         {
-            return LocalRuntimeMode.Custom;
+            return LocalDaprRuntimeMode.Custom;
         }
 
         if (port == containerizedPort)
         {
-            return LocalRuntimeMode.Containerized;
+            return LocalDaprRuntimeMode.Containerized;
         }
 
         if (port == nativePort)
         {
-            return LocalRuntimeMode.Native;
+            return LocalDaprRuntimeMode.Native;
         }
 
-        return LocalRuntimeMode.Custom;
+        return LocalDaprRuntimeMode.Custom;
     }
 
     private static bool IsLoopbackHost(string host)
@@ -276,12 +284,5 @@ public static class AspireDaprLocalServiceEndpoints
         {
             return false;
         }
-    }
-
-    private enum LocalRuntimeMode
-    {
-        Custom = 0,
-        Containerized = 1,
-        Native = 2,
     }
 }

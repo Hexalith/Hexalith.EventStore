@@ -138,14 +138,29 @@ public static class HexalithEventStoreDomainModuleExtensions {
                 $"Resource '{appId}' option '{nameof(dedicatedStateStore)}' must not reference EventStore's actor state store '{eventStore.StateStore.Resource.Name}'.");
         }
 
+        if (eventStore.OperationalStateStore is not null
+            && string.Equals(dedicatedStateStore.Resource.Name, eventStore.OperationalStateStore.Resource.Name, StringComparison.Ordinal)) {
+            throw new InvalidDataException(
+                $"Resource '{appId}' option '{nameof(dedicatedStateStore)}' must not reference EventStore's operational state store '{eventStore.OperationalStateStore.Resource.Name}'.");
+        }
+
         if (string.Equals(dedicatedStateStore.Resource.Name, eventStore.PubSub.Resource.Name, StringComparison.Ordinal)) {
             throw new InvalidDataException(
                 $"Resource '{appId}' option '{nameof(dedicatedStateStore)}' must not reference pub/sub component '{eventStore.PubSub.Resource.Name}'.");
         }
 
-        string[] resourcesPaths = string.IsNullOrWhiteSpace(resiliencyResourcesPath)
+        string? resolvedDaprConfigPath = HexalithEventStoreExtensions.ValidateOptionalReadableFile(
+            daprConfigPath,
+            appId,
+            nameof(daprConfigPath));
+        string? resolvedResiliencyResourcesPath = HexalithEventStoreExtensions.ValidateOptionalResiliencyDirectory(
+            resiliencyResourcesPath,
+            appId,
+            nameof(resiliencyResourcesPath));
+
+        string[] resourcesPaths = resolvedResiliencyResourcesPath is null
             ? []
-            : [Path.GetFullPath(resiliencyResourcesPath)];
+            : [resolvedResiliencyResourcesPath];
         string stateStoreName = dedicatedStateStore.Resource.Name;
 
         return domainModule
@@ -156,7 +171,7 @@ public static class HexalithEventStoreDomainModuleExtensions {
             .AddAspireDaprDomainModule(new AspireDaprDomainModuleOptions(
                 appId,
                 AspireDaprInfrastructureMode.Isolated) {
-                Config = daprConfigPath,
+                Config = resolvedDaprConfigPath,
                 ResourcesPaths = resourcesPaths,
                 ComponentReferences = [dedicatedStateStore],
                 References = [eventStore.EventStore],

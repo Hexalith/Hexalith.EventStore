@@ -1,5 +1,3 @@
-namespace Hexalith.EventStore.AppHost.Tests.Configuration;
-
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -9,6 +7,8 @@ using System.Text.Json;
 
 using Hexalith.EventStore.AppHost;
 using Hexalith.EventStore.Aspire;
+
+namespace Hexalith.EventStore.AppHost.Tests.Configuration;
 
 /// <summary>
 /// Story 5.6 (R6 / R15): focused local <c>daprd</c> startup + <c>/v1.0/metadata</c> probe
@@ -57,7 +57,7 @@ public sealed class AppHostDaprMetadataLiveProbeTests
         eventStoreComponents["statestore"].ShouldBe("state.redis/v1");
         eventStoreComponents["operational-statestore"].ShouldBe("state.redis/v1");
         eventStoreComponents["pubsub"].ShouldBe("pubsub.redis/v1");
-        eventStoreLogs.ShouldContain("Resiliency configuration loaded", Case.Insensitive);
+        eventStoreLogs.ShouldContain("Loading Resiliency configuration: resiliency", Case.Insensitive);
         eventStoreLogs.ShouldNotContain("no such host", Case.Insensitive);
         eventStoreLogs.ShouldNotContain("duplicate definition", Case.Insensitive);
 
@@ -73,10 +73,10 @@ public sealed class AppHostDaprMetadataLiveProbeTests
 
         adminComponents.Keys.Order(StringComparer.Ordinal).ShouldBe(["operational-statestore"]);
         adminComponents["operational-statestore"].ShouldBe("state.redis/v1");
-        adminLogs.ShouldContain("Resiliency configuration loaded", Case.Insensitive);
+        adminLogs.ShouldContain("Loading Resiliency configuration: resiliency", Case.Insensitive);
 
         // 3. tenants sidecar: tenants-statestore + resiliency ONLY (no statestore, no pubsub).
-        (Dictionary<string, string> tenantsComponents, _) = await ProbeSidecarAsync(
+        (Dictionary<string, string> tenantsComponents, string tenantsLogs) = await ProbeSidecarAsync(
             daprdPath,
             "tenants",
             [
@@ -87,15 +87,17 @@ public sealed class AppHostDaprMetadataLiveProbeTests
 
         tenantsComponents.Keys.Order(StringComparer.Ordinal).ShouldBe(["tenants-statestore"]);
         tenantsComponents["tenants-statestore"].ShouldBe("state.redis/v1");
+        tenantsLogs.ShouldContain("Loading Resiliency configuration: resiliency", Case.Insensitive);
 
         // 4. Service-invocation-only sidecar with EmptyResourcesPath: ZERO components (no ~/.dapr/components fallback).
-        (Dictionary<string, string> isolatedComponents, _) = await ProbeSidecarAsync(
+        (Dictionary<string, string> isolatedComponents, string isolatedLogs) = await ProbeSidecarAsync(
             daprdPath,
             "sample",
             [staged.EmptyResourcesPath],
             TestContext.Current.CancellationToken).ConfigureAwait(true);
 
         isolatedComponents.ShouldBeEmpty();
+        isolatedLogs.ShouldNotContain("Loading Resiliency configuration", Case.Insensitive);
     }
 
     private static async Task<(Dictionary<string, string> Components, string Logs)> ProbeSidecarAsync(

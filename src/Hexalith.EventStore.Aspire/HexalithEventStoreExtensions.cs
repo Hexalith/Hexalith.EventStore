@@ -265,7 +265,8 @@ public static class HexalithEventStoreExtensions {
         ArgumentOutOfRangeException.ThrowIfLessThan(eventStoreDaprHttpPort, 1024);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(eventStoreDaprHttpPort, 65535);
 
-        AspireDaprLocalServiceEndpoints.ValidateConfiguredEndpoints(daprPlacementHostAddress, daprSchedulerHostAddress);
+        (string? normalizedPlacementHostAddress, string? normalizedSchedulerHostAddress) =
+            AspireDaprLocalServiceEndpoints.ValidateConfiguredEndpoints(daprPlacementHostAddress, daprSchedulerHostAddress);
 
         if (string.Equals(stateStoreComponentName, pubSubComponentName, StringComparison.Ordinal)) {
             throw new InvalidDataException(
@@ -281,43 +282,63 @@ public static class HexalithEventStoreExtensions {
             eventStoreDaprConfigPath,
             "eventstore",
             nameof(eventStoreDaprConfigPath));
-        string? resolvedAdminServerDaprConfigPath = adminServer is not null
-            ? ValidateOptionalReadableFile(adminServerDaprConfigPath, "eventstore-admin", nameof(adminServerDaprConfigPath))
-            : null;
+        string? resolvedAdminServerDaprConfigPath = ValidateOptionalReadableFile(
+            adminServerDaprConfigPath,
+            "eventstore-admin",
+            nameof(adminServerDaprConfigPath));
+        string? resolvedResiliencyConfigPath = ValidateOptionalReadableFile(
+            resiliencyConfigPath,
+            "eventstore-admin",
+            nameof(resiliencyConfigPath));
 
         // Redis is provided by `dapr init` at localhost:6379, not managed by Aspire.
         // The checked-in statestore.yaml is the preferred local source of truth. The
         // fallback below exists for external consumers that use this hosting extension
         // without an AppHost-owned DAPR components directory.
-        string? resolvedStateStoreComponentPath = string.IsNullOrWhiteSpace(stateStoreComponentPath)
-            ? null
-            : Path.GetFullPath(stateStoreComponentPath);
-        if (resolvedStateStoreComponentPath is not null && !File.Exists(resolvedStateStoreComponentPath)) {
-            throw new FileNotFoundException(
-                $"Resource 'eventstore' option '{nameof(stateStoreComponentPath)}': DAPR state-store component YAML not found at '{resolvedStateStoreComponentPath}'.",
-                resolvedStateStoreComponentPath);
+        string? resolvedStateStoreComponentPath = NormalizeOptionalPath(
+            stateStoreComponentPath,
+            "eventstore",
+            nameof(stateStoreComponentPath));
+        if (resolvedStateStoreComponentPath is not null) {
+            if (!File.Exists(resolvedStateStoreComponentPath)) {
+                throw new FileNotFoundException(
+                    $"Resource 'eventstore' option '{nameof(stateStoreComponentPath)}': DAPR state-store component YAML not found at '{resolvedStateStoreComponentPath}'.",
+                    resolvedStateStoreComponentPath);
+            }
+
+            EnsureFileReadable(resolvedStateStoreComponentPath, "eventstore", nameof(stateStoreComponentPath));
         }
 
         // When a pub/sub component YAML is supplied, source the "pubsub" component from that file via
         // LocalPath instead of generating one. Generating a second "pubsub" while the same-named file is
         // also loaded from the DAPR resources directory makes daprd fail component validation with a
         // "duplicate definition of Component name pubsub" error and the sidecar never starts.
-        string? resolvedPubSubComponentPath = string.IsNullOrWhiteSpace(pubSubComponentPath)
-            ? null
-            : Path.GetFullPath(pubSubComponentPath);
-        if (resolvedPubSubComponentPath is not null && !File.Exists(resolvedPubSubComponentPath)) {
-            throw new FileNotFoundException(
-                $"Resource 'eventstore' option '{nameof(pubSubComponentPath)}': DAPR pub/sub component YAML not found at '{resolvedPubSubComponentPath}'.",
-                resolvedPubSubComponentPath);
+        string? resolvedPubSubComponentPath = NormalizeOptionalPath(
+            pubSubComponentPath,
+            "eventstore",
+            nameof(pubSubComponentPath));
+        if (resolvedPubSubComponentPath is not null) {
+            if (!File.Exists(resolvedPubSubComponentPath)) {
+                throw new FileNotFoundException(
+                    $"Resource 'eventstore' option '{nameof(pubSubComponentPath)}': DAPR pub/sub component YAML not found at '{resolvedPubSubComponentPath}'.",
+                    resolvedPubSubComponentPath);
+            }
+
+            EnsureFileReadable(resolvedPubSubComponentPath, "eventstore", nameof(pubSubComponentPath));
         }
 
-        string? resolvedOperationalStateStoreComponentPath = string.IsNullOrWhiteSpace(operationalStateStoreComponentPath)
-            ? null
-            : Path.GetFullPath(operationalStateStoreComponentPath);
-        if (resolvedOperationalStateStoreComponentPath is not null && !File.Exists(resolvedOperationalStateStoreComponentPath)) {
-            throw new FileNotFoundException(
-                $"Resource 'eventstore' option '{nameof(operationalStateStoreComponentPath)}': DAPR operational state-store component YAML not found at '{resolvedOperationalStateStoreComponentPath}'.",
-                resolvedOperationalStateStoreComponentPath);
+        string? resolvedOperationalStateStoreComponentPath = NormalizeOptionalPath(
+            operationalStateStoreComponentPath,
+            "eventstore",
+            nameof(operationalStateStoreComponentPath));
+        if (resolvedOperationalStateStoreComponentPath is not null) {
+            if (!File.Exists(resolvedOperationalStateStoreComponentPath)) {
+                throw new FileNotFoundException(
+                    $"Resource 'eventstore' option '{nameof(operationalStateStoreComponentPath)}': DAPR operational state-store component YAML not found at '{resolvedOperationalStateStoreComponentPath}'.",
+                    resolvedOperationalStateStoreComponentPath);
+            }
+
+            EnsureFileReadable(resolvedOperationalStateStoreComponentPath, "eventstore", nameof(operationalStateStoreComponentPath));
         }
 
         if (operationalStateStoreComponentName is not null && string.IsNullOrWhiteSpace(operationalStateStoreComponentName)) {
@@ -364,11 +385,12 @@ public static class HexalithEventStoreExtensions {
             "eventstore-admin-ui",
             nameof(emptyResourcesPath));
 
-        IResourceBuilder<IDaprComponentResource> stateStore = string.IsNullOrWhiteSpace(stateStoreComponentPath)
+        IResourceBuilder<IDaprComponentResource> stateStore = resolvedStateStoreComponentPath is null
             ? builder
                 .AddDaprComponent(stateStoreComponentName, "state.redis")
                 .WithMetadata("actorStateStore", "true")
                 .WithMetadata("redisHost", LocalDaprRedisHost)
+                .WithMetadata("redisDB", "0")
                 .WithMetadata("keyPrefix", "none")
             : builder.AddDaprComponent(
                 stateStoreComponentName,
@@ -382,13 +404,14 @@ public static class HexalithEventStoreExtensions {
                     .AddDaprComponent(effectiveOperationalStateStoreName, "state.redis")
                     .WithMetadata("actorStateStore", "false")
                     .WithMetadata("redisHost", LocalDaprRedisHost)
+                    .WithMetadata("redisDB", "1")
                     .WithMetadata("keyPrefix", "none")
                 : builder.AddDaprComponent(
                     effectiveOperationalStateStoreName,
                     "state.redis",
                     new DaprComponentOptions { LocalPath = resolvedOperationalStateStoreComponentPath });
 
-        IResourceBuilder<IDaprComponentResource> pubSub = string.IsNullOrWhiteSpace(pubSubComponentPath)
+        IResourceBuilder<IDaprComponentResource> pubSub = resolvedPubSubComponentPath is null
             ? builder
                 .AddDaprPubSub(pubSubComponentName)
                 .WithMetadata("redisHost", LocalDaprRedisHost)
@@ -423,8 +446,8 @@ public static class HexalithEventStoreExtensions {
                         AppId = "eventstore",
                         DaprHttpPort = eventStoreDaprHttpPort,
                         Config = resolvedEventStoreDaprConfigPath,
-                        PlacementHostAddress = daprPlacementHostAddress,
-                        SchedulerHostAddress = daprSchedulerHostAddress,
+                        PlacementHostAddress = normalizedPlacementHostAddress,
+                        SchedulerHostAddress = normalizedSchedulerHostAddress,
                         EnableAppHealthCheck = true,
                         AppHealthCheckPath = DaprAppHealthCheckPath,
                         ResourcesPaths = resiliencyPaths,
@@ -468,16 +491,16 @@ public static class HexalithEventStoreExtensions {
                 .WithOptions(new DaprSidecarOptions {
                     AppId = "eventstore-admin",
                     Config = resolvedAdminServerDaprConfigPath,
-                    PlacementHostAddress = daprPlacementHostAddress,
-                    SchedulerHostAddress = daprSchedulerHostAddress,
+                    PlacementHostAddress = normalizedPlacementHostAddress,
+                    SchedulerHostAddress = normalizedSchedulerHostAddress,
                     EnableAppHealthCheck = true,
                     AppHealthCheckPath = DaprAppHealthCheckPath,
                     ResourcesPaths = resiliencyPaths,
                 })
                 .WithReference(operationalStateStore ?? stateStore));
 
-            if (!builder.ExecutionContext.IsPublishMode && !string.IsNullOrWhiteSpace(resiliencyConfigPath)) {
-                _ = adminServer.WithEnvironment("AdminServer__ResiliencyConfigPath", resiliencyConfigPath);
+            if (!builder.ExecutionContext.IsPublishMode && resolvedResiliencyConfigPath is not null) {
+                _ = adminServer.WithEnvironment("AdminServer__ResiliencyConfigPath", resolvedResiliencyConfigPath);
             }
 
             // Wire Admin.UI. It invokes Admin.Server via DAPR service invocation (D13) and mounts
@@ -495,8 +518,8 @@ public static class HexalithEventStoreExtensions {
                     .WithDaprSidecar(sidecar => sidecar
                         .WithOptions(new DaprSidecarOptions {
                             AppId = "eventstore-admin-ui",
-                            PlacementHostAddress = daprPlacementHostAddress,
-                            SchedulerHostAddress = daprSchedulerHostAddress,
+                            PlacementHostAddress = normalizedPlacementHostAddress,
+                            SchedulerHostAddress = normalizedSchedulerHostAddress,
                             ResourcesPaths = emptyPaths,
                         }));
             }
@@ -507,14 +530,22 @@ public static class HexalithEventStoreExtensions {
         };
     }
 
-    private static string? ValidateOptionalReadableFile(string? path, string resourceName, string optionName)
+    /// <summary>
+    /// Validates an optional DAPR file path, rejecting non-empty whitespace-only values, missing files,
+    /// and unreadable files.
+    /// </summary>
+    /// <param name="path">The optional file path.</param>
+    /// <param name="resourceName">The owning resource name for diagnostics.</param>
+    /// <param name="optionName">The parameter or option name for diagnostics.</param>
+    /// <returns>The full validated file path, or <c>null</c> when omitted.</returns>
+    internal static string? ValidateOptionalReadableFile(string? path, string resourceName, string optionName)
     {
-        if (string.IsNullOrWhiteSpace(path))
+        string? resolved = NormalizeOptionalPath(path, resourceName, optionName);
+        if (resolved is null)
         {
             return null;
         }
 
-        string resolved = Path.GetFullPath(path);
         if (!File.Exists(resolved))
         {
             throw new FileNotFoundException(
@@ -526,14 +557,22 @@ public static class HexalithEventStoreExtensions {
         return resolved;
     }
 
-    private static string? ValidateOptionalResiliencyDirectory(string? directoryPath, string resourceName, string optionName)
+    /// <summary>
+    /// Validates an optional isolated DAPR resiliency directory, rejecting non-empty whitespace-only values,
+    /// missing directories, broad directories containing multiple entries, and non-<c>Resiliency</c> YAML files.
+    /// </summary>
+    /// <param name="directoryPath">The optional resiliency directory path.</param>
+    /// <param name="resourceName">The owning resource name for diagnostics.</param>
+    /// <param name="optionName">The parameter or option name for diagnostics.</param>
+    /// <returns>The full validated directory path, or <c>null</c> when omitted.</returns>
+    internal static string? ValidateOptionalResiliencyDirectory(string? directoryPath, string resourceName, string optionName)
     {
-        if (string.IsNullOrWhiteSpace(directoryPath))
+        string? resolved = NormalizeOptionalPath(directoryPath, resourceName, optionName);
+        if (resolved is null)
         {
             return null;
         }
 
-        string resolved = Path.GetFullPath(directoryPath);
         if (!Directory.Exists(resolved))
         {
             throw new DirectoryNotFoundException(
@@ -574,12 +613,12 @@ public static class HexalithEventStoreExtensions {
 
     private static string? ValidateOptionalEmptyDirectory(string? directoryPath, string resourceName, string optionName)
     {
-        if (string.IsNullOrWhiteSpace(directoryPath))
+        string? resolved = NormalizeOptionalPath(directoryPath, resourceName, optionName);
+        if (resolved is null)
         {
             return null;
         }
 
-        string resolved = Path.GetFullPath(directoryPath);
         if (!Directory.Exists(resolved))
         {
             throw new DirectoryNotFoundException(
@@ -594,6 +633,24 @@ public static class HexalithEventStoreExtensions {
         }
 
         return resolved;
+    }
+
+    private static string? NormalizeOptionalPath(string? path, string resourceName, string optionName)
+    {
+        if (path is null || path.Length == 0)
+        {
+            return null;
+        }
+
+        string trimmed = path.Trim();
+        if (trimmed.Length == 0)
+        {
+            throw new ArgumentException(
+                $"Resource '{resourceName}' option '{optionName}': DAPR path must not be whitespace-only.",
+                optionName);
+        }
+
+        return Path.GetFullPath(trimmed);
     }
 
     private static void EnsureFileReadable(string path, string resourceName, string optionName)

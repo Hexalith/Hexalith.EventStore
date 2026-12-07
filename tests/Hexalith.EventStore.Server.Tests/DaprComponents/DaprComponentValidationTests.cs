@@ -20,6 +20,7 @@ public class DaprComponentValidationTests {
     private static readonly string StateStorePath = Path.Combine(DaprComponentsDir, "statestore.yaml");
     private static readonly string OperationalStateStorePath = Path.Combine(DaprComponentsDir, "operational-statestore.yaml");
     private static readonly string TenantsStateStorePath = Path.Combine(DaprComponentsDir, "statestore-tenants.yaml");
+    private static readonly string SubscriberProofStateStorePath = Path.Combine(DaprComponentsDir, "statestore-subscriber-proof.yaml");
     private static readonly string PubSubPath = Path.Combine(DaprComponentsDir, "pubsub.yaml");
     private static readonly string ResiliencyPath = Path.Combine(DaprComponentsDir, "resiliency.yaml");
     private static readonly string EventStoreAccessControlPath = Path.Combine(DaprComponentsDir, "accesscontrol.yaml");
@@ -86,6 +87,23 @@ public class DaprComponentValidationTests {
         List<object>? scopes = GetScopes(doc);
         _ = scopes.ShouldNotBeNull();
         scopes.Select(s => s?.ToString()).ShouldBe(["tenants"]);
+    }
+
+    [Fact]
+    public void SubscriberProofStateStoreComponent_IsNonActorScopedOnlyToTestSubscriberOnDb3() {
+        Dictionary<string, object> doc = LoadYaml(SubscriberProofStateStorePath);
+
+        Nav(doc, "metadata", "name")?.ToString().ShouldBe("subscriber-proof-state");
+        Nav(doc, "spec", "type")?.ToString().ShouldBe("state.redis");
+        GetComponentMetadataValue(doc, "redisHost").ShouldBe("localhost:6379");
+        GetComponentMetadataValue(doc, "redisPassword").ShouldBe(string.Empty);
+        GetComponentMetadataValue(doc, "redisDB").ShouldBe("3");
+        GetComponentMetadataValue(doc, "actorStateStore").ShouldBe("false");
+        GetComponentMetadataValue(doc, "keyPrefix").ShouldBe("appid");
+
+        List<object>? scopes = GetScopes(doc);
+        _ = scopes.ShouldNotBeNull();
+        scopes.Select(s => s?.ToString()).ShouldBe(["eventstore-test-subscriber"]);
     }
 
     [Fact]

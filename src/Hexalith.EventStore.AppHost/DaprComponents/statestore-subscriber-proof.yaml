@@ -11,6 +11,10 @@ spec:
       value: "localhost:6379"
     - name: redisPassword
       value: ""
+    - name: redisDB
+      value: "3"
+    - name: actorStateStore
+      value: "false"
     - name: keyPrefix
       value: "appid"
 scopes:

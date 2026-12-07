@@ -159,28 +159,63 @@ internal static class DaprComponentPathResolver
     }
 
     private static string ResolveRealDirectoryPath(string directoryPath)
-    {
-        DirectoryInfo info = new(directoryPath);
-        FileSystemInfo? resolved = info.Exists ? Directory.ResolveLinkTarget(directoryPath, returnFinalTarget: true) : null;
-        return Path.GetFullPath(resolved?.FullName ?? directoryPath);
-    }
+        => ResolveRealPath(directoryPath);
 
     private static string ResolveRealFilePath(string filePath)
+        => ResolveRealPath(filePath);
+
+    private static string ResolveRealPath(string path, int remainingHops = 40)
     {
-        FileSystemInfo? fileTarget = File.ResolveLinkTarget(filePath, returnFinalTarget: true);
-        if (fileTarget is not null)
+        if (remainingHops <= 0)
         {
-            return Path.GetFullPath(fileTarget.FullName);
+            throw new InvalidDataException($"Too many symbolic link hops while resolving '{path}'.");
         }
 
-        string? directory = Path.GetDirectoryName(filePath);
-        if (string.IsNullOrEmpty(directory))
+        string fullPath = Path.GetFullPath(path);
+        string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+        string remainder = fullPath[root.Length..];
+        string[] segments = remainder.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+
+        string current = root;
+        for (int i = 0; i < segments.Length; i++)
         {
-            return Path.GetFullPath(filePath);
+            string next = Path.Combine(current, segments[i]);
+            FileSystemInfo? target = TryResolveLinkTarget(next);
+            if (target is not null)
+            {
+                string resolvedTarget = Path.IsPathRooted(target.FullName)
+                    ? Path.GetFullPath(target.FullName)
+                    : Path.GetFullPath(Path.Combine(current, target.FullName));
+                if (i + 1 < segments.Length)
+                {
+                    string remainingSubPath = Path.Combine(segments[(i + 1)..]);
+                    return ResolveRealPath(Path.Combine(resolvedTarget, remainingSubPath), remainingHops - 1);
+                }
+
+                return ResolveRealPath(resolvedTarget, remainingHops - 1);
+            }
+
+            current = next;
         }
 
-        string realDirectory = ResolveRealDirectoryPath(directory);
-        return Path.GetFullPath(Path.Combine(realDirectory, Path.GetFileName(filePath)));
+        return Path.GetFullPath(current);
+    }
+
+    private static FileSystemInfo? TryResolveLinkTarget(string candidatePath)
+    {
+        if (Directory.Exists(candidatePath))
+        {
+            return Directory.ResolveLinkTarget(candidatePath, returnFinalTarget: false);
+        }
+
+        if (File.Exists(candidatePath))
+        {
+            return File.ResolveLinkTarget(candidatePath, returnFinalTarget: false);
+        }
+
+        return null;
     }
 
     private static bool IsPathWithinRoot(string rootPath, string candidatePath)
