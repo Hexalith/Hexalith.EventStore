@@ -7,10 +7,23 @@
   "inventory_basis": "acceptance_criteria",
   "gate_basis": "priority_thresholds",
   "source_sha": "516f2489f6586d35eee58f1158a840c404632637",
+  "runKey": "story-eventstore--e3-s15",
+  "storyId": "3.15",
+  "storyKey": "eventstore--e3-s15",
+  "ticketRef": "3.15 @ _bmad-output/initiative-eventstore/tickets/epic-maintainers-can-release-reproducible-verifiable-artifacts",
+  "storyFile": "",
   "target": {
     "type": "story",
     "id": "3.15",
     "label": "Story 3.15 Corrected Deployed Runtime Parity Closure"
+  },
+  "migratedFrom": {
+    "path": "_bmad-output/test-artifacts/e2e-trace-summary.json",
+    "trace_report_path": "_bmad-output/test-artifacts/traceability-matrix.md",
+    "runKey": "",
+    "storyId": "3.15",
+    "storyKey": "",
+    "ticketRef": ""
   },
   "decision_mode": "deterministic",
   "evaluator": "Administrator",
@@ -21,6 +34,18 @@
     "sources": [
       "_bmad-output/implementation-artifacts/spec-3-15-corrected-deployed-runtime-parity-closure.md",
       "_bmad-output/planning-artifacts/epics.md#story-315-corrected-deployed-runtime-parity-closure"
+    ],
+    "resolvedSources": [
+      {
+        "original": "_bmad-output/implementation-artifacts/spec-3-15-corrected-deployed-runtime-parity-closure.md",
+        "current": "_bmad-output/initiative-eventstore/tickets/epic-maintainers-can-release-reproducible-verifiable-artifacts/tickets/story-corrected-deployed-runtime-parity-closure-plan.md",
+        "status": "resolved"
+      },
+      {
+        "original": "_bmad-output/planning-artifacts/epics.md#story-315-corrected-deployed-runtime-parity-closure",
+        "current": "_bmad-output/initiative-eventstore/archive-v6/epics.md#story-315-corrected-deployed-runtime-parity-closure",
+        "status": "resolved"
+      }
     ],
     "external_pointer_status": "not_used",
     "synthetic": false
@@ -128,7 +153,7 @@
     }
   ],
   "links": {
-    "trace_report_path": "_bmad-output/test-artifacts/traceability-matrix.md",
+    "trace_report_path": "_bmad-output/test-artifacts/trace/traceability-matrix-story-eventstore--e3-s15.md",
     "trace_report_url": "",
     "artifact_url": "",
     "journey_evidence_url": ""

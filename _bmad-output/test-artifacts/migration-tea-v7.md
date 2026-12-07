@@ -1,7 +1,7 @@
 ---
 type: migration
 title: 'TEA story outputs migration to v7 ticket keys'
-status: draft
+status: done
 created: '2026-12-07'
 backup: '.tea-v7-migration-backup-20261207-2308/'
 ---
@@ -35,9 +35,9 @@ backup: '.tea-v7-migration-backup-20261207-2308/'
 
 | Old path | New path | Disposition | State |
 | --- | --- | --- | --- |
-| `_bmad-output/test-artifacts/traceability-matrix.md` | `_bmad-output/test-artifacts/trace/traceability-matrix-story-eventstore--e3-s15.md` | `adopted` | `pending` |
-| `_bmad-output/test-artifacts/e2e-trace-summary.json` | `_bmad-output/test-artifacts/trace/e2e-trace-summary-story-eventstore--e3-s15.json` | `adopted` | `pending` |
-| `_bmad-output/test-artifacts/gate-decision.json` | `_bmad-output/test-artifacts/trace/gate-decision-story-eventstore--e3-s15.json` | `adopted` | `pending` |
+| `_bmad-output/test-artifacts/traceability-matrix.md` | `_bmad-output/test-artifacts/trace/traceability-matrix-story-eventstore--e3-s15.md` | `adopted` | `rewritten` |
+| `_bmad-output/test-artifacts/e2e-trace-summary.json` | `_bmad-output/test-artifacts/trace/e2e-trace-summary-story-eventstore--e3-s15.json` | `adopted` | `rewritten` |
+| `_bmad-output/test-artifacts/gate-decision.json` | `_bmad-output/test-artifacts/trace/gate-decision-story-eventstore--e3-s15.json` | `adopted` | `rewritten` |
 
 ### Identity & Link Field Changes
 
@@ -113,4 +113,12 @@ None.
 
 ## Checklist Results
 
-*(To be recorded after approved moves and rewrites are applied.)*
+1. **Planned paths & no overwrites:** PASS — All 3 approved files sit at their planned paths under `_bmad-output/test-artifacts/trace/`; old root files are removed; no pre-existing destination existed or was overwritten.
+2. **Git rename history & backup excluded:** PASS — `git mv` committed alone (`ca8c6a5e1`, 100% rename); `git log --follow` reaches prior commits back to `f2d2575cb` for all 3 files (4, 4, and 7 commits respectively); `.tea-v7-migration-backup-20261207-2308/` is gitignored with `*` and excluded from all commits.
+3. **One set per workflow & preserved folder:** PASS — `_bmad-output/test-artifacts/trace/` holds exactly one set for `eventstore--e3-s15` (no duplicates, 0 conflicts).
+4. **Checkpoint identity & preserved status/evidence:** PASS — Verified `runKey = "story-eventstore--e3-s15"`, `storyId = "3.15"`, `storyKey = "eventstore--e3-s15"`, `ticketRef`, and updated `links.trace_report_path` / body references match new locations; `stepsCompleted`, `lastStep`, `lastSaved`, `collectionStatus` / `collection_status` (`SUPERSEDED`), `gate_status` (`SUPERSEDED`), `coverage`, `tests`, and `rationale` equal the backup copies.
+5. **In-progress checkpoint resume:** N/A (PASS) — The migrated Trace run completed all 5 steps (`lastStep: 'step-05-gate-decision'`); no in-progress checkpoints existed.
+6. **Verbatim citations & `resolvedSources`:** PASS — `inputDocuments`, `oracleSources`, and `oracle.sources` are byte-identical to the backup; all 6 citation rows are marked `resolved` and every target file exists on disk.
+7. **Preserved conflict files:** N/A (PASS) — Zero conflicts occurred; no `migration-tea-v7-preserved/` files were required.
+8. **Idempotency & resume safety:** PASS — `migration-tea-v7.md` is now `status: done` with 0 unresolved sets and 0 remaining pre-v7 story outputs under `_bmad-output/test-artifacts/`; re-running detects completion and changes no files.
+9. **Backup completeness:** PASS — `.tea-v7-migration-backup-20261207-2308/` holds all 8 files that existed under `_bmad-output/test-artifacts/` before the migration (3 Trace files + 5 runtime evidence files).

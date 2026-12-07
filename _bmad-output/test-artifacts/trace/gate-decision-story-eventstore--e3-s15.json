@@ -2,10 +2,23 @@
   "schema_version": "0.1.0",
   "evaluated_at": "2026-08-22T15:17:03Z",
   "repo": "eventstore",
+  "runKey": "story-eventstore--e3-s15",
+  "storyId": "3.15",
+  "storyKey": "eventstore--e3-s15",
+  "ticketRef": "3.15 @ _bmad-output/initiative-eventstore/tickets/epic-maintainers-can-release-reproducible-verifiable-artifacts",
+  "storyFile": "",
   "target": {
     "type": "story",
     "id": "3.15",
     "label": "Story 3.15 Corrected Deployed Runtime Parity Closure"
+  },
+  "migratedFrom": {
+    "path": "_bmad-output/test-artifacts/gate-decision.json",
+    "trace_report_path": "_bmad-output/test-artifacts/traceability-matrix.md",
+    "runKey": "",
+    "storyId": "3.15",
+    "storyKey": "",
+    "ticketRef": ""
   },
   "collection_status": "SUPERSEDED",
   "gate_basis": "priority_thresholds",
@@ -16,7 +29,7 @@
   "overall_status": "SUPERSEDED",
   "critical_open": 0,
   "links": {
-    "trace_report_path": "_bmad-output/test-artifacts/traceability-matrix.md",
+    "trace_report_path": "_bmad-output/test-artifacts/trace/traceability-matrix-story-eventstore--e3-s15.md",
     "trace_report_url": "",
     "artifact_url": "",
     "journey_evidence_url": ""

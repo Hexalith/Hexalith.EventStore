@@ -1,4 +1,13 @@
 ---
+runScope: 'story'
+runKey: 'story-eventstore--e3-s15'
+storyId: '3.15'
+storyKey: 'eventstore--e3-s15'
+ticketRef: '3.15 @ _bmad-output/initiative-eventstore/tickets/epic-maintainers-can-release-reproducible-verifiable-artifacts'
+storyFile: ''
+targetType: 'story'
+targetId: '3.15'
+targetLabel: 'Story 3.15 Corrected Deployed Runtime Parity Closure'
 stepsCompleted: ['step-01-load-context', 'step-02-discover-tests', 'step-03-map-criteria', 'step-04-analyze-gaps', 'step-05-gate-decision']
 lastStep: 'step-05-gate-decision'
 lastSaved: '2026-08-22'
@@ -15,6 +24,31 @@ oracleResolutionMode: 'formal_requirements'
 oracleSources:
   - '_bmad-output/implementation-artifacts/spec-3-15-corrected-deployed-runtime-parity-closure.md'
   - '_bmad-output/planning-artifacts/epics.md#story-315-corrected-deployed-runtime-parity-closure'
+resolvedSources:
+  - original: '_bmad-output/implementation-artifacts/spec-3-15-corrected-deployed-runtime-parity-closure.md'
+    current: '_bmad-output/initiative-eventstore/tickets/epic-maintainers-can-release-reproducible-verifiable-artifacts/tickets/story-corrected-deployed-runtime-parity-closure-plan.md'
+    status: 'resolved'
+  - original: '_bmad-output/implementation-artifacts/epic-3-context.md'
+    current: '_bmad-output/initiative-eventstore/archive-v6/implementation/epic-3-context.md'
+    status: 'resolved'
+  - original: '_bmad-output/planning-artifacts/epics.md'
+    current: '_bmad-output/initiative-eventstore/archive-v6/epics.md'
+    status: 'resolved'
+  - original: '_bmad-output/planning-artifacts/epics.md#story-315-corrected-deployed-runtime-parity-closure'
+    current: '_bmad-output/initiative-eventstore/archive-v6/epics.md#story-315-corrected-deployed-runtime-parity-closure'
+    status: 'resolved'
+  - original: '_bmad-output/planning-artifacts/architecture.md'
+    current: '_bmad-output/initiative-eventstore/architecture-eventstore/architecture-eventstore.md'
+    status: 'resolved'
+  - original: '_bmad-output/planning-artifacts/prd.md'
+    current: '_bmad-output/initiative-eventstore/prd-eventstore/prd-eventstore.md'
+    status: 'resolved'
+migratedFrom:
+  path: '_bmad-output/test-artifacts/traceability-matrix.md'
+  runKey: ''
+  storyId: '3.15'
+  storyKey: ''
+  ticketRef: ''
 externalPointerStatus: 'not_used'
 collectionStatus: 'SUPERSEDED'
 sourceSha: '516f2489f6586d35eee58f1158a840c404632637'
@@ -30,7 +64,7 @@ tempCoverageMatrixPath: '/tmp/tea-trace-coverage-matrix-2026-08-22T15-14-48Z.jso
 > now corresponds to
 > `CheckedInPacketFailsClosedUntilThreeFreshReceiptsBindTheCurrentSubject`, and every line anchor
 > has drifted. Its `PASS` gate is withdrawn — see
-> `_bmad-output/test-artifacts/gate-decision.json`. Regenerate before relying on any figure here;
+> `_bmad-output/test-artifacts/trace/gate-decision-story-eventstore--e3-s15.json`. Regenerate before relying on any figure here;
 > regeneration belongs to the trace workflow and is filed in `deferred-work.md`.
 
 # Traceability Matrix & Gate Decision - Story 3.15
@@ -294,8 +328,8 @@ content-bound Test Architect receipt.
 
 ### Outputs
 
-- Trace summary: `_bmad-output/test-artifacts/e2e-trace-summary.json`
-- Gate signal: `_bmad-output/test-artifacts/gate-decision.json`
+- Trace summary: `_bmad-output/test-artifacts/trace/e2e-trace-summary-story-eventstore--e3-s15.json`
+- Gate signal: `_bmad-output/test-artifacts/trace/gate-decision-story-eventstore--e3-s15.json`
 - Coverage matrix: `/tmp/tea-trace-coverage-matrix-2026-08-22T15-14-48Z.json`
 
 ### Sign-off
