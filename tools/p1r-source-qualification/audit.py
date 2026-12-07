@@ -12,11 +12,16 @@ import os
 from pathlib import Path
 import re
 import sys
+from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 
 HERE = Path(__file__).resolve().parent
 MAP = HERE / "case-map.json"
+NATIVE_ASSEMBLY = "Hexalith.EventStore.PublishedCompatibility.Tests.dll"
+NATIVE_TYPE = "Hexalith.EventStore.PublishedCompatibility.Tests.PublishedScenarioTests"
+NATIVE_METHOD = "ProjectsPinnedSourceOnlyAsync"
+SDK_LIBRARIES = {"Client", "Contracts", "DomainService", "Server", "ServiceDefaults"}
 HISTORICAL_RECEIPT_SHA256 = "50f69010b8d84bf52b7d7abd31350ba5b3380bc1cd10d6f752500f2271b379e3"
 PROJECTS = "d826a810763d9f31040605681a64887596254863"
 EVENTSTORE = "a08ca16db0cd6dd8c372084019c69d2e997f6301"
@@ -159,11 +164,13 @@ def check_observations(expected: dict, rows: list[dict]) -> dict[tuple[str, str]
     return observed
 
 
-def check_native(path: Path, method: str) -> None:
+def check_native(path: Path) -> None:
     xml = ET.fromstring(path.read_bytes())
     tests = list(xml.iter("test"))
     assemblies = list(xml.iter("assembly"))
-    require(len(tests) == 1 and len(assemblies) == 1 and tests[0].get("method") == method
+    require(len(tests) == 1 and len(assemblies) == 1 and assemblies[0].get("name") == NATIVE_ASSEMBLY
+            and tests[0].get("type") == NATIVE_TYPE and tests[0].get("name") == f"{NATIVE_TYPE}.{NATIVE_METHOD}"
+            and tests[0].get("method") == NATIVE_METHOD
             and tests[0].get("result") == "Pass", "Wrong or nonpassing native matrix method")
     counters = {field: assemblies[0].get(field)
                 for field in ("total", "passed", "failed", "skipped", "errors", "not-run")}
@@ -180,12 +187,61 @@ def measurements(row: dict, stem: str) -> list[dict]:
     return [load_json_bytes(value) for _, value in ordered]
 
 
+def actor_pair(primary: str) -> tuple[str, str]:
+    require(re.fullmatch(r"tenant-a:counter:[0-9a-f]{32}", primary) is not None, "Primary fixture is not the expected synthetic tenant actor")
+    return primary, "tenant-b:" + primary.split(":", 1)[1]
+
+
+def inventory_tenants(row: dict, primary: str) -> tuple[str, str]:
+    actors = actor_pair(primary)
+    keys = {key.split("#", 1)[0] for key in row["Measurements"] if key.startswith("inventory:")}
+    require(keys == {"inventory:" + actor for actor in actors}, "Missing or unexpected tenant actor inventory")
+    return actors
+
+
+def check_inventory(entry: dict, actor: str, max_sequence: int, profile: dict, reads: dict, used: set) -> tuple[dict, list[dict]]:
+    keys = {actor + ":metadata", actor + ":snapshot"} | {f"{actor}:events:{i}" for i in range(1, max_sequence + 1)}
+    hashes = entry["hashes"]
+    ids = entry["readIds"]
+    require(set(hashes) == keys and len(ids) == len(keys) and len(set(ids)) == len(keys) and not used.intersection(ids)
+            and entry["fixture"] == actor and entry["appId"] == profile["appId"]
+            and entry["profileId"] == profile["profileId"] and entry["database"] == profile["redisContainer"],
+            "Inventory keys, distinct read IDs or native profile differ")
+    used.update(ids)
+    observations = [reads[item] for item in ids]
+    require({item["Key"] for item in observations} == keys, "Inventory read IDs do not cover the expected keys")
+    for item in observations:
+        key = item["Key"]
+        expected = hashes[key]
+        require(item["Profile"] == profile["profileId"] and item["Backend"] == profile["redisContainer"]
+                and item["HostPid"] == profile["hostProcessId"] and item["AppId"] == profile["appId"]
+                and item["Owner"] == profile["owner"] and item["Actor"] == actor
+                and item["Address"] == f'{profile["hostAddress"]}/read/{quote(actor, safe="")}/{quote(key, safe="")}'
+                and time(item["Started"]) <= time(item["Ended"])
+                and item["Status"] == (404 if expected is None else 200) and item["ValueSha256"] == expected
+                and (expected is None or item["BodySha256"] == require_hash(expected, "inventory value") and item["Bytes"] > 0),
+                "Inventory read is not bound to its key, profile, backend, status, and value hash")
+    return hashes, observations
+
+
+def require_range(hashes: dict, actor: str, first: int, head: int, last: int, snapshot: bool) -> None:
+    require(hashes[actor + ":metadata"] is not None and (hashes[actor + ":snapshot"] is not None) == snapshot
+            and all((hashes[f"{actor}:events:{i}"] is not None) == (first <= i <= head) for i in range(1, last + 1)),
+            "Recovery inventory differs from exact retained event/snapshot range")
+
+
+def execute_tail(row: dict, count: int) -> list[dict]:
+    observations = measurements(row, "actual-execute-result")
+    require(len(observations) >= count, "Missing mandatory recovery execute observations")
+    return observations[-count:]
+
+
 def check_recovery(row: dict, summary: dict) -> None:
     freeze, = measurements(row, "ad17-mutation-freeze")
     persisted, = measurements(row, "durable-restored-head")
     backup, = measurements(row, "provider-backup")
     original, restored, fresh = measurements(row, "runtime-profile")
-    append, replay = measurements(row, "actual-execute-result")[-2:]
+    append, replay = execute_tail(row, 2)
     first, last = append["result"], replay["result"]
     require(first.get("ok") is True and append.get("append") is True and first.get("sequence") == 13
             and first.get("count") == 12 and last.get("ok") is True and replay.get("append") is False
@@ -223,20 +279,25 @@ def check_recovery(row: dict, summary: dict) -> None:
             and all(item["Exists"] is True and item["Sha256"] == backup["hash"] and item["Bytes"] == backup["bytes"]
                     for item in fingerprint[:2]) and fingerprint[2]["Exists"] is False
             and fingerprint[2]["Sha256"] is None, "Backup custody or destruction not proven")
-    # Each retained inventory contains hashes, never event payloads.
-    inventory_keys = {key.split("#", 1)[0] for key in row["Measurements"] if key.startswith("inventory:")}
-    require(len(inventory_keys) == 2, "Recovery did not observe both tenant inventories")
-    for key in inventory_keys:
-        before, after, appended, replayed = (entry["hashes"] for entry in measurements(row, key))
+    reads = unique_pairs([(item["Id"], item) for item in summary["stateReads"]])
+    used: set = set()
+    for actor in inventory_tenants(row, append["actor"]):
+        entries = measurements(row, "inventory:" + actor)
+        primary = actor == append["actor"]
+        profiles = (original, restored, restored, fresh)
+        require(len(entries) == len(profiles), "Recovery is missing an inventory phase")
+        before, after, appended, replayed = (
+            check_inventory(entry, actor, 14 if primary else 3, profile, reads, used)[0]
+            for entry, profile in zip(entries, profiles, strict=True))
         require(before == after and appended == replayed, "Recovery modified preexisting or replayed inventory")
-        if key.startswith("inventory:tenant-b:"):
-            require(before == replayed, "Recovery changed the independent tenant")
+        if primary:
+            require_range(before, actor, 5, 12, 14, True)
+            require_range(appended, actor, 5, 13, 14, True)
+            require(all(appended[k] == v for k, v in before.items() if not k.endswith((":metadata", ":events:13"))),
+                    "Recovery changed prior event/snapshot bytes")
         else:
-            preserved = {k: v for k, v in before.items() if not k.endswith(":metadata")}
-            require(all(appended.get(k) == v for k, v in preserved.items())
-                    and any(k.endswith(":snapshot") and v for k, v in preserved.items())
-                    and appended.get(append["actor"] + ":events:13"),
-                    "Recovery failed to retain the snapshot/event inventory or add event 13")
+            require_range(before, actor, 1, 3, 3, False)
+            require(before == replayed, "Recovery changed the independent tenant")
 
 
 def check_runtime(runtime: dict) -> None:
@@ -270,11 +331,12 @@ def check_source(source: dict, map_digest: str, fixture: Path) -> None:
     require(source["rootGitlinks"] == ROOT_GITLINKS, "Projects root gitlinks differ from preflight")
     materialized = source["materializedRoots"]
     required_roots = {"references/Hexalith." + entry for entry in ("EventStore", "Commons", "Tenants", "Builds")}
-    require(required_roots <= materialized.keys() and all(ROOT_GITLINKS.get(key) == value for key, value in materialized.items()),
+    require(required_roots == materialized.keys() and all(ROOT_GITLINKS.get(key) == value for key, value in materialized.items()),
             "Materialized source dependencies differ from the committed Projects root map")
     require(source["projectsBuilds"] == PROJECTS_CATALOG and source["platformBuilds"] == PLATFORM_CATALOG
             and source["eventStoreNestedBuilds"] == NESTED_BUILDS, "Catalog or nested provenance is misbound")
-    require(source["caseMapSha256"] == map_digest and source["fixturePatchSha256"] == digest(fixture)
+    require(source["caseMapSha256"] == map_digest
+            and source["fixturePatchSha256"] == digest(fixture) == digest(HERE / "fixture.patch")
             and source["predecessorPatchSha256"] == PREDECESSOR_PATCH, "Case map or fixture patch digest differs")
     changes = [line.split()[2:] for line in fixture.read_text().splitlines() if line.startswith("diff --git ")]
     scope = "tests/Hexalith.EventStore.PublishedCompatibility.Tests/"
@@ -307,13 +369,20 @@ def check_graphs(packets: list[dict]) -> dict[tuple[str, str], dict]:
             if prefix:
                 root = next(k for k in ROOT_GITLINKS if k.rsplit("/", 1)[-1].lower() == prefix)
                 require(path.is_relative_to(Path(root) / "src"), "Source project edge lies outside its declared root")
+                require(path.stem == name and (prefix != "hexalith.eventstore"
+                        or path == Path(root) / "src" / name / f"{name}.csproj"),
+                        "Source project edge does not name its actual SDK project")
         executable = graph["executableHashes"]
         require(set(executable) == {f"{role}.dll", f"{role}.deps.json", f"{role}.runtimeconfig.json"}
                 and executable[f"{role}.deps.json"] == graph["depsSha256"], "Executable files do not bind the observed dependency graph")
         for key, value in executable.items():
             require_hash(value, key)
         built = graph["builtAssemblyHashes"]
-        require(bool(built), "Missing source-built EventStore assembly hashes")
+        expected = {"Hexalith.EventStore." + name for name in SDK_LIBRARIES}
+        if role == "Host":
+            expected |= {"Hexalith.EventStore.Gateway", "Hexalith.EventStore.Admin.Abstractions"}
+        require(set(built) == expected | {role} and expected <= edges.keys()
+                and built[role] == executable[f"{role}.dll"], "Missing or wrong role SDK/entry assembly hashes")
         for key, value in built.items():
             require_hash(value, key)
     return graphs
@@ -445,8 +514,20 @@ def check_graph_artifacts(directory: Path, graphs: dict) -> None:
             types = {coordinate: library["type"] for coordinate, library in libraries.items()}
             if key == "projectAssetsSha256":
                 restored = types
-                require(projects == set(graph["projectEdges"]) and packages == graph["packageVersions"],
-                        "Retained restore graph disagrees with producer receipt")
+                restore = document["project"]["restore"]
+                checkout = Path(restore["projectPath"]).parent.parent
+                require(checkout.is_absolute() and ".." not in checkout.parts and checkout.name == f"{cohort}-{role}"
+                        and Path(restore["projectPath"]) == checkout / "consumer" / f"{role}.csproj"
+                        and Path(restore["packagesPath"]) == checkout / "packages"
+                        and len(document["packageFolders"]) == 1
+                        and {Path(folder) for folder in document["packageFolders"]} == {checkout / "packages"},
+                        "Consumer restore did not use only its labeled fresh package folder")
+                actual_edges = {
+                    coordinate.rsplit("/", 1)[0]: os.path.normpath(Path("consumer") / library["msbuildProject"])
+                    for coordinate, library in libraries.items() if library["type"] == "project"
+                }
+                require(actual_edges == graph["projectEdges"] and projects == set(graph["projectEdges"])
+                        and packages == graph["packageVersions"], "Retained restore graph disagrees with producer receipt")
             else:
                 require(role in projects
                         and all(kind == "project" if coordinate.split("/", 1)[0] == role else restored.get(coordinate) == kind
@@ -469,15 +550,89 @@ def check_outer(outer: dict, scratch: dict) -> None:
             "Private sentinel changed, resource residue remains, or outer cleanup did not pass")
 
 
-def check_inner(invocation: Path, summary: dict) -> None:
-    require(summary.get("disposed") is True and json.loads((invocation / "cleanup.json").read_bytes()) == [],
-            "Fixture cleanup recorded failures")
+def check_inner(invocation: Path, summary: dict, observed: dict) -> None:
+    require(summary.get("disposed") is True, "Fixture did not dispose its main runtime")
+    cases = ("matrix-cleanup-twice", "timeout-and-detached-descendant", "cancellation-and-startup-failure")
+    owners = {}
+    for case in cases:
+        row = observed["failure-cleanup", case]
+        measured, = measurements(row, "cleanup-runtime")
+        owner, root = measured["owner"], Path(measured["root"])
+        require(re.fullmatch(r"p1r-[0-9a-f]{32}", owner) is not None and owner not in owners
+                and root.is_absolute() and root.name == owner and ".." not in root.parts,
+                "Cleanup case is not bound to a distinct owned runtime")
+        owners[owner] = root
+        require(json.loads((invocation.parent / owner / "cleanup.json").read_bytes()) == [],
+                "Fixture cleanup recorded failures")
+        if case == "matrix-cleanup-twice":
+            require(owner == invocation.name, "Wrong main cleanup invocation")
+    require(len({root.parent for root in owners.values()}) == 1, "Cleanup roots do not share the owned workspace")
     passes = summary["cleanupPasses"]
     scans = unique_pairs([(row["Id"], row) for row in summary["processScans"]])
-    require(len(passes) >= 3 and all(row["Failures"] == row["RemainingProcesses"] == 0
-                                     and row["Baseline"] is not None and row["Baseline"] == row["After"]
-                                     and not scans[row["ProcessScanId"]]["Pids"] for row in passes),
-            "Cleanup did not independently verify owned processes stopped and shared resources unchanged")
+    scan_ids = [row["ProcessScanId"] for row in passes]
+    require(len(scan_ids) == len(set(scan_ids)) and set(scan_ids) == scans.keys()
+            and {row["Owner"] for row in passes} == owners.keys(), "Cleanup passes do not bind distinct owner process scans")
+    for owner, root in owners.items():
+        owned = sorted((row for row in passes if row["Owner"] == owner), key=lambda row: time(row["Started"]))
+        require(len(owned) >= 3 and all(row["Final"] is (i == len(owned) - 1) for i, row in enumerate(owned)),
+                "Missing distinct cleanup passes and final disposal for an owned runtime")
+        for i, row in enumerate(owned):
+            scan = scans[row["ProcessScanId"]]
+            require(Path(row["Root"]) == root and row["Failures"] == row["RemainingProcesses"] == 0
+                    and row["Baseline"] is not None and row["Baseline"] == row["After"]
+                    and scan["Owner"] == owner and scan["Pids"] == []
+                    and time(row["Started"]) <= time(scan["Started"]) <= time(scan["Ended"]) <= time(row["Ended"])
+                    and (i == 0 or time(owned[i - 1]["Ended"]) <= time(row["Started"])),
+                    "Cleanup finalization does not bind to its owned empty process scan")
+
+
+def check_dispatch_refusals(row: dict, summary: dict) -> None:
+    refusals = measurements(row, "dispatch-refusal")
+    expected = {("declared-handler", "json", "undeclared"), ("declared-handler", "json", "missing"),
+                ("declared-handler", "json", "foreign-tenant"), ("actor", "json", "forged"), ("actor", "xml", "foreign-tenant")}
+    actual = unique_pairs([((item["route"], item["serializer"], item["mode"]), item) for item in refusals])
+    require(actual.keys() == expected, "Missing real undeclared, denied, or cross-tenant dispatches")
+    profile, = measurements(row, "runtime-profile")
+    primary = refusals[0]["actor"]
+    reads = unique_pairs([(item["Id"], item) for item in summary["stateReads"]])
+    used: set = set()
+    before = []
+    after = []
+    for actor in inventory_tenants(row, primary):
+        first, final = measurements(row, "inventory:" + actor)
+        prior, prior_reads = check_inventory(first, actor, 2, profile, reads, used)
+        following, following_reads = check_inventory(final, actor, 2, profile, reads, used)
+        require(prior == following, "Refused route changed synthetic tenant actor inventory")
+        require_range(following, actor, 1, 1, 2, False)
+        before.extend(time(item["Ended"]) for item in prior_reads)
+        after.extend(time(item["Started"]) for item in following_reads)
+    stats_gets = measurements(row, "http-get-observation")
+    used_posts = set()
+    for (route, serializer, mode), item in actual.items():
+        reached_handler = route == "declared-handler" and mode != "undeclared"
+        endpoint = profile["hostAddress"] + "/query-route/" + primary.rsplit(":", 1)[1]
+        stats = profile["domainAddress"] + "/stats"
+        request = hashlib.sha256(json.dumps({"serializer": serializer, "route": route, "mode": mode},
+                                            separators=(",", ":")).encode()).hexdigest()
+        post, = [exchange for exchange in summary["postResponses"]
+                 if exchange["address"] == endpoint and exchange["requestSha256"] == request
+                 and exchange["responseSha256"] == item["responseHash"] and exchange["status"] == 200
+                 and max(before) <= time(exchange["started"]) <= time(exchange["ended"])
+                 <= time(item["responseObservedAt"]) <= min(after)]
+        require(post["started"] not in used_posts, "Refusals reused the same HTTP exchange")
+        used_posts.add(post["started"])
+        require(item["actor"] == primary and item["profile"] == profile["profileId"]
+                and item["endpoint"] == endpoint and item["stats"] == stats and item["success"] is False
+                and item["dispatched"] is reached_handler
+                and item["refusal"] == ("undeclared-route-refused" if mode == "undeclared" else "protected-admission-refused")
+                and item["afterRequests"] == item["beforeRequests"] + int(reached_handler)
+                and item["afterReads"] == item["beforeReads"]
+                and any(get["address"] == stats and get["status"] == 200 and get["bodyHash"] == item["priorHash"]
+                        and max(before) <= time(get["began"]) <= time(get["ended"]) <= time(post["started"]) for get in stats_gets)
+                and any(get["address"] == stats and get["status"] == 200 and get["bodyHash"] == item["afterHash"]
+                        and time(item["responseObservedAt"]) <= time(get["began"]) <= time(get["ended"]) <= min(after)
+                        for get in stats_gets),
+                "Refused request has no real no-dispatch/business-read witness")
 
 
 def check_control_plane(invocation: Path) -> None:
@@ -496,7 +651,13 @@ def check_control_plane(invocation: Path) -> None:
             "Control-plane executable evidence or mTLS differs from the verified runtime tuple")
 
 
-def check_invocation(bundle: Path, expected: dict, graphs: dict) -> dict:
+def check_native_execution(summary: dict, coordinator_hash: str) -> None:
+    require(summary.get("nativeExecution") == {
+        "assembly": NATIVE_ASSEMBLY, "testType": NATIVE_TYPE, "method": NATIVE_METHOD, "sha256": coordinator_hash,
+    }, "Executing native assembly identity differs from the built coordinator")
+
+
+def check_invocation(bundle: Path, expected: dict, graphs: dict, coordinator_hash: str) -> dict:
     paths = list(bundle.glob("invocations/*/source-invocation.json"))
     require(len(paths) == 1, "Expected one complete native source invocation")
     summary_path, = paths
@@ -506,6 +667,7 @@ def check_invocation(bundle: Path, expected: dict, graphs: dict) -> dict:
             and summary.get("sourceRevision") == EVENTSTORE and summary.get("completed") is True
             and "rollback" in summary and summary["rollback"] is None
             and summary.get("p1rUsable") is False, "Invocation incomplete or asserts prohibited authority")
+    check_native_execution(summary, coordinator_hash)
     ndjson = invocation / "scenarios.ndjson"
     retained_rows = [load_json_bytes(line) for line in ndjson.read_bytes().splitlines()]
     require(retained_rows == summary["observations"], "Native case log differs from invocation result")
@@ -517,7 +679,7 @@ def check_invocation(bundle: Path, expected: dict, graphs: dict) -> dict:
         require(built["AssetsHash"] == graph["projectAssetsSha256"] and built["PreparedExecutableHashes"] == graph["executableHashes"],
                 "Observed native provenance does not bind to retained build outputs")
     check_control_plane(invocation)
-    check_inner(invocation, summary)
+    check_inner(invocation, summary, observed)
     profiles = check_catalogs(invocation, summary, expected, observed, graphs)
     initialization = observed["runtime-initialization", "Redis-Dapr-1.19.3"]
     refusal, = measurements(initialization, "activation-refusal")
@@ -533,14 +695,62 @@ def check_invocation(bundle: Path, expected: dict, graphs: dict) -> dict:
         require(sum(item["address"] == address and item["responseSha256"] == refusal["beforeHash"]
                     for item in summary["strongReadHashes"]) >= 3,
                 "Failed activation lacks independent before and after strong reads")
+    for cohort in ("source-primary", "source-independent"):
+        check_dispatch_refusals(observed["query-wire", cohort + "-production-declared-handler-discovery-transport"], summary)
     for phase in ("before", "after"):
         row = observed["failure-cleanup", f"recovery-{phase}-restore"]
         refused, = measurements(row, "recovery-refusal")
         require(refused["boundary"] == f"{phase}-provider-restore"
-                and refused["writerAdmitted"] is False and refused["backupRemoved"] is True
+                and refused["frozenAtAttempt"] is True and refused["backupRemoved"] is True
                 and refused["freshProvider"] is (phase == "after") and refused["head"] == 12,
                 "Injected restore failure did not preserve the single-writer boundary")
-        require_hash(refused["backupHash"], "injected restore backup")
+        backup_hash = require_hash(refused["backupHash"], "injected restore backup")
+        copied, = [file for file in summary["files"]
+                   if file["Purpose"] == "provider-backup-copied" and file["Sha256"] == backup_hash]
+        lifetime = [file for file in summary["files"] if file["Path"] == copied["Path"]]
+        expected_lifetime = ["provider-backup-copied"]
+        if phase == "after":
+            expected_lifetime.append("provider-backup-before-restore")
+        expected_lifetime.append("provider-backup-destroyed")
+        require([file["Purpose"] for file in lifetime] == expected_lifetime and lifetime[-1]["Exists"] is False
+                and all(file["Exists"] is True and file["Bytes"] == copied["Bytes"] and file["Sha256"] == backup_hash
+                        for file in lifetime[:-1]), "Injected restore did not prove exact backup custody and destruction")
+        original, readback = measurements(row, "runtime-profile")
+        last, = execute_tail(row, 1)
+        actor = refused["actor"]
+        pids = {original[field] for field in ("hostProcessId", "domainProcessId", "sidecarProcessId", "domainSidecarProcessId")}
+        launches = summary["managedLaunches"] + summary["daprLaunches"]
+        frozen = [launch for launch in launches if launch["Profile"] == original["profileId"] and launch["Pid"] in pids]
+        restarted = [launch for launch in launches if launch["Profile"] == readback["profileId"]]
+        start, end = time(refused["appendStarted"]), time(refused["appendEnded"])
+        require(refused["frozenProfile"] == original["profileId"] and refused["frozenHostPid"] == original["hostProcessId"]
+                and refused["readbackProfile"] == readback["profileId"]
+                and pids == set(refused["frozenPids"]) and len(pids) == len(frozen) == len(restarted) == 4
+                and refused["appendAddress"] == f'{original["hostAddress"]}/execute/{quote(actor, safe="")}'
+                and refused["appendRefusal"] == "ConnectionRefused"
+                and all(time(launch["Ended"]) <= time(copied["Started"]) for launch in frozen)
+                and time(refused["faultAt"]) <= time(lifetime[-1]["Ended"]) <= start <= end
+                and all(end < time(launch["Started"]) for launch in restarted),
+                "Actual append refusal does not bind the stopped writer and pre-readback fault timeline")
+        reads = unique_pairs([(item["Id"], item) for item in summary["stateReads"]])
+        used: set = set()
+        for address in inventory_tenants(row, actor):
+            first, final = measurements(row, "inventory:" + address)
+            primary = address == actor
+            last_sequence = 14 if primary else 3
+            prior, prior_reads = check_inventory(first, address, last_sequence, original, reads, used)
+            following, following_reads = check_inventory(final, address, last_sequence, readback, reads, used)
+            require(prior == following and all(time(item["Ended"]) <= start for item in prior_reads)
+                    and all(end <= time(item["Started"]) for item in following_reads),
+                    "Failed restore changed durable inventory or read it outside the refusal timeline")
+            require_range(following, address, 5 if primary else 1, 12 if primary else 3, last_sequence, primary)
+        require(original["host"]["Version"] == "source-primary" and readback["host"]["Version"] == "source-independent"
+                and (original["redisContainer"] != readback["redisContainer"]) is (phase == "after")
+                and last["profileId"] == readback["profileId"] and last["actor"] == actor and last["append"] is False
+                and last["result"]["ok"] is True and last["result"]["sequence"] == 12
+                and last["result"]["metadata"]["retainedFloor"] == 5,
+                "Injected restore failure did not leave the original retained stream readable at its exact head")
+
     recoveries = [(case, row) for (family, case), row in observed.items() if family == "post-upgrade-restore"]
     require({case for case, _ in recoveries} == {"source-primary", "source-independent"}, "Missing either fenced forward recovery lane")
     for _, row in recoveries:
@@ -572,6 +782,8 @@ def assess(bundle: Path) -> dict:
                                                  for code in codes), "Malformed failure diagnostics")
         if codes:
             report["blocker"]["diagnosticCodes"] = codes
+        if "diagnosticSha256" in failure:
+            report["blocker"]["diagnosticSha256"] = require_hash(failure["diagnosticSha256"], "sanitized diagnostic")
         known = ("failure.json", "source.json", "runtime.json", "native.xml", "outer-cleanup.json",
                  "scratch-observation.json", "fixture.patch", "case-map.json")
         report["evidenceSha256"] = {name: digest(path) for name in known if (path := bundle / name).is_file()}
@@ -592,9 +804,9 @@ def assess(bundle: Path) -> dict:
     graphs = check_graphs([read_json(path) for path in graph_directory.glob("*.json")
                           if not path.name.endswith((".assets.json", ".deps.json"))])
     check_graph_artifacts(graph_directory, graphs)
-    check_native(bundle / "native.xml", "ProjectsPinnedSourceOnlyAsync")
+    check_native(bundle / "native.xml")
     check_outer(read_json(bundle / "outer-cleanup.json"), read_json(bundle / "scratch-observation.json"))
-    invocation = check_invocation(bundle, expected, graphs)
+    invocation = check_invocation(bundle, expected, graphs, coordinator["sha256"])
     artifact_names = ("source.json", "runtime.json", "native.xml", "outer-cleanup.json", "scratch-observation.json", "fixture.patch",
                       "case-map.json", "predecessor-case-disposition.json", "predecessor-fixture.patch", "coordinator.json",
                       "projects-builds-catalog.props", "platform-builds-catalog.props", *(

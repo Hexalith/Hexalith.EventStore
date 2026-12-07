@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 SAFE_MEASUREMENTS = {
     "activation-refusal", "actual-execute-result", "ad17-mutation-freeze", "catalog-readback", "cleanup-runtime",
-    "consumer-build", "durable-restored-head", "http-get-observation", "http-post-observation",
+    "consumer-build", "dispatch-refusal", "durable-restored-head", "http-get-observation", "http-post-observation",
     "live-identity", "loaded-Domain", "loaded-Host", "probe-command", "provider-backup",
     "recovery-refusal", "runtime-profile",
 }
@@ -20,7 +20,7 @@ CATALOG_FILES = {"activation.json", "persisted-readback.json", "host-state.json"
 DIAGNOSTIC_TYPE = re.compile(r"^[A-Za-z0-9._+]+")
 NATIVE_ATTRIBUTES = {
     "assemblies": {"timestamp", "schema-version", "id"},
-    "assembly": {"name", "test-framework", "run-date", "run-time", "time", "total", "passed", "failed", "skipped", "errors", "id"},
+    "assembly": {"name", "test-framework", "run-date", "run-time", "time", "total", "passed", "failed", "skipped", "errors", "not-run", "id"},
     "collection": {"name", "time", "total", "passed", "failed", "skipped", "id"},
     "test": {"name", "type", "method", "time", "result", "id"},
     "failure": {"exception-type"},

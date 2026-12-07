@@ -35,7 +35,7 @@ class RetentionTests(unittest.TestCase):
             out = base / "receipt"
             out.mkdir()
             (scratch / "native.xml").write_text(
-                '<assemblies><assembly name="/scratch/probe.dll" total="1" failed="1" skipped="0" user="other">'
+                '<assemblies><assembly name="/scratch/probe.dll" total="1" failed="1" skipped="0" not-run="0" user="other">'
                 '<collection total="1" failed="1"><test method="fixture" result="Fail"><failure exception-type="Error">'
                 '<message>token-or-raw-body</message></failure></test></collection></assembly></assemblies>',
                 encoding="utf-8",
@@ -46,7 +46,7 @@ class RetentionTests(unittest.TestCase):
             retain.retain(scratch, out)
             parsed = ET.parse(out / "native.xml")
             assembly = parsed.find("assembly")
-            self.assertEqual(assembly.attrib, {"name": "probe.dll", "total": "1", "failed": "1", "skipped": "0"})
+            self.assertEqual(assembly.attrib, {"name": "probe.dll", "total": "1", "failed": "1", "skipped": "0", "not-run": "0"})
             self.assertNotIn("token-or-raw-body", (out / "native.xml").read_text())
             self.assertTrue((out / "invocations/p1r-abc/catalog/abc/persisted-readback.json").is_file())
             self.assertFalse((out / "invocations/p1r-abc/catalog/abc/custom.json").exists())

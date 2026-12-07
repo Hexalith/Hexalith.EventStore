@@ -18,8 +18,10 @@ two independent strong before/after Dapr reads and no durable change or lease.
 `a08ca16d`. The unmodified predecessor overlay is verified, applied only as a
 check, and retained separately in each packet. The product and its dependency
 revisions are checked out from their committed objects in the disposable
-workspace. All Dapr .NET packages must resolve to 1.19.1 from the Projects
-Builds catalog. Fixture runtime 1.19.3 is verified separately. Neither the
+workspace. The fixture uses synthetic tenant coordinates, not Tenants
+application calls. The pinned Tenants tree is available to source resolution,
+but the retained restore graph shows whether a consumer actually uses it.
+All Dapr .NET packages must resolve to 1.19.1 from the Projects Builds catalog. Fixture runtime 1.19.3 is verified separately. Neither the
 EventStore nested Builds gitlink nor the Builds archive producer supplies the
 effective package graph.
 

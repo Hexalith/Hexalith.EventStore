@@ -3,14 +3,14 @@ title: Qualify the Projects-pinned EventStore source with persisted P1R
 type: chore
 ticket: ''
 created: 2026-12-06
-status: in-progress
+status: built
 baseline_revision: a08ca16db0cd6dd8c372084019c69d2e997f6301
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context:
   - ../projects/_bmad-output/planning-artifacts/architecture/solution-design-story-7-1-main-qualification.md
@@ -51,10 +51,10 @@ Projects `d826a810763d9f31040605681a64887596254863` pins the same EventStore sou
 
 **Execution**
 
-- [ ] `tools/p1r-source-qualification/case-map.json` — map all 101 predecessor rows to named source cases, containment/refusal controls, or explicit package/tag-only exclusions. Preserve behavioral checks when a historical identity comparison cannot run. Review before execution.
-- [ ] `tools/p1r-source-qualification/fixture.patch` — materialize the predecessor overlay plus a source-only entry, materializer, and case contract under scratch. Verify project assets, `.deps.json`, and live hashes for the three consumers. Use separate source launches for replay and recovery.
-- [ ] `tools/p1r-source-qualification/run.sh` — adapt the private-daemon wrapper with read-only root inputs, fresh restore caches, digest-pinned images and verified Linux amd64 Dapr runtime/CLI. Preserve mTLS, sentinel comparison, native evidence, and ownership-scoped cleanup.
-- [ ] `tools/p1r-source-qualification/audit.py` and focused tests — independently reject bad hashes, fallback, missing cases, skips, cleanup or identity drift. Summarize the result in a new source-only schema. Retain sanitized evidence and the fixture delta even when the attempt fails.
+- [x] `tools/p1r-source-qualification/case-map.json` — map all 101 predecessor rows to named source cases, containment/refusal controls, or explicit package/tag-only exclusions. Preserve behavioral checks when a historical identity comparison cannot run. Review before execution.
+- [x] `tools/p1r-source-qualification/fixture.patch` — materialize the predecessor overlay plus a source-only entry, materializer, and case contract under scratch. Verify project assets, `.deps.json`, and live hashes for the three consumers. Use separate source launches for replay and recovery.
+- [x] `tools/p1r-source-qualification/run.sh` — adapt the private-daemon wrapper with read-only root inputs, fresh restore caches, digest-pinned images and verified Linux amd64 Dapr runtime/CLI. Preserve mTLS, sentinel comparison, native evidence, and ownership-scoped cleanup.
+- [x] `tools/p1r-source-qualification/audit.py` and focused tests — independently reject bad hashes, fallback, missing cases, skips, cleanup or identity drift. Summarize the result in a new source-only schema. Retain sanitized evidence and the fixture delta even when the attempt fails.
 
 **Acceptance criteria**
 
@@ -64,11 +64,30 @@ Projects `d826a810763d9f31040605681a64887596254863` pins the same EventStore sou
 
 ## Implementation Notes
 
+- Attempt 01 stopped on private restore folder normalization. Attempt 02 passed 103 of 104 cases and verified cleanup. The failed fault drill used a backup basename excluded by the fixture ownership check. Attempt 03 reran the corrected overlay from source and passed.
+- The independent source-only audit reported 104 cases (100 supported, two containment and two bounded refusals), 17,933 assertions and 159 catalog profiles. Native xUnit passed its single matrix with zero skipped. Both forward restores independently read durable head 13 at floor 5. All 21 focused tooling tests passed.
+- Attempt 03 is a predecessor for the built fixture. Review tightened its proof and required a fresh native run on the revised overlay.
+
 ## Plan Change Log
 
 ## Review Triage Log
 
+| Verdict | Route | Evidence and correction |
+| --- | --- | --- |
+| High | Patch | The restore drill claimed no writer admission but made no write attempt. Challenge the stopped writer and independently bind the denial to unchanged durable state. |
+| High | Patch | The unknown query was lookup-only and denial checked response/counter rather than durable state. Exercise live dispatch refusals and compare both tenants and authority. |
+| High | Patch | The graph verifier did not bind actual restore paths, private package folders, or mandatory role assembly sets. Validate them from retained assets and runtime identities. |
+| Medium | Patch | The native verifier accepted a matching method name without assembly, class or executing hash. Bind all three to the planned coordinator. |
+| High | Patch | The forward-restore verifier did not bind inventory rows to durable read IDs or validate exact tenants and ranges. Verify each from the retained native read receipts. |
+| Medium | Patch | A cleanup pass could be repeated instead of furnishing a distinct drill receipt. Bind each drill to its own final pass and empty process scan. |
+| Medium | Patch | Prelaunch fixture input errors and bootstrap failures did not always retain the original command. Capture the precise stage and failing command in a blocked packet. |
+| Medium | Patch | Missing restore observations could raise an unhandled index error. Make that outcome a failed receipt. |
+| Low | Patch | The overlay adds internal members without the required XML documentation. Document the introduced members. |
+
 ## Verification
+
+- Final Attempt 04 exited 0 after the review fixes. It recorded 104 native cases with zero failed or skipped, 17,953 assertions, and 159 independently verified paired catalog profiles. Both actual stopped-writer append challenges were refused, and the durable heads remained unchanged in the failure drills. Both forward restores independently read durable head 13 at floor 5. All 24 focused tooling tests passed.
+- [Attempt 04 independent audit](../implementation-artifacts/evidence/p1r-source-only-d826a810-attempt-04/independent-audit.json) exactly matches `candidate-result.json`. SHA-256 `acb4507f2763d5f1b944e9f939a034f25a0f2c97bb81e08187d7565820347204`. Outer and inner cleanup passed, and the Projects authority index validated unchanged. Owner acceptance remains pending, Projects main remains blocked, and no authority or ticket status was changed.
 
 - Preparation already verified `git apply --check` on a clean disposable checkout of `a08ca16d`, local Linux amd64 Docker and .NET `11.0.100`, and all three predecessor container image identities. The committed runtime lock matches all four runtime archive hashes in the Projects preflight. No persisted test ran.
 - Run `python3 -m unittest discover -s tools/p1r-source-qualification -p 'test_*.py'`. Then run `run-with-temp bash tools/p1r-source-qualification/run.sh` with the exact source anchor and a fresh evidence destination. Invoke `audit.py` independently on the resulting packet.

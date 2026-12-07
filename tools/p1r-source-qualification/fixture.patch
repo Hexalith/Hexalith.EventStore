@@ -1,14 +1,15 @@
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/ConsumerMaterializer.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/ConsumerMaterializer.cs
-index a46163c8f..eaf8d2bb9 100644
+index a46163c8f..81dac1df9 100644
 --- a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/ConsumerMaterializer.cs
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/ConsumerMaterializer.cs
-@@ -11,16 +11,18 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
+@@ -11,16 +11,19 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
  {
      private string _templates = string.Empty;
      /// <summary>The selected immutable package coordinate.</summary>
 -    internal const string SelectedVersion = "3.128.2";
 +    internal const string SelectedVersion = "5.8.0";
 +
++    /// <summary>Returns the target framework of a published fixture consumer.</summary>
 +    internal static string PackageFramework(string version) => version == SelectedVersion ? "net11.0" : "net10.0";
  
      /// <summary>The exact source behind the selected tag and package nuspecs.</summary>
@@ -25,7 +26,7 @@ index a46163c8f..eaf8d2bb9 100644
  
      /// <summary>The five selected archives, also bound explicitly in each comparison graph.</summary>
      internal static readonly string[] Packages = ["Client", "Contracts", "DomainService", "Server", "ServiceDefaults"];
-@@ -94,7 +96,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
+@@ -94,7 +97,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
              var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
              var assemblyHashes = new Dictionary<string, string>(StringComparer.Ordinal);
              using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
@@ -34,7 +35,7 @@ index a46163c8f..eaf8d2bb9 100644
              {
                  string id = "Hexalith.EventStore." + package;
                  string lower = id.ToLowerInvariant();
-@@ -103,7 +105,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
+@@ -103,7 +106,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
                  await File.WriteAllBytesAsync(archive, bytes);
                  await runtime.RequireAsync("dotnet", ["nuget", "verify", archive, "--all"]);
                  using var zip = new ZipArchive(new MemoryStream(bytes));
@@ -43,7 +44,7 @@ index a46163c8f..eaf8d2bb9 100644
                      ?? throw new InvalidOperationException("The verified archive lacks its required SDK DLL entry: " + id);
                  using var assemblyBytes = new MemoryStream();
                  using (Stream assemblyStream = assembly.Open()) await assemblyStream.CopyToAsync(assemblyBytes);
-@@ -195,11 +197,6 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
+@@ -195,11 +198,6 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
          string project = Path.Combine(root, role + ".csproj");
          XDocument xml = XDocument.Load(project);
          XElement framework = xml.Descendants("TargetFramework").Single();
@@ -55,7 +56,7 @@ index a46163c8f..eaf8d2bb9 100644
          if (role == "Host" && version == SelectedVersion)
              xml.Root!.Add(new XElement("ItemGroup", new XElement("PackageReference", new XAttribute("Include", "Hexalith.EventStore.Gateway"))));
          foreach (XElement reference in xml.Descendants("PackageReference").ToArray())
-@@ -243,7 +240,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
+@@ -243,7 +241,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
              .Where(library => library.Name.StartsWith("Hexalith.EventStore.", StringComparison.Ordinal))
              .ToDictionary(library => library.Name.Split('/')[0], library => library.Name.Split('/')[1], StringComparer.Ordinal);
          string outputDirectory = Path.Combine(root, "bin", configuration, framework.Value);
@@ -64,7 +65,7 @@ index a46163c8f..eaf8d2bb9 100644
              .Select(name => "Hexalith.EventStore." + name).ToDictionary(name => name,
                  name => QualificationRuntime.Hash(File.ReadAllBytes(Path.Combine(outputDirectory, name + ".dll"))), StringComparer.Ordinal);
          return new(role, version, configuration, project, Path.Combine(outputDirectory, role + ".dll"), cache,
-@@ -263,7 +260,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
+@@ -263,7 +261,7 @@ internal sealed class ConsumerMaterializer(QualificationRuntime runtime, string
          using JsonDocument json = JsonDocument.Parse(policy);
          JsonElement sdk = json.RootElement.GetProperty("sdk");
          Version required = Version.Parse(sdk.GetProperty("version").GetString()!);
@@ -245,10 +246,10 @@ index 000000000..3e7a14b41
 +}
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Domain/FixtureRouteContracts.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Domain/FixtureRouteContracts.cs
 new file mode 100644
-index 000000000..929b1ad21
+index 000000000..d898acbed
 --- /dev/null
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Domain/FixtureRouteContracts.cs
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,36 @@
 +using Hexalith.EventStore.Contracts.Authorization;
 +using Hexalith.EventStore.Contracts.Commands;
 +using Hexalith.EventStore.Contracts.Routing;
@@ -258,10 +259,14 @@ index 000000000..929b1ad21
 +/// <summary>Declares the three independently composed qualification routes.</summary>
 +internal static class FixtureRouteContracts
 +{
++    /// <summary>Names the declared domain query route.</summary>
 +    internal const string DeclaredQuery = "get-counter";
++    /// <summary>Names the declared projection actor query route.</summary>
 +    internal const string ActorQuery = "get-counter-actor";
++    /// <summary>Names the installed synthetic command handler.</summary>
 +    internal const string CommandHandler = "PublishedConsumer.CounterProcessor";
 +
++    /// <summary>Describes admission for the declared increment command.</summary>
 +    internal static CommandIntentDeclaration Increment { get; } = new(
 +        new("p1r-increment", "command", "counter", "Increment", null, "v1", 1, "workload",
 +            EventStoreOperationIdentifiers.DomainServiceProcess, null, [],
@@ -269,11 +274,13 @@ index 000000000..929b1ad21
 +        "p1r-counter", "increment", "p1r-v1", new("p1r-increment-v1", 1, [new("target", "string")]),
 +        IdempotencyReplayRetentionTier.Mutation, false);
 +
++    /// <summary>Builds the fixture declaration for the stock projection actor.</summary>
 +    internal static RouteContractDeclaration Projection(string handlerType) => new(
 +        "p1r-actor-query", "query", "counter", ActorQuery, "counter", "v1", null, "workload",
 +        EventStoreOperationIdentifiers.ProjectionQuery, null, [],
 +        new(handlerType, "exact", [ActorQuery], "projection-actor", "projection", [], ActorType: RouteCatalogProjectionActorPolicy.ActorType));
 +
++    /// <summary>Builds the fixture declaration for the installed domain handler.</summary>
 +    internal static RouteContractDeclaration DomainQuery(string handlerType, string queryType) => new(
 +        "p1r-domain-query", "query", "counter", queryType, "counter", "v1", null, "workload",
 +        EventStoreOperationIdentifiers.DomainServiceQuery, null, [],
@@ -555,10 +562,10 @@ index 000000000..3e7a14b41
 +}
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/FixtureRouteContracts.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/FixtureRouteContracts.cs
 new file mode 100644
-index 000000000..929b1ad21
+index 000000000..d898acbed
 --- /dev/null
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/FixtureRouteContracts.cs
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,36 @@
 +using Hexalith.EventStore.Contracts.Authorization;
 +using Hexalith.EventStore.Contracts.Commands;
 +using Hexalith.EventStore.Contracts.Routing;
@@ -568,10 +575,14 @@ index 000000000..929b1ad21
 +/// <summary>Declares the three independently composed qualification routes.</summary>
 +internal static class FixtureRouteContracts
 +{
++    /// <summary>Names the declared domain query route.</summary>
 +    internal const string DeclaredQuery = "get-counter";
++    /// <summary>Names the declared projection actor query route.</summary>
 +    internal const string ActorQuery = "get-counter-actor";
++    /// <summary>Names the installed synthetic command handler.</summary>
 +    internal const string CommandHandler = "PublishedConsumer.CounterProcessor";
 +
++    /// <summary>Describes admission for the declared increment command.</summary>
 +    internal static CommandIntentDeclaration Increment { get; } = new(
 +        new("p1r-increment", "command", "counter", "Increment", null, "v1", 1, "workload",
 +            EventStoreOperationIdentifiers.DomainServiceProcess, null, [],
@@ -579,11 +590,13 @@ index 000000000..929b1ad21
 +        "p1r-counter", "increment", "p1r-v1", new("p1r-increment-v1", 1, [new("target", "string")]),
 +        IdempotencyReplayRetentionTier.Mutation, false);
 +
++    /// <summary>Builds the fixture declaration for the stock projection actor.</summary>
 +    internal static RouteContractDeclaration Projection(string handlerType) => new(
 +        "p1r-actor-query", "query", "counter", ActorQuery, "counter", "v1", null, "workload",
 +        EventStoreOperationIdentifiers.ProjectionQuery, null, [],
 +        new(handlerType, "exact", [ActorQuery], "projection-actor", "projection", [], ActorType: RouteCatalogProjectionActorPolicy.ActorType));
 +
++    /// <summary>Builds the fixture declaration for the installed domain handler.</summary>
 +    internal static RouteContractDeclaration DomainQuery(string handlerType, string queryType) => new(
 +        "p1r-domain-query", "query", "counter", queryType, "counter", "v1", null, "workload",
 +        EventStoreOperationIdentifiers.DomainServiceQuery, null, [],
@@ -739,7 +752,7 @@ index 81b3637d3..3c3263de7 100644
  {
      bool? retryable = input.GetProperty("retryable").ValueKind == JsonValueKind.Null ? null : input.GetProperty("retryable").GetBoolean();
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/QueryBoundaryEndpoints.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/QueryBoundaryEndpoints.cs
-index 842d47fb6..7a00d8988 100644
+index 842d47fb6..212474c4e 100644
 --- a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/QueryBoundaryEndpoints.cs
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/Consumers/Host/QueryBoundaryEndpoints.cs
 @@ -13,6 +13,8 @@ using Hexalith.EventStore.Server.Pipeline.Queries;
@@ -765,7 +778,7 @@ index 842d47fb6..7a00d8988 100644
          });
          app.MapPost("/project-model/{aggregate}", async (string aggregate, JsonElement input, IReadModelStore store) =>
          {
-@@ -44,34 +49,60 @@ public static class QueryBoundaryEndpoints
+@@ -44,34 +49,66 @@ public static class QueryBoundaryEndpoints
                  });
              return Results.Json(result);
          });
@@ -783,11 +796,13 @@ index 842d47fb6..7a00d8988 100644
          {
 -            var scope = new IdentityAdmissionScope("tenant-a", "counter", aggregate, "get-counter", "corr", "corr", IdentityAdmissionProof.Digest([]));
 +            bool declared = input.TryGetProperty("route", out JsonElement route) && route.GetString() == "declared-handler";
-+            string selector = declared ? FixtureRouteContracts.DeclaredQuery : FixtureRouteContracts.ActorQuery;
++            string mode = input.GetProperty("mode").GetString()!;
++            bool undeclared = declared && mode == "undeclared";
++            string selector = undeclared ? "undeclared-query" : declared ? FixtureRouteContracts.DeclaredQuery : FixtureRouteContracts.ActorQuery;
 +            var scope = new IdentityAdmissionScope("tenant-a", "counter", aggregate, selector, "corr", "corr", IdentityAdmissionProof.Digest([]));
              DateTimeOffset now = DateTimeOffset.UtcNow;
              string signed = signer.Sign(new IdentityAdmissionEvidence(scope, "workload", "actor", "actor", 1, true, now, now.AddMinutes(4), 1));
-             string mode = input.GetProperty("mode").GetString()!;
+-            string mode = input.GetProperty("mode").GetString()!;
 -            var query = new QueryEnvelope("tenant-a", "counter", aggregate, "get-counter", [], "corr", "user", null, false, null,
 +            var query = new QueryEnvelope("tenant-a", "counter", aggregate, selector, [], "corr", "user", null, false, null,
                  "actor", "workload", true, ["counter.read"], ["eventstore"], "delegation") { IdentityAdmissionProof = signed };
@@ -828,7 +843,12 @@ index 842d47fb6..7a00d8988 100644
 -            IQueryRouter router = declared ? services.GetRequiredService<IQueryRouter>() : new QueryRouter(actors, logger);
 -            QueryRouterResult routed = await router.RouteQueryAsync(request);
 +            IQueryRouter router = declared ? services.GetRequiredService<IQueryRouter>() : services.GetRequiredService<QueryRouter>();
-+            QueryRouterResult routed = await router.RouteQueryAsync(request, token);
++            QueryRouterResult routed;
++            try { routed = await router.RouteQueryAsync(request, token); }
++            catch (RouteCatalogUnavailableException error) when (undeclared && error.Message == "The requested route is undeclared or ambiguous.")
++            {
++                return Results.Json(new { success = false, errorMessage = "undeclared-route-refused", dispatched = false, selector });
++            }
              return Results.Json(new { routed.Success, payload = routed.Payload, routed.ErrorMessage, router = router.GetType().FullName,
 -                invoker = declared ? services.GetRequiredService<IDomainQueryInvoker>().GetType().FullName : null });
 +                invoker = declared ? services.GetRequiredService<IDomainQueryInvoker>().GetType().FullName : null,
@@ -1095,7 +1115,7 @@ index 000000000..c78676c3e
 +    }
 +}
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/PublishedCluster.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/PublishedCluster.cs
-index f398d78f5..8b465788a 100644
+index f398d78f5..8ba496ce3 100644
 --- a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/PublishedCluster.cs
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/PublishedCluster.cs
 @@ -11,10 +11,16 @@ namespace Hexalith.EventStore.PublishedCompatibility.Tests;
@@ -1401,7 +1421,64 @@ index f398d78f5..8b465788a 100644
          {
              await StartWriterAsync(host, domain);
              string aggregate = Guid.NewGuid().ToString("N");
-@@ -809,12 +806,13 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -770,10 +767,56 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+                     assertions.Check(after.GetProperty("queryReads").GetInt32() == before.GetProperty("queryReads").GetInt32(), "invalid-proof-before-declared-handler-read-" + mode);
+                 }
+             }
++            if (exactSource) await MeasureSourceDispatchRefusalsAsync(assertions, aggregate);
+             return assertions.Failures.Count == 0 ? "compatible" : "unverified";
+         });
+     }
+
++    private async Task MeasureSourceDispatchRefusalsAsync(MeasuredAssertions assertions, string aggregate)
++    {
++        string actor = "tenant-a:counter:" + aggregate;
++        string other = "tenant-b:counter:" + aggregate;
++        await AppendAsync(actor, 1, assertions);
++        await AppendAsync(other, 1, assertions);
++        var before = await InventoryAsync(actor, 2);
++        var otherBefore = await InventoryAsync(other, 2);
++        string endpoint = "http://127.0.0.1:" + _hostPort + "/query-route/" + aggregate;
++        string stats = "http://127.0.0.1:" + _domainPort + "/stats";
++        foreach ((string route, string serializer, string mode) in new[]
++        {
++            ("declared-handler", "json", "undeclared"),
++            ("declared-handler", "json", "missing"),
++            ("declared-handler", "json", "foreign-tenant"),
++            ("actor", "json", "forged"),
++            ("actor", "xml", "foreign-tenant"),
++        })
++        {
++            JsonElement prior = await GetAsync(stats);
++            string priorHash = QualificationRuntime.Hash(Encoding.UTF8.GetBytes(prior.GetRawText()));
++            JsonElement response = await PostAsync(endpoint, new { serializer, route, mode });
++            string responseHash = _lastPostResponseHash!;
++            DateTimeOffset responseObservedAt = DateTimeOffset.UtcNow;
++            JsonElement after = await GetAsync(stats);
++            string afterHash = QualificationRuntime.Hash(Encoding.UTF8.GetBytes(after.GetRawText()));
++            int beforeRequests = prior.GetProperty("queryRequests").GetInt32(), afterRequests = after.GetProperty("queryRequests").GetInt32();
++            int beforeReads = prior.GetProperty("queryReads").GetInt32(), afterReads = after.GetProperty("queryReads").GetInt32();
++            bool success = response.GetProperty("success").GetBoolean(), dispatched = response.GetProperty("dispatched").GetBoolean();
++            string? refusal = response.GetProperty("errorMessage").GetString();
++            bool handlerRefusal = route == "declared-handler" && mode != "undeclared";
++            assertions.Check(!success && dispatched == handlerRefusal
++                && refusal == (mode == "undeclared" ? "undeclared-route-refused" : "protected-admission-refused")
++                && afterRequests == beforeRequests + (handlerRefusal ? 1 : 0) && afterReads == beforeReads,
++                "live-dispatch-refused-without-business-read-" + route + "-" + serializer + "-" + mode);
++            assertions.Record("dispatch-refusal", JsonSerializer.Serialize(new
++            {
++                actor, profile = _profileId, endpoint, stats, route, serializer, mode, success, dispatched, refusal,
++                beforeRequests, afterRequests, beforeReads, afterReads, responseHash, responseObservedAt, priorHash, afterHash,
++            }));
++        }
++        assertions.Check(Equal(before, await InventoryAsync(actor, 2)) && Equal(otherBefore, await InventoryAsync(other, 2)),
++            "refused-dispatches-preserve-both-tenants-and-no-new-append");
++    }
++
+     private string? _lastPostResponseHash;
+
+     private async Task<JsonElement> PostAsync(string address, object request)
+@@ -809,12 +852,13 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
          return json.RootElement.Clone();
      }
  
@@ -1418,9 +1495,13 @@ index f398d78f5..8b465788a 100644
              await PublishedScenarioTests.ObserveAsync(observations, scenario, target, async assertions =>
              {
                  bool containment = scenario == "pre-upgrade-restore";
-@@ -837,7 +835,13 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -835,9 +879,16 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+                         && prepared.RootElement.GetProperty("sourceProof").GetProperty("headSequence").GetInt64() == 12,
+                         "provider-backup-has-coherent-floor-five-head-twelve-proof");
                  }
-                 var before = await InventoryAsync(actor, 12);
+-                var before = await InventoryAsync(actor, 12);
++                int auditHead = exactSource && !containment ? 14 : 12;
++                var before = await InventoryAsync(actor, auditHead);
                  var isolated = await InventoryAsync(other, 3);
 +                OwnedProcess[] frozenWriters = [.. _writers];
 +                int[] frozenIds = frozenWriters.Select(process => process.Process.Id).ToArray();
@@ -1432,7 +1513,14 @@ index f398d78f5..8b465788a 100644
                  string dump = Path.Combine(runtime.Root, "backup-" + Guid.NewGuid().ToString("N") + ".rdb");
                  runtime.RegisterSensitivePath(dump);
                  await runtime.RequireRedisSaveAsync(_redis);
-@@ -865,9 +869,20 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -859,18 +910,30 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+                 await runtime.ObserveProviderDumpAsync(dump, "provider-backup-destroyed", OperationCancellation);
+                 assertions.Check(!File.Exists(dump), "dump-destroyed-after-restore");
+                 await StartWriterAsync(targetHost, targetDomain);
+-                assertions.Check(Equal(before, await InventoryAsync(actor, 12)), "fresh-database-restored-inventory");
++                assertions.Check(Equal(before, await InventoryAsync(actor, auditHead)), "fresh-database-restored-inventory");
+                 assertions.Check(Equal(isolated, await InventoryAsync(other, 3)), "fresh-database-restored-second-tenant");
+                 if (containment) assertions.Check(await ReadAsync(actor, actor + ":events:13") is null, "containment-restores-earlier-point-and-cannot-claim-rpo-zero");
                  JsonElement result = await ExecuteAsync(actor, !containment);
                  assertions.Check(IsOk(result) && result.GetProperty("count").GetInt32() == 12, "restored-target-host-rehydration");
                  bool floor = containment || IsOk(result) && result.GetProperty("metadata").TryGetProperty("retainedFloor", out JsonElement retained) && retained.GetInt64() == 5;
@@ -1452,9 +1540,15 @@ index f398d78f5..8b465788a 100644
                  {
 -                    assertions.Check(result.GetProperty("sequence").GetInt64() == 13, "restored-database-actual-append");
                      assertions.Check(floor, "restored-writer-preserves-floor-five");
-                     var appended = await InventoryAsync(actor, 13);
-                     foreach ((string key, string? value) in before.Where(pair => !pair.Key.EndsWith(":metadata", StringComparison.Ordinal)))
-@@ -883,25 +898,111 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+-                    var appended = await InventoryAsync(actor, 13);
+-                    foreach ((string key, string? value) in before.Where(pair => !pair.Key.EndsWith(":metadata", StringComparison.Ordinal)))
++                    var appended = await InventoryAsync(actor, exactSource ? 14 : 13);
++                    foreach ((string key, string? value) in before.Where(pair => !pair.Key.EndsWith(":metadata", StringComparison.Ordinal)
++                        && (!exactSource || !pair.Key.EndsWith(":events:13", StringComparison.Ordinal))))
+                         assertions.Check(appended.GetValueOrDefault(key) == value, "restore-append-preserves-prior-event-or-snapshot-" + key);
+                     assertions.Check(Equal(isolated, await InventoryAsync(other, 3)), "restore-append-preserves-second-tenant");
+                     assertions.Check(Enumerable.Range(1, 4).All(sequence => appended[actor + ":events:" + sequence] is null)
+@@ -883,25 +946,138 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
                          && proof.GetProperty("headSequence").GetInt64() == 13 && proof.GetProperty("retainedFloor").GetInt64() == 5
                          && proof.GetProperty("headMessageId").GetString() == eventThirteen.RootElement.GetProperty("messageId").GetString(),
                          "restore-append-preserves-coherent-source-proof-coordinates");
@@ -1467,7 +1561,8 @@ index f398d78f5..8b465788a 100644
 +                        && restart.GetProperty("sequence").GetInt64() == 13, "fresh-restart-reconstructs-thirteen");
                      assertions.Check(IsOk(restart) && restart.GetProperty("metadata").TryGetProperty("retainedFloor", out JsonElement restartedFloor)
                          && restartedFloor.GetInt64() == 5, "restored-floor-five-survives-fresh-restart");
-                     var restarted = await InventoryAsync(actor, 13);
+-                    var restarted = await InventoryAsync(actor, 13);
++                    var restarted = await InventoryAsync(actor, exactSource ? 14 : 13);
                      assertions.Check(Equal(appended, restarted), "restore-restart-preserves-entire-committed-inventory-and-snapshot");
                      assertions.Check(restarted[actor + ":events:13"] == eventThirteenHash, "restore-restart-preserves-new-event-thirteen-hash");
                      assertions.Check(Equal(isolated, await InventoryAsync(other, 3)), "restore-restart-preserves-second-tenant");
@@ -1511,20 +1606,25 @@ index f398d78f5..8b465788a 100644
 +                    await AppendAsync(actor, 12, assertions);
 +                    await AppendAsync(other, 3, assertions);
 +                    await ConfigureHistoryAsync(actor, "metadata-write");
-+                    var inventory = await InventoryAsync(actor, 13);
++                    var inventory = await InventoryAsync(actor, 14);
 +                    var isolated = await InventoryAsync(other, 3);
++                    string frozenProfile = _profileId;
++                    int frozenHostPid = _securityHostPid;
++                    string appendAddress = "http://127.0.0.1:" + _hostPort + "/execute/" + Uri.EscapeDataString(actor);
 +                    OwnedProcess[] frozen = [.. _writers];
++                    int[] frozenPids = frozen.Select(process => process.Process.Id).ToArray();
 +                    await StopWritersAsync();
 +                    assertions.Check(frozen.Length == 4 && frozen.All(process => process.Process.HasExited)
 +                        && _writers.Count == 0, "restore-failure-frozen-writers-and-sidecars");
 +                    string original = _redis;
-+                    string path = Path.Combine(runtime.Root, "backup-failure-" + Guid.NewGuid().ToString("N") + ".rdb");
++                    string path = Path.Combine(runtime.Root, "backup-" + Guid.NewGuid().ToString("N") + ".rdb");
 +                    runtime.RegisterSensitivePath(path);
 +                    await runtime.RequireRedisSaveAsync(_redis);
 +                    await runtime.RequireAsync("docker", ["cp", _redis + ":/data/dump.rdb", path]);
-+                    string backupHash = QualificationRuntime.Hash(await File.ReadAllBytesAsync(path));
++                    var copied = await runtime.ObserveProviderDumpAsync(path, "provider-backup-copied", OperationCancellation);
++                    string backupHash = copied.Sha256!;
 +                    int providerCount = _databaseNumber;
-+                    bool refused = false;
++                    DateTimeOffset? faultAt = null;
 +                    try
 +                    {
 +                        if (after) await FreshDatabaseAsync(path);
@@ -1532,25 +1632,47 @@ index f398d78f5..8b465788a 100644
 +                    }
 +                    catch (OperationCanceledException error) when (error.Message == "Injected fenced provider restore interruption.")
 +                    {
-+                        refused = true;
++                        faultAt = DateTimeOffset.UtcNow;
 +                    }
 +                    finally
 +                    {
 +                        File.Delete(path);
++                        await runtime.ObserveProviderDumpAsync(path, "provider-backup-destroyed", OperationCancellation);
 +                    }
-+                    assertions.Check(refused && _writers.Count == 0 && !File.Exists(path), "failure-without-writer-and-backup-removed");
++                    assertions.Check(faultAt is not null && _writers.Count == 0 && !File.Exists(path), "failure-without-writer-and-backup-removed");
 +                    bool freshProvider = _redis != original && _databaseNumber == providerCount + 1;
 +                    assertions.Check(after ? freshProvider : _redis == original && _databaseNumber == providerCount, "failure-correct-provider-boundary");
++                    DateTimeOffset appendStarted = DateTimeOffset.UtcNow;
++                    string appendRefusal = "unexpected-response";
++                    using (var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(5) })
++                    {
++                        try
++                        {
++                            using var response = await client.PostAsJsonAsync(appendAddress, new { append = true }, OperationCancellation);
++                        }
++                        catch (HttpRequestException error) when (error.InnerException is SocketException socket
++                            && socket.SocketErrorCode == SocketError.ConnectionRefused)
++                        {
++                            appendRefusal = nameof(SocketError.ConnectionRefused);
++                        }
++                    }
++                    DateTimeOffset appendEnded = DateTimeOffset.UtcNow;
++                    bool frozenAtAttempt = _writers.Count == 0 && frozen.All(process => process.Process.HasExited);
++                    assertions.Check(appendRefusal == nameof(SocketError.ConnectionRefused) && frozenAtAttempt,
++                        "real-append-refused-at-frozen-endpoint-before-readback");
 +                    await StartWriterAsync(Build("Host", Independent), Build("Domain", Independent));
 +                    JsonElement replay = await ExecuteAsync(actor, false);
 +                    assertions.Check(IsOk(replay) && replay.GetProperty("sequence").GetInt64() == 12, "refusal-keeps-durable-head-twelve");
-+                    assertions.Check(Equal(inventory, await InventoryAsync(actor, 13)) && Equal(isolated, await InventoryAsync(other, 3)),
++                    assertions.Check(Equal(inventory, await InventoryAsync(actor, 14)) && Equal(isolated, await InventoryAsync(other, 3)),
 +                        "failure-preserves-retained-inventory-and-second-tenant");
 +                    assertions.Check(await ReadAsync(actor, actor + ":events:13") is null, "failed-restore-admitted-no-append");
 +                    assertions.Record("recovery-refusal", JsonSerializer.Serialize(new
 +                    {
 +                        boundary = after ? "after-provider-restore" : "before-provider-restore", backupHash,
-+                        freshProvider, writerAdmitted = false, backupRemoved = !File.Exists(path), head = replay.GetProperty("sequence").GetInt64(),
++                        freshProvider, backupRemoved = !File.Exists(path), head = replay.GetProperty("sequence").GetInt64(),
++                        actor, frozenProfile, frozenHostPid, frozenPids, frozenAtAttempt,
++                        faultAt, appendAddress, appendStarted, appendEnded, appendRefusal,
++                        readbackProfile = _profileId,
 +                    }));
 +                    await StopWritersAsync();
 +                    return "compatible";
@@ -1569,7 +1691,7 @@ index f398d78f5..8b465788a 100644
  
      private async Task StartWriterAsync(ConsumerBuild host, ConsumerBuild domain)
      {
-@@ -913,6 +1014,10 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -913,6 +1089,10 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
          int domainPort = Port();
          _domainPort = domainPort;
          int grpc = Port();
@@ -1580,7 +1702,7 @@ index f398d78f5..8b465788a 100644
          string appApiToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
          _securityInventoryPath = Path.Combine(runtime.Root, "security-inventory-" + Guid.NewGuid().ToString("N") + ".jsonl");
          var captureOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-@@ -921,22 +1026,31 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -921,22 +1101,31 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
          string components = Path.Combine(runtime.Root, "components");
          Directory.CreateDirectory(components);
          await File.WriteAllTextAsync(Path.Combine(components, "state.yaml"), $"apiVersion: dapr.io/v1alpha1\nkind: Component\nmetadata:\n  name: statestore\nspec:\n  type: state.redis\n  version: v1\n  metadata:\n  - name: redisHost\n    value: 127.0.0.1:{_redisPort}\n  - name: actorStateStore\n    value: \"true\"\n  - name: keyPrefix\n    value: appid\n");
@@ -1617,7 +1739,7 @@ index f398d78f5..8b465788a 100644
          _writers.Add(domainProcess);
          var actualHost = runtime.Start(new("dotnet", [host.Assembly], Path.GetDirectoryName(host.Project)!, TimeSpan.FromMinutes(1), environment), host, _profileId);
          _securityHostPid = actualHost.Process.Id; _writers.Add(actualHost);
-@@ -952,33 +1066,35 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -952,33 +1141,35 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
              if (admission.Failures.Count != failures)
                  throw new InvalidOperationException("Live consumer identity does not match its independently verified build/archive inputs.");
          }
@@ -1676,7 +1798,7 @@ index f398d78f5..8b465788a 100644
          PublishedScenarioTests.ActiveAssertions?.Record("runtime-profile", JsonSerializer.Serialize(new
          {
              profileId = _profileId, owner = runtime.Id, root = runtime.Root, observedAt = DateTimeOffset.UtcNow,
-@@ -987,7 +1103,7 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -987,7 +1178,7 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
              daprdPath = daprdInput.Path, componentPath = componentInput.Path,
              hostAddress = "http://127.0.0.1:" + _hostPort, domainAddress = "http://127.0.0.1:" + domainPort,
              sidecarProcessId = actualSidecar.Process.Id, hostProcessId = actualHost.Process.Id, domainProcessId = domainProcess.Process.Id,
@@ -1685,7 +1807,7 @@ index f398d78f5..8b465788a 100644
              componentHash = componentInput.Sha256, daprdHash = daprdInput.Sha256, host, domain,
          }));
          await Task.Delay(TimeSpan.FromSeconds(1), OperationCancellation);
-@@ -1123,7 +1239,7 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -1123,7 +1314,7 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
          return result;
      }
  
@@ -1694,7 +1816,7 @@ index f398d78f5..8b465788a 100644
      {
          using var deadline = CancellationTokenSource.CreateLinkedTokenSource(OperationCancellation);
          deadline.CancelAfter(TimeSpan.FromSeconds(40));
-@@ -1139,7 +1255,8 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -1139,7 +1330,8 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
                      string body = await response.Content.ReadAsStringAsync(deadline.Token);
                      bool transientDaprReadiness = address.EndsWith("/v1.0/healthz", StringComparison.Ordinal)
                          && body.Contains("ERR_HEALTH_NOT_READY", StringComparison.Ordinal);
@@ -1704,7 +1826,7 @@ index f398d78f5..8b465788a 100644
                  }
              }
              catch (HttpRequestException) { }
-@@ -1154,8 +1271,10 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
+@@ -1154,8 +1346,10 @@ internal sealed class PublishedCluster(QualificationRuntime runtime, IReadOnlyLi
      }
  
      private ConsumerBuild Build(string role, string version, bool source = false)
@@ -1719,10 +1841,10 @@ index f398d78f5..8b465788a 100644
  
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/PublishedScenarioTests.ExactSource.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/PublishedScenarioTests.ExactSource.cs
 new file mode 100644
-index 000000000..9f00485df
+index 000000000..bd2d8fe89
 --- /dev/null
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/PublishedScenarioTests.ExactSource.cs
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,230 @@
 +using System.Text.Json;
 +
 +using Shouldly;
@@ -1735,6 +1857,12 @@ index 000000000..9f00485df
 +    [Fact]
 +    public async Task ProjectsPinnedSourceOnlyAsync()
 +    {
++        var executing = typeof(PublishedScenarioTests).Assembly;
++        var nativeExecution = new
++        {
++            assembly = Path.GetFileName(executing.Location), testType = typeof(PublishedScenarioTests).FullName,
++            method = nameof(ProjectsPinnedSourceOnlyAsync), sha256 = QualificationRuntime.Hash(await File.ReadAllBytesAsync(executing.Location)),
++        };
 +        var runtime = new QualificationRuntime();
 +        var observations = new List<ScenarioObservation>();
 +        RegisterObservationLog(observations, Path.Combine(runtime.Root, "scenarios.ndjson"));
@@ -1792,12 +1920,16 @@ index 000000000..9f00485df
 +                    sourceRevision = SourceConsumerMaterializer.Revision,
 +                    completed,
 +                    disposed = runtime.Disposed, rollback = (string?)null, p1rUsable = false,
-+                    observations, stateReads = runtime.StateReads, cleanupPasses = runtime.CleanupPasses,
++                    nativeExecution, observations, stateReads = runtime.StateReads, cleanupPasses = runtime.CleanupPasses,
 +                    daprLaunches = runtime.DaprLaunches, managedLaunches = runtime.ManagedLaunches,
 +                    scenarioInputs = runtime.ScenarioInputs, processScans = runtime.ProcessScans, files = runtime.Files,
 +                    providerSaves = runtime.Commands.Where(command => command.ExitCode == 0 && command.Command.FileName == "docker"
 +                        && command.Command.Arguments is ["exec", _, "redis-cli", "SAVE"])
 +                        .Select(command => new { container = command.Command.Arguments[1], started = command.Started }),
++                    postResponses = runtime.HttpExchanges.Where(exchange => exchange.Method == "POST"
++                        && exchange.Address.Contains("/query-route/", StringComparison.Ordinal))
++                        .Select(exchange => new { address = exchange.Address, status = exchange.Status, requestSha256 = exchange.RequestSha256,
++                            responseSha256 = exchange.ResponseSha256, started = exchange.Started, ended = exchange.Ended }),
 +                    strongReadHashes = runtime.HttpExchanges.Where(exchange => exchange.Status == 200 && exchange.Method == "GET"
 +                        && exchange.Address.EndsWith("?consistency=strong", StringComparison.Ordinal))
 +                        .Select(exchange => new { address = exchange.Address, responseSha256 = exchange.ResponseSha256 }),
@@ -2212,10 +2344,10 @@ index 048045186..b42945acd 100644
              await File.WriteAllBytesAsync(path, bytes);
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/SourceCaseContract.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/SourceCaseContract.cs
 new file mode 100644
-index 000000000..7d654e05a
+index 000000000..81d52c4f2
 --- /dev/null
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/SourceCaseContract.cs
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,39 @@
 +using System.Text.Json;
 +
 +namespace Hexalith.EventStore.PublishedCompatibility.Tests;
@@ -2223,6 +2355,7 @@ index 000000000..7d654e05a
 +/// <summary>Checks each executable case, including refusal and containment, against the reviewed source map.</summary>
 +internal static class SourceCaseContract
 +{
++    /// <summary>Enforces exactly the approved source cases and their observed outcomes.</summary>
 +    internal static void Validate(IReadOnlyList<ScenarioObservation> observations)
 +    {
 +        string filename = Environment.GetEnvironmentVariable("P1R_SOURCE_CASE_MAP")
@@ -2256,10 +2389,10 @@ index 000000000..7d654e05a
 +}
 diff --git a/tests/Hexalith.EventStore.PublishedCompatibility.Tests/SourceConsumerMaterializer.cs b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/SourceConsumerMaterializer.cs
 new file mode 100644
-index 000000000..ecf43ad52
+index 000000000..a900f0bd4
 --- /dev/null
 +++ b/tests/Hexalith.EventStore.PublishedCompatibility.Tests/SourceConsumerMaterializer.cs
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,40 @@
 +using System.Text.Json;
 +
 +namespace Hexalith.EventStore.PublishedCompatibility.Tests;
@@ -2267,12 +2400,17 @@ index 000000000..ecf43ad52
 +/// <summary>Admits only the six independently built exact source consumers into the runtime fixture.</summary>
 +internal static class SourceConsumerMaterializer
 +{
++    /// <summary>Pins the EventStore Git revision in both Projects roots.</summary>
 +    internal const string Revision = "a08ca16db0cd6dd8c372084019c69d2e997f6301";
++    /// <summary>Names the primary independently built source cohort.</summary>
 +    internal const string Primary = "source-primary";
++    /// <summary>Names the independent source cohort.</summary>
 +    internal const string Independent = "source-independent";
 +
++    /// <summary>Identifies a reserved exact-source cohort.</summary>
 +    internal static bool IsExactSource(ConsumerBuild build) => build.Version is Primary or Independent;
 +
++    /// <summary>Loads and verifies the six prepared source executables.</summary>
 +    internal static IReadOnlyList<ConsumerBuild> Load()
 +    {
 +        string filename = Environment.GetEnvironmentVariable("P1R_SOURCE_MATERIALIZED")

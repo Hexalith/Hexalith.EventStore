@@ -119,14 +119,15 @@ finish() {
     fi
     python3 - "$receipt" "$owner" "$stage" "$command_exit" "$status" "$sentinel_unchanged" \
         "$inner_absent" "$clean" "$sentinel_before" "$sentinel_after" "$engine_id" "$runner_id" \
-        "$redis_id" "$network_id" "$volume_id" "$private_version" "$engine_image" "$sdk_image" "$redis_image" <<'PY'
+        "$redis_id" "$network_id" "$volume_id" "$private_version" "$engine_image" "$sdk_image" "$redis_image" "$scratch" <<'PY'
+import hashlib
 import json
 from pathlib import Path
 import sys
 
 (path, owner, stage, command, status, unchanged, inner_absent, outer_absent,
  before, after, engine, runner, redis, network, volume, version,
- engine_image, sdk_image, redis_image) = sys.argv[1:]
+ engine_image, sdk_image, redis_image, scratch) = sys.argv[1:]
 receipt = {
     "schema": "hexalith.eventstore.p1r-source-private-engine.v1", "owner": owner,
     "stage": stage, "commandExit": json.loads(command), "wrapperExit": int(status),
@@ -142,6 +143,16 @@ receipt = {
         "networkId": network or None, "engineVolume": volume or None,
     },
 }
+if stage.startswith("runner-bootstrap/"):
+    command_file = Path(scratch) / "bootstrap-command"
+    if command_file.is_file():
+        receipt["failureCommand"] = [arg.decode() for arg in command_file.read_bytes().split(b"\0")[:-1]]
+        subsystem = stage.removeprefix("runner-bootstrap/")
+        log = Path(scratch) / (subsystem + ".log")
+        if not log.is_file():
+            log = Path(scratch) / "private-runner.log"
+        with log.open("rb") as stream:
+            receipt["diagnosticSha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
 with Path(path).open("x", encoding="utf-8") as file:
     json.dump(receipt, file, indent=2, sort_keys=True)
     file.write("\n")
@@ -199,35 +210,37 @@ docker run --init --pull never --name "$runner" --label "$label" --network "cont
         umask 077
         uid="$1" gid="$2" bootstrap="$3"
         shift 3
-        printf "apt-update\n" > "$TMPDIR/bootstrap-stage"
-        chmod 644 "$TMPDIR/bootstrap-stage"
-        apt-get -o Acquire::Retries=2 update > "$TMPDIR/apt-update.log" 2>&1
-        printf "apt-install\n" > "$TMPDIR/bootstrap-stage"
-        apt-get -o Acquire::Retries=2 install -y --no-install-recommends jq python3 > "$TMPDIR/apt-install.log" 2>&1
-        printf "runner-account\n" > "$TMPDIR/bootstrap-stage"
+        bootstrap_step() {
+            local phase="$1"
+            shift
+            printf "%s\n" "$phase" > "$TMPDIR/bootstrap-stage"
+            printf "%s\0" "$@" > "$TMPDIR/bootstrap-command"
+            "$@"
+        }
+        bootstrap_step apt-update apt-get -o Acquire::Retries=2 update > "$TMPDIR/apt-update.log" 2>&1
+        bootstrap_step apt-install apt-get -o Acquire::Retries=2 install -y --no-install-recommends jq python3 > "$TMPDIR/apt-install.log" 2>&1
         runner_home="$TMPDIR/runner-home"
         account="$(getent passwd "$uid" | cut -d: -f1 || true)"
         if [[ -z "$account" ]]; then
-            if ! getent group "$gid" >/dev/null; then groupadd -g "$gid" p1rqualifier; fi
+            if ! getent group "$gid" >/dev/null; then bootstrap_step runner-account groupadd -g "$gid" p1rqualifier; fi
             account=p1rqualifier
-            useradd -M -u "$uid" -g "$gid" -d "$runner_home" -s /bin/bash "$account"
+            bootstrap_step runner-account useradd -M -u "$uid" -g "$gid" -d "$runner_home" -s /bin/bash "$account"
         else
-            usermod -d "$runner_home" "$account"
+            bootstrap_step runner-account usermod -d "$runner_home" "$account"
         fi
-        install -d -m 700 -o "$uid" -g "$gid" "$runner_home"
-        cd "$TMPDIR"
-        printf "tool-versions\n" > "$TMPDIR/bootstrap-stage"
-        runuser -u "$account" -- python3 - "$bootstrap" <<'"'"'PY'"'"'
+        bootstrap_step runner-account install -d -m 700 -o "$uid" -g "$gid" "$runner_home"
+        bootstrap_step runner-account cd "$TMPDIR"
+        jq_version="$(bootstrap_step tool-versions runuser -u "$account" -- jq --version)"
+        dotnet_version="$(bootstrap_step tool-versions runuser -u "$account" -- dotnet --version)"
+        bootstrap_step tool-versions runuser -u "$account" -- python3 - "$bootstrap" "$jq_version" "$dotnet_version" <<'"'"'PY'"'"'
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 with Path(sys.argv[1]).open("x", encoding="utf-8") as file:
     json.dump({"userId": os.getuid(), "python": sys.version.split()[0],
-               "jq": subprocess.check_output(["jq", "--version"], text=True).strip(),
-               "dotnet": subprocess.check_output(["dotnet", "--version"], text=True).strip()}, file)
+               "jq": sys.argv[2], "dotnet": sys.argv[3]}, file)
     file.write("\n")
 PY
         cd "$OLDPWD"
