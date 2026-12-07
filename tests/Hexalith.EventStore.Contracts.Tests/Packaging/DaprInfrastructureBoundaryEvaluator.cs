@@ -580,22 +580,14 @@ internal static partial class DaprInfrastructureBoundaryEvaluator
             return new DaprBoundaryEvaluationReport(violations, 0, 0, 0, exceptions.Count);
         }
 
-        // 1. Schema version and Builds gitlink lock
+        // 1. Schema version
         if (!string.Equals(GetScalar(root, "schema_version"), "1", StringComparison.Ordinal))
         {
             violations.Add(new DaprBoundaryViolation("INVENTORY_SCHEMA_VERSION", relativeInventoryPath, "schema_version must equal 1."));
         }
 
-        string inventoryGitlink = GetScalar(root, "builds_gitlink");
-        if (!string.Equals(inventoryGitlink, catalog.BuildsGitlink, StringComparison.Ordinal))
-        {
-            violations.Add(new DaprBoundaryViolation(
-                "INVENTORY_STALE_BUILDS_GITLINK",
-                relativeInventoryPath,
-                $"Inventory builds_gitlink '{inventoryGitlink}' does not match live references/Hexalith.Builds gitlink '{catalog.BuildsGitlink}'."));
-        }
-
-        // 2. Bound versions vs live Builds catalog
+        // 2. Bound versions vs live Builds catalog (central Builds pin bumps are owned by Hexalith.CiCd;
+        //    actual Dapr/Aspire/exception catalog version drift still fails closed below).
         ValidateBoundVersions(root, catalog, relativeInventoryPath, violations);
 
         // 3. Closed universe (74 tracked csproj, 64 slnx, 14 release packages)

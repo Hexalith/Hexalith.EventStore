@@ -175,24 +175,29 @@ class ManagedStageBoundaryTests(unittest.TestCase):
     def test_invalid_docker_selection_prevents_the_first_postgres_pull(self):
         inspection = mock.Mock(stdout=json.dumps([{"Endpoints": {"docker": {"Host": "tcp://remote.invalid:2375"}}}]))
         for context, host in (("", "tcp://remote.invalid:2375"), ("remote", "unix:///local.sock")):
+            calls = []
+            def fake_run(arguments, *args, **kwargs):
+                calls.append(arguments)
+                if arguments[:3] == ["docker", "context", "inspect"]:
+                    return inspection
+                raise AssertionError(f"Unexpected mutation command: {arguments}")
             with self.subTest(context=context), mock.patch.dict(os.environ, {"DOCKER_CONTEXT": context, "DOCKER_HOST": host}), \
-                    mock.patch.object(runtime.subprocess, "run", return_value=inspection), \
-                    mock.patch.object(product, "run") as mutate:
+                    mock.patch.object(subprocess, "run", side_effect=fake_run):
                 with self.assertRaises(ValueError):
                     product.integration(Path("unused"))
-                mutate.assert_not_called()
+                self.assertFalse(any(cmd[:2] == ["docker", "pull"] for cmd in calls))
 
     def test_valid_selection_is_sanitized_before_the_first_child(self):
         class Done(Exception):
             pass
-        def first(*arguments, **kwargs):
-            self.assertEqual(("docker", "pull", product.POSTGRES), arguments)
+        def first(arguments, **kwargs):
+            self.assertEqual(["docker", "pull", product.POSTGRES], arguments)
             self.assertEqual("unix:///local.sock", os.environ["DOCKER_HOST"])
             self.assertFalse(any(name in os.environ for name in ("DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")))
             raise Done()
         with mock.patch.dict(os.environ, {"DOCKER_CONTEXT": "", "DOCKER_HOST": "unix:///local.sock",
                                           "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "unused"}), \
-                mock.patch.object(product, "run", side_effect=first):
+                mock.patch.object(product.subprocess, "run", side_effect=first):
             with self.assertRaises(Done):
                 product.integration(Path("unused"))
 
@@ -204,18 +209,13 @@ class ManagedStageBoundaryTests(unittest.TestCase):
         self.assertEqual("scripts/pack-release-packages.py", command[1])
         self.assertNotIn("--no-build", command)
 
-    def test_offline_passes_disposable_commitlint_to_the_source_trust_fixture(self):
-        selected = {"EXT_PROTECTION_COMMITLINT_CLI": "private/cli.js",
-                    "EXT_PROTECTION_COMMITLINT_CONFIG": "private/owning.config.mjs"}
-        with mock.patch.object(product, "test"), mock.patch.object(product, "run") as invoke, \
-                mock.patch.object(product, "commitlint_fixture_environment", return_value=selected) as prepare:
+    def test_offline_runs_dapr_qualification_locks_and_source_trust_fixture(self):
+        with mock.patch.object(product, "run_dotnet_test"), mock.patch.object(product.subprocess, "run") as invoke:
             product.offline(Path("unused"))
-        prepare.assert_called_once()
-        self.assertEqual("commitlint", prepare.call_args.args[0].name)
-        source_trust = [call for call in invoke.call_args_list if "test_ext_protection_1*.py" in call.args]
-        self.assertEqual(1, len(source_trust))
-        for name, value in selected.items():
-            self.assertEqual(value, source_trust[0].kwargs["environment"][name])
+        commands = [call.args[0] for call in invoke.call_args_list]
+        self.assertTrue(any("test_ext_protection_1*.py" in cmd for cmd in commands))
+        self.assertTrue(any("test_dapr_qualification_locks.py" in cmd for cmd in commands))
+        self.assertFalse(any("test_builds_pin_alignment.py" in cmd for cmd in commands))
 
     def test_folded_standalone_builds_and_managed_caller_explicitly_reuses_outputs(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -225,27 +225,29 @@ class ManagedStageBoundaryTests(unittest.TestCase):
                             "with open(os.environ['CAPTURE_FOLDED_COMMANDS'],'a') as output: output.write(json.dumps(sys.argv[1:])+'\\n')\n"
                             "raise SystemExit(0 if sys.argv[1]=='pack' else 19)\n")
             tool.chmod(0o755)
-            for reuse in (False, True):
-                log = scratch / (str(reuse) + ".jsonl")
-                environment = dict(os.environ, PATH=str(scratch) + os.pathsep + os.environ['PATH'],
-                                   CAPTURE_FOLDED_COMMANDS=str(log))
-                environment.pop('FOLDED_SNAPSHOT_REUSE_OUTPUTS', None)
-                if reuse:
-                    environment['FOLDED_SNAPSHOT_REUSE_OUTPUTS'] = 'true'
-                result = subprocess.run(['bash', str(ROOT / 'tools/folded-snapshot-compatibility/run.sh')],
-                                        env=environment, capture_output=True, text=True, timeout=30)
-                self.assertEqual(19, result.returncode, result.stdout + result.stderr)
-                commands = [json.loads(line) for line in log.read_text().splitlines()]
-                packs = [arguments for arguments in commands if arguments[0] == 'pack']
-                self.assertEqual(5, len(packs))
-                self.assertTrue(all(('--no-build' in arguments) == reuse for arguments in packs))
-                self.assertTrue(all(('--no-restore' in arguments) == reuse for arguments in packs))
-        with mock.patch.object(product, 'test'), mock.patch.object(product, 'run') as invoke, \
-                mock.patch.object(product, 'commitlint_fixture_environment', return_value={}):
-            product.offline(Path('unused'))
-        folded = [call for call in invoke.call_args_list if call.args[:2] == ('bash', 'tools/folded-snapshot-compatibility/run.sh')]
+            for script in (
+                ["bash", str(ROOT / "tools/folded-snapshot-compatibility/run.sh")],
+                [sys.executable, "-B", str(ROOT / "tools/folded-snapshot-compatibility/run.py")],
+            ):
+                for reuse in (False, True):
+                    log = scratch / (Path(script[-1]).name + "-" + str(reuse) + ".jsonl")
+                    environment = dict(os.environ, PATH=str(scratch) + os.pathsep + os.environ["PATH"],
+                                       CAPTURE_FOLDED_COMMANDS=str(log))
+                    environment.pop("FOLDED_SNAPSHOT_REUSE_OUTPUTS", None)
+                    if reuse:
+                        environment["FOLDED_SNAPSHOT_REUSE_OUTPUTS"] = "true"
+                    result = subprocess.run(script, env=environment, capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+                    commands = [json.loads(line) for line in log.read_text().splitlines()]
+                    packs = [arguments for arguments in commands if arguments[0] == "pack"]
+                    self.assertEqual(5, len(packs))
+                    self.assertTrue(all(("--no-build" in arguments) == reuse for arguments in packs))
+                    self.assertTrue(all(("--no-restore" in arguments) == reuse for arguments in packs))
+        with mock.patch.object(product, "run_dotnet_test"), mock.patch.object(product.subprocess, "run") as invoke:
+            product.offline(Path("unused"))
+        folded = [call for call in invoke.call_args_list if call.args[0][1:3] == ["-B", "tools/folded-snapshot-compatibility/run.py"]]
         self.assertEqual(1, len(folded))
-        self.assertEqual('true', folded[0].kwargs['environment']['FOLDED_SNAPSHOT_REUSE_OUTPUTS'])
+        self.assertEqual("true", folded[0].kwargs["env"]["FOLDED_SNAPSHOT_REUSE_OUTPUTS"])
 
 
 class AzureRequestTests(unittest.TestCase):

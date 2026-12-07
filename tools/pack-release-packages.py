@@ -15,12 +15,6 @@ from release_package_contract import load_release_manifest, validate_manifest_pr
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-def run(command: Iterable[str]) -> None:
-    completed = subprocess.run(list(command), cwd=ROOT, check=False)
-    if completed.returncode != 0:
-        raise subprocess.CalledProcessError(completed.returncode, completed.args)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", help="Directory that receives packed .nupkg files.")
@@ -57,10 +51,18 @@ def main() -> int:
             "-p:UseHexalithProjectReferences=false",
         ]
         if args.no_build:
-            command.extend(("--no-build", "--no-restore"))
+            project_text = (ROOT / package.project).read_text(encoding="utf-8")
+            if "<PackAsTool>true</PackAsTool>" in project_text:
+                # Re-stamp PackAsTool binaries with the requested package version
+                # without rebuilding shared library dependencies.
+                command.extend(("--no-restore", "-p:BuildProjectReferences=false"))
+            else:
+                command.extend(("--no-build", "--no-restore"))
         print(" ".join(command), flush=True)
         if not args.dry_run:
-            run(command)
+            completed = subprocess.run(command, cwd=ROOT, check=False)
+            if completed.returncode != 0:
+                raise subprocess.CalledProcessError(completed.returncode, completed.args)
 
     return 0
 

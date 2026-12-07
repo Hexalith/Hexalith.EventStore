@@ -732,14 +732,13 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
 
         recorded_runs: list[tuple[str, ...]] = []
 
-        def fake_run(*arguments: str, environment: dict | None = None) -> None:
-            recorded_runs.append(arguments)
+        def fake_run(arguments: list[str] | tuple[str, ...], **_kwargs: object) -> None:
+            recorded_runs.append(tuple(str(arg) for arg in arguments))
 
         with tempfile.TemporaryDirectory(prefix="ci-offline-mock-") as tmp:
             with (
-                mock.patch.object(module, "test", return_value=None),
-                mock.patch.object(module, "run", side_effect=fake_run),
-                mock.patch.object(module, "commitlint_fixture_environment", return_value={}),
+                mock.patch.object(module, "run_dotnet_test", return_value=None),
+                mock.patch.object(module.subprocess, "run", side_effect=fake_run),
             ):
                 module.offline(Path(tmp))
 
