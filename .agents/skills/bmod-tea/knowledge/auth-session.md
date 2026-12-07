@@ -405,7 +405,7 @@ test.describe('Service-to-Service Auth', () => {
       method: 'GET',
       path: '/internal/health',
       baseUrl: INTERNAL_SERVICE_URL,
-      headers: { 'X-API-Key': 'invalid-key' },
+      headers: { 'X-API-Key': crypto.randomUUID() },
     });
 
     expect(status).toBe(401);
