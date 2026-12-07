@@ -2,17 +2,17 @@
 # Owned by Story 3.17 (Dapr Boundary Inventory and Enforcement).
 # Bound to references/Hexalith.Builds gitlink and verified by DaprInfrastructureBoundaryTests.
 schema_version: 1
-updated: '2026-12-06'
+updated: '2026-12-07'
 conformance_status: partial-unresolved
 status: partial-unresolved
 policy: _bmad-output/planning-artifacts/prd.md#84-dapr-infrastructure-boundary
 owner_story: 3-17-dapr-boundary-inventory-and-enforcement
 exception_register: docs/architecture/dapr-infrastructure-exceptions.yaml
 boundary_guide: docs/concepts/dapr-infrastructure-boundary.md
-builds_gitlink: e4c75d97deb0a22ea277dcffe4712f65ba62aad0
+builds_gitlink: 2a7c80630e4fe2a13b322fd4c1d9410adf64fa9a
 
 bound_versions:
-  dapr_runtime: '1.19.2'
+  dapr_runtime: '1.19.3'
   dapr_sdk: '1.19.1'
   dapr_cli: '1.19.1'
   aspire_apphost_sdk: '17.0.1'
@@ -1108,7 +1108,7 @@ evidence_boundaries:
     - Closed 74-project (64 slnx, 14 release packages) Debug/source and Release/package MSBuild evaluation graph
     - Linked Compile source inputs (Gateway 146 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
     - RestApi.Generators emitted-controller transport surface (IEventStoreGatewayClient only)
-    - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink e4c75d97deb0a22ea277dcffe4712f65ba62aad0
+    - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink 2a7c80630e4fe2a13b322fd4c1d9410adf64fa9a
     - Complete 20-actor-type and 5-out-of-band actor-state reader/writer handoff matrix plus AppHost-vs-deploy/dapr/ discrepancies
     - Deterministic Contracts packaging guard (DaprInfrastructureBoundaryTests) with isolated negative and positive AC4 fixtures
   requires_platform_qualification:

@@ -1045,6 +1045,7 @@ public sealed class ReleasePackageManifestTests
             [
                 "Hexalith.EventStore.Admin.Abstractions",
                 "Hexalith.EventStore.Contracts",
+                "Hexalith.EventStore.ServiceDefaults",
             ],
             "Hexalith.EventStore.Client" => ["Hexalith.EventStore.Contracts"],
             "Hexalith.EventStore.DomainService" =>
