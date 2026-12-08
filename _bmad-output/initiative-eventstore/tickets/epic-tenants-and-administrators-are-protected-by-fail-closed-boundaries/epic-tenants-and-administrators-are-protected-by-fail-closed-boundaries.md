@@ -60,3 +60,8 @@ R15 (parent R54 / NFR17): Operational hardening must use the canonical DAPR `ope
 
 - Parent — _bmad-output/initiative-eventstore/initiative-eventstore.md
 - Accepted planning scope — _bmad-output/initiative-eventstore/archive-v6/epics.md, Epic 5
+
+## Notes
+
+- Decision: 2026-12-08 — Adopt the Story 5.7 replan against the [December 5 Path C1 decision](../../sprint-change-proposal-2026-12-02-story-4-16-path-c1-enforcement.md). Keep 5.7 as the final production handoff. Move value-free state-store parity to 5.16 and candidate invocation and delivery policy parity to 5.17. Both can start after 5.5 and 5.6. Platform and Lifecycle agreement remains a separate block on 5.7.
+- Decision: 2026-12-08 — Let 5.8 start deterministic comparisons after 5.6, 5.16 and 5.17, with 5.7 evidence required for observed-runtime closure. Gate the 5.9 operator walkthrough on 5.7 and 5.8. Independently accepted documentation corrections may ship earlier.
