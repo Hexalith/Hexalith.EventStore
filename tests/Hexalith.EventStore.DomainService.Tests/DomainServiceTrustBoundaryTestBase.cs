@@ -51,7 +51,7 @@ public abstract class DomainServiceTrustBoundaryTestBase
         Action<WebApplication>? beforeSdk = null,
         CancellationToken cancellationToken = default)
     {
-        CancellationToken token = cancellationToken == default ? TestContext.Current.CancellationToken : cancellationToken;
+        CancellationToken effectiveCancellationToken = cancellationToken == default ? TestContext.Current.CancellationToken : cancellationToken;
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environmentName });
         _ = builder.WebHost.UseTestServer();
         var configuration = new Dictionary<string, string?>
@@ -105,7 +105,7 @@ public abstract class DomainServiceTrustBoundaryTestBase
         _ = app.UseEventStoreDomainService();
         try
         {
-            await app.StartAsync(token).ConfigureAwait(false);
+            await app.StartAsync(effectiveCancellationToken).ConfigureAwait(false);
         }
         catch
         {
