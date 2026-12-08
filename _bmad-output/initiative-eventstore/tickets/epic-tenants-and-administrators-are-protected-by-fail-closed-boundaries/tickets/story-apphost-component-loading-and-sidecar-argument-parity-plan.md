@@ -3,7 +3,7 @@ title: 'Story 5.6: AppHost Component Loading And Sidecar-Argument Parity'
 type: feature
 ticket: 6
 created: '2026-12-07'
-status: built
+status: done
 baseline_revision: fed92e29fbacd817e7665c9648876ec72ef2a847
 route: full
 route_source: auto
@@ -144,10 +144,32 @@ Verdict counts: `high: 1`, `medium: 5`, `low: 5`, `false: 0`, `maybe-false: 0`.
 
 ## Verification
 
-**Commands:**
-- `dotnet build Hexalith.EventStore.slnx --configuration Release` -- expected: 0 errors, 0 warnings.
-- `dotnet tests/Hexalith.EventStore.AppHost.Tests/bin/Release/net10.0/Hexalith.EventStore.AppHost.Tests.dll` -- expected: all AppHost model, path/endpoint negative, sidecar argument parity, and live `/v1.0/metadata` probe tests pass.
-- `dotnet tests/Hexalith.EventStore.Admin.Server.Tests/bin/Release/net10.0/Hexalith.EventStore.Admin.Server.Tests.dll` -- expected: all Admin actor-lookup and consistency tests pass.
-- `dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net10.0/Hexalith.EventStore.Server.Tests.dll` -- expected: `DaprComponentValidationTests`, `PubSubTopicIsolationEnforcementTests`, `DaprInfrastructureBoundaryTests`, and full suite pass.
-- `python3 -B -m unittest discover -s tools/tests -p "test_public_surface_compatibility.py"` -- expected: Story 3.18 compatibility gate passes at `7.0.0` with `ac4-admin-actor-lookup` = `migrated-approved`.
-- In `references/Hexalith.Tenants`: build and run `Hexalith.Tenants.Server.Tests` (and affected query/projection tests) -- expected: pass with default `"statestore"` and custom `ReadModelStateStoreName`.
+**Closed on `main`:** `b8f38535eb145a1bb0650d78f294f644af209892` (Story 5.6 PR `#438` `99b6dd243`, live-probe/BCP PR `#439` `a6bfafde4`, `references/Hexalith.Tenants` `8977fbda0111f0211ee5528db01cb145a802f536`, worker-skip fix `0dfbe82f8`, published-compat SDK env fix PR `#440` `c5426a189`, and CI optimization/1.19.3 admission closure `e4dca296c`..`b8f38535e`).
+
+**Green Hosted CI (`main`):**
+- Run: `https://github.com/Hexalith/Hexalith.EventStore/actions/runs/48071821532` (`ci / Build and tests`, `success`, `34m46s`, commit `b8f38535eb145a1bb0650d78f294f644af209892`)
+- Stages: Stage 1 guard owned CI/CD content (`success`), Stage 2 restore and Release build (`success`), Stage 3 unit tests (`success`), After unit tests hook (`success`), Stage 4 integration tests (`success`), After integration tests hook (`success`).
+
+**Observed Verification Commands & Pass/Fail Counts:**
+- `NUGET_PACKAGES=$(mktemp -d) python3 references/Hexalith.Builds/check.py` (local pre-push gate on `b8f38535e`, `exit 0`, `10m11s`): guard policy passed, Release `Hexalith.EventStore.CI.slnx` build succeeded, all Stage 3 unit test suites passed (`0 failed`).
+- Hosted CI Stage 3 unit tests (`b8f38535e`, `dotnet test --configuration Release -p:UseHexalithProjectReferences=false`):
+  - `Hexalith.EventStore.Admin.Server.Tests`: `859` passed, `0` failed, `13` skipped (`34.2s`)
+  - `Hexalith.EventStore.Server.Tests`: `9030` passed, `0` failed, `26` skipped (`3m59s`)
+  - `Hexalith.EventStore.Contracts.Tests`: `1814` passed, `0` failed, `2` skipped (`2m57s`)
+  - `Hexalith.EventStore.Client.Tests`: `2578` passed, `0` failed, `2` skipped (`36.2s`)
+  - `Hexalith.EventStore.DomainService.Tests`: `1634` passed, `0` failed, `9` skipped (`2m00s`)
+  - `Hexalith.EventStore.Admin.UI.Tests`: `1143` passed, `0` failed, `0` skipped (`17.2s`)
+  - Remaining 15 unit test assemblies (`Admin.Abstractions`, `Admin.Cli`, `Admin.Mcp`, `Admin.Server.Host`, `LoadTests`, `Operations`, `PayloadProtection.AzureKeyVault`, `ProviderVerification`, `QueryRouting`, `RestApi.Generators`, `Sample` x2, `ServiceDefaults`, `SignalR`, `Testing`): `3017` passed, `0` failed, `8` skipped.
+- Hosted CI After unit tests hook (`scripts/ci-product-checks.py offline`, `--fail-skips on`):
+  - `Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests` (`AzureIdentityAuthoritySchemaTests`): `15` passed, `0` failed, `0` skipped
+  - `Hexalith.EventStore.PayloadProtection.Tests`: `1258` passed + `1` globalization-invariant passed, `0` failed, `0` skipped
+  - Package pack, NuGet contract validation, consumer package-reference validation, and Python unit suites: passed (`exit 0`).
+- Hosted CI Stage 4 integration tests (`b8f38535e`):
+  - `Hexalith.EventStore.AppHost.Tests`: `482` passed, `0` failed, `0` skipped (`2m18s`) — includes all canonical path/endpoint negative tests, sidecar CLI argument parity, and live `daprd` `/v1.0/metadata` probe.
+  - `Hexalith.EventStore.Testing.Integration.Tests`: `72` passed, `0` failed, `0` skipped (`5.3s`).
+- Hosted CI After integration tests hook (`scripts/ci-product-checks.py integration`, `--fail-skips on`, Dapr `1.19.3`):
+  - `Hexalith.EventStore.Server.LiveSidecar.Tests`: `359` passed, `0` failed (`15` explicit-not-run, `4m17s`)
+  - `Hexalith.EventStore.IntegrationTests` (`AssemblyParallelizationTests`): `1` passed, `0` failed, `0` skipped (`3.6s`)
+  - `Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests`: `63` lifecycle passed (`15` explicit-not-run) + `15` KubernetesCrypto explicit passed, `0` failed.
+- `python3 -B -m unittest discover -s tools/tests -p "test_public_surface_compatibility.py"` (local on `b8f38535e`): `13` passed, `0` failed (`14.8s`) — Story 3.18 compatibility gate passes at `7.0.0` with `BCP-2026-0506` / `ac4-admin-actor-lookup` = `migrated-approved`.
+- `dotnet test --project tests/Hexalith.EventStore.PublishedCompatibility.Tests/Hexalith.EventStore.PublishedCompatibility.Tests.csproj --no-build --no-restore --configuration Release -p:UseHexalithProjectReferences=false --fail-skips on` (focused PR `#440` verification): `OwnershipRegressionTests.ChildProcessesScrubInheritedMsBuildSdkOverridesAsync` (`1/1` passed) and `PublishedManifestBoundaryTests.RegisteredProductionHopRetainsCausalPackageAndSourceRefusalsAsync` (`1/1` passed, `0` failed, `0` skipped).
