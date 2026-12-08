@@ -12,7 +12,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 /// <summary>Executes one named scratch phase in its own OS process against the parent's real sidecar.</summary>
 public sealed class ProjectionScratchProcessWorkerTests
 {
-    [Fact]
+    [Fact(Explicit = true)]
     public async Task PersistOrRecoverOriginalNamedOwnerScratch()
     {
         string? phase = Environment.GetEnvironmentVariable("EXPIRY_SCRATCH_PROCESS_PHASE");

@@ -49,6 +49,8 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprTestContainerFixture 
             start.ArgumentList.Add(typeof(ProjectionBoundedIdentityProcessWorkerTests).Assembly.Location);
             start.ArgumentList.Add("-class");
             start.ArgumentList.Add(typeof(ProjectionBoundedIdentityProcessWorkerTests).FullName!);
+            start.ArgumentList.Add("-explicit");
+            start.ArgumentList.Add("only");
             start.Environment["BOUNDED_IDENTITY_PHASE"] = phase;
             start.Environment["BOUNDED_IDENTITY_BUFFERED"] = bufferedOwner ? "true" : "false";
             start.Environment["BOUNDED_IDENTITY_INHERIT_OWNER"] = inheritOwner ? "true" : "false";

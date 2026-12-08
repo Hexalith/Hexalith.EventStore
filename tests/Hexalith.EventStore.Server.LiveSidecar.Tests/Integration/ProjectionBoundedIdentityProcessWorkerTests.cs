@@ -14,7 +14,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 /// <summary>Runs the public production dispatcher in a replaceable operating-system process.</summary>
 public sealed class ProjectionBoundedIdentityProcessWorkerTests
 {
-    [Fact]
+    [Fact(Explicit = true)]
     public async Task RunBoundedOwnerWorkerAsync()
     {
         string? phase = Environment.GetEnvironmentVariable("BOUNDED_IDENTITY_PHASE");

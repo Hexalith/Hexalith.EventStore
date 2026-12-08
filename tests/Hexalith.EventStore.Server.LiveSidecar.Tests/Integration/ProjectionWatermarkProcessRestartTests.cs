@@ -141,6 +141,8 @@ public sealed class ProjectionWatermarkProcessRestartTests(DaprTestContainerFixt
         start.ArgumentList.Add(typeof(ProjectionWatermarkProcessWorkerTests).Assembly.Location);
         start.ArgumentList.Add("-class");
         start.ArgumentList.Add(typeof(ProjectionWatermarkProcessWorkerTests).FullName!);
+        start.ArgumentList.Add("-explicit");
+        start.ArgumentList.Add("only");
         start.Environment["P2_WATERMARK_PHASE"] = phase;
         start.Environment["P2_WATERMARK_DAPR_ENDPOINT"] = endpoint;
         start.Environment["P2_WATERMARK_HISTORY_KEY"] = historyKey;

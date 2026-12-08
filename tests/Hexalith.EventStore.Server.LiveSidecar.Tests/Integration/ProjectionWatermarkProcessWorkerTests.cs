@@ -15,7 +15,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 
 /// <summary>Runs one projection write in a separate operating-system process against the live Dapr store.</summary>
 public sealed class ProjectionWatermarkProcessWorkerTests {
-    [Fact]
+    [Fact(Explicit = true)]
     public async Task ApplyPersistedHistoryAsync() {
         string? phase = Environment.GetEnvironmentVariable("P2_WATERMARK_PHASE");
         if (phase is null) {
