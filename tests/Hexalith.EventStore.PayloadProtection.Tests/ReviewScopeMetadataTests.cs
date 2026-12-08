@@ -6,12 +6,15 @@ namespace Hexalith.EventStore.PayloadProtection.Tests;
 /// <summary>Ordinary scope traffic remains available while permanent blocks and epoch evidence are retained.</summary>
 public sealed class ReviewScopeMetadataTests
 {
+    private const int TestBound = 64;
+
     [Fact]
     public async Task ErasureObservationsAtTheProductionLimitEvictTheLeastRecentScopeAndKeepRecentMonotonicEvidence()
     {
+        PayloadProtectionOperationalLimits.ErasureObservations.ShouldBe(65_536);
         var provider = new LifecycleTestErasureProvider();
-        var registry = new ErasureStateRegistry(new([new("tenant-a", "parties")]), [new("parties", provider)]);
-        for (int index = 0; index < PayloadProtectionOperationalLimits.ErasureObservations; index++)
+        var registry = new ErasureStateRegistry(new([new("tenant-a", "parties")]), [new("parties", provider)], TestBound);
+        for (int index = 0; index < TestBound; index++)
         { _ = await registry.ObserveAsync(new("tenant-a", "parties", index.ToString(System.Globalization.CultureInfo.InvariantCulture))); }
         _ = await registry.ObserveAsync(new("tenant-a", "parties", "0"));
         // A new aggregate is never refused at the limit; the least recently observed scope ("1") is evicted instead.
@@ -30,15 +33,16 @@ public sealed class ReviewScopeMetadataTests
     [Fact]
     public async Task CacheAndLocalTrafficBeyondTheBlockLimitPreservesPermanentBlocks()
     {
+        PayloadProtectionOperationalLimits.ScopeMetadata.ShouldBe(65_536);
         var existing = new AggregateIdentity("tenant-a", "parties", "existing");
         string scope = PayloadProtectionStateKeys.ScopeDigest(existing);
-        var operations = new PayloadLocalOperations();
+        var operations = new PayloadLocalOperations(TestBound);
         using (operations.Begin(existing)) { }
-        await using var cache = new PayloadKeyCache();
+        await using var cache = new PayloadKeyCache(scopeMetadataLimit: TestBound);
         var key = new PayloadKeyCacheKey(scope, "01J00000000000000000009999", 1, 1, "fixture");
         using (var copy = await cache.GetAsync(key, _ => ValueTask.FromResult(PayloadKeyResolution.Success(new byte[32])))) { }
         await operations.DrainScopeAsync(scope); await cache.ClearScopeAsync(scope);
-        for (int index = 0; index <= PayloadProtectionOperationalLimits.ScopeMetadata; index++)
+        for (int index = 0; index <= TestBound; index++)
         {
             var identity = new AggregateIdentity("tenant-a", "parties", index.ToString(System.Globalization.CultureInfo.InvariantCulture));
             using (operations.Begin(identity)) { }
@@ -64,9 +68,10 @@ public sealed class ReviewScopeMetadataTests
     [Fact]
     public async Task PermanentRootBlocksHaveTheSameBoundWithoutLosingExistingBlocks()
     {
-        var operations = new PayloadLocalOperations();
-        await using var cache = new PayloadKeyCache();
-        for (int index = 0; index < PayloadProtectionOperationalLimits.ScopeMetadata; index++)
+        PayloadProtectionOperationalLimits.ScopeMetadata.ShouldBe(65_536);
+        var operations = new PayloadLocalOperations(TestBound);
+        await using var cache = new PayloadKeyCache(scopeMetadataLimit: TestBound);
+        for (int index = 0; index < TestBound; index++)
         {
             string root = index.ToString("x64");
             await operations.DrainRootAsync(root); await cache.ClearRootAsync(root);
@@ -81,9 +86,10 @@ public sealed class ReviewScopeMetadataTests
     [InlineData(true)]
     public async Task FailedScopeAdmissionWithholdsDurableClearingAcknowledgement(bool exhaustLocal)
     {
-        var fixture = await ReservationTestFixture.CreateAsync();
-        await using var cache = new PayloadKeyCache(timeProvider: fixture.Clock);
-        for (int index = 0; index < PayloadProtectionOperationalLimits.ScopeMetadata; index++)
+        PayloadProtectionOperationalLimits.ScopeMetadata.ShouldBe(65_536);
+        var fixture = await ReservationTestFixture.CreateAsync(localOperations: new PayloadLocalOperations(TestBound));
+        await using var cache = new PayloadKeyCache(timeProvider: fixture.Clock, scopeMetadataLimit: TestBound);
+        for (int index = 0; index < TestBound; index++)
         {
             if (exhaustLocal) { await fixture.Leases.LocalOperations.DrainScopeAsync(index.ToString("x64")); }
             else { await cache.ClearScopeAsync(index.ToString("x64")); }

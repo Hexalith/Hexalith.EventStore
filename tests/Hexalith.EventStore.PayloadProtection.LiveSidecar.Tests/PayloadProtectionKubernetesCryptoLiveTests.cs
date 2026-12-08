@@ -202,17 +202,22 @@ public sealed class PayloadProtectionKubernetesCryptoLiveTests(KubernetesCryptoF
         (await admission.AdmitAsync(request, fence, backupLifecycle, [backup], token)).State.ShouldBe(RestoredBackupAdmissionState.Accepted);
 
         await using var cache = new PayloadKeyCache();
-        var lifecycle = new KeyLifecycleCoordinator(fixture.Store, env.Roots, env.Leases, cache, backend.BackendId, _ => true, "qualification-actor");
+        var clock = new ManualPayloadClock(DateTimeOffset.UtcNow);
+        var drainWaits = new List<TimeSpan>();
+        var lifecycle = new KeyLifecycleCoordinator(
+            fixture.Store, env.Roots, env.Leases, cache, backend.BackendId, _ => true, "qualification-actor",
+            timeProvider: clock, delay: clock.CreateDrainDelay(drainWaits));
         var approval = new CryptoShreddingWorkflowDecision(new("01J00000000000000000000906", env.Identity.TenantId, env.Identity.Domain,
             CryptoShreddingWorkflowScope.Aggregate, env.Identity.AggregateId, null, null, KeyReferencePolicy.NoKeyReference, null),
-            CryptoShreddingWorkflowState.Approved, "approved", CryptoShreddingNextAction.None, null, null, "qualification-actor", DateTimeOffset.UtcNow, false, false);
+            CryptoShreddingWorkflowState.Approved, "approved", CryptoShreddingNextAction.None, null, null, "qualification-actor", clock.GetUtcNow(), false, false);
         const string erase = "01J00000000000000000000907";
         (await lifecycle.BeginAsync(env.Identity, approval, erase, 2, true, token)).MemberCutoff.ShouldBe(1u);
         await lifecycle.AcknowledgeAsync(env.Identity, erase, token);
-        ReconciliationV1 claim = (await new PayloadReconciliationClaims(fixture.Store).TryClaimAsync(new(erase, env.Scope), token))!.Value;
-        long started = Stopwatch.GetTimestamp();
+        ReconciliationV1 claim = (await new PayloadReconciliationClaims(fixture.Store, clock).TryClaimAsync(new(erase, env.Scope), token))!.Value;
+        long started = clock.GetTimestamp();
         (await lifecycle.ResumeAsync(env.Identity, claim, token)).ShouldBeTrue();
-        Stopwatch.GetElapsedTime(started).ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(60));
+        clock.GetElapsedTime(started).ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(60));
+        drainWaits.ShouldBe([TimeSpan.FromSeconds(60)]);
         (await fixture.Store.ReadAsync<WrappedDekV1>(PayloadProtectionStateCodec.KeyFor(backup), token)).ShouldBeNull();
         (await new PayloadKeyIndexes(fixture.Store).ReadScopeAsync(env.Scope, token)).Head!.Value.EntryCount.ShouldBe(0u);
         (await env.InventoryAsync(fixture.Erasure, token)).ShouldBe(0ul);

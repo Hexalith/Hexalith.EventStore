@@ -7,7 +7,8 @@ using System.Xml.Linq;
 
 namespace Hexalith.EventStore.Contracts.Tests.Packaging;
 
-public sealed class ReleasePackageManifestTests
+public sealed class ReleasePackageManifestTests(ReleasePackageValidatorBatchFixture validatorBatch)
+    : IClassFixture<ReleasePackageValidatorBatchFixture>
 {
     private const string DomainServicePackageId = "Hexalith.EventStore.DomainService";
     private const string DomainServiceProjectPath = "src/Hexalith.EventStore.DomainService/Hexalith.EventStore.DomainService.csproj";
@@ -15,25 +16,10 @@ public sealed class ReleasePackageManifestTests
     private const string GeneratorPackageId = "Hexalith.EventStore.RestApi.Generators";
     private const string GeneratorProjectPath = "src/Hexalith.EventStore.RestApi.Generators/Hexalith.EventStore.RestApi.Generators.csproj";
     private const string GatewayPackageId = "Hexalith.EventStore.Gateway";
-    private const string PackageFixtureVersion = "999.3.6-fixture";
+    internal const string PackageFixtureVersion = "999.3.6-fixture";
     private const string ServiceDefaultsPackageId = "Hexalith.EventStore.ServiceDefaults";
     private const string ServiceDefaultsProjectPath = "src/Hexalith.EventStore.ServiceDefaults/Hexalith.EventStore.ServiceDefaults.csproj";
     private const string ToolPackageId = "Hexalith.EventStore.Admin.Cli";
-
-    /// <summary>
-    /// Loads the shared contract and exercises its manifest normalizer against an
-    /// injected manifest and repository root, which no CLI entry point exposes.
-    /// </summary>
-    private const string ManifestLoaderProbe = """
-        import pathlib, sys
-        sys.path.insert(0, 'tools')
-        from release_package_contract import load_release_manifest
-        try:
-            load_release_manifest(pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]))
-        except Exception as error:
-            print(error, file=sys.stderr)
-            raise SystemExit(1)
-        """;
 
     private static readonly string[] GatewayRequiredDependencies =
     [
@@ -144,6 +130,10 @@ public sealed class ReleasePackageManifestTests
             packages.Length,
             "Release package project paths must be unique because duplicate project packing would hide release inventory mistakes.");
 
+        PackagingMsBuildEvaluationCache.Prewarm(
+            root,
+            packages.Select(package => (package.Project, "Release", false)));
+
         foreach (ReleasePackage package in packages)
         {
             string projectPath = Path.Combine(root, package.Project);
@@ -204,6 +194,9 @@ public sealed class ReleasePackageManifestTests
             "tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.Tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.Tests.csproj",
             "tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests.csproj",
         ];
+        PackagingMsBuildEvaluationCache.Prewarm(
+            root,
+            projects.Select(project => (project, "Release", false)));
         foreach (string project in projects)
         {
             EvaluatedProjectProperty(Path.Combine(root, project), "IsPackable").ShouldBe("false");
@@ -227,60 +220,16 @@ public sealed class ReleasePackageManifestTests
     [InlineData("duplicate-project", "Duplicate project")]
     public void Manifest_loader_fails_closed_before_packing(string mutation, string expectedDiagnostic)
     {
-        string sandbox = Directory.CreateTempSubdirectory("eventstore-manifest-mutation-").FullName;
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(sandbox, "src", "First"));
-            Directory.CreateDirectory(Path.Combine(sandbox, "src", "Second"));
-            Directory.CreateDirectory(Path.Combine(sandbox, "outside"));
-            File.WriteAllText(Path.Combine(sandbox, "src", "First", "First.csproj"), "<Project />");
-            File.WriteAllText(Path.Combine(sandbox, "src", "Second", "Second.csproj"), "<Project />");
-            File.WriteAllText(Path.Combine(sandbox, "outside", "Other.csproj"), "<Project />");
-
-            string manifestPath = Path.Combine(sandbox, "release-packages.json");
-            File.WriteAllText(manifestPath, MutatedManifestJson(mutation));
-
-            (int exitCode, _, string error) = RunPythonScript(
-                "-c",
-                ManifestLoaderProbe,
-                manifestPath,
-                sandbox);
-
-            exitCode.ShouldBe(1, $"The '{mutation}' manifest must be rejected before any pack command.");
-            error.ShouldContain(expectedDiagnostic);
-        }
-        finally
-        {
-            Directory.Delete(sandbox, recursive: true);
-        }
+        (int exitCode, string error) = validatorBatch.GetManifestResult(mutation);
+        exitCode.ShouldBe(1, $"The '{mutation}' manifest must be rejected before any pack command.");
+        error.ShouldContain(expectedDiagnostic);
     }
 
     [Fact]
     public void Manifest_loader_accepts_the_normalized_control_manifest()
     {
-        string sandbox = Directory.CreateTempSubdirectory("eventstore-manifest-control-").FullName;
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(sandbox, "src", "First"));
-            Directory.CreateDirectory(Path.Combine(sandbox, "src", "Second"));
-            File.WriteAllText(Path.Combine(sandbox, "src", "First", "First.csproj"), "<Project />");
-            File.WriteAllText(Path.Combine(sandbox, "src", "Second", "Second.csproj"), "<Project />");
-
-            string manifestPath = Path.Combine(sandbox, "release-packages.json");
-            File.WriteAllText(manifestPath, MutatedManifestJson("valid"));
-
-            (int exitCode, _, string error) = RunPythonScript(
-                "-c",
-                ManifestLoaderProbe,
-                manifestPath,
-                sandbox);
-
-            exitCode.ShouldBe(0, error);
-        }
-        finally
-        {
-            Directory.Delete(sandbox, recursive: true);
-        }
+        (int exitCode, string error) = validatorBatch.GetManifestResult("valid");
+        exitCode.ShouldBe(0, error);
     }
 
     [Fact]
@@ -361,18 +310,33 @@ public sealed class ReleasePackageManifestTests
     {
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(mutation);
-        string packageDirectory = Directory.CreateTempSubdirectory("eventstore-valid-packages-").FullName;
+        (int exitCode, string error) = validatorBatch.GetArchiveResult(validator, mutation);
+        exitCode.ShouldBe(0, error);
+    }
+
+    [Theory]
+    [InlineData("tools/validate-release-packages.py")]
+    [InlineData("scripts/validate-nuget-packages.py")]
+    public void ArchiveValidatorCliEntrypointsAcceptValidAndRejectInvalidArchives(string validator)
+    {
+        ArgumentNullException.ThrowIfNull(validator);
+        string validDirectory = Directory.CreateTempSubdirectory("eventstore-cli-valid-").FullName;
+        string invalidDirectory = Directory.CreateTempSubdirectory("eventstore-cli-invalid-").FullName;
         try
         {
-            CreateSyntheticReleaseOutput(packageDirectory, mutation);
+            CreateSyntheticReleaseOutput(validDirectory, "valid");
+            (int validExit, _, string validError) = RunPackageValidator(validator, validDirectory);
+            validExit.ShouldBe(0, validError);
 
-            (int exitCode, _, string error) = RunPackageValidator(validator, packageDirectory);
-
-            exitCode.ShouldBe(0, error);
+            CreateSyntheticReleaseOutput(invalidDirectory, "missing");
+            (int invalidExit, _, string invalidError) = RunPackageValidator(validator, invalidDirectory);
+            invalidExit.ShouldNotBe(0);
+            invalidError.ShouldContain("Missing release packages");
         }
         finally
         {
-            Directory.Delete(packageDirectory, recursive: true);
+            Directory.Delete(validDirectory, recursive: true);
+            Directory.Delete(invalidDirectory, recursive: true);
         }
     }
 
@@ -401,20 +365,9 @@ public sealed class ReleasePackageManifestTests
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(mutation);
         ArgumentNullException.ThrowIfNull(expectedError);
-        string packageDirectory = Directory.CreateTempSubdirectory("eventstore-invalid-packages-").FullName;
-        try
-        {
-            CreateSyntheticReleaseOutput(packageDirectory, mutation);
-
-            (int exitCode, _, string error) = RunPackageValidator(validator, packageDirectory);
-
-            exitCode.ShouldNotBe(0);
-            error.ShouldContain(expectedError);
-        }
-        finally
-        {
-            Directory.Delete(packageDirectory, recursive: true);
-        }
+        (int exitCode, string error) = validatorBatch.GetArchiveResult(validator, mutation);
+        exitCode.ShouldNotBe(0);
+        error.ShouldContain(expectedError);
     }
 
     [Theory]
@@ -472,20 +425,9 @@ public sealed class ReleasePackageManifestTests
         ArgumentNullException.ThrowIfNull(validator);
         ArgumentNullException.ThrowIfNull(mutation);
         ArgumentNullException.ThrowIfNull(expectedError);
-        string packageDirectory = Directory.CreateTempSubdirectory("eventstore-metadata-packages-").FullName;
-        try
-        {
-            CreateSyntheticReleaseOutput(packageDirectory, mutation);
-
-            (int exitCode, _, string error) = RunPackageValidator(validator, packageDirectory);
-
-            exitCode.ShouldNotBe(0);
-            error.ShouldContain(expectedError);
-        }
-        finally
-        {
-            Directory.Delete(packageDirectory, recursive: true);
-        }
+        (int exitCode, string error) = validatorBatch.GetArchiveResult(validator, mutation);
+        exitCode.ShouldNotBe(0);
+        error.ShouldContain(expectedError);
     }
 
     /// <summary>SDK-owned test support remains source while external Release dependencies remain packages.</summary>
@@ -498,25 +440,24 @@ public sealed class ReleasePackageManifestTests
     {
         string root = FindRepositoryRoot();
         string project = Path.Combine(root, "tests", "Hexalith.EventStore.Platform.IntegrationTests", "Hexalith.EventStore.Platform.IntegrationTests.csproj");
-        using JsonDocument evaluated = JsonDocument.Parse(EvaluatedProjectOutput(project,
-            "-getItem:ProjectReference,PackageReference", configuration, source));
-        JsonElement items = evaluated.RootElement.GetProperty("Items");
-        items.GetProperty("PackageReference").EnumerateArray()
-            .Select(item => item.GetProperty("Identity").GetString()!)
+        PackagingMsBuildProjectEvaluation evaluated = PackagingMsBuildEvaluationCache.Evaluate(
+            root,
+            project,
+            configuration,
+            source);
+        evaluated.PackageReferences
             .ShouldNotContain(identity => identity.StartsWith("Hexalith.EventStore.", StringComparison.Ordinal));
         string harness = Path.GetFullPath(Path.Combine(root, "src", "Hexalith.EventStore.Testing.Integration", "Hexalith.EventStore.Testing.Integration.csproj"));
-        items.GetProperty("ProjectReference").EnumerateArray()
-            .Select(item => Path.GetFullPath(item.GetProperty("FullPath").GetString()!))
-            .ShouldContain(harness);
+        evaluated.ProjectReferenceFullPaths.ShouldContain(harness);
         if (!source)
         {
-            EvaluatedProjectProperty(project, "UseHexalithProjectReferences").ShouldBe("false");
-            using JsonDocument contracts = JsonDocument.Parse(EvaluatedProjectOutput(
+            evaluated.GetProperty("UseHexalithProjectReferences").ShouldBe("false");
+            PackagingMsBuildProjectEvaluation contracts = PackagingMsBuildEvaluationCache.Evaluate(
+                root,
                 Path.Combine(root, "src", "Hexalith.EventStore.Contracts", "Hexalith.EventStore.Contracts.csproj"),
-                "-getItem:PackageReference", configuration, source));
-            contracts.RootElement.GetProperty("Items").GetProperty("PackageReference").EnumerateArray()
-                .Select(item => item.GetProperty("Identity").GetString())
-                .ShouldContain("Hexalith.Commons.UniqueIds");
+                configuration,
+                source);
+            contracts.PackageReferences.ShouldContain("Hexalith.Commons.UniqueIds");
         }
     }
 
@@ -625,7 +566,11 @@ public sealed class ReleasePackageManifestTests
             text.Contains($"{packages.Length} packages", StringComparison.Ordinal).ShouldBeTrue(
                 $"{docPath} must state the current manifest package count.");
 
-            foreach (ReleasePackage package in packages)
+            PackagingMsBuildEvaluationCache.Prewarm(
+            root,
+            packages.Select(package => (package.Project, "Release", false)));
+
+        foreach (ReleasePackage package in packages)
             {
                 text.Contains(package.Id, StringComparison.Ordinal).ShouldBeTrue(
                     $"{docPath} must name every manifest package, including {package.Id}.");
@@ -668,7 +613,7 @@ public sealed class ReleasePackageManifestTests
             "Active docs must describe the July 2 external API host/client-library split, not the superseded UI-host controller model.");
     }
 
-    private static void CreateSyntheticReleaseOutput(string packageDirectory, string mutation)
+    internal static void CreateSyntheticReleaseOutput(string packageDirectory, string mutation)
     {
         ReleasePackage[] packages = LoadReleasePackages();
         for (int index = 0; index < packages.Length; index++)
@@ -981,7 +926,7 @@ public sealed class ReleasePackageManifestTests
         public string[] ExtraArchiveEntries { get; init; } = [];
     }
 
-    private static string MutatedManifestJson(string mutation)
+    internal static string MutatedManifestJson(string mutation)
     {
         const string first = "Hexalith.EventStore.First";
         const string second = "Hexalith.EventStore.Second";
@@ -1128,49 +1073,8 @@ public sealed class ReleasePackageManifestTests
     }
 
     private static string EvaluatedProjectProperty(string projectPath, string propertyName)
-        => EvaluatedProjectOutput(projectPath, "-getProperty:" + propertyName, "Release", false);
-
-    private static string EvaluatedProjectOutput(string projectPath, string selector, string configuration, bool source)
-    {
-        using Process process = new()
-        {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = "dotnet",
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-            },
-        };
-
-        process.StartInfo.ArgumentList.Add("msbuild");
-        process.StartInfo.ArgumentList.Add(projectPath);
-        process.StartInfo.ArgumentList.Add(selector);
-        process.StartInfo.ArgumentList.Add("-p:Configuration=" + configuration);
-        process.StartInfo.ArgumentList.Add("-p:UseHexalithProjectReferences=" + source.ToString().ToLowerInvariant());
-
-        process.StartInfo.WorkingDirectory = FindRepositoryRoot();
-
-        process.Start().ShouldBeTrue($"Could not start dotnet msbuild for {projectPath}.");
-        Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
-        Task<string> errorTask = process.StandardError.ReadToEndAsync();
-
-        if (!process.WaitForExit((int)MsBuildPropertyTimeout.TotalMilliseconds))
-        {
-            process.Kill(entireProcessTree: true);
-            throw new TimeoutException(
-                $"dotnet msbuild {selector} timed out after {MsBuildPropertyTimeout} for {projectPath}.");
-        }
-
-        string output = outputTask.GetAwaiter().GetResult();
-        string error = errorTask.GetAwaiter().GetResult();
-
-        process.ExitCode.ShouldBe(
-            0,
-            $"dotnet msbuild {selector} failed for {projectPath}: {error}");
-
-        return output.Trim();
-    }
+        => PackagingMsBuildEvaluationCache.Evaluate(FindRepositoryRoot(), projectPath, "Release", useHexalithProjectReferences: false)
+            .GetProperty(propertyName);
 
     private static string[] ActivePackageDocumentationPaths(string root)
         => Directory
@@ -1186,7 +1090,7 @@ public sealed class ReleasePackageManifestTests
             .Order(StringComparer.Ordinal)
             .ToArray();
 
-    private static string FindRepositoryRoot()
+    internal static string FindRepositoryRoot()
     {
         DirectoryInfo? directory = new(Directory.GetCurrentDirectory());
         while (directory is not null)

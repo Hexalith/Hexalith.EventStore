@@ -10,7 +10,10 @@ public sealed class PayloadProtectionOperationalLiveTests(PayloadProtectionDaprF
     public async Task ExactChargedTransactionBoundaryCommitsAndOneByteOverIsRejectedBeforeMutation()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60)); var token = timeout.Token;
-        await new PayloadProtectionCapabilityProbe(fixture.Store).ProbeAsync(token);
+        if (!fixture.Store.IsQualified)
+        {
+            await new PayloadProtectionCapabilityProbe(fixture.Store).ProbeAsync(token);
+        }
         const int count = 32; int charge = (PayloadProtectionOperationalLimits.TransactionBytes - 1024) / count;
         var entropy = new CryptographicPayloadProtectionEntropy(); var values = new List<WrappedDekV1>(); var mutations = new List<PayloadProtectionStateMutation>();
         var identity = new Hexalith.EventStore.Contracts.Identity.AggregateIdentity("tenant-transport-boundary", "qualification", "aggregate-01");

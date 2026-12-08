@@ -13,15 +13,15 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests;
 public sealed class AssemblyParallelizationTests
 {
     /// <summary>
-    /// Verifies live-sidecar tests remain serialized under xUnit 4.
+    /// Verifies live-sidecar tests parallelize independent collections while honoring non-parallel collections.
     /// </summary>
     [Fact]
-    public void AssemblyDisablesTestParallelization()
+    public void AssemblyEnablesCollectionParallelization()
     {
         ParallelizationAttribute attribute = typeof(AssemblyParallelizationTests).Assembly
             .GetCustomAttribute<ParallelizationAttribute>()
             .ShouldNotBeNull();
 
-        attribute.GetMode().ShouldBe(ParallelMode.None);
+        attribute.GetMode().ShouldBe(ParallelMode.Collections);
     }
 }

@@ -105,10 +105,35 @@ class SourcePostActivationEvidenceTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(v.Failed): self.verify(changed)
 
 
-class SourceReplacementRaceEvidenceTests(SourcePostActivationEvidenceTests):
+class SourceReplacementRaceEvidenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        super().setUpClass()
+        cls.temporary = tempfile.TemporaryDirectory(prefix='ext-protection-p33-source-')
+        cls.addClassCleanup(cls.temporary.cleanup)
+        cls.directory = Path(cls.temporary.name)
+        supplied = os.environ.get('EXT_PROTECTION_P34_COMPONENT_ASSEMBLY')
+        if supplied:
+            assembly = Path(supplied)
+            if not assembly.is_absolute() or assembly.is_symlink() or not assembly.is_file() or hashlib.sha256(assembly.read_bytes()).hexdigest() != os.environ.get('EXT_PROTECTION_P34_COMPONENT_SHA256'):
+                raise ValueError('Exact independently hash-pinned component test assembly required')
+        else:
+            configuration, project_references, build_environment = build_settings()
+            platform = ROOT / 'references/Hexalith.Platform'
+            if not (platform / 'tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj').is_file():
+                platform = ROOT.parent / 'platform'
+            output = cls.directory / 'bin'
+            argv = ['dotnet', 'build', str(platform / 'tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj'),
+                    '-c', configuration, '-p:UseHexalithProjectReferences=' + project_references, '-p:HexalithEventStoreRoot=' + str(ROOT),
+                    '-p:OutputPath=' + str(output) + '/', '-p:AppendTargetFrameworkToOutputPath=false', *(['-p:CustomAfterMicrosoftCommonProps=' + str(ROOT / 'tools/tests/ext_protection_component_runtime.props')] if project_references == 'false' else []), '-p:GeneratePackageOnBuild=false', '-p:RunAnalyzers=false', '-m:1', '-nodeReuse:false']
+            built = subprocess.run(argv, cwd=platform, env=build_environment, capture_output=True, text=True, timeout=300, check=False)
+            if built.returncode:
+                raise AssertionError(built.stdout + built.stderr)
+            assembly = output / 'Hexalith.Platform.Protection.Tests.dll'
+        cls.assembly = assembly
+        cls.trust = [{'issuer': 'qualified-issuer', 'audience': 'protection-audience', 'tenantId': 'tenant-a',
+                      'keyFamily': 'DeletionBatchCapabilitySigningKey', 'keyVersion': version, 'publicAnchorId': 'test-anchor',
+                      'publicAnchorVersion': '1', 'trustProfileRevision': 1}
+                     for version in ('healthy-key-a', 'healthy-key-b')]
         environment = dict(os.environ, EXT_PROTECTION_P33_VECTOR_DIRECTORY=str(cls.directory))
         executed = subprocess.run(['dotnet', str(cls.assembly), '-class', 'Hexalith.Platform.Protection.Tests.ErasureRootLoop2OwnerTests',
                                    '-method', '*.CompiledP33RacesBothActualOwnerOrderingsAndEmitsExactVerifierObservation', '-noColor'],

@@ -47,27 +47,27 @@ namespace Hexalith.EventStore.DomainService.Tests;
 /// routes only with the Dapr app-channel token plus a short-lived EventStore workload assertion for exactly this
 /// audience and operation; forged headers and wire administrator flags grant nothing and cause zero domain work.
 /// </summary>
-public sealed partial class DomainServiceTrustBoundaryTests
+public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySharedHostFixture shared)
+    : DomainServiceTrustBoundaryTestBase, IClassFixture<DomainServiceTrustBoundarySharedHostFixture>
 {
-    private const string AppId = "sample";
-    private const string Caller = "eventstore";
-    private const string ChannelToken = "story-5-5-domain-channel-token";
-    private const string Issuer = "hexalith-dev";
-    private const string AuthorityIssuer = "https://identity.example.test/realms/hexalith";
-    private static readonly string SigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
-
     /// <summary>A valid assertion for the route's operation reaches the domain processor exactly once.</summary>
     [Fact]
     public async Task ValidWorkloadAssertion_ProcessesTheCommand()
     {
-        var processor = new CapturingWidgetProcessor();
-        await using WebApplication app = await StartAsync(processor: processor);
-        using HttpRequestMessage request = ProcessRequest(Assertion([EventStoreWorkloadOperations.DomainServiceProcess]));
+        shared.Reset();
+        try
+        {
+            using HttpRequestMessage request = ProcessRequest(Assertion([EventStoreWorkloadOperations.DomainServiceProcess]));
 
-        using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
+            using HttpResponseMessage response = await shared.Client.SendAsync(request, TestContext.Current.CancellationToken);
 
-        response.StatusCode.ShouldBe(HttpStatusCode.OK);
-        processor.Commands.ShouldHaveSingleItem().CommandType.ShouldBe(nameof(CreateWidget));
+            response.StatusCode.ShouldBe(HttpStatusCode.OK);
+            shared.Processor.Commands.ShouldHaveSingleItem().CommandType.ShouldBe(nameof(CreateWidget));
+        }
+        finally
+        {
+            shared.Reset();
+        }
     }
 
     /// <summary>Direct denied origin invocations audit before 403, or return bounded retryable 503 when audit is unavailable.</summary>
@@ -163,71 +163,78 @@ public sealed partial class DomainServiceTrustBoundaryTests
     [InlineData("human-bearer", HttpStatusCode.Unauthorized, WorkloadAuthenticationReasons.CredentialConflict)]
     public async Task InvalidCredential_IsDeniedBeforeDomainWork(string scenario, HttpStatusCode expectedStatus, string expectedReason)
     {
-        var processor = new CapturingWidgetProcessor();
-        var logs = new CapturingLoggerProvider();
-        await using WebApplication app = await StartAsync(processor: processor, logs: logs);
-        string valid = Assertion([EventStoreWorkloadOperations.DomainServiceProcess]);
-        string? assertion = scenario switch
+        shared.Reset();
+        try
         {
-            "no-credentials" or "forged-caller-header" => null,
-            "wrong-operation" => Assertion([EventStoreWorkloadOperations.DomainServiceQuery]),
-            "wrong-audience" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], audience: "tenants"),
-            "audience-with-trailing-slash" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], audience: AppId + "/"),
-            "wrong-caller" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], caller: "sample-api"),
-            "expired" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], issuedAt: DateTime.UtcNow.AddMinutes(-10)),
-            "future-issued" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], issuedAt: DateTime.UtcNow.AddHours(1), notBefore: DateTime.UtcNow.AddMinutes(-1)),
-            "ambiguous-caller" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], extraClaims: new Dictionary<string, object>
+            CapturingWidgetProcessor processor = shared.Processor;
+            CapturingLoggerProvider logs = shared.Logs;
+            string valid = Assertion([EventStoreWorkloadOperations.DomainServiceProcess]);
+            string? assertion = scenario switch
             {
-                [EventStoreWorkloadAuthenticationDefaults.CallerClaimType] = new[] { Caller, "another-caller" },
-            }),
-            "ambiguous-binding" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], extraClaims: new Dictionary<string, object>
+                "no-credentials" or "forged-caller-header" => null,
+                "wrong-operation" => Assertion([EventStoreWorkloadOperations.DomainServiceQuery]),
+                "wrong-audience" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], audience: "tenants"),
+                "audience-with-trailing-slash" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], audience: AppId + "/"),
+                "wrong-caller" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], caller: "sample-api"),
+                "expired" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], issuedAt: DateTime.UtcNow.AddMinutes(-10)),
+                "future-issued" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], issuedAt: DateTime.UtcNow.AddHours(1), notBefore: DateTime.UtcNow.AddMinutes(-1)),
+                "ambiguous-caller" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], extraClaims: new Dictionary<string, object>
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.CallerClaimType] = new[] { Caller, "another-caller" },
+                }),
+                "ambiguous-binding" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], extraClaims: new Dictionary<string, object>
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType] = new[] { "tenant-a", "tenant-b" },
+                }),
+                "missing-operation" => Assertion([]),
+                "wrong-algorithm" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], algorithm: SecurityAlgorithms.HmacSha384),
+                "long-lived" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], lifetime: TimeSpan.FromHours(1)),
+                "wrong-key" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], signingKey: Convert.ToBase64String(new byte[32])),
+                _ => valid,
+            };
+            using HttpRequestMessage request = ProcessRequest(
+                assertion,
+                channelTokens: scenario switch
+                {
+                    "no-credentials" or "missing-channel-token" => [],
+                    "wrong-channel-token" => ["wrong-channel-token"],
+                    "duplicate-channel-token" => [ChannelToken, ChannelToken],
+                    _ => [ChannelToken],
+                },
+                adminFlag: true);
+            switch (scenario)
             {
-                [EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType] = new[] { "tenant-a", "tenant-b" },
-            }),
-            "missing-operation" => Assertion([]),
-            "wrong-algorithm" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], algorithm: SecurityAlgorithms.HmacSha384),
-            "long-lived" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], lifetime: TimeSpan.FromHours(1)),
-            "wrong-key" => Assertion([EventStoreWorkloadOperations.DomainServiceProcess], signingKey: Convert.ToBase64String(new byte[32])),
-            _ => valid,
-        };
-        using HttpRequestMessage request = ProcessRequest(
-            assertion,
-            channelTokens: scenario switch
-            {
-                "no-credentials" or "missing-channel-token" => [],
-                "wrong-channel-token" => ["wrong-channel-token"],
-                "duplicate-channel-token" => [ChannelToken, ChannelToken],
-                _ => [ChannelToken],
-            },
-            adminFlag: true);
-        switch (scenario)
-        {
-            case "forged-caller-header":
-                request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName, Caller);
-                break;
-            case "conflicting-caller":
-                request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName, "sample-api");
-                break;
-            case "duplicate-assertion":
-                request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, valid);
-                break;
-            case "human-bearer":
-                request.Headers.Add("Authorization", "Bearer " + valid);
-                break;
+                case "forged-caller-header":
+                    request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName, Caller);
+                    break;
+                case "conflicting-caller":
+                    request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName, "sample-api");
+                    break;
+                case "duplicate-assertion":
+                    request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, valid);
+                    break;
+                case "human-bearer":
+                    request.Headers.Add("Authorization", "Bearer " + valid);
+                    break;
+            }
+
+            using HttpResponseMessage response = await shared.Client.SendAsync(request, TestContext.Current.CancellationToken);
+
+            response.StatusCode.ShouldBe(expectedStatus, scenario);
+            (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty(scenario);
+            processor.Commands.ShouldBeEmpty(scenario);
+            string denial = logs.Messages
+                .Where(static message => message.Contains("InternalAuthenticationDenied", StringComparison.Ordinal))
+                .ShouldHaveSingleItem(scenario);
+            denial.ShouldContain($"Reason={expectedReason}", Case.Sensitive, scenario);
+            denial.ShouldContain("CorrelationId=story-5-5-domain", Case.Sensitive, scenario);
+            logs.Messages.ShouldAllBe(message => !message.Contains(valid, StringComparison.Ordinal));
+            logs.Messages.ShouldAllBe(message => !message.Contains(ChannelToken, StringComparison.Ordinal));
         }
-
-        using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
-
-        response.StatusCode.ShouldBe(expectedStatus, scenario);
-        (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty(scenario);
-        processor.Commands.ShouldBeEmpty(scenario);
-        string denial = logs.Messages
-            .Where(static message => message.Contains("InternalAuthenticationDenied", StringComparison.Ordinal))
-            .ShouldHaveSingleItem(scenario);
-        denial.ShouldContain($"Reason={expectedReason}", Case.Sensitive, scenario);
-        denial.ShouldContain("CorrelationId=story-5-5-domain", Case.Sensitive, scenario);
-        logs.Messages.ShouldAllBe(message => !message.Contains(valid, StringComparison.Ordinal));
-        logs.Messages.ShouldAllBe(message => !message.Contains(ChannelToken, StringComparison.Ordinal));
+        finally
+        {
+            shared.Reset();
+        }
     }
 
     /// <summary>
@@ -539,47 +546,61 @@ public sealed partial class DomainServiceTrustBoundaryTests
     [InlineData("/admin/operational-index-metadata")]
     public async Task EveryOperationalRoute_RequiresItsOwnOperation(string route)
     {
-        await using WebApplication app = await StartAsync();
-        EventStoreDomainServiceRoutes.TryGet(route, out EventStoreDomainServiceRoute? catalogRoute).ShouldBeTrue();
-        string otherOperation = catalogRoute!.Operation == EventStoreWorkloadOperations.DomainServiceMetadata
-            ? EventStoreWorkloadOperations.DomainServiceProcess
-            : EventStoreWorkloadOperations.DomainServiceMetadata;
-        HttpClient client = app.GetTestClient();
+        shared.Reset();
+        try
+        {
+            EventStoreDomainServiceRoutes.TryGet(route, out EventStoreDomainServiceRoute? catalogRoute).ShouldBeTrue();
+            string otherOperation = catalogRoute!.Operation == EventStoreWorkloadOperations.DomainServiceMetadata
+                ? EventStoreWorkloadOperations.DomainServiceProcess
+                : EventStoreWorkloadOperations.DomainServiceMetadata;
+            HttpClient client = shared.Client;
 
-        using HttpRequestMessage anonymous = JsonPost(route, "{}");
-        using HttpResponseMessage anonymousResponse = await client.SendAsync(anonymous, TestContext.Current.CancellationToken);
-        using HttpRequestMessage forbidden = JsonPost(route, "{}");
-        AddInternalHeaders(forbidden, Assertion([otherOperation]), [ChannelToken]);
-        using HttpResponseMessage forbiddenResponse = await client.SendAsync(forbidden, TestContext.Current.CancellationToken);
-        using HttpRequestMessage allowed = JsonPost(route, "{}");
-        AddInternalHeaders(allowed, Assertion([catalogRoute.Operation]), [ChannelToken]);
-        using HttpResponseMessage allowedResponse = await client.SendAsync(allowed, TestContext.Current.CancellationToken);
+            using HttpRequestMessage anonymous = JsonPost(route, "{}");
+            using HttpResponseMessage anonymousResponse = await client.SendAsync(anonymous, TestContext.Current.CancellationToken);
+            using HttpRequestMessage forbidden = JsonPost(route, "{}");
+            AddInternalHeaders(forbidden, Assertion([otherOperation]), [ChannelToken]);
+            using HttpResponseMessage forbiddenResponse = await client.SendAsync(forbidden, TestContext.Current.CancellationToken);
+            using HttpRequestMessage allowed = JsonPost(route, "{}");
+            AddInternalHeaders(allowed, Assertion([catalogRoute.Operation]), [ChannelToken]);
+            using HttpResponseMessage allowedResponse = await client.SendAsync(allowed, TestContext.Current.CancellationToken);
 
-        anonymousResponse.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, route);
-        forbiddenResponse.StatusCode.ShouldBe(HttpStatusCode.Forbidden, route);
-        allowedResponse.StatusCode.ShouldNotBe(HttpStatusCode.Unauthorized, route);
-        allowedResponse.StatusCode.ShouldNotBe(HttpStatusCode.Forbidden, route);
+            anonymousResponse.StatusCode.ShouldBe(HttpStatusCode.Unauthorized, route);
+            forbiddenResponse.StatusCode.ShouldBe(HttpStatusCode.Forbidden, route);
+            allowedResponse.StatusCode.ShouldNotBe(HttpStatusCode.Unauthorized, route);
+            allowedResponse.StatusCode.ShouldNotBe(HttpStatusCode.Forbidden, route);
+        }
+        finally
+        {
+            shared.Reset();
+        }
     }
 
     /// <summary>The three probes stay anonymous while protected routes challenge the same anonymous caller.</summary>
     [Fact]
     public async Task Probes_StayAnonymous_WhileTheRootRequiresCredentials()
     {
-        await using WebApplication app = await StartAsync();
-        HttpClient client = app.GetTestClient();
-
-        foreach (string probe in EventStoreDomainServiceRoutes.AnonymousProbeRoutes)
+        shared.Reset();
+        try
         {
-            using HttpResponseMessage probeResponse = await client.GetAsync(probe, TestContext.Current.CancellationToken);
-            probeResponse.StatusCode.ShouldBe(probe == "/alive" ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, probe);
+            HttpClient client = shared.Client;
+
+            foreach (string probe in EventStoreDomainServiceRoutes.AnonymousProbeRoutes)
+            {
+                using HttpResponseMessage probeResponse = await client.GetAsync(probe, TestContext.Current.CancellationToken);
+                probeResponse.StatusCode.ShouldBe(probe == "/alive" ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, probe);
+            }
+
+            // The Tier-3 readiness probe invokes /alive through EventStore's sidecar, whose ACL admits POST only.
+            using HttpResponseMessage postedProbe = await client.PostAsync("/alive", content: null, TestContext.Current.CancellationToken);
+            postedProbe.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+            using HttpResponseMessage root = await client.GetAsync("/", TestContext.Current.CancellationToken);
+            root.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         }
-
-        // The Tier-3 readiness probe invokes /alive through EventStore's sidecar, whose ACL admits POST only.
-        using HttpResponseMessage postedProbe = await client.PostAsync("/alive", content: null, TestContext.Current.CancellationToken);
-        postedProbe.StatusCode.ShouldBe(HttpStatusCode.OK);
-
-        using HttpResponseMessage root = await client.GetAsync("/", TestContext.Current.CancellationToken);
-        root.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        finally
+        {
+            shared.Reset();
+        }
     }
 
     /// <summary>The compatibility root requires both credentials and returns only its constant service label.</summary>
@@ -596,21 +617,27 @@ public sealed partial class DomainServiceTrustBoundaryTests
         bool includeAssertion,
         HttpStatusCode expectedStatus)
     {
-        var processor = new CapturingWidgetProcessor();
-        await using WebApplication app = await StartAsync(processor: processor);
-        using HttpRequestMessage request = new(HttpMethod.Get, "/");
-        AddInternalHeaders(request,
-            includeAssertion ? Assertion([EventStoreWorkloadOperations.DomainServiceProcess]) : null,
-            includeChannelToken ? [ChannelToken] : []);
-
-        using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
-
-        response.StatusCode.ShouldBe(expectedStatus);
-        processor.Commands.ShouldBeEmpty();
-        if (expectedStatus == HttpStatusCode.OK)
+        shared.Reset();
+        try
         {
-            (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))
-                .ShouldBe("Hexalith EventStore domain service");
+            using HttpRequestMessage request = new(HttpMethod.Get, "/");
+            AddInternalHeaders(request,
+                includeAssertion ? Assertion([EventStoreWorkloadOperations.DomainServiceProcess]) : null,
+                includeChannelToken ? [ChannelToken] : []);
+
+            using HttpResponseMessage response = await shared.Client.SendAsync(request, TestContext.Current.CancellationToken);
+
+            response.StatusCode.ShouldBe(expectedStatus);
+            shared.Processor.Commands.ShouldBeEmpty();
+            if (expectedStatus == HttpStatusCode.OK)
+            {
+                (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))
+                    .ShouldBe("Hexalith EventStore domain service");
+            }
+        }
+        finally
+        {
+            shared.Reset();
         }
     }
 
@@ -1127,19 +1154,25 @@ public sealed partial class DomainServiceTrustBoundaryTests
     [InlineData("equals")]
     public async Task InvalidCorrelationHeader_UsesTheTraceIdentifierInDenialTelemetry(string scenario)
     {
-        var logs = new CapturingLoggerProvider();
-        await using WebApplication app = await StartAsync(logs: logs);
-        string correlation = scenario switch { "comma" => "bad,correlation", "equals" => "bad=correlation", _ => new string('x', 129) };
-        using HttpRequestMessage request = ProcessRequest(null);
-        request.Headers.Remove("X-Correlation-ID");
-        request.Headers.Add("X-Correlation-ID", correlation);
-        using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
+        shared.Reset();
+        try
+        {
+            string correlation = scenario switch { "comma" => "bad,correlation", "equals" => "bad=correlation", _ => new string('x', 129) };
+            using HttpRequestMessage request = ProcessRequest(null);
+            request.Headers.Remove("X-Correlation-ID");
+            request.Headers.Add("X-Correlation-ID", correlation);
+            using HttpResponseMessage response = await shared.Client.SendAsync(request, TestContext.Current.CancellationToken);
 
-        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-        var denial = logs.Entries.Where(static entry => entry.EventId.Id == 5501).ShouldHaveSingleItem();
-        denial.TraceId.ShouldNotBeNullOrEmpty();
-        denial.Message.ShouldContain("CorrelationId=" + denial.TraceId);
-        denial.Message.ShouldNotContain(correlation);
+            response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            var denial = shared.Logs.Entries.Where(static entry => entry.EventId.Id == 5501).ShouldHaveSingleItem();
+            denial.TraceId.ShouldNotBeNullOrEmpty();
+            denial.Message.ShouldContain("CorrelationId=" + denial.TraceId);
+            denial.Message.ShouldNotContain(correlation);
+        }
+        finally
+        {
+            shared.Reset();
+        }
     }
 
     /// <summary>An otherwise validated principal with conflicting authorized parties cannot become a workload.</summary>
@@ -1171,265 +1204,6 @@ public sealed partial class DomainServiceTrustBoundaryTests
     public void WorkloadEvaluator_ClassifiesInvalidAlgorithms()
         => WorkloadAssertionEvaluator.ClassifyFailure(new SecurityTokenInvalidAlgorithmException())
             .ShouldBe(WorkloadAuthenticationReasons.AlgorithmInvalid);
-
-    private static async Task<WebApplication> StartAsync(
-        string environmentName = "Development",
-        Dictionary<string, string?>? settings = null,
-        CapturingWidgetProcessor? processor = null,
-        CapturingLoggerProvider? logs = null,
-        Action<IServiceCollection>? configureServices = null,
-        Action<WebApplication>? beforeSdk = null)
-    {
-        WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environmentName });
-        _ = builder.WebHost.UseTestServer();
-        var configuration = new Dictionary<string, string?>
-        {
-            [DaprAppChannelToken.ConfigurationKey] = ChannelToken,
-            ["EventStore:DomainService:AppId"] = AppId,
-            ["Authentication:JwtBearer:Issuer"] = Issuer,
-            ["Authentication:JwtBearer:Audience"] = "hexalith-eventstore",
-            ["Authentication:JwtBearer:SigningKey"] = SigningKey,
-            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = SecurityAlgorithms.HmacSha256,
-            ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
-        };
-        foreach (KeyValuePair<string, string?> setting in settings ?? [])
-        {
-            configuration[setting.Key] = setting.Value;
-        }
-
-        if (configuration.TryGetValue("Authentication:JwtBearer:Authority", out string? authority) && authority is not null)
-        {
-            _ = configuration.Remove("Authentication:JwtBearer:AllowedAlgorithms:0", out _);
-            configuration["Authentication:JwtBearer:AllowedAlgorithms:0"] = SecurityAlgorithms.RsaSha256;
-        }
-
-        _ = builder.Configuration.AddInMemoryCollection(configuration);
-        builder.Logging.ClearProviders();
-        builder.Logging.AddFilter(typeof(DomainServiceAdministratorAssertions).FullName, LogLevel.Debug);
-        if (logs is not null)
-        {
-            _ = builder.Logging.AddProvider(logs);
-        }
-
-        _ = builder.AddEventStoreDomainService(typeof(WidgetAggregate).Assembly);
-        // This suite isolates workload/channel/authority verification. Catalog admission has its
-        // own real-HTTP, Dapr and mTLS positive/negative qualification fixture.
-        builder.Services.AddScoped<IDomainRouteCatalogGuard, DomainRouteCatalogIsolatedGuard>();
-        var readModelStore = new InMemoryReadModelStore();
-        builder.Services.AddSingleton<IReadModelStore>(readModelStore);
-        // Fault-only store overrides still need a local batch implementation for hosted cleanup.
-        builder.Services.AddSingleton<IReadModelBatchStore>(services =>
-            services.GetRequiredService<IReadModelStore>() as IReadModelBatchStore ?? readModelStore);
-        builder.Services.AddEventStoreReadModelStore();
-        if (processor is not null)
-        {
-            _ = builder.Services.AddKeyedSingleton<IDomainProcessor>("widget", processor);
-            _ = builder.Services.AddKeyedSingleton<IAsyncDomainProcessor>("widget", processor);
-        }
-
-        configureServices?.Invoke(builder.Services);
-        WebApplication app = builder.Build();
-        beforeSdk?.Invoke(app);
-        _ = app.UseEventStoreDomainService();
-        try
-        {
-            await app.StartAsync(TestContext.Current.CancellationToken);
-        }
-        catch
-        {
-            await app.DisposeAsync();
-            throw;
-        }
-
-        return app;
-    }
-
-    private static HttpRequestMessage ProcessRequest(
-        string? assertion,
-        IReadOnlyList<string>? channelTokens = null,
-        bool adminFlag = false,
-        string adminFlagKey = "actor:globalAdmin",
-        string correlationId = "corr-1")
-    {
-        Dictionary<string, string> extensions = new(StringComparer.Ordinal) { ["keep"] = "me" };
-        if (adminFlag)
-        {
-            extensions[adminFlagKey] = "true";
-        }
-
-        var body = new DomainServiceRequest(
-            new CommandEnvelope(
-                MessageId: UniqueIdHelper.GenerateSortableUniqueStringId(),
-                TenantId: "tenant-a",
-                Domain: "widget",
-                AggregateId: "widget-1",
-                CommandType: nameof(CreateWidget),
-                Payload: JsonSerializer.SerializeToUtf8Bytes(new CreateWidget()),
-                CorrelationId: correlationId,
-                CausationId: null,
-                UserId: "acting-user",
-                Extensions: extensions),
-            CurrentState: null);
-        var request = new HttpRequestMessage(HttpMethod.Post, "/process")
-        {
-            Content = JsonContent.Create(body, options: JsonSerializerOptions.Web),
-        };
-        AddInternalHeaders(request, assertion, channelTokens ?? [ChannelToken]);
-        return request;
-    }
-
-    private static HttpRequestMessage JsonPost(string route, string json)
-        => new(HttpMethod.Post, route) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
-
-    private static void AddInternalHeaders(HttpRequestMessage request, string? assertion, IReadOnlyList<string> channelTokens)
-    {
-        request.Headers.Add("X-Correlation-ID", "story-5-5-domain");
-        if (channelTokens.Count > 0)
-        {
-            request.Headers.Add(DaprAppChannelToken.HeaderName, channelTokens);
-        }
-
-        if (assertion is not null)
-        {
-            request.Headers.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, assertion);
-        }
-    }
-
-    private static string Assertion(
-        IReadOnlyCollection<string> operations,
-        string audience = AppId,
-        string caller = Caller,
-        DateTime? issuedAt = null,
-        TimeSpan? lifetime = null,
-        string? signingKey = null,
-        IReadOnlyDictionary<string, object>? extraClaims = null,
-        DateTime? notBefore = null,
-        string algorithm = SecurityAlgorithms.HmacSha256)
-    {
-        DateTime issued = issuedAt ?? DateTime.UtcNow;
-        var claims = new Dictionary<string, object>(StringComparer.Ordinal)
-        {
-            [EventStoreWorkloadAuthenticationDefaults.CallerClaimType] = caller,
-            [EventStoreWorkloadAuthenticationDefaults.OperationClaimType] = operations.ToArray(),
-            ["global_admin"] = "true",
-            ["eventstore:tenant"] = "tenant-a",
-        };
-        foreach (KeyValuePair<string, object> claim in extraClaims ?? new Dictionary<string, object>())
-        {
-            claims[claim.Key] = claim.Value;
-        }
-
-        var descriptor = new SecurityTokenDescriptor
-        {
-            Issuer = Issuer,
-            Audience = audience,
-            IssuedAt = issued,
-            NotBefore = notBefore ?? issued,
-            Expires = issued.Add(lifetime ?? TimeSpan.FromMinutes(2)),
-            Claims = claims,
-            SigningCredentials = new SigningCredentials(
-                new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey ?? SigningKey)),
-                algorithm),
-        };
-        return new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false }.CreateToken(descriptor);
-    }
-
-    private static string RsaAssertion(SecurityKey signingKey, IReadOnlyCollection<string> operations)
-    {
-        DateTime issued = DateTime.UtcNow;
-        var descriptor = new SecurityTokenDescriptor
-        {
-            Issuer = AuthorityIssuer,
-            Audience = AppId,
-            IssuedAt = issued,
-            NotBefore = issued,
-            Expires = issued.AddMinutes(5),
-            Claims = new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                [EventStoreWorkloadAuthenticationDefaults.CallerClaimType] = Caller,
-                [EventStoreWorkloadAuthenticationDefaults.OperationClaimType] = operations.ToArray(),
-            },
-            SigningCredentials = new SigningCredentials(signingKey, SecurityAlgorithms.RsaSha256),
-        };
-        return new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false }.CreateToken(descriptor);
-    }
-
-    private sealed class CapturingWidgetProcessor : IDomainProcessor, IAsyncDomainProcessor
-    {
-        private readonly ConcurrentQueue<CommandEnvelope> _commands = new();
-
-        public IReadOnlyCollection<CommandEnvelope> Commands => [.. _commands];
-
-        public Task<DomainResult> ProcessAsync(CommandEnvelope command, object? currentState)
-            => ProcessAsync(command, currentState, CancellationToken.None);
-
-        public Task<DomainResult> ProcessAsync(CommandEnvelope command, object? currentState, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(command);
-            _commands.Enqueue(command);
-            return Task.FromResult(DomainResult.Success(new IEventPayload[] { new WidgetCreated() }));
-        }
-    }
-
-    private sealed class FrozenTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
-    private sealed class DelegateVerifier(Func<DomainServiceAdministratorClaim, bool> verify) : IDomainServiceAdministratorVerifier
-    {
-        public Task<bool> IsCurrentGlobalAdministratorAsync(DomainServiceAdministratorClaim claim, CancellationToken cancellationToken)
-            => Task.FromResult(verify(claim));
-    }
-
-    private sealed class UnavailableConfigurationManager : BaseConfigurationManager, IConfigurationManager<OpenIdConnectConfiguration>
-    {
-        /// <inheritdoc />
-        public Task<OpenIdConnectConfiguration> GetConfigurationAsync(CancellationToken cancel)
-            => throw new InvalidOperationException("IDX20803: Unable to obtain configuration.");
-
-        /// <inheritdoc />
-        public override Task<BaseConfiguration> GetBaseConfigurationAsync(CancellationToken cancel)
-            => throw new InvalidOperationException("IDX20803: Unable to obtain configuration.");
-
-        /// <inheritdoc />
-        public override void RequestRefresh()
-        {
-        }
-    }
-
-    private sealed class CapturingLoggerProvider : ILoggerProvider
-    {
-        private readonly ConcurrentQueue<string> _messages = new();
-        private readonly ConcurrentQueue<(EventId EventId, LogLevel Level, string Message, string? TraceId)> _entries = new();
-
-        /// <summary>Gets emitted event metadata and the active trace identifier at logging time.</summary>
-        public IReadOnlyCollection<(EventId EventId, LogLevel Level, string Message, string? TraceId)> Entries => [.. _entries];
-
-        public IReadOnlyCollection<string> Messages => [.. _messages];
-
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(_messages, _entries);
-
-        public void Dispose()
-        {
-        }
-
-        private sealed class CapturingLogger(ConcurrentQueue<string> messages, ConcurrentQueue<(EventId EventId, LogLevel Level, string Message, string? TraceId)> entries) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state)
-                where TState : notnull
-                => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                string message = formatter(state, exception) + (exception is null ? string.Empty : " | " + exception);
-                messages.Enqueue(message);
-                entries.Enqueue((eventId, logLevel, message, Activity.Current?.TraceId.ToString()));
-            }
-        }
-    }
 
     private sealed class CountingWidgetEventHandler : IEventStoreDomainEventHandler<WidgetCreated>
     {

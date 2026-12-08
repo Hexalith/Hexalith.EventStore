@@ -17,7 +17,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainServiceTrustBoundaryTests
+public sealed class DomainServiceDevelopmentGrantTests : DomainServiceTrustBoundaryTestBase
 {
     /// <summary>The finite SDK fence and bootstrap observation admit a nested callback only with an exact POST grant.</summary>
     [Theory]

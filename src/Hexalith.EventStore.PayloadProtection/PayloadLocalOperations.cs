@@ -11,6 +11,14 @@ internal sealed class PayloadLocalOperations
     private readonly Dictionary<PayloadLocalOperation, (string Root, string Scope)> _active = [];
     private readonly HashSet<string> _blockedScopes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _blockedRoots = new(StringComparer.Ordinal);
+    private readonly int _scopeMetadataLimit;
+
+    /// <summary>Creates a bounded local operation tracker; production uses the qualified operational limit.</summary>
+    internal PayloadLocalOperations(int scopeMetadataLimit = PayloadProtectionOperationalLimits.ScopeMetadata)
+    {
+        if (scopeMetadataLimit < 1) { throw new PayloadProtectionFormatException(); }
+        _scopeMetadataLimit = scopeMetadataLimit;
+    }
 
     /// <summary>Admits bounded local work before any key material is obtained.</summary>
     internal PayloadLocalOperation Begin(AggregateIdentity identity, CancellationToken cancellationToken = default)
@@ -21,7 +29,7 @@ internal sealed class PayloadLocalOperations
         lock (_gate)
         {
             AssertAllowed(root, scope);
-            if (_active.Count >= PayloadProtectionOperationalLimits.ScopeMetadata) { throw Capacity(); }
+            if (_active.Count >= _scopeMetadataLimit) { throw Capacity(); }
             var operation = new PayloadLocalOperation(cancellationToken, Released);
             _active.Add(operation, (root, scope));
             return operation;
@@ -47,13 +55,13 @@ internal sealed class PayloadLocalOperations
             if (root is not null)
             {
                 _ = PayloadProtectionStateKeys.Sha(root);
-                if (_blockedRoots.Count >= PayloadProtectionOperationalLimits.ScopeMetadata && !_blockedRoots.Contains(root)) { throw Capacity(); }
+                if (_blockedRoots.Count >= _scopeMetadataLimit && !_blockedRoots.Contains(root)) { throw Capacity(); }
                 _blockedRoots.Add(root);
             }
             if (scope is not null)
             {
                 _ = PayloadProtectionStateKeys.Sha(scope);
-                if (_blockedScopes.Count >= PayloadProtectionOperationalLimits.ScopeMetadata && !_blockedScopes.Contains(scope)) { throw Capacity(); }
+                if (_blockedScopes.Count >= _scopeMetadataLimit && !_blockedScopes.Contains(scope)) { throw Capacity(); }
                 _blockedScopes.Add(scope);
             }
             operations = _active.Where(p => root is not null ? p.Value.Root == root : p.Value.Scope == scope).Select(p => p.Key).ToArray();

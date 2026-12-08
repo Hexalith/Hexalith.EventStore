@@ -4,7 +4,8 @@ using System.Xml.Linq;
 
 namespace Hexalith.EventStore.Contracts.Tests.Packaging;
 
-public sealed class DependencyModeEvaluationTests
+public sealed class DependencyModeEvaluationTests(DependencyModeEvaluationFixture fixture)
+    : IClassFixture<DependencyModeEvaluationFixture>
 {
     private static readonly TimeSpan _msBuildEvaluationTimeout = TimeSpan.FromSeconds(30);
 
@@ -142,7 +143,7 @@ public sealed class DependencyModeEvaluationTests
             .Save(project);
     }
 
-    private static void AssertExternalDependencySelectsExactlyOneEdge(
+    private void AssertExternalDependencySelectsExactlyOneEdge(
         string projectPath,
         string sourceRootProperty,
         string sourceSelectionProperty,
@@ -155,70 +156,46 @@ public sealed class DependencyModeEvaluationTests
         bool sourceExists,
         bool expectProjectReference)
     {
-        string sourceRoot = Path.Combine(
-            Path.GetTempPath(),
-            "hexalith-eventstore-dependency-mode",
-            Guid.NewGuid().ToString("N"));
+        _ = sourceRootProperty;
+        _ = sourceProjectRelativePath;
+        using JsonDocument evaluation = JsonDocument.Parse(fixture.GetEvaluationJson(
+            projectPath,
+            configuration,
+            explicitProjectReferences,
+            legacyNuGetDependencies,
+            sourceExists));
 
-        try
-        {
-            if (sourceExists)
-            {
-                string sourceProject = Path.Combine(
-                    sourceRoot,
-                    sourceProjectRelativePath.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(sourceProject).ShouldNotBeNull());
-                File.WriteAllText(sourceProject, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-            }
+        JsonElement properties = evaluation.RootElement.GetProperty("Properties");
+        bool sourceIntent = string.Equals(
+            properties.GetProperty("UseHexalithProjectReferences").GetString(),
+            "true",
+            StringComparison.OrdinalIgnoreCase);
+        bool sourceSelected = string.Equals(
+            properties.GetProperty(sourceSelectionProperty).GetString(),
+            "true",
+            StringComparison.OrdinalIgnoreCase);
 
-            using JsonDocument evaluation = EvaluateProject(
-                projectPath,
-                sourceRootProperty,
-                sourceRoot,
-                sourceSelectionProperty,
-                configuration,
-                explicitProjectReferences,
-                legacyNuGetDependencies);
+        bool expectedSourceIntent = explicitProjectReferences is not null
+            ? string.Equals(explicitProjectReferences, "true", StringComparison.OrdinalIgnoreCase)
+            : string.Equals(legacyNuGetDependencies, "false", StringComparison.OrdinalIgnoreCase);
 
-            JsonElement properties = evaluation.RootElement.GetProperty("Properties");
-            bool sourceIntent = string.Equals(
-                properties.GetProperty("UseHexalithProjectReferences").GetString(),
-                "true",
-                StringComparison.OrdinalIgnoreCase);
-            bool sourceSelected = string.Equals(
-                properties.GetProperty(sourceSelectionProperty).GetString(),
-                "true",
-                StringComparison.OrdinalIgnoreCase);
+        sourceIntent.ShouldBe(expectedSourceIntent);
+        sourceSelected.ShouldBe(expectedSourceIntent && sourceExists);
 
-            bool expectedSourceIntent = explicitProjectReferences is not null
-                ? string.Equals(explicitProjectReferences, "true", StringComparison.OrdinalIgnoreCase)
-                : string.Equals(legacyNuGetDependencies, "false", StringComparison.OrdinalIgnoreCase);
+        JsonElement items = evaluation.RootElement.GetProperty("Items");
+        int projectEdges = ItemIdentities(items, "ProjectReference")
+            .Count(identity => identity.EndsWith(
+                sourceProjectFileName,
+                StringComparison.OrdinalIgnoreCase));
+        int packageEdges = ItemIdentities(items, "PackageReference")
+            .Count(identity => string.Equals(
+                identity,
+                packageId,
+                StringComparison.OrdinalIgnoreCase));
 
-            sourceIntent.ShouldBe(expectedSourceIntent);
-            sourceSelected.ShouldBe(expectedSourceIntent && sourceExists);
-
-            JsonElement items = evaluation.RootElement.GetProperty("Items");
-            int projectEdges = ItemIdentities(items, "ProjectReference")
-                .Count(identity => identity.EndsWith(
-                    sourceProjectFileName,
-                    StringComparison.OrdinalIgnoreCase));
-            int packageEdges = ItemIdentities(items, "PackageReference")
-                .Count(identity => string.Equals(
-                    identity,
-                    packageId,
-                    StringComparison.OrdinalIgnoreCase));
-
-            projectEdges.ShouldBe(expectProjectReference ? 1 : 0);
-            packageEdges.ShouldBe(expectProjectReference ? 0 : 1);
-            (projectEdges + packageEdges).ShouldBe(1);
-        }
-        finally
-        {
-            if (Directory.Exists(sourceRoot))
-            {
-                Directory.Delete(sourceRoot, recursive: true);
-            }
-        }
+        projectEdges.ShouldBe(expectProjectReference ? 1 : 0);
+        packageEdges.ShouldBe(expectProjectReference ? 0 : 1);
+        (projectEdges + packageEdges).ShouldBe(1);
     }
 
     [Fact]
@@ -243,7 +220,7 @@ public sealed class DependencyModeEvaluationTests
                 StringComparison.OrdinalIgnoreCase));
     }
 
-    private static JsonDocument EvaluateProject(
+    internal static string EvaluateProjectJson(
         string projectPath,
         string sourceRootProperty,
         string sourceRoot,
@@ -261,6 +238,8 @@ public sealed class DependencyModeEvaluationTests
             "-getItem:ProjectReference,PackageReference",
             $"-p:Configuration={configuration}",
             $"-p:{sourceRootProperty}={sourceRoot}",
+            "-p:NuGetAudit=false",
+            "-p:MinVerVersionOverride=1.0.0",
         ];
 
         if (explicitProjectReferences is not null)
@@ -273,7 +252,7 @@ public sealed class DependencyModeEvaluationTests
             arguments.Add($"-p:UseNuGetDeps={legacyNuGetDependencies}");
         }
 
-        return JsonDocument.Parse(RunMsBuild(root, arguments));
+        return RunMsBuild(root, arguments);
     }
 
     private static string RunMsBuild(string workingDirectory, IEnumerable<string> arguments)

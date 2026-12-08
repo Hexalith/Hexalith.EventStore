@@ -9,7 +9,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Actors;
 /// thing standing between an operator typo and a receipt that looks like a real mutation but was
 /// produced by the unperturbed harness, so it is exercised rather than assumed.
 /// </summary>
-[Collection("DaprTestContainer")]
+[Collection("LiveSidecarEnvironmentMutation")]
 [Trait("Category", "LiveSidecar")]
 public sealed class Story45MutationSwitchTests
 {

@@ -735,7 +735,11 @@ public sealed class ProcessRunnerEdgeTests
     public async Task IntrinsicallyOversizedEffectStopsWithoutLosingAStoredPlan(bool hasRetainedPlan)
     {
         InMemoryReadModelStore store = new();
-        EventStoreProcessOptions options = new() { MaxCommandBytesPerEnvelope = 1024 * 1024 };
+        EventStoreProcessOptions options = new()
+        {
+            MaxCommandBytesPerEnvelope = 1024 * 1024,
+            OperationTimeout = TimeSpan.FromSeconds(5),
+        };
         ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
         ProcessEffect effect = Effect(new byte[800_000]);
         IEventStoreGatewayClient gateway = Gateway(OneEventPage());
@@ -786,7 +790,11 @@ public sealed class ProcessRunnerEdgeTests
         const string purpose = "process/λ";
         const string causationId = "message-1";
         InMemoryReadModelStore store = new();
-        EventStoreProcessOptions options = new() { MaxCommandBytesPerEnvelope = 1024 * 1024 };
+        EventStoreProcessOptions options = new()
+        {
+            MaxCommandBytesPerEnvelope = 1024 * 1024,
+            OperationTimeout = TimeSpan.FromSeconds(5),
+        };
         ProcessEffect effect = Effect(new byte[780_000]) with { CommandType = "Do<\"é>" };
         var identity = new EffectIdentity(Source.Tenant, Source.Domain, Source.Aggregate, 1, effect.Kind,
             effect.TargetDomain, effect.TargetAggregate, effect.Ordinal);

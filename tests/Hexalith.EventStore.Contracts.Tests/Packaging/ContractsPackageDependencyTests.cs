@@ -4,7 +4,8 @@ using System.Xml.Linq;
 
 namespace Hexalith.EventStore.Contracts.Tests.Packaging;
 
-public sealed partial class ContractsPackageDependencyTests
+public sealed partial class ContractsPackageDependencyTests(ContractsPackageDependencyFixture fixture)
+    : IClassFixture<ContractsPackageDependencyFixture>
 {
     private const string MsBuildThisFileDirectory = "$(MSBuildThisFileDirectory)";
     // The shared authority evaluates the complete tracked MSBuild graph.
@@ -137,24 +138,6 @@ public sealed partial class ContractsPackageDependencyTests
             "Project files must not carry PackageReference Version or VersionOverride metadata; it bypasses the centrally managed package versions.");
     }
 
-    [Fact]
-    public async Task SharedConsumerAuthorityValidatorPassesForEveryTrackedMsBuildSurfaceAsync()
-    {
-        string root = FindRepositoryRoot();
-        string wrapperPath = Path.Combine(root, "Directory.Packages.props");
-        XDocument wrapper = XDocument.Load(wrapperPath);
-        string catalogPath = ResolveSharedPackageVersionsPath(root, wrapper);
-
-        (int exitCode, string output, string error) = await RunConsumerAuthorityValidatorAsync(
-            root,
-            root,
-            catalogPath,
-            useApprovedException: true).ConfigureAwait(true);
-        exitCode.ShouldBe(
-            0,
-            $"Shared consumer package authority validation failed.{Environment.NewLine}{output}{Environment.NewLine}{error}");
-    }
-
     /// <summary>
     /// Verifies the shared validator rejects a new executable-project version override.
     /// </summary>
@@ -165,36 +148,41 @@ public sealed partial class ContractsPackageDependencyTests
     [InlineData("VersionOverride", false)]
     [InlineData("Version", true)]
     [InlineData("VersionOverride", true)]
-    public async Task SharedConsumerAuthorityValidatorRejectsExecutableOverrideAsync(string metadata, bool tracked)
+    public void SharedConsumerAuthorityValidatorRejectsExecutableOverrideAsync(string metadata, bool tracked)
+    {
+        (int exitCode, _, string error) = fixture.GetExecutableOverrideResult(metadata, tracked);
+        exitCode.ShouldBe(1, error);
+        error.ShouldContain($"Executable.csproj contains PackageReference {metadata} metadata '9.9.9'");
+    }
+
+    internal static async Task<(int ExitCode, string Output, string Error)> EvaluateExecutableOverrideAsync(string metadata, bool tracked)
     {
         string root = FindRepositoryRoot();
         string catalogPath = ResolveSharedPackageVersionsPath(root, XDocument.Load(Path.Combine(root, "Directory.Packages.props")));
-        string fixture = Path.Combine(Path.GetTempPath(), "consumer-authority-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(fixture);
+        string fixtureDirectory = Path.Combine(Path.GetTempPath(), "consumer-authority-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixtureDirectory);
         try
         {
             new XDocument(new XElement("Project",
                 new XElement("PropertyGroup", new XElement("ManagePackageVersionsCentrally", "true")),
                 new XElement("Import", new XAttribute("Project", catalogPath))))
-                .Save(Path.Combine(fixture, "Directory.Packages.props"));
-            string executable = Path.Combine(fixture, "src", "Executable.csproj");
+                .Save(Path.Combine(fixtureDirectory, "Directory.Packages.props"));
+            string executable = Path.Combine(fixtureDirectory, "src", "Executable.csproj");
             Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
             File.WriteAllText(executable,
                 $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><PackageReference Include=\"Hexalith.EventStore.Server\" {metadata}=\"9.9.9\" /></ItemGroup></Project>");
 
             if (tracked)
             {
-                RunFixtureGit(fixture, "init", "--quiet");
-                RunFixtureGit(fixture, "add", "--", ".");
+                RunFixtureGit(fixtureDirectory, "init", "--quiet");
+                RunFixtureGit(fixtureDirectory, "add", "--", ".");
             }
 
-            (int exitCode, _, string error) = await RunConsumerAuthorityValidatorAsync(root, fixture, catalogPath).ConfigureAwait(true);
-            exitCode.ShouldBe(1, error);
-            error.ShouldContain($"Executable.csproj contains PackageReference {metadata} metadata '9.9.9'");
+            return await RunConsumerAuthorityValidatorAsync(root, fixtureDirectory, catalogPath).ConfigureAwait(false);
         }
         finally
         {
-            Directory.Delete(fixture, recursive: true);
+            Directory.Delete(fixtureDirectory, recursive: true);
         }
     }
 
@@ -242,8 +230,12 @@ public sealed partial class ContractsPackageDependencyTests
         }
     }
 
-    private static async Task<(int ExitCode, string Output, string Error)> RunConsumerAuthorityValidatorAsync(
-        string repositoryRoot, string root, string catalogPath, bool useApprovedException = false)
+    internal static async Task<(int ExitCode, string Output, string Error)> RunConsumerAuthorityValidatorAsync(
+        string repositoryRoot,
+        string root,
+        string catalogPath,
+        bool useApprovedException = false,
+        IReadOnlyList<string>? excludedPaths = null)
     {
         string buildsRoot = VerifyCatalogRepository(repositoryRoot, catalogPath);
         string validatorPath = useApprovedException
@@ -267,6 +259,7 @@ public sealed partial class ContractsPackageDependencyTests
         {
             RepositoryRoot = root,
             CatalogPath = catalogPath,
+            ExcludedPath = excludedPaths is { Count: > 0 } ? excludedPaths : Array.Empty<string>(),
         }));
         string invocation = "$parameters = Get-Content -LiteralPath '" + argumentFile.Replace("'", "''", StringComparison.Ordinal)
             + "' -Raw | ConvertFrom-Json -AsHashtable\n& '" + validatorPath.Replace("'", "''", StringComparison.Ordinal)
@@ -391,7 +384,7 @@ public sealed partial class ContractsPackageDependencyTests
         packageReference.Attribute("Condition")?.Value.ShouldBe("'$(HexalithCommonsFromSource)' != 'true'");
     }
 
-    private static string FindRepositoryRoot()
+    internal static string FindRepositoryRoot()
     {
         DirectoryInfo? directory = new(Directory.GetCurrentDirectory());
         while (directory is not null)
@@ -427,7 +420,7 @@ public sealed partial class ContractsPackageDependencyTests
     private static XDocument LoadSharedPackageVersions(string root, XDocument packageVersions)
         => XDocument.Load(ResolveSharedPackageVersionsPath(root, packageVersions));
 
-    private static string ResolveSharedPackageVersionsPath(string root, XDocument packageVersions)
+    internal static string ResolveSharedPackageVersionsPath(string root, XDocument packageVersions)
     {
         // Mirror the four-branch conditional import chain of Directory.Packages.props so the
         // guard validates the catalog actually in effect for the current checkout layout.

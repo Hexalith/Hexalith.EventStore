@@ -39,20 +39,29 @@ public sealed class AdminApiResilienceTests
         }
     }
 
-    [Fact(Timeout = 25000)]
+    [Fact(Timeout = 10000)]
     public async Task HeldAdminReadSurvivesElevenSecondsInOneAttemptAndReleasesItsFence()
     {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int attempts = 0;
         var capture = new BoundedInvocationResilienceCapture(async (request, token) =>
         {
             AssertOwnedAdmin(request);
             Interlocked.Increment(ref attempts);
-            await Task.Delay(TimeSpan.FromSeconds(11), token);
+            started.TrySetResult();
+            await release.Task.WaitAsync(token);
             return Success();
         });
-        await using WebApplication app = Application(capture);
+        await using WebApplication app = Application(capture, services => services.AddSingleton<TimeProvider>(clock));
         using HttpClient client = app.Services.GetRequiredService<IHttpClientFactory>().CreateClient("AdminApi");
-        using HttpResponseMessage response = await client.GetAsync("api/v1/admin/dapr/components", TestContext.Current.CancellationToken);
+        Task<HttpResponseMessage> pending = client.GetAsync("api/v1/admin/dapr/components", TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        pending.IsCompleted.ShouldBeFalse();
+        release.TrySetResult();
+        using HttpResponseMessage response = await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         attempts.ShouldBe(1);
         capture.OutstandingLeases.ShouldBe(0);
@@ -109,36 +118,37 @@ public sealed class AdminApiResilienceTests
         capture.OutstandingLeases.ShouldBe(1);
     }
 
-    [Fact(Timeout = 40000)]
+    [Fact(Timeout = 10000)]
     public async Task AdminThirtySecondBudgetCancelsOneAttemptAndRetainsItsAmbiguousFence()
     {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
         int attempts = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var capture = new BoundedInvocationResilienceCapture(async (_, token) =>
         {
             Interlocked.Increment(ref attempts);
+            started.TrySetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
             catch (OperationCanceledException) { canceled.TrySetResult(); throw; }
             return Success();
         });
-        await using WebApplication app = Application(capture);
+        await using WebApplication app = Application(capture, services => services.AddSingleton<TimeProvider>(clock));
         using HttpClient client = app.Services.GetRequiredService<IHttpClientFactory>().CreateClient("AdminApi");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(35));
-        long startedAt = Stopwatch.GetTimestamp();
-        Exception? failure = await Record.ExceptionAsync(() => client.GetAsync("api/v1/admin/dapr/components", deadline.Token));
-        TimeSpan elapsed = Stopwatch.GetElapsedTime(startedAt);
-        // HttpClient's unchanged outer timeout and standard total timeout share the same deadline.
+        Task<HttpResponseMessage> pending = client.GetAsync("api/v1/admin/dapr/components", TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(29));
+        canceled.Task.IsCompleted.ShouldBeFalse();
+        pending.IsCompleted.ShouldBeFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Exception? failure = await Record.ExceptionAsync(() => pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         (failure is OperationCanceledException or TimeoutRejectedException).ShouldBeTrue();
-        deadline.IsCancellationRequested.ShouldBeFalse("the thirty-five-second caller fallback must not satisfy the transport budget assertion");
-        elapsed.ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(29));
-        elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(35));
         await canceled.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         attempts.ShouldBe(1);
         capture.OutstandingLeases.ShouldBe(1);
     }
 
-    private static WebApplication Application(BoundedInvocationResilienceCapture capture)
+    private static WebApplication Application(BoundedInvocationResilienceCapture capture, Action<IServiceCollection>? configure = null)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
         builder.Logging.ClearProviders();
@@ -155,6 +165,7 @@ public sealed class AdminApiResilienceTests
         builder.AddAdminUI();
         builder.Services.AddEventStoreRouteCatalog(builder.Configuration);
         capture.IsolateCatalog(builder.Services);
+        configure?.Invoke(builder.Services);
         return builder.Build();
     }
 
@@ -169,4 +180,79 @@ public sealed class AdminApiResilienceTests
     }
 
     private static HttpResponseMessage Success() => new(HttpStatusCode.OK) { Content = new StringContent("[]") };
+
+    private sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private readonly List<ManualTimer> _timers = [];
+        private long _ticks;
+
+        public override DateTimeOffset GetUtcNow() => start.AddTicks(Interlocked.Read(ref _ticks));
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer(this, callback, state);
+            lock (_gate) { _timers.Add(timer); }
+            _ = timer.Change(dueTime, period);
+            return timer;
+        }
+
+        public void Advance(TimeSpan elapsed)
+        {
+            long now = Interlocked.Add(ref _ticks, elapsed.Ticks);
+            List<ManualTimer> due = [];
+            lock (_gate)
+            {
+                for (int i = _timers.Count - 1; i >= 0; i--)
+                {
+                    ManualTimer timer = _timers[i];
+                    if (timer.IsDisposed) { _timers.RemoveAt(i); continue; }
+                    if (timer.TryTakeDue(now)) { due.Add(timer); }
+                }
+            }
+
+            foreach (ManualTimer timer in due) { timer.Invoke(); }
+        }
+
+        private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
+        {
+            private long _dueTicks = long.MaxValue;
+            private long _periodTicks = Timeout.Infinite;
+
+            public bool IsDisposed { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                bool fireNow = false;
+                lock (owner._gate)
+                {
+                    if (IsDisposed) { return false; }
+                    _periodTicks = period == Timeout.InfiniteTimeSpan ? Timeout.Infinite : period.Ticks;
+                    if (dueTime == Timeout.InfiniteTimeSpan) { _dueTicks = long.MaxValue; return true; }
+                    if (dueTime <= TimeSpan.Zero) { _dueTicks = long.MaxValue; fireNow = true; }
+                    else { _dueTicks = Interlocked.Read(ref owner._ticks) + dueTime.Ticks; }
+                }
+
+                if (fireNow) { _ = ThreadPool.UnsafeQueueUserWorkItem(static t => t.Invoke(), this, preferLocal: false); }
+                return true;
+            }
+
+            public bool TryTakeDue(long nowTicks)
+            {
+                if (IsDisposed || nowTicks < _dueTicks) { return false; }
+                _dueTicks = _periodTicks > 0 ? nowTicks + _periodTicks : long.MaxValue;
+                return true;
+            }
+
+            public void Invoke() => callback(state);
+
+            public void Dispose() { lock (owner._gate) { IsDisposed = true; _dueTicks = long.MaxValue; } }
+
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
+    }
 }

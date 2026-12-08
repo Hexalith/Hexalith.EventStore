@@ -8,6 +8,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.Server.Tests.Projections;
 
+[Collection("ProcessWideObservation")]
 public sealed class ProjectionGuardAttemptDiagnosticsTests
 {
     [Theory]

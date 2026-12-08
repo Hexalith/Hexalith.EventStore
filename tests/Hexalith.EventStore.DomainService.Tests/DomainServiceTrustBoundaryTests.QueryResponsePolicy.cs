@@ -14,7 +14,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainServiceTrustBoundaryTests
+public sealed class DomainServiceQueryResponsePolicyTests : DomainServiceTrustBoundaryTestBase
 {
     /// <summary>Checks the SDK default and that an opted-in policy runs after authorization, verification and dispatch.</summary>
     [Theory]

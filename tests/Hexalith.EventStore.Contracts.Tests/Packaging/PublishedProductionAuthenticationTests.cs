@@ -26,13 +26,39 @@ public sealed class PublishedProductionAuthenticationTests
         {
             string publish = Path.Combine(scratch.FullName, "publish");
             string project = Path.Combine("samples", _sampleName, _sampleName + ".csproj");
-            ProcessStartInfo publishStart = Dotnet(root,
-                "publish", project, "--configuration", "Release", "--disable-build-servers", "-m:1",
-                "-p:UseSharedCompilation=false", "-p:MinVerVersionOverride=1.0.0", "-p:UseNuGetDeps=true",
-                "-p:RestoreFallbackFolders=", "--artifacts-path", Path.Combine(scratch.FullName, "artifacts"),
-                "--output", publish);
-            (int publishExit, string publishOutput) = await RunAsync(publishStart, _publishTimeout);
-            Assert.True(publishExit == 0, $"Release Sample API publish exited {publishExit}.{Environment.NewLine}{publishOutput}");
+            string prebuiltReleaseDir = Path.Combine(root, "samples", _sampleName, "bin", "Release", "net11.0");
+            bool hasPrebuiltRelease = File.Exists(Path.Combine(prebuiltReleaseDir, _sampleName + ".dll"))
+                && File.Exists(Path.Combine(prebuiltReleaseDir, _sampleName + ".deps.json"))
+                && File.Exists(Path.Combine(prebuiltReleaseDir, _sampleName + ".runtimeconfig.json"));
+            bool published = false;
+            if (hasPrebuiltRelease)
+            {
+                ProcessStartInfo fastPublish = Dotnet(root,
+                    "publish", project, "--configuration", "Release", "--no-build", "--no-restore",
+                    "-p:UseHexalithProjectReferences=false", "-p:UseNuGetDeps=true",
+                    "-p:NuGetAudit=false", "-p:MinVerVersionOverride=1.0.0",
+                    "--output", publish);
+                (int fastExit, _) = await RunAsync(fastPublish, _publishTimeout);
+                published = fastExit == 0 && File.Exists(Path.Combine(publish, _sampleName + ".dll"));
+            }
+
+            if (!published)
+            {
+                if (Directory.Exists(publish))
+                {
+                    Directory.Delete(publish, recursive: true);
+                }
+
+                ProcessStartInfo publishStart = Dotnet(root,
+                    "publish", project, "--configuration", "Release",
+                    "-p:MinVerVersionOverride=1.0.0", "-p:UseHexalithProjectReferences=false",
+                    "-p:UseNuGetDeps=true", "-p:NuGetAudit=false", "-p:RestoreFallbackFolders=",
+                    "--artifacts-path", Path.Combine(scratch.FullName, "artifacts"),
+                    "--output", publish);
+                (int publishExit, string publishOutput) = await RunAsync(publishStart, _publishTimeout);
+                Assert.True(publishExit == 0, $"Release Sample API publish exited {publishExit}.{Environment.NewLine}{publishOutput}");
+            }
+
             string executable = Path.Combine(publish, _sampleName + ".dll");
             File.Exists(executable).ShouldBeTrue();
 

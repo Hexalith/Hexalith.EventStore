@@ -573,6 +573,7 @@ public class AggregateActorManualSnapshotTests {
     {
         // HX-FS-V1 §8.4/V11: expiry before commit must discard the staged batch.
         var identity = new AggregateIdentity("tenant-a", "orders", "order-1");
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
         var stateManager = new FaultInjectingActorStateManager();
         await SeedStreamAsync(stateManager, identity);
         IReadOnlyDictionary<string, object> committedBefore = stateManager.CreateCommittedView();
@@ -588,12 +589,15 @@ public class AggregateActorManualSnapshotTests {
             (await manager.ContainsStateAsync(identity.SnapshotKey)).ShouldBeTrue();
             var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using CancellationTokenRegistration registration = manualTimeoutToken.Register(() => expired.SetResult());
-            // Complete the cached read after the real manual timeout expires. The read
+            // Advance the actor clock past the 30-second manual snapshot timeout. The read
             // itself succeeds, so only the final pre-save cancellation check can refuse it.
-            await expired.Task.WaitAsync(TimeSpan.FromSeconds(45));
+            clock.Advance(TimeSpan.FromSeconds(29));
+            manualTimeoutToken.IsCancellationRequested.ShouldBeFalse();
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await expired.Task.WaitAsync(TimeSpan.FromSeconds(5));
             manualTimeoutToken.IsCancellationRequested.ShouldBeTrue();
         });
-        AggregateActor actor = CreateActor(identity, stateManager, snapshots, CreateReconstructor(identity));
+        AggregateActor actor = CreateActor(identity, stateManager, snapshots, CreateReconstructor(identity), timeProvider: clock);
 
         OperationCanceledException cancellation = await Should.ThrowAsync<OperationCanceledException>(
             () => actor.CreateManualSnapshotAsync("corr-ambiguous"));
@@ -998,7 +1002,8 @@ public class AggregateActorManualSnapshotTests {
         IAggregateStateReconstructor reconstructor,
         JsonSerializerOptions? actorStateJsonSerializerOptions = null,
         string? qualifiedAggregateType = "OrderAggregate",
-        ILogger<AggregateActor>? logger = null) {
+        ILogger<AggregateActor>? logger = null,
+        TimeProvider? timeProvider = null) {
         var host = ActorHost.CreateForTest<AggregateActor>(
             new ActorTestOptions { ActorId = new ActorId(identity.ActorId) });
         logger ??= Substitute.For<ILogger<AggregateActor>>();
@@ -1019,7 +1024,8 @@ public class AggregateActorManualSnapshotTests {
             Options.Create(new BackpressureOptions()),
             Substitute.For<IDeadLetterPublisher>(),
             new TestServiceProvider(reconstructor, actorStateJsonSerializerOptions, identity.Domain,
-                qualifiedAggregateType));
+                qualifiedAggregateType),
+            timeProvider: timeProvider);
 
         ActorStateManagerTestHelper.SetStateManager(actor, stateManager);
         return actor;

@@ -6,7 +6,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainPartitionedSharedProjectionRebuildTests
+public sealed class DomainPartitionedSharedProjectionReviewThreeTests : DomainPartitionedSharedProjectionRebuildTestBase
 {
     [Theory]
     [InlineData(false)]
@@ -15,7 +15,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     {
         var store = new InMemoryReadModelStore();
         store.BatchOptions.StoreProfiles[StoreName] = ReadModelBatchStoreProfile.TransactionQualified;
-        var handler = new PartitionedHandler { FoldOrdinaryRows = true };
+        var handler = NewPartitionedHandler(foldOrdinaryRows: true);
         SharedProjectionScope scope = handler.CreateScope("tenant-a");
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using ServiceProvider original = Provider(store, store, coordinator, handler);

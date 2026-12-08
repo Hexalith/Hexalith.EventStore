@@ -96,6 +96,15 @@ internal sealed class RecordingDaprClient : DaprClient
     public void SeedByteStore(string key, ReadOnlyMemory<byte> value) =>
         _byteStore[key] = (value.ToArray(), NextByteETag());
 
+    public void ClearByteStoreAndOperations()
+    {
+        _byteStore.Clear();
+        _trySaveByteOperations.Clear();
+        _tryDeleteByteOperations.Clear();
+        _trySaveByteMetadata.Clear();
+        _byteEtag = 0;
+    }
+
     public override Task<bool> TrySaveStateAsync<TValue>(
         string storeName,
         string key,

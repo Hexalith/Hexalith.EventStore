@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 
 using Hexalith.Commons.UniqueIds;
@@ -36,11 +39,37 @@ internal sealed class RouteCatalogDevelopmentRedis : IAsyncDisposable
         Endpoint = "127.0.0.1:" + port;
         for (int attempt = 0; attempt < 50; attempt++)
         {
-            try { if ((await RunAsync(["exec", _containerId, "redis-cli", "ping"])).Trim() == "PONG") return; }
+            try
+            {
+                if ((await RunAsync(["exec", _containerId, "redis-cli", "ping"])).Trim() == "PONG"
+                    && await IsHostLoopbackRedisReadyAsync(port))
+                {
+                    return;
+                }
+            }
             catch (InvalidOperationException) { }
             await Task.Delay(100);
         }
         throw new InvalidOperationException("Owned catalog Redis did not become ready.");
+    }
+
+    private static async Task<bool> IsHostLoopbackRedisReadyAsync(int port)
+    {
+        try
+        {
+            using var client = new TcpClient();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await client.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
+            NetworkStream stream = client.GetStream();
+            await stream.WriteAsync("*1\r\n$4\r\nPING\r\n"u8.ToArray(), timeout.Token);
+            byte[] buffer = new byte[16];
+            int read = await stream.ReadAsync(buffer, timeout.Token);
+            return read > 0 && Encoding.ASCII.GetString(buffer, 0, read).Contains("PONG", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public async ValueTask DisposeAsync()

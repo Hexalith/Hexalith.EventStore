@@ -214,6 +214,7 @@ public class AdminOperationalIndexHostedServiceTests {
         DaprClient daprClient = CreateDaprClient();
         INamedProjectionRouteCatalog catalog = Substitute.For<INamedProjectionRouteCatalog>();
         var failure = new DaprException("Sidecar is unavailable.", new RpcException(new Status(StatusCode.Unavailable, "Connection refused.")));
+        var clock = new ImmediateDelayTimeProvider();
         int attempts = 0;
         ConfigureStateWrites<IReadOnlyList<ProjectionStatus>>(daprClient, (_, _, _) =>
         {
@@ -221,14 +222,16 @@ public class AdminOperationalIndexHostedServiceTests {
             return Task.FromException(failure);
         });
         AdminOperationalIndexHostedService service = CreateHostedService(daprClient,
-            CreateHttpClientFactory(() => new HttpResponseMessage(HttpStatusCode.NotFound)), catalog);
+            CreateHttpClientFactory(() => new HttpResponseMessage(HttpStatusCode.NotFound)), catalog, clock);
 
         DaprException actual = await Should.ThrowAsync<DaprException>(
-            () => service.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(45)));
+            () => service.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
         await service.StopAsync(CancellationToken.None);
 
         actual.ShouldBeSameAs(failure);
         attempts.ShouldBe(30);
+        clock.RequestedDelays.Count.ShouldBe(29);
+        clock.RequestedDelays.ShouldAllBe(delay => delay == TimeSpan.FromSeconds(1));
         catalog.DidNotReceiveWithAnyArgs().Replace(default!);
     }
 
@@ -554,6 +557,14 @@ public class AdminOperationalIndexHostedServiceTests {
         DaprClient daprClient,
         IHttpClientFactory httpClientFactory,
         INamedProjectionRouteCatalog routeCatalog,
+        params DomainServiceRegistration[] registrations)
+        => CreateHostedService(daprClient, httpClientFactory, routeCatalog, timeProvider: null, registrations);
+
+    private static AdminOperationalIndexHostedService CreateHostedService(
+        DaprClient daprClient,
+        IHttpClientFactory httpClientFactory,
+        INamedProjectionRouteCatalog routeCatalog,
+        TimeProvider? timeProvider,
         params DomainServiceRegistration[] registrations) {
         DomainServiceRegistration[] effectiveRegistrations = registrations.Length == 0
             ? [new DomainServiceRegistration("sample", "process", "*", "counter", "v1")]
@@ -571,7 +582,28 @@ public class AdminOperationalIndexHostedServiceTests {
             Options.Create(domainOptions),
             Options.Create(new ProjectionOptions()),
             routeCatalog,
-            NullLogger<AdminOperationalIndexHostedService>.Instance);
+            NullLogger<AdminOperationalIndexHostedService>.Instance,
+            timeProvider: timeProvider);
+    }
+
+    private sealed class ImmediateDelayTimeProvider : TimeProvider
+    {
+        public List<TimeSpan> RequestedDelays { get; } = [];
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            RequestedDelays.Add(dueTime);
+            _ = ThreadPool.UnsafeQueueUserWorkItem(static item => item.Callback(item.State), (Callback: callback, State: state), preferLocal: false);
+            return NoOpTimer.Instance;
+        }
+
+        private sealed class NoOpTimer : ITimer
+        {
+            public static readonly NoOpTimer Instance = new();
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     private static DaprClient CreateDaprClient() {

@@ -11,96 +11,14 @@ namespace Hexalith.EventStore.Contracts.Tests.Packaging;
 /// <summary>
 /// Exercises the Story 3.14 corrective OCI provenance build contract.
 /// </summary>
-public sealed class CorrectiveOciProvenanceReleaseTests
+public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceFixture fixture)
+    : IClassFixture<CorrectiveOciProvenanceFixture>
 {
-    private const string SourceSha = "dddddddddddddddddddddddddddddddddddddddd";
-    private const string Version = "0.0.0-ci-test";
-    private const string Created = "2000-02-29T09:15:00Z";
+    internal const string SourceSha = "dddddddddddddddddddddddddddddddddddddddd";
+    internal const string Version = "0.0.0-ci-test";
+    internal const string Created = "2000-02-29T09:15:00Z";
     private static readonly TimeSpan HelperTimeout = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan PublishTimeout = TimeSpan.FromMinutes(8);
-
-    /// <summary>
-    /// Verifies a real SDK multi-RID archive preserves identical exact provenance labels in both configs.
-    /// </summary>
-    [Fact]
-    [Trait("Category", "HeavyweightContainerPublish")]
-    public async Task RealMultiRidArchiveContainsExactProvenanceInBothChildConfigs()
-    {
-        string root = FindRepositoryRoot();
-        string temporary = Path.Combine(Path.GetTempPath(), $"eventstore-oci-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(temporary);
-        try
-        {
-            string archive = Path.Combine(temporary, "eventstore.tar");
-            string fixture = WriteContainerFixtureProject(root, temporary);
-            ProcessResult publish = await RunProcessAsync(
-                root,
-                "dotnet",
-                PublishTimeout,
-                new[]
-            {
-                "publish",
-                "--disable-build-servers",
-                fixture,
-                "--configuration", "Release",
-                "-t:PublishContainer",
-                "-m:1",
-                "-p:UseHexalithProjectReferences=false",
-                "-p:NuGetAudit=false",
-                "-p:MinVerVersionOverride=1.0.0",
-                "-p:RuntimeIdentifiers=\"linux-musl-x64;linux-musl-arm64\"",
-                "-p:ContainerRuntimeIdentifiers=\"linux-musl-x64;linux-musl-arm64\"",
-                "-p:ContainerImageFormat=OCI",
-                $"-p:ContainerArchiveOutputPath={archive}",
-                "-p:ContainerRegistry=registry.example.test",
-                "-p:ContainerRepository=eventstore",
-                $"-p:ContainerImageTag={Version}",
-                $"-p:Version={Version}",
-                $"-p:ContainerProvenanceSourceSha={SourceSha}",
-                $"-p:ContainerProvenanceReleaseVersion={Version}",
-                $"-p:ContainerProvenanceCreated={Created}",
-            }).ConfigureAwait(true);
-            publish.ExitCode.ShouldBe(0, publish.Output + publish.Error);
-
-            Dictionary<string, byte[]> entries = ReadTarEntries(archive);
-            using JsonDocument rootIndex = JsonDocument.Parse(entries["index.json"]);
-            string nestedDigest = rootIndex.RootElement.GetProperty("manifests")[0]
-                .GetProperty("digest").GetString().ShouldNotBeNull();
-            using JsonDocument index = JsonDocument.Parse(entries[BlobPath(nestedDigest)]);
-            JsonElement[] manifests = index.RootElement.GetProperty("manifests").EnumerateArray().ToArray();
-            manifests.Length.ShouldBe(2);
-
-            Dictionary<string, string> expected = ExpectedLabels();
-            string[] platforms = manifests
-                .Select(manifest => manifest.GetProperty("platform").GetProperty("architecture").GetString())
-                .Where(architecture => architecture is not null)
-                .Select(architecture => "linux/" + architecture)
-                .Order(StringComparer.Ordinal)
-                .ToArray()!;
-            platforms.ShouldBe(["linux/amd64", "linux/arm64"]);
-            List<Dictionary<string, string>> childLabels = [];
-            foreach (JsonElement descriptor in manifests)
-            {
-                string manifestDigest = descriptor.GetProperty("digest").GetString().ShouldNotBeNull();
-                using JsonDocument manifest = JsonDocument.Parse(entries[BlobPath(manifestDigest)]);
-                string configDigest = manifest.RootElement.GetProperty("config").GetProperty("digest")
-                    .GetString().ShouldNotBeNull();
-                using JsonDocument config = JsonDocument.Parse(entries[BlobPath(configDigest)]);
-                JsonElement labels = config.RootElement.GetProperty("config").GetProperty("Labels");
-                ValidateLabels(labels, expected);
-                childLabels.Add(labels.EnumerateObject().ToDictionary(
-                    property => property.Name,
-                    property => property.Value.GetString() ?? string.Empty,
-                    StringComparer.Ordinal));
-            }
-
-            AssertNoLabelWasTruncatedAtItsFirstColon(childLabels);
-        }
-        finally
-        {
-            Directory.Delete(temporary, recursive: true);
-        }
-    }
+    internal static readonly TimeSpan PublishTimeout = TimeSpan.FromMinutes(8);
 
     /// <summary>
     /// Verifies a real publish cannot bypass either mandatory provenance identity input.
@@ -111,19 +29,32 @@ public sealed class CorrectiveOciProvenanceReleaseTests
     [InlineData("source")]
     [InlineData("version")]
     [InlineData("created")]
-    public async Task ContainerPublicationRejectsMissingProvenanceInputs(string missingProperty)
+    public void ContainerPublicationRejectsMissingProvenanceInputs(string missingProperty)
+    {
+        (int exitCode, string output, string error) = fixture.GetMissingResult(missingProperty);
+        exitCode.ShouldNotBe(0);
+        (output + error).ShouldContain(
+            missingProperty switch
+            {
+                "source" => "ContainerProvenanceSourceSha must be an exact lowercase 40-character commit SHA.",
+                "version" => "ContainerProvenanceReleaseVersion must be SemVer",
+                _ => "ContainerProvenanceCreated must be an exact UTC RFC 3339 second.",
+            });
+    }
+
+    internal static async Task<(int ExitCode, string Output, string Error)> EvaluateMissingProvenanceAsync(string missingProperty)
     {
         string root = FindRepositoryRoot();
         string temporary = Path.Combine(Path.GetTempPath(), $"eventstore-oci-negative-{Guid.NewGuid():N}");
         Directory.CreateDirectory(temporary);
         try
         {
-            string fixture = WriteContainerFixtureProject(root, temporary);
+            string fixtureProject = WriteContainerFixtureProject(root, temporary);
             List<string> arguments =
             [
                 "publish",
                 "--disable-build-servers",
-                fixture,
+                fixtureProject,
                 "--configuration", "Release",
                 "--os", "linux",
                 "--arch", "x64",
@@ -154,19 +85,11 @@ public sealed class CorrectiveOciProvenanceReleaseTests
                 arguments.Add($"-p:ContainerProvenanceCreated={Created}");
             }
 
-            ProcessResult result = await RunProcessAsync(
+            return await RunProcessAsync(
                 root,
                 "dotnet",
                 PublishTimeout,
-                arguments).ConfigureAwait(true);
-            result.ExitCode.ShouldNotBe(0);
-            (result.Output + result.Error).ShouldContain(
-                missingProperty switch
-                {
-                    "source" => "ContainerProvenanceSourceSha must be an exact lowercase 40-character commit SHA.",
-                    "version" => "ContainerProvenanceReleaseVersion must be SemVer",
-                    _ => "ContainerProvenanceCreated must be an exact UTC RFC 3339 second.",
-                });
+                arguments).ConfigureAwait(false);
         }
         finally
         {
@@ -178,7 +101,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
     /// <param name="root">The real module source root.</param>
     /// <param name="directory">The fixture-owned disposable directory.</param>
     /// <returns>The isolated project that exercises the real SDK container publication path.</returns>
-    private static string WriteContainerFixtureProject(string root, string directory)
+    internal static string WriteContainerFixtureProject(string root, string directory)
     {
         string project = Path.Combine(directory, "ProvenanceFixture.csproj");
         new XDocument(new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk.Web"),
@@ -239,6 +162,16 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         string expectedError,
         bool useEnvironment)
     {
+        (int exitCode, string output, string error) = fixture.GetMalformedResult(property, value, useEnvironment);
+        exitCode.ShouldNotBe(0);
+        (output + error).ShouldContain(expectedError);
+    }
+
+    internal static (int ExitCode, string Output, string Error) EvaluateMalformedProvenance(
+        string property,
+        string value,
+        bool useEnvironment)
+    {
         Dictionary<string, string> properties = new(StringComparer.Ordinal)
         {
             ["ContainerProvenanceSourceSha"] = SourceSha,
@@ -254,6 +187,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         {
             _ = properties.Remove(property);
         }
+
         List<string> arguments =
         [
             "msbuild",
@@ -266,15 +200,13 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         ];
         arguments.AddRange(properties.Select(item => $"-p:{item.Key}={item.Value}"));
 
-        ProcessResult result = useEnvironment
+        return useEnvironment
             ? RunProcess(
                 FindRepositoryRoot(),
                 "dotnet",
                 new Dictionary<string, string> { [property] = value },
                 arguments.ToArray())
             : RunProcess(FindRepositoryRoot(), "dotnet", arguments.ToArray());
-        result.ExitCode.ShouldNotBe(0);
-        (result.Output + result.Error).ShouldContain(expectedError);
     }
 
     /// <summary>
@@ -284,7 +216,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
     [Fact]
     public void ContainerPublicationDefaultsTagToProvenanceVersion()
     {
-        ProcessResult result = RunProcess(
+        (int exitCode, string output, string error) = RunProcess(
             FindRepositoryRoot(),
             "dotnet",
             "msbuild",
@@ -299,8 +231,8 @@ public sealed class CorrectiveOciProvenanceReleaseTests
             $"-p:ContainerProvenanceCreated={Created}",
             "-getProperty:ContainerImageTag");
 
-        result.ExitCode.ShouldBe(0, result.Output + result.Error);
-        result.Output.Trim().ShouldBe(Version);
+        exitCode.ShouldBe(0, output + error);
+        output.Trim().ShouldBe(Version);
     }
 
     /// <summary>
@@ -309,7 +241,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
     [Fact]
     public void ContainerPublicationAllowsTheExactSourceCommitUrl()
     {
-        ProcessResult result = RunProcess(
+        (int exitCode, string output, string error) = RunProcess(
             FindRepositoryRoot(),
             "dotnet",
             "msbuild",
@@ -317,12 +249,14 @@ public sealed class CorrectiveOciProvenanceReleaseTests
             "-t:ValidateContainerProvenanceInputs",
             "-p:EnableContainer=true",
             "-p:UseHexalithProjectReferences=false",
+            "-p:NuGetAudit=false",
+            "-p:MinVerVersionOverride=1.0.0",
             $"-p:ContainerProvenanceSourceSha={SourceSha}",
             $"-p:ContainerProvenanceReleaseVersion={Version}",
             $"-p:ContainerProvenanceCreated={Created}",
             $"-p:ContainerProvenanceReleaseUrl=https://github.com/Hexalith/Hexalith.EventStore/commit/{SourceSha}");
 
-        result.ExitCode.ShouldBe(0, result.Output + result.Error);
+        exitCode.ShouldBe(0, output + error);
     }
 
     /// <summary>
@@ -331,26 +265,16 @@ public sealed class CorrectiveOciProvenanceReleaseTests
     [Fact]
     public void ContainerDefaultsRetainTheProductReleaseContract()
     {
-        ProcessResult result = RunProcess(
+        PackagingMsBuildProjectEvaluation evaluated = PackagingMsBuildEvaluationCache.Evaluate(
             FindRepositoryRoot(),
-            "dotnet",
-            "msbuild",
             "src/Hexalith.EventStore/Hexalith.EventStore.csproj",
-            "-noAutoResponse",
-            "-p:UseHexalithProjectReferences=false",
-            "-p:NuGetAudit=false",
-            "-p:MinVerVersionOverride=1.0.0",
-            "-getProperty:ContainerBaseImage,ContainerUser,ContainerRepository",
-            "-getItem:ContainerPort");
+            "Release",
+            useHexalithProjectReferences: false);
 
-        result.ExitCode.ShouldBe(0, result.Output + result.Error);
-        using JsonDocument document = JsonDocument.Parse(result.Output);
-        JsonElement properties = document.RootElement.GetProperty("Properties");
-        properties.GetProperty("ContainerBaseImage").GetString().ShouldBe("mcr.microsoft.com/dotnet/aspnet:11.0-alpine");
-        properties.GetProperty("ContainerUser").GetString().ShouldBe("app");
-        properties.GetProperty("ContainerRepository").GetString().ShouldBe("eventstore");
-        document.RootElement.GetProperty("Items").GetProperty("ContainerPort")
-            .EnumerateArray().Select(port => port.GetProperty("Identity").GetString()).ShouldContain("8080");
+        evaluated.GetProperty("ContainerBaseImage").ShouldBe("mcr.microsoft.com/dotnet/aspnet:11.0-alpine");
+        evaluated.GetProperty("ContainerUser").ShouldBe("app");
+        evaluated.GetProperty("ContainerRepository").ShouldBe("eventstore");
+        evaluated.ContainerPorts.ShouldContain("8080");
     }
 
     /// <summary>
@@ -395,7 +319,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         Should.NotThrow(() => ValidateLabels(extraLabels.RootElement, expected));
     }
 
-    private static Dictionary<string, string> ExpectedLabels() => new(StringComparer.Ordinal)
+    internal static Dictionary<string, string> ExpectedLabels() => new(StringComparer.Ordinal)
     {
         ["org.opencontainers.image.source"] = "https://github.com/Hexalith/Hexalith.EventStore",
         ["org.opencontainers.image.url"] =
@@ -414,7 +338,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
     /// <c>org.opencontainers.image.created</c> cut to <c>2026-08-20T11</c> because the earlier
     /// assertion only ever read a five-key allowlist.
     /// </summary>
-    private static void AssertNoLabelWasTruncatedAtItsFirstColon(
+    internal static void AssertNoLabelWasTruncatedAtItsFirstColon(
         IReadOnlyList<Dictionary<string, string>> childLabels)
     {
         childLabels.Count.ShouldBe(2);
@@ -452,7 +376,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         childLabels[1].ShouldContainKey(BaseDigest);
     }
 
-    private static void ValidateLabels(JsonElement labels, IReadOnlyDictionary<string, string> expected)
+    internal static void ValidateLabels(JsonElement labels, IReadOnlyDictionary<string, string> expected)
     {
         foreach ((string name, string value) in expected)
         {
@@ -464,7 +388,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         }
     }
 
-    private static Dictionary<string, byte[]> ReadTarEntries(string archive)
+    internal static Dictionary<string, byte[]> ReadTarEntries(string archive)
     {
         Dictionary<string, byte[]> result = new(StringComparer.Ordinal);
         using FileStream stream = File.OpenRead(archive);
@@ -485,12 +409,12 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         return result;
     }
 
-    private static string BlobPath(string digest) => "blobs/sha256/" + digest["sha256:".Length..];
+    internal static string BlobPath(string digest) => "blobs/sha256/" + digest["sha256:".Length..];
 
-    private static ProcessResult RunProcess(string workingDirectory, string fileName, params string[] arguments)
+    private static (int ExitCode, string Output, string Error) RunProcess(string workingDirectory, string fileName, params string[] arguments)
         => RunProcess(workingDirectory, fileName, null, arguments);
 
-    private static ProcessResult RunProcess(
+    private static (int ExitCode, string Output, string Error) RunProcess(
         string workingDirectory,
         string fileName,
         IReadOnlyDictionary<string, string>? environment,
@@ -524,10 +448,10 @@ public sealed class CorrectiveOciProvenanceReleaseTests
                 $"Output: {capturedOutput} Error: {capturedError}");
         }
 
-        return new(process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+        return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
     }
 
-    private static async Task<ProcessResult> RunProcessAsync(
+    internal static async Task<(int ExitCode, string Output, string Error)> RunProcessAsync(
         string workingDirectory,
         string fileName,
         TimeSpan timeout,
@@ -553,7 +477,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         }
 
         string[] diagnostics = await Task.WhenAll(output, error).ConfigureAwait(false);
-        return new(process.ExitCode, diagnostics[0], diagnostics[1]);
+        return (process.ExitCode, diagnostics[0], diagnostics[1]);
     }
 
     private static ProcessStartInfo CreateProcessStartInfo(
@@ -582,7 +506,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests
         return start;
     }
 
-    private static string FindRepositoryRoot()
+    internal static string FindRepositoryRoot()
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
         while (directory is not null)
@@ -597,6 +521,4 @@ public sealed class CorrectiveOciProvenanceReleaseTests
 
         throw new DirectoryNotFoundException("Could not locate the EventStore repository root.");
     }
-
-    private sealed record ProcessResult(int ExitCode, string Output, string Error);
 }

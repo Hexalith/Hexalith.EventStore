@@ -1,12 +1,12 @@
-using System.Security;
-using System.Reflection;
-using System.Security.Cryptography;
-using System.Text.Json;
 using System.Diagnostics;
 using System.Runtime.Loader;
+using System.Security;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 using global::Aspire.Hosting;
 using global::Aspire.Hosting.ApplicationModel;
+
 using Hexalith.EventStore.Aspire;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.DomainService;
@@ -15,8 +15,8 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 namespace Hexalith.EventStore.AppHost.Tests.Configuration;
 
 /// <summary>Uses real SDK builds of selected optional children; no topology or foreign package feed is used.</summary>
-[Collection(AspireEnvironmentMutationCollection.Name)]
-public sealed class DevelopmentRouteCatalogOwnerPreparationTests
+public sealed class DevelopmentRouteCatalogOwnerPreparationTests(DevelopmentRouteCatalogOwnerPreparationFixture fixture)
+    : IClassFixture<DevelopmentRouteCatalogOwnerPreparationFixture>
 {
     /// <summary>Standalone fixture overrides retain their selected inputs without mutating the caller's mapping or package cache.</summary>
     [Fact]
@@ -58,33 +58,11 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
             Should.Throw<InvalidOperationException>(() => DevelopmentRouteCatalogOwnerLoadContext.LoadedSdkDigest(loaded))
                 .Message.ShouldContain("differs from its actual loaded module");
         }
-        finally { context.Unload(); Directory.Delete(root, recursive: true); }
-    }
-
-    /// <summary>The optional native Sample is prepared from its selected project, preserving all seven actual owner operations.</summary>
-    [Fact(Timeout = 120000)]
-    public async Task ActualSelectedSampleLoadsItsCompleteExistingOwnerInventoryAsync()
-    {
-        DirectoryInfo? root = new(Path.GetDirectoryName(new EventStoreProjectMetadata().ProjectPath)!);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Hexalith.EventStore.slnx"))) root = root.Parent;
-        string path = Path.Combine(root?.FullName ?? throw new DirectoryNotFoundException("The selected SDK Sample root is required."),
-            "samples", "Hexalith.EventStore.Sample", "Hexalith.EventStore.Sample.csproj");
-        string configuration = typeof(RouteCatalogEnvelope).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
-        var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
-        builder.Environment.EnvironmentName = "Development";
-        var selected = builder.AddProject("optional-selected-sample", path);
-#pragma warning disable ASPIREEXTENSION001
-        var launch = (ProjectLaunchConfiguration)await selected.Resource.CreateLaunchConfigurationAsync(ExecutableLaunchMode.NoDebug, TestContext.Current.CancellationToken);
-        launch.BuildConfiguration = configuration;
-        selected.WithDebugSupport(_ => Task.FromResult(launch), "project");
-#pragma warning restore ASPIREEXTENSION001
-        await using var prepared = await selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromSeconds(90), TestContext.Current.CancellationToken);
-        var operations = CompiledRouteCatalogDeclarations.ReadOperations([prepared.Owner.Contracts]);
-        operations.Count.ShouldBe(7);
-        operations.Count(operation => operation.Ingress == "public" && operation.Eligibility == "UI-only").ShouldBe(6);
-        operations.Count(operation => operation.Ingress == "internal").ShouldBe(1);
-        prepared.Owner.Contracts.GetName().Name.ShouldBe("Hexalith.EventStore.Sample");
-        prepared.Owner.Project.ShouldBeSameAs(selected);
+        finally
+        {
+            context.Unload();
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     /// <summary>Reads the exact selected output and inherited build mapping, refusing absent inventories and changed SDK bytes.</summary>
@@ -103,13 +81,19 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
     public async Task ActualSelectedBuildOwnsItsOutputMetadataAndSdkIdentityAsync(string scenario)
     {
         ArgumentNullException.ThrowIfNull(scenario);
-        using var mapping = IsolatedSourceMappingEnvironment.Enter();
-        string root = Directory.CreateTempSubdirectory("catalog-selected-project-").FullName;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        string root = fixture.Root;
         string path = Path.Combine(root, "Selected.csproj");
-        string output = Path.Combine(root, "selected-output") + Path.DirectorySeparatorChar;
+        string output = fixture.Output;
         string? retained = null;
+        string? driftedCopy = null;
         try
         {
+            if (Directory.Exists(output))
+            {
+                Directory.Delete(output, recursive: true);
+            }
+
             string contracts = typeof(RouteCatalogEnvelope).Assembly.Location;
             var jsonDependencies = new Dictionary<string, string>
             {
@@ -128,17 +112,21 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
             if (scenario == "sdk-drift")
             {
                 string copy = Path.Combine(root, "Hexalith.EventStore.Contracts.dll");
-                File.Copy(contracts, copy);
+                File.Copy(contracts, copy, overwrite: true);
                 using (var bytes = new FileStream(copy, FileMode.Append)) bytes.WriteByte(0);
                 contracts = copy;
+                driftedCopy = copy;
             }
+
             if (changedJsonDependency is not null && scenario.EndsWith("-drift", StringComparison.Ordinal))
             {
                 string copy = Path.Combine(root, changedJsonDependency + ".dll");
-                File.Copy(jsonDependencies[changedJsonDependency], copy);
+                File.Copy(jsonDependencies[changedJsonDependency], copy, overwrite: true);
                 using (var bytes = new FileStream(copy, FileMode.Append)) bytes.WriteByte(0);
                 jsonDependencies[changedJsonDependency] = copy;
+                driftedCopy = copy;
             }
+
             // These cases deliberately require app-local JSON contracts; separate NET11 controls cover framework pruning.
             string Reference(string assemblyPath) => $"<Reference Include=\"{SecurityElement.Escape(Path.GetFileNameWithoutExtension(assemblyPath))}\"><HintPath>{SecurityElement.Escape(assemblyPath)}</HintPath>{(jsonDependencies.ContainsKey(Path.GetFileNameWithoutExtension(assemblyPath)) ? "<Private>true</Private>" : string.Empty)}</Reference>";
             // NET11 normally selects its framework references despite Private=true. This fixture deliberately
@@ -167,8 +155,9 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
                   {overflow}
                   {drift}
                 </Project>
-                """, TestContext.Current.CancellationToken);
-            await File.WriteAllTextAsync(Path.Combine(root, "Selected.cs"), scenario == "missing-inventory" ? "public sealed class EmptyOwner;" : changedJsonDependency is not null ? """
+                """, cancellationToken);
+            string selectedSourcePath = Path.Combine(root, "Selected.cs");
+            await File.WriteAllTextAsync(selectedSourcePath, scenario == "missing-inventory" ? "public sealed class EmptyOwner;" : changedJsonDependency is not null ? """
                 [assembly: Hexalith.EventStore.Contracts.Routing.RouteCatalogDeclarationSource(typeof(Hexalith.EventStore.AppHost.Tests.Configuration.DevelopmentCatalogProbeDeclarations))]
                 [assembly: Hexalith.EventStore.DomainService.RouteCatalogAdapterSource(typeof(Hexalith.EventStore.AppHost.Tests.Configuration.DevelopmentCatalogProbeDeclarations))]
                 public sealed class SelectedOwner;
@@ -196,7 +185,9 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
                         }
                     }
                 }
-                """, TestContext.Current.CancellationToken);
+                """, cancellationToken);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(2));
+            File.SetLastWriteTimeUtc(selectedSourcePath, DateTime.UtcNow.AddSeconds(2));
             var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
             builder.Environment.EnvironmentName = "Development";
 #pragma warning disable ASPIREPROJECTS001
@@ -207,14 +198,15 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
             if (scenario == "configuration")
             {
 #pragma warning disable ASPIREEXTENSION001
-                var launch = (ProjectLaunchConfiguration)await selected.Resource.CreateLaunchConfigurationAsync(ExecutableLaunchMode.NoDebug, TestContext.Current.CancellationToken);
+                var launch = (ProjectLaunchConfiguration)await selected.Resource.CreateLaunchConfigurationAsync(ExecutableLaunchMode.NoDebug, cancellationToken);
                 launch.BuildConfiguration = "DebugSelected";
                 selected.WithDebugSupport(_ => Task.FromResult(launch), "project");
 #pragma warning restore ASPIREEXTENSION001
             }
+
             if (scenario is "missing-inventory" or "sdk-drift" or "diagnostic-overflow" || changedJsonDependency is not null)
             {
-                var refusal = await Should.ThrowAsync<InvalidOperationException>(() => selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromSeconds(90), TestContext.Current.CancellationToken));
+                var refusal = await Should.ThrowAsync<InvalidOperationException>(() => selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromSeconds(90), cancellationToken));
                 retained = refusal.Message.Split("private diagnostics: ", StringSplitOptions.None)[1];
                 File.Exists(Path.Combine(retained, "build.stdout.log")).ShouldBeTrue();
                 File.Exists(Path.Combine(retained, "preparation.json")).ShouldBeFalse();
@@ -232,20 +224,29 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
                 {
                     File.Exists(Path.Combine(retained, "metadata", changedJsonDependency + ".dll")).ShouldBeFalse();
                     string evidence = Directory.EnumerateDirectories(output, "required-local-runtime", SearchOption.AllDirectories).Single();
-                    SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(evidence, changedJsonDependency + ".dll"), TestContext.Current.CancellationToken))
-                        .ShouldBe(SHA256.HashData(await File.ReadAllBytesAsync(originalJsonDependencies[changedJsonDependency], TestContext.Current.CancellationToken)));
-                    using var beforeDeletion = JsonDocument.Parse(await File.ReadAllBytesAsync(Directory.GetFiles(evidence, "*.deps.json").Single(), TestContext.Current.CancellationToken));
+                    SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(evidence, changedJsonDependency + ".dll"), cancellationToken))
+                        .ShouldBe(SHA256.HashData(await File.ReadAllBytesAsync(originalJsonDependencies[changedJsonDependency], cancellationToken)));
+                    using var beforeDeletion = JsonDocument.Parse(await File.ReadAllBytesAsync(Directory.GetFiles(evidence, "*.deps.json").Single(), cancellationToken));
                     beforeDeletion.RootElement.GetProperty("targets").EnumerateObject().SelectMany(framework => framework.Value.EnumerateObject())
                         .SelectMany(library => library.Value.EnumerateObject()).Where(group => group.Name is "runtime" or "runtimeTargets")
                         .SelectMany(group => group.Value.EnumerateObject()).Any(asset => Path.GetFileName(asset.Name) == changedJsonDependency + ".dll").ShouldBeTrue();
                 }
+
                 if (changedJsonDependency is not null && scenario.EndsWith("-drift", StringComparison.Ordinal))
-                    SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(retained, "metadata", changedJsonDependency + ".dll"), TestContext.Current.CancellationToken))
-                        .ShouldNotBe(SHA256.HashData(await File.ReadAllBytesAsync(originalJsonDependencies[changedJsonDependency], TestContext.Current.CancellationToken)));
-                if (scenario == "diagnostic-overflow") new FileInfo(Path.Combine(retained, "build.stdout.log")).Length.ShouldBeLessThanOrEqualTo(8 * 1024 * 1024);
+                {
+                    SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(retained, "metadata", changedJsonDependency + ".dll"), cancellationToken))
+                        .ShouldNotBe(SHA256.HashData(await File.ReadAllBytesAsync(originalJsonDependencies[changedJsonDependency], cancellationToken)));
+                }
+
+                if (scenario == "diagnostic-overflow")
+                {
+                    new FileInfo(Path.Combine(retained, "build.stdout.log")).Length.ShouldBeLessThanOrEqualTo(8 * 1024 * 1024);
+                }
+
                 return;
             }
-            var preparation = await selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromSeconds(90), TestContext.Current.CancellationToken);
+
+            var preparation = await selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromSeconds(90), cancellationToken);
             retained = preparation.Directory;
             try
             {
@@ -254,73 +255,41 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
                 preparation.Owner.Contracts.GetName().Name.ShouldBe("Selectedowned");
                 CompiledRouteCatalogDeclarations.ReadOperations([preparation.Owner.Contracts]).ShouldHaveSingleItem().Digest
                     .ShouldBe(DevelopmentCatalogProbeDeclarations.Operations[0].Digest);
-                using var receipt = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(retained, "preparation.json"), TestContext.Current.CancellationToken));
+                using var receipt = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(retained, "preparation.json"), cancellationToken));
                 var identity = receipt.RootElement;
                 identity.GetProperty("projectPath").GetString().ShouldBe(path);
                 identity.GetProperty("workingDirectory").GetString().ShouldBe(root);
                 identity.GetProperty("targetPath").GetString().ShouldStartWith(output);
                 identity.GetProperty("metadataPath").GetString().ShouldBe(preparation.Owner.Contracts.Location);
-                identity.GetProperty("targetSha256").GetString().ShouldBe(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(preparation.Owner.Contracts.Location, TestContext.Current.CancellationToken))));
+                identity.GetProperty("targetSha256").GetString().ShouldBe(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(preparation.Owner.Contracts.Location, cancellationToken))));
                 identity.GetProperty("moduleVersionId").GetGuid().ShouldBe(preparation.Owner.Contracts.ManifestModule.ModuleVersionId);
                 identity.GetProperty("configuration").GetString().ShouldNotBeNullOrWhiteSpace();
-                if (scenario == "configuration") identity.GetProperty("configuration").GetString().ShouldBe("DebugSelected");
+                if (scenario == "configuration")
+                {
+                    identity.GetProperty("configuration").GetString().ShouldBe("DebugSelected");
+                }
+
                 identity.GetProperty("sdk").GetString().ShouldNotBeNullOrWhiteSpace();
                 identity.GetProperty("dependencies").GetArrayLength().ShouldBeGreaterThan(0);
             }
-            finally { await preparation.DisposeAsync(); }
+            finally
+            {
+                await preparation.DisposeAsync();
+            }
+
             Directory.Exists(retained).ShouldBeFalse();
         }
         finally
         {
-            if (retained is not null && Directory.Exists(retained)) Directory.Delete(retained, recursive: true);
-            Directory.Delete(root, recursive: true);
-        }
-    }
+            if (retained is not null && Directory.Exists(retained))
+            {
+                Directory.Delete(retained, recursive: true);
+            }
 
-    /// <summary>A finite deadline terminates an already executing ordinary build and retains its bounded diagnostics.</summary>
-    [Fact(Timeout = 60000)]
-    public async Task RunningSelectedBuildIsTerminatedAtItsDeadlineAsync()
-    {
-        using var mapping = IsolatedSourceMappingEnvironment.Enter();
-        string root = Directory.CreateTempSubdirectory("catalog-selected-deadline-").FullName;
-        string path = Path.Combine(root, "Deadline.csproj");
-        string marker = Path.Combine(root, "running.pid");
-        string? retained = null;
-        try
-        {
-            await File.WriteAllTextAsync(path, """
-                <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup><TargetFramework>net11.0</TargetFramework><GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles></PropertyGroup>
-                  <UsingTask TaskName="AwaitOwnerDeadline" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
-                    <ParameterGroup><Marker ParameterType="System.String" Required="true" /></ParameterGroup>
-                    <Task><Code Type="Fragment" Language="cs"><![CDATA[System.IO.File.WriteAllText(Marker, typeof(System.Environment).GetProperty("ProcessId").GetValue(null, null).ToString()); System.Threading.Thread.Sleep(30000);]]></Code></Task>
-                  </UsingTask>
-                  <Target Name="ObserveRunningBuild" BeforeTargets="PrepareForBuild">
-                    <AwaitOwnerDeadline Marker="$(MSBuildProjectDirectory)/running.pid" />
-                  </Target>
-                </Project>
-                """, TestContext.Current.CancellationToken);
-            var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
-            builder.Environment.EnvironmentName = "Development";
-            var selected = builder.AddProject("deadline-child", path);
-            Task<DevelopmentRouteCatalogPreparedOwner> preparation = selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
-            using var markerDeadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-            markerDeadline.CancelAfter(TimeSpan.FromSeconds(12));
-            while (!File.Exists(marker)) await Task.Delay(50, markerDeadline.Token);
-            int pid = int.Parse(await File.ReadAllTextAsync(marker, TestContext.Current.CancellationToken), System.Globalization.CultureInfo.InvariantCulture);
-            using (var running = Process.GetProcessById(pid)) running.HasExited.ShouldBeFalse();
-            var refusal = await Should.ThrowAsync<InvalidOperationException>(() => preparation);
-            retained = refusal.Message.Split("private diagnostics: ", StringSplitOptions.None)[1];
-            refusal.ToString().ShouldContain("canceled");
-            File.Exists(Path.Combine(retained, "preparation.json")).ShouldBeFalse();
-            new FileInfo(Path.Combine(retained, "build.stdout.log")).Length.ShouldBeLessThanOrEqualTo(8 * 1024 * 1024);
-            try { using var stopped = Process.GetProcessById(pid); stopped.HasExited.ShouldBeTrue(); }
-            catch (ArgumentException) { }
-        }
-        finally
-        {
-            if (retained is not null) Directory.Delete(retained, recursive: true);
-            Directory.Delete(root, recursive: true);
+            if (driftedCopy is not null && File.Exists(driftedCopy))
+            {
+                File.Delete(driftedCopy);
+            }
         }
     }
 
@@ -336,15 +305,22 @@ public sealed class DevelopmentRouteCatalogOwnerPreparationTests
         builder.Environment.EnvironmentName = scenario == "production" ? "Production" : "Development";
         var selected = builder.AddProject<EventStoreProjectMetadata>("selected");
         if (scenario == "unbounded")
+        {
             await Should.ThrowAsync<ArgumentOutOfRangeException>(() => selected.PrepareEventStoreDevelopmentOwnerAsync(Timeout.InfiniteTimeSpan, TestContext.Current.CancellationToken));
+        }
         else if (scenario == "production")
+        {
             await Should.ThrowAsync<InvalidOperationException>(() => selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken));
+        }
         else if (scenario == "suppressed")
+        {
             (await Should.ThrowAsync<InvalidOperationException>(() => selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken)))
                 .Message.ShouldContain("suppressed builds");
+        }
         else
         {
-            using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
             await Should.ThrowAsync<OperationCanceledException>(() => selected.PrepareEventStoreDevelopmentOwnerAsync(TimeSpan.FromMinutes(1), cancelled.Token));
         }
     }

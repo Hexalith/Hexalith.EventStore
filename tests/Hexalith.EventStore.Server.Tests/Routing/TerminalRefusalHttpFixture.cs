@@ -16,6 +16,7 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -26,24 +27,50 @@ using Shouldly;
 namespace Hexalith.EventStore.Server.Tests.Routing;
 
 /// <summary>Actual SDK endpoints with real channel/workload authorization and committed catalog authority.</summary>
-internal sealed class TerminalRefusalHttpFixture(bool schemaThree = true, bool fullBinding = true, bool ordinaryReceiver = false) : IAsyncDisposable
+internal sealed class TerminalRefusalHttpFixture(bool schemaThree = true, bool fullBinding = true, bool ordinaryReceiver = false, bool useKestrel = false) : IAsyncDisposable
 {
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> _ordinaryExecutableOwners = new(() =>
+    {
+        System.Reflection.Assembly[] owners = [typeof(DomainRouteCatalogFilter).Assembly, typeof(RouteCatalogInvocationHandler).Assembly,
+            typeof(Hexalith.EventStore.Sample.Counter.CounterAggregate).Assembly, typeof(TerminalRefusalHttpFixture).Assembly];
+        return owners.ToDictionary(assembly => assembly.FullName!, assembly =>
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(assembly.Location))), StringComparer.Ordinal);
+    }, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private readonly bool _useKestrel = useKestrel || ordinaryReceiver;
     private string? _ordinaryDirectory;
-    internal TechnicalHttpCatalogFixture Cohort { get; } = new();
+    internal TerminalRefusalWorkloadCohort Cohort { get; } = new();
     internal RouteCatalogTestFixture Catalog { get; private set; } = null!;
     internal RecordingDaprClient State { get; } = new();
     internal WebApplication App { get; private set; } = null!;
-    internal HttpClient Client { get; } = new();
+    internal HttpClient Client { get; private set; } = null!;
     internal int Callbacks { get; private set; }
     internal int Admissions { get; private set; }
     internal int Processors { get; private set; }
     internal int Delegates { get; private set; }
     internal int ProtectedReads { get; private set; }
-    internal Func<DomainServiceTerminalRefusalContext, CancellationToken, Task<DomainServiceTerminalRefusal>> Rule { get; set; }
+    private static readonly Func<DomainServiceTerminalRefusalContext, CancellationToken, Task<DomainServiceTerminalRefusal>> DefaultRule
         = (_, _) => Task.FromResult(DomainServiceTerminalRefusal.Reject(new TerminalRefusalRejected("unsupported")));
-    internal Func<TerminalRefusalRejected, Stream, CancellationToken, Task> Serializer { get; set; }
+    private static readonly Func<TerminalRefusalRejected, Stream, CancellationToken, Task> DefaultSerializer
         = (value, stream, token) => JsonSerializer.SerializeAsync(stream, value, cancellationToken: token);
+
+    internal Func<DomainServiceTerminalRefusalContext, CancellationToken, Task<DomainServiceTerminalRefusal>> Rule { get; set; } = DefaultRule;
+    internal Func<TerminalRefusalRejected, Stream, CancellationToken, Task> Serializer { get; set; } = DefaultSerializer;
     internal RouteCatalogActivation Activation { get; private set; } = null!;
+
+    internal void ResetForReuse()
+    {
+        Callbacks = 0;
+        Admissions = 0;
+        Processors = 0;
+        Delegates = 0;
+        ProtectedReads = 0;
+        Rule = DefaultRule;
+        Serializer = DefaultSerializer;
+        State.ClearByteStoreAndOperations();
+        State.SeedByteStore("untouched", "{\"value\":3}"u8.ToArray());
+        Cohort.Workload(Client, "domain-service:process");
+    }
 
     internal async Task StartAsync(bool activate = true, bool namedOnly = false, bool legacyAuxiliary = true,
         string appId = "sample", Action<IServiceCollection>? configure = null, Action<WebApplication>? middleware = null,
@@ -52,8 +79,9 @@ internal sealed class TerminalRefusalHttpFixture(bool schemaThree = true, bool f
         int? commandByteBudget = null, int rejectionPayloadByteBudget = 128)
     {
         CancellationToken token = TestContext.Current.CancellationToken;
-        await Cohort.StartAsync(token, activate: false);
-        Catalog = schemaThree && fullBinding && !ordinaryReceiver ? Cohort.Catalog : new RouteCatalogTestFixture(compiledSchemaThree: schemaThree);
+        Catalog = schemaThree && fullBinding && !ordinaryReceiver
+            ? await TerminalRefusalWorkloadCohort.CreateCatalogAsync(compiledSchemaThree: schemaThree, token)
+            : new RouteCatalogTestFixture(compiledSchemaThree: schemaThree);
         var catalog = Catalog;
         const string selectedRoute = "counter-increment-counter";
         var declarations = catalog.Envelope.Declarations.Select(declaration => knownV2 && declaration.RouteId == selectedRoute
@@ -96,7 +124,15 @@ internal sealed class TerminalRefusalHttpFixture(bool schemaThree = true, bool f
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        if (_useKestrel)
+        {
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+        }
+        else
+        {
+            builder.WebHost.UseTestServer();
+        }
+
         Cohort.ConfigureWorkloadReceiver(builder.Configuration);
         builder.Configuration["Authentication:Workload:Audience"] = "technical-fixture";
         byte[]? ordinaryAcl = null;
@@ -185,14 +221,12 @@ internal sealed class TerminalRefusalHttpFixture(bool schemaThree = true, bool f
         }
         else App.MapEventStoreDomainService();
         await App.StartAsync(token);
+        Client = _useKestrel ? new HttpClient() : App.GetTestClient();
         if (ordinaryReceiver)
         {
             var finite = App.Services.GetRequiredService<FiniteRouteCatalogReceiver>();
             await finite.WaitForCaptureAsync(token);
-            System.Reflection.Assembly[] owners = [typeof(DomainRouteCatalogFilter).Assembly, typeof(RouteCatalogInvocationHandler).Assembly,
-                typeof(Hexalith.EventStore.Sample.Counter.CounterAggregate).Assembly, typeof(TerminalRefusalHttpFixture).Assembly];
-            var executable = owners.ToDictionary(assembly => assembly.FullName!, assembly =>
-                Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(assembly.Location))), StringComparer.Ordinal);
+            IReadOnlyDictionary<string, string> executable = _ordinaryExecutableOwners.Value;
             for (int index = 0; index < catalog.Observations.Length; index++)
             {
                 var observation = catalog.Observations[index];
@@ -208,9 +242,14 @@ internal sealed class TerminalRefusalHttpFixture(bool schemaThree = true, bool f
         Cohort.Workload(Client, "domain-service:process");
     }
 
+    internal string BaseUrl => _useKestrel ? App.Urls.Single() : "http://localhost";
+
+    internal HttpMessageHandler CreateTransportHandler()
+        => _useKestrel ? new SocketsHttpHandler { AllowAutoRedirect = false } : App.GetTestServer().CreateHandler();
+
     internal HttpRequestMessage Request(object body, string method = "process")
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, App.Urls.Single() + "/" + method) { Content = JsonContent.Create(body) };
+        var request = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/" + method) { Content = JsonContent.Create(body) };
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, Activation.RootDigest);
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "1");
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.BindingHeader, RouteCatalogActivationBinding.ComputeDigest(Activation));
@@ -251,9 +290,8 @@ internal sealed class TerminalRefusalHttpFixture(bool schemaThree = true, bool f
 
     public async ValueTask DisposeAsync()
     {
-        Client.Dispose(); State.Dispose();
+        Client?.Dispose(); State.Dispose();
         if (App is not null) { await App.StopAsync(); await App.DisposeAsync(); }
-        await Cohort.DisposeAsync();
         if (_ordinaryDirectory is not null) Directory.Delete(_ordinaryDirectory, recursive: true);
     }
 }

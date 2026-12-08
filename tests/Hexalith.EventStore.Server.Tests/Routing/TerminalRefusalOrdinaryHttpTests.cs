@@ -18,7 +18,7 @@ using Shouldly;
 namespace Hexalith.EventStore.Server.Tests.Routing;
 
 /// <summary>Ordinary finite receivers use genuine complete v1 binding without technical membership or public v2 readbacks.</summary>
-public sealed class TerminalRefusalOrdinaryHttpTests
+public sealed class TerminalRefusalOrdinaryHttpTests(TerminalRefusalOrdinarySharedHostsFixture shared) : IClassFixture<TerminalRefusalOrdinarySharedHostsFixture>
 {
     [Fact]
     public async Task SdkSenderBindsActualOrdinaryReceiverAndLeavesLegacyReadbacksAndRawSnapshotsUnchanged()
@@ -58,29 +58,27 @@ public sealed class TerminalRefusalOrdinaryHttpTests
     [InlineData("duplicate", "increment-counter", 200)]
     public async Task MissingOrInvalidOptionalProofCannotUnlockRefusalAndKeepsOrdinaryAdmission(string mode, string command, int status)
     {
-        await using var fixture = new TerminalRefusalHttpFixture(ordinaryReceiver: true);
-        await fixture.StartAsync(knownRule: true, middleware: app => app.Use((context, next) =>
+        TerminalRefusalHttpFixture fixture = shared.ProofMutationHost;
+        shared.ResetProofMutationHost();
+        shared.ProofMutationMode = mode;
+        try
         {
-            string header = RouteCatalogInvocationHandler.ProcessBindingHeader;
-            context.Request.Headers[header].Count.ShouldBe(1);
-            context.Request.Headers[header][0].ShouldBe(RouteCatalogActivationBinding.ComputeDigest(fixture.Activation));
-            if (mode == "missing") context.Request.Headers.Remove(header);
-            if (mode == "wrong") context.Request.Headers[header] = new string('0', 64);
-            if (mode == "duplicate") context.Request.Headers.Append(header, context.Request.Headers[header][0]);
-            if (mode == "other-attempt") context.Request.Headers[header] = RouteCatalogActivationBinding.ComputeDigest(fixture.Activation with { AttemptId = "different-attempt" });
-            return next(context);
-        }));
-        using var response = await SendThroughSdkAsync(fixture, TerminalRefusalHttpFixture.Command(command));
-        ((int)response.StatusCode).ShouldBe(status);
-        if (command == "unsupported") await fixture.AssertNoEffectsAsync(0);
-        else
+            using var response = await SendThroughSdkAsync(fixture, TerminalRefusalHttpFixture.Command(command));
+            ((int)response.StatusCode).ShouldBe(status);
+            if (command == "unsupported") await fixture.AssertNoEffectsAsync(0);
+            else
+            {
+                using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken));
+                json.RootElement.GetProperty("isRejection").GetBoolean().ShouldBeFalse();
+                json.RootElement.GetProperty("events").GetArrayLength().ShouldBe(1);
+                fixture.Callbacks.ShouldBe(0); fixture.Admissions.ShouldBe(1); fixture.Processors.ShouldBe(1);
+                fixture.State.ByteStoreContains("successful-write").ShouldBeTrue();
+                (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+            }
+        }
+        finally
         {
-            using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken));
-            json.RootElement.GetProperty("isRejection").GetBoolean().ShouldBeFalse();
-            json.RootElement.GetProperty("events").GetArrayLength().ShouldBe(1);
-            fixture.Callbacks.ShouldBe(0); fixture.Admissions.ShouldBe(1); fixture.Processors.ShouldBe(1);
-            fixture.State.ByteStoreContains("successful-write").ShouldBeTrue();
-            (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+            shared.ResetProofMutationHost();
         }
     }
 
@@ -90,27 +88,25 @@ public sealed class TerminalRefusalOrdinaryHttpTests
     public async Task ExtensionUtf8KeysValuesScalarsAndPayloadUseConfiguredCombinedBudgetBeforeServiceResolution(int excess)
     {
         const int budget = 256;
-        int resolutions = 0, callbacks = 0;
-        await using var fixture = new TerminalRefusalHttpFixture(ordinaryReceiver: true);
-        await fixture.StartAsync(registerRule: false, commandByteBudget: budget, configure: services =>
+        TerminalRefusalHttpFixture fixture = shared.BudgetHost;
+        shared.ResetBudgetHost();
+        try
         {
-            services.AddScoped(_ => { resolutions++; return new TerminalRefusalScopedService(); });
-            RegisterScoped(services, (_, context, _) =>
-            {
-                callbacks++;
-                context.Extensions!["clé😀"].ShouldBe("é😀");
-                return Task.FromResult(DomainServiceTerminalRefusal.Reject(new TerminalRefusalRejected("unsupported")));
-            });
-        });
-        var command = TerminalRefusalHttpFixture.Command().Command with { UserId = "é😀", Extensions = new() { ["clé😀"] = "é😀", ["empty"] = "", ["null"] = null! } };
-        int metadataBytes = new[] { command.MessageId, command.TenantId, command.Domain, command.AggregateId, command.CommandType,
-            command.CorrelationId, command.CausationId, command.UserId }.Sum(value => value is null ? 0 : Encoding.UTF8.GetByteCount(value))
-            + command.Extensions.Sum(entry => Encoding.UTF8.GetByteCount(entry.Key) + (entry.Value is null ? 0 : Encoding.UTF8.GetByteCount(entry.Value)));
-        command = command with { Payload = new byte[budget - metadataBytes + excess] };
-        using var response = await SendThroughSdkAsync(fixture, new(command, null));
-        response.StatusCode.ShouldBe(excess == 0 ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable);
-        resolutions.ShouldBe(excess == 0 ? 1 : 0); callbacks.ShouldBe(resolutions);
-        await fixture.AssertNoEffectsAsync(0);
+            var command = TerminalRefusalHttpFixture.Command().Command with { UserId = "é😀", Extensions = new() { ["clé😀"] = "é😀", ["empty"] = "", ["null"] = null! } };
+            int metadataBytes = new[] { command.MessageId, command.TenantId, command.Domain, command.AggregateId, command.CommandType,
+                command.CorrelationId, command.CausationId, command.UserId }.Sum(value => value is null ? 0 : Encoding.UTF8.GetByteCount(value))
+                + command.Extensions.Sum(entry => Encoding.UTF8.GetByteCount(entry.Key) + (entry.Value is null ? 0 : Encoding.UTF8.GetByteCount(entry.Value)));
+            command = command with { Payload = new byte[budget - metadataBytes + excess] };
+            using var response = await SendThroughSdkAsync(fixture, new(command, null));
+            response.StatusCode.ShouldBe(excess == 0 ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable);
+            shared.BudgetResolutions.ShouldBe(excess == 0 ? 1 : 0);
+            shared.BudgetCallbacks.ShouldBe(shared.BudgetResolutions);
+            await fixture.AssertNoEffectsAsync(0);
+        }
+        finally
+        {
+            shared.ResetBudgetHost();
+        }
     }
 
     [Fact]
@@ -251,28 +247,58 @@ public sealed class TerminalRefusalOrdinaryHttpTests
     [InlineData("bytes")]
     public async Task IneligibleRequestsNeverResolveScopedServicesOrInvokeTheirCallbacks(string mode)
     {
+        bool requiresDedicated = mode is "missing-service" or "pending";
         int resolutions = 0, callbacks = 0;
-        await using var fixture = new TerminalRefusalHttpFixture(ordinaryReceiver: true);
-        await fixture.StartAsync(registerRule: false, commandByteBudget: 256, configure: services =>
+        await using TerminalRefusalHttpFixture? dedicated = requiresDedicated ? new TerminalRefusalHttpFixture(ordinaryReceiver: true) : null;
+        TerminalRefusalHttpFixture fixture;
+        if (dedicated is not null)
         {
-            if (mode != "missing-service") services.AddScoped(_ => { resolutions++; return new TerminalRefusalScopedService(); });
-            RegisterScoped(services, (_, _, _) => { callbacks++; return Task.FromResult(DomainServiceTerminalRefusal.NoOpinion); });
-            if (mode == "domain") services.AddEventStoreDomainServiceTerminalRefusal<TerminalRefusalScopedService>("unowned", "unsupported",
-                (_, _, _) => { callbacks++; return Task.FromResult(DomainServiceTerminalRefusal.NoOpinion); }, ConfigureSerializer);
-        });
-        if (mode == "anonymous") fixture.Client.DefaultRequestHeaders.Clear();
-        if (mode == "surface") fixture.Cohort.Workload(fixture.Client, "domain-service:process", surface: null);
-        if (mode == "pending") await fixture.Catalog.Authorities[0].PrepareAsync(fixture.Successor());
-        var body = TerminalRefusalHttpFixture.Command(tenant: mode == "tenant" ? "tenant-b" : "tenant-a", domain: mode == "domain" ? "unowned" : "counter");
-        if (mode == "entries") body = body with { Command = body.Command with { Extensions = Enumerable.Range(0, 129).ToDictionary(index => index.ToString(), _ => "") } };
-        if (mode == "bytes") body = body with { Command = body.Command with { Extensions = new() { ["x"] = new string('é', 128) } } };
-        using var request = fixture.Request(body);
-        if (mode is "root" or "epoch" or "binding") request.Headers.Remove(mode switch
-        { "root" => RouteCatalogInvocationHandler.RootHeader, "epoch" => RouteCatalogInvocationHandler.EpochHeader, _ => RouteCatalogInvocationHandler.ProcessBindingHeader });
-        using var response = await fixture.Client.SendAsync(request, TestContext.Current.CancellationToken);
-        response.StatusCode.ShouldBe(mode == "anonymous" ? HttpStatusCode.Unauthorized : HttpStatusCode.ServiceUnavailable);
-        resolutions.ShouldBe(0); callbacks.ShouldBe(0);
-        await fixture.AssertNoEffectsAsync(0);
+            await dedicated.StartAsync(registerRule: false, commandByteBudget: 256, configure: services =>
+            {
+                if (mode != "missing-service") services.AddScoped(_ => { resolutions++; return new TerminalRefusalScopedService(); });
+                RegisterScoped(services, (_, _, _) => { callbacks++; return Task.FromResult(DomainServiceTerminalRefusal.NoOpinion); });
+            });
+            fixture = dedicated;
+        }
+        else
+        {
+            fixture = shared.IneligibleHost;
+            shared.ResetIneligibleHost();
+        }
+
+        try
+        {
+            if (mode == "anonymous") fixture.Client.DefaultRequestHeaders.Clear();
+            if (mode == "surface") fixture.Cohort.Workload(fixture.Client, "domain-service:process", surface: null);
+            if (mode == "pending") await fixture.Catalog.Authorities[0].PrepareAsync(fixture.Successor());
+            var body = TerminalRefusalHttpFixture.Command(tenant: mode == "tenant" ? "tenant-b" : "tenant-a", domain: mode == "domain" ? "unowned" : "counter");
+            if (mode == "entries") body = body with { Command = body.Command with { Extensions = Enumerable.Range(0, 129).ToDictionary(index => index.ToString(), _ => "") } };
+            if (mode == "bytes") body = body with { Command = body.Command with { Extensions = new() { ["x"] = new string('é', 128) } } };
+            using var request = fixture.Request(body);
+            if (mode is "root" or "epoch" or "binding") request.Headers.Remove(mode switch
+            { "root" => RouteCatalogInvocationHandler.RootHeader, "epoch" => RouteCatalogInvocationHandler.EpochHeader, _ => RouteCatalogInvocationHandler.ProcessBindingHeader });
+            using var response = await fixture.Client.SendAsync(request, TestContext.Current.CancellationToken);
+            response.StatusCode.ShouldBe(mode == "anonymous" ? HttpStatusCode.Unauthorized : HttpStatusCode.ServiceUnavailable);
+            if (dedicated is not null)
+            {
+                resolutions.ShouldBe(0);
+                callbacks.ShouldBe(0);
+            }
+            else
+            {
+                shared.IneligibleResolutions.ShouldBe(0);
+                shared.IneligibleCallbacks.ShouldBe(0);
+            }
+
+            await fixture.AssertNoEffectsAsync(0);
+        }
+        finally
+        {
+            if (dedicated is null)
+            {
+                shared.ResetIneligibleHost();
+            }
+        }
     }
 
     [Fact]
@@ -302,8 +328,8 @@ public sealed class TerminalRefusalOrdinaryHttpTests
 
     private static async Task<HttpResponseMessage> SendThroughSdkAsync(TerminalRefusalHttpFixture fixture, DomainServiceRequest body)
     {
-        using var client = new HttpClient(new RouteCatalogInvocationHandler(fixture.Catalog.Authorities[0], new SocketsHttpHandler { AllowAutoRedirect = false }));
-        using var request = new HttpRequestMessage(HttpMethod.Post, fixture.App.Urls.Single() + "/process") { Content = JsonContent.Create(body) };
+        using var client = new HttpClient(new RouteCatalogInvocationHandler(fixture.Catalog.Authorities[0], fixture.CreateTransportHandler()));
+        using var request = new HttpRequestMessage(HttpMethod.Post, fixture.BaseUrl + "/process") { Content = JsonContent.Create(body) };
         foreach (var header in fixture.Client.DefaultRequestHeaders) request.Headers.TryAddWithoutValidation(header.Key, header.Value);
         request.Headers.TryAddWithoutValidation("dapr-app-id", "sample");
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.ProcessBindingHeader, "caller-injected");

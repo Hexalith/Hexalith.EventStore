@@ -146,6 +146,32 @@ public sealed class CatalogLeaseTests
         (await store.ReadAsync<ReadLeaseV1>(PayloadProtectionStateKeys.Lease(Scope, "01J00000000000000000000004"))).ShouldBeNull();
     }
 
+    [Fact]
+    public async Task ReadLeaseDurationRejectsOutOfRangeValuesAndEnforcesBoundedDuration()
+    {
+        var clock = new LifecycleTestClock();
+        var store = new MemoryPayloadProtectionStateStore(clock);
+        var catalogs = new PayloadProtectionCatalogs(store, clock);
+        await catalogs.InitializeAsync(Root);
+        await store.CommitAsync([PayloadProtectionStateMutation.Put(Deployment), PayloadProtectionStateMutation.Put(new LifecycleV1(
+            "tenant-a", "parties", "party-01", Scope, "Active", 1, "none", Operation, Timestamp))]);
+        PayloadProtectionLeaseCoordinator leases = Coordinator(store, clock);
+        await leases.RegisterAsync(Identity);
+        PayloadProtectionStateValue<LifecycleV1> lifecycle = (await store.ReadAsync<LifecycleV1>(PayloadProtectionStateKeys.Lifecycle(Scope)))!;
+        await Should.ThrowAsync<PayloadProtectionFormatException>(() => leases.AcquireReadAsync(
+            Identity, KeyRef, 1, "01J00000000000000000000005", lifecycle, readLeaseDuration: TimeSpan.Zero).AsTask());
+        await Should.ThrowAsync<PayloadProtectionFormatException>(() => leases.AcquireReadAsync(
+            Identity, KeyRef, 1, "01J00000000000000000000006", lifecycle, readLeaseDuration: TimeSpan.FromSeconds(46)).AsTask());
+        await using PayloadProtectionLease read = await leases.AcquireReadAsync(
+            Identity, KeyRef, 1, "01J00000000000000000000007", lifecycle, readLeaseDuration: TimeSpan.FromSeconds(3));
+        ReadLeaseV1 persisted = (await store.ReadAsync<ReadLeaseV1>(PayloadProtectionStateKeys.Lease(Scope, "01J00000000000000000000007")))!.Value;
+        (PayloadProtectionStateCodec.ParseTimestamp(persisted.ExpiresAtUtc) - PayloadProtectionStateCodec.ParseTimestamp(persisted.IssuedAtUtc))
+            .ShouldBe(TimeSpan.FromSeconds(3));
+        read.AssertCurrent();
+        clock.Advance(TimeSpan.FromSeconds(3));
+        Should.Throw<PayloadProtectionStateException>(() => read.AssertCurrent());
+    }
+
     private static PayloadProtectionLeaseCoordinator Coordinator(MemoryPayloadProtectionStateStore store, LifecycleTestClock clock)
         => new(store, new([new("tenant-a", "parties")]), Profile, clock, new SequenceEntropy([Instance]));
 }

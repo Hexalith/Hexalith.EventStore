@@ -18,6 +18,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.Server.Tests.SignalR;
 
+[Collection("ProcessWideObservation")]
 public class SignalRProjectionChangedBroadcasterTests {
     private const string BroadcastActivityName = "EventStore.SignalR.BroadcastProjectionChanged";
 

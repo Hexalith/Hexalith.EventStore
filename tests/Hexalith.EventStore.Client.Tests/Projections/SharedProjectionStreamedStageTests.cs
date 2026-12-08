@@ -325,11 +325,7 @@ public sealed class SharedProjectionStreamedStageTests
         {
             byte[] payload = new byte[bytes];
             // Stable high-entropy bytes let a crashed stage replay the exact page identities.
-            for (int offset = 0; offset < bytes; offset += 32)
-            {
-                byte[] block = SHA256.HashData(BitConverter.GetBytes(((long)index << 32) | (uint)offset));
-                block.AsSpan(0, Math.Min(32, bytes - offset)).CopyTo(payload.AsSpan(offset));
-            }
+            new Random(unchecked(index * 16777619) ^ 0x5A3C96F1).NextBytes(payload);
 
             yield return ReadModelBatchOperation.Write("item-" + index.ToString("D5"),
                 new LargeRow(payload), ReadModelBatchConcurrency.LastWrite);

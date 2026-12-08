@@ -136,6 +136,9 @@ internal sealed class DaprPayloadProtectionStateStore(DaprClient client, string 
         catch { cancellationToken.ThrowIfCancellationRequested(); throw new PayloadProtectionStateException(UnreadableProtectedDataReason.ProviderUnavailable); }
     }
 
+    /// <summary>Gets whether the store currently holds a confirmed startup capability qualification.</summary>
+    internal bool IsQualified => Volatile.Read(ref _qualified);
+
     /// <summary>Publishes readiness only after the full isolated probe confirms all persisted assertions.</summary>
     internal void ConfirmQualification() => Volatile.Write(ref _qualified, true);
 

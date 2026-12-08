@@ -9,7 +9,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainPartitionedSharedProjectionRebuildTests
+public sealed class DomainPartitionedSharedProjectionInheritedOwnerTests : DomainPartitionedSharedProjectionRebuildTestBase
 {
     [Theory]
     [InlineData(false, false)]
@@ -19,7 +19,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task OmittedOriginalOwnerReplayRemainsExactAcrossNamedRebuilds(bool bufferedOwner, bool evolve)
     {
         var store = new InMemoryReadModelStore();
-        PartitionedHandler handler = bufferedOwner ? new OutputOnlyPartitionedHandler() : new StreamedPartitionedHandler();
+        PartitionedHandler handler = bufferedOwner ? NewOutputOnlyPartitionedHandler() : NewStreamedPartitionedHandler();
         handler.FoldOrdinaryRows = true;
         handler.CopyOnWrite = true;
         handler.FailBufferedOwnerFold = !bufferedOwner;

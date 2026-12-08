@@ -90,22 +90,32 @@ public sealed class DomainQueryResilienceTests
             .Get(DaprDomainQueryInvoker.HttpClientName + "-standard"));
     }
 
-    [Theory(Timeout = 45000)]
+    [Theory(Timeout = 10000)]
     [InlineData(null, 11)]
     [InlineData(45, 31)]
     public async Task HeldNativeQuerySurvivesItsFormerBoundaryInOneAttemptAndReleasesEveryFence(int? invocationSeconds, int heldSeconds)
     {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int attempts = 0;
         var capture = new BoundedInvocationResilienceCapture(async (request, token) =>
         {
             AssertOwnedQuery(request);
             Interlocked.Increment(ref attempts);
-            await Task.Delay(TimeSpan.FromSeconds(heldSeconds - 2), token);
-            await Task.Delay(TimeSpan.FromSeconds(2), token);
+            started.TrySetResult();
+            await release.Task.WaitAsync(token);
             return Success();
         });
-        using ServiceProvider services = Services(capture, invocationSeconds: invocationSeconds);
-        QueryResult result = await services.GetRequiredService<IDomainQueryInvoker>().InvokeAsync(Query(), TestContext.Current.CancellationToken);
+        using ServiceProvider services = Services(capture, registrations => registrations.AddSingleton<TimeProvider>(clock), invocationSeconds);
+        Task<QueryResult> pending = services.GetRequiredService<IDomainQueryInvoker>().InvokeAsync(Query(), TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(heldSeconds - 2));
+        pending.IsCompleted.ShouldBeFalse();
+        clock.Advance(TimeSpan.FromSeconds(2));
+        pending.IsCompleted.ShouldBeFalse();
+        release.TrySetResult();
+        QueryResult result = await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         result.Success.ShouldBeTrue();
         attempts.ShouldBe(1);
         capture.OutstandingLeases.ShouldBe(0);
@@ -291,26 +301,31 @@ public sealed class DomainQueryResilienceTests
         capture.OutstandingLeases.ShouldBe(0);
     }
 
-    [Theory(Timeout = 60000)]
+    [Theory(Timeout = 10000)]
     [InlineData(null, 30)]
     [InlineData(45, 45)]
     public async Task TotalBudgetStillCancelsOneAttemptAndPreservesFailureMappingAndFence(int? invocationSeconds, int expectedSeconds)
     {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch);
         int attempts = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var capture = new BoundedInvocationResilienceCapture(async (_, token) =>
         {
             Interlocked.Increment(ref attempts);
+            started.TrySetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
             catch (OperationCanceledException) { canceled.TrySetResult(); throw; }
             return Success();
         });
-        using ServiceProvider services = Services(capture, invocationSeconds: invocationSeconds);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(expectedSeconds + 5));
-        long startedAt = Stopwatch.GetTimestamp();
-        QueryResult result = await services.GetRequiredService<IDomainQueryInvoker>().InvokeAsync(Query(), deadline.Token);
-        Stopwatch.GetElapsedTime(startedAt).ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(expectedSeconds - 1));
+        using ServiceProvider services = Services(capture, registrations => registrations.AddSingleton<TimeProvider>(clock), invocationSeconds);
+        Task<QueryResult> pending = services.GetRequiredService<IDomainQueryInvoker>().InvokeAsync(Query(), TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(expectedSeconds - 1));
+        canceled.Task.IsCompleted.ShouldBeFalse();
+        pending.IsCompleted.ShouldBeFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        QueryResult result = await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         result.Success.ShouldBeFalse();
         result.ErrorMessage.ShouldBe(QueryAdapterFailureReason.QueryExecutionFailure);
         await canceled.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);

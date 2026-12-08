@@ -25,7 +25,10 @@ internal sealed class ReservationTestFixture
     internal string Scope => PayloadProtectionStateKeys.ScopeDigest(Identity);
 
     /// <summary>Creates explicit catalogs, lifecycle, deployment and operator fence before registration.</summary>
-    internal static async ValueTask<ReservationTestFixture> CreateAsync(bool allowAudit = true, PayloadProtectionAuthorityProfile? authorityProfile = null)
+    internal static async ValueTask<ReservationTestFixture> CreateAsync(
+        bool allowAudit = true,
+        PayloadProtectionAuthorityProfile? authorityProfile = null,
+        PayloadLocalOperations? localOperations = null)
     {
         authorityProfile ??= PayloadProtectionAuthorityProfile.Predecessor;
         var fixture = new ReservationTestFixture();
@@ -39,7 +42,7 @@ internal sealed class ReservationTestFixture
             PayloadProtectionStateMutation.Put(new LifecycleV1("tenant-a", "parties", "party-01", fixture.Scope, "Active", 1, "none", "01J00000000000000000000001", now)),
             PayloadProtectionStateMutation.Put(new FenceV1("tenant-a", "parties", fixture.Root, "V2", 7, "01J00000000000000000000002",
                 authorityProfile.Digest, 1, "Legacy", 0, now), authorityProfile: authorityProfile)]);
-        fixture.Leases = new(fixture.Store, roots, profile, fixture.Clock, authorityProfile: authorityProfile);
+        fixture.Leases = new(fixture.Store, roots, profile, fixture.Clock, authorityProfile: authorityProfile, localOperations: localOperations);
         await fixture.Leases.RegisterAsync(fixture.Identity);
         fixture.Reservations = new(fixture.Store, roots, fixture.Leases, new(roots, [new("parties", fixture.Erasure)]), fixture.Backend,
             new(fixture.Clock), _ => allowAudit, "fixture-actor", timeProvider: fixture.Clock);

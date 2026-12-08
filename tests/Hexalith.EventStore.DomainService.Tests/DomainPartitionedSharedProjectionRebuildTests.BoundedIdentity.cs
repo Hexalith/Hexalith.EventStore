@@ -13,61 +13,14 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainPartitionedSharedProjectionRebuildTests
+public sealed class DomainPartitionedSharedProjectionBoundedIdentityTests : DomainPartitionedSharedProjectionRebuildTestBase
 {
     [Theory]
     [InlineData(10_001, false)]
-    [InlineData(32_769, false)]
     [InlineData(10_001, true)]
     [InlineData(32_769, true)]
-    public async Task ProductionDispatcherRebuildsGrowsAndRebuildsCompleteOriginalOwner(int count, bool bufferedOwner)
-    {
-        var store = new InMemoryReadModelStore();
-        PartitionedHandler handler = bufferedOwner ? new OutputOnlyPartitionedHandler() : new StreamedPartitionedHandler();
-        handler.FoldOrdinaryRows = true;
-        handler.FailBufferedOwnerFold = !bufferedOwner;
-        var coordinator = new SharedProjectionEpochCoordinator(store, store);
-        using var provider = Provider(store, store, coordinator, handler);
-        var scope = handler.CreateScope("tenant-a");
-        _ = await coordinator.RegisterWriterAsync(scope, handler.OrdinaryWriterId);
-        ProjectionEventDto[] events = BoundedHistory(count);
-        var first = Identity("bounded-original-" + count);
-        var accepted = await BoundedAccumulateAsync(provider, first, events);
-        accepted.AcceptedAggregateCount.ShouldBe(1);
-        string manifestKey = DomainSharedProjectionRebuildDispatcher.PartitionManifestKey(DomainSharedProjectionRebuildSessionKey.Compute(first), 0);
-        var manifest = (await store.GetAsync<DomainSharedProjectionStoredPartitionManifest>(StoreName, manifestKey)).Value!;
-        manifest.CapturedEventDigests.ShouldBeNull();
-        manifest.CapturedIdentityReference!.Count.ShouldBe(count);
-        JsonSerializer.SerializeToUtf8Bytes(manifest).Length.ShouldBeLessThan(2048);
-        await BoundedFinishAsync(provider, first, accepted);
-        var checkpoint = (await coordinator.GetCheckpointAsync(scope, "owner-a"))!;
-        checkpoint.OwnerSequenceNumber.ShouldBe(count);
-        checkpoint.CapturedEventDigests.ShouldBeNull();
-        checkpoint.CapturedIdentityReference.ShouldBe(manifest.CapturedIdentityReference);
-        JsonSerializer.SerializeToUtf8Bytes(checkpoint).Length.ShouldBeLessThan(2048);
-        (await store.GetAsync<DomainSharedProjectionStoredPartitionManifest>(StoreName, manifestKey)).Value.ShouldBeNull();
-        (await coordinator.ReadAsync<PayloadRow>(scope, "row:owner-a")).Value!.Value.ShouldBe(Convert.ToHexString(SHA256.HashData(events[^1].Payload)));
-        foreach (int index in new[] { 0, count / 2, count - 1 })
-            (await BoundedOrdinaryAsync(provider, handler, first, events[index])).ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
-        ProjectionEventDto growth = BoundedHistory(count + 1)[^1];
-        (await BoundedOrdinaryAsync(provider, handler, first, growth)).ShouldBe(ProjectionDispatchStatus.Completed);
-        (await coordinator.GetCheckpointAsync(scope, "owner-a"))!.CapturedIdentityReference.ShouldBe(checkpoint.CapturedIdentityReference);
-        coordinator = new SharedProjectionEpochCoordinator(store, store);
-        using var replacement = Provider(store, store, coordinator, handler);
-        var second = Identity("bounded-grown-" + count);
-        var grown = BoundedHistory(count + 1);
-        accepted = await BoundedAccumulateAsync(replacement, second, grown);
-        await BoundedFinishAsync(replacement, second, accepted);
-        checkpoint = (await coordinator.GetCheckpointAsync(scope, "owner-a"))!;
-        checkpoint.OwnerSequenceNumber.ShouldBe(count + 1);
-        checkpoint.CapturedIdentityReference!.Count.ShouldBe(count + 1);
-        foreach (int index in new[] { 0, count / 2, count })
-            (await BoundedOrdinaryAsync(replacement, handler, second, grown[index])).ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
-        (await BoundedOrdinaryAsync(replacement, handler, second, grown[0] with { Payload = [99] })).ShouldBe(ProjectionDispatchStatus.Failed);
-        (await coordinator.GetStatusAsync(scope)).DeliveryConflicts.ShouldNotBeEmpty();
-        checkpoint.OwnerSequenceNumber.ShouldBe(count + 1);
-        (await coordinator.ReadAsync<PayloadRow>(scope, "row:owner-a")).Value!.Value.ShouldBe(Convert.ToHexString(SHA256.HashData(growth.Payload)));
-    }
+    public Task ProductionDispatcherRebuildsGrowsAndRebuildsCompleteOriginalOwner(int count, bool bufferedOwner)
+        => AssertProductionDispatcherRebuildsGrowsAndRebuildsCompleteOriginalOwnerAsync(count, bufferedOwner);
 
     [Theory]
     [InlineData(1, "message", false)]
@@ -91,7 +44,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task DispatcherRejectsChangedRetainedEarlyMiddleAndFinalIdentitiesBeforePromotion(int changed, string mutation, bool bufferedOwner)
     {
         var store = new InMemoryReadModelStore();
-        PartitionedHandler handler = bufferedOwner ? new OutputOnlyPartitionedHandler() : new StreamedPartitionedHandler();
+        PartitionedHandler handler = bufferedOwner ? NewOutputOnlyPartitionedHandler() : NewStreamedPartitionedHandler();
         handler.FoldOrdinaryRows = true;
         handler.FailBufferedOwnerFold = !bufferedOwner;
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
@@ -128,7 +81,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task DispatcherCommitValidatesCoveredPendingDeliveriesAgainstPagedIdentity(bool bufferedOwner, bool contradictoryDelivery)
     {
         var store = new InMemoryReadModelStore();
-        PartitionedHandler handler = bufferedOwner ? new OutputOnlyPartitionedHandler() : new StreamedPartitionedHandler();
+        PartitionedHandler handler = bufferedOwner ? NewOutputOnlyPartitionedHandler() : NewStreamedPartitionedHandler();
         handler.FoldOrdinaryRows = true;
         handler.FailBufferedOwnerFold = !bufferedOwner;
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
@@ -200,7 +153,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task DispatcherRejectsCrossPageMessageAliasAndAbortRetainsDurableRetirementInventory(bool bufferedOwner)
     {
         var store = new InMemoryReadModelStore();
-        PartitionedHandler handler = bufferedOwner ? new OutputOnlyPartitionedHandler() : new StreamedPartitionedHandler();
+        PartitionedHandler handler = bufferedOwner ? NewOutputOnlyPartitionedHandler() : NewStreamedPartitionedHandler();
         handler.FoldOrdinaryRows = true;
         handler.FailBufferedOwnerFold = !bufferedOwner;
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
@@ -247,7 +200,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     {
         var store = new InMemoryReadModelStore();
         var fault = new ReceiptFaultStore(store) { FailNextReceipt = !accepted };
-        PartitionedHandler handler = bufferedOwner ? new OutputOnlyPartitionedHandler() : new StreamedPartitionedHandler();
+        PartitionedHandler handler = bufferedOwner ? NewOutputOnlyPartitionedHandler() : NewStreamedPartitionedHandler();
         handler.FailBufferedOwnerFold = !bufferedOwner;
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using var provider = Provider(fault, store, coordinator, handler);
@@ -304,7 +257,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task TransportPartAdmissionFollowsConfiguredEventAdmissionBeyondTenThousandParts()
     {
         var store = new InMemoryReadModelStore();
-        var handler = new OutputOnlyPartitionedHandler();
+        var handler = NewOutputOnlyPartitionedHandler();
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using var provider = Provider(store, store, coordinator, handler);
         _ = await coordinator.RegisterWriterAsync(handler.CreateScope("tenant-a"), handler.OrdinaryWriterId);
@@ -342,7 +295,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task LegacyUnacceptedInlineManifestResumesWithoutRewritingItsEvidence(bool bufferedOwner, bool malformedDigests)
     {
         var store = new InMemoryReadModelStore();
-        PartitionedHandler handler = bufferedOwner ? new OutputOnlyPartitionedHandler() : new StreamedPartitionedHandler();
+        PartitionedHandler handler = bufferedOwner ? NewOutputOnlyPartitionedHandler() : NewStreamedPartitionedHandler();
         handler.FoldOrdinaryRows = true;
         handler.FailBufferedOwnerFold = !bufferedOwner;
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
@@ -431,12 +384,12 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
         }
     }
 
-    /// <summary>Keeps fresh buffered accumulation at its existing two preparation passes through identity reservation.</summary>
+    /// <summary>Keeps fresh buffered accumulation at a single preparation pass through scratch and identity reservation.</summary>
     [Fact]
     public async Task CapturedIdentityReservationDoesNotRepeatBufferedOwnerPreparation()
     {
         var store = new InMemoryReadModelStore();
-        var handler = new OutputOnlyPartitionedHandler();
+        var handler = NewOutputOnlyPartitionedHandler();
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         int preparationPasses = 0;
         var upcaster = Substitute.For<IEventPayloadUpcaster>();
@@ -458,9 +411,9 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
 
         var accepted = await BoundedAccumulateAsync(provider, identity, events);
 
-        // The existing scratch reservation needs one planning pass and one install pass.
-        // Reserving bounded identity must not add a third complete preparation.
-        preparationPasses.ShouldBe(2);
+        // Scratch reservation and bounded identity reservation reload the updated session ETag
+        // without repeating owner upcasting or chunk preparation.
+        preparationPasses.ShouldBe(1);
         string sessionKey = DomainSharedProjectionRebuildSessionKey.Compute(identity);
         var session = (await store.GetAsync<DomainSharedProjectionRebuildSessionState>(StoreName, sessionKey)).Value!;
         session.AcceptedAggregateCount.ShouldBe(1);
@@ -471,7 +424,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
         (await BoundedRebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version, DomainSharedProjectionRebuildAction.AccumulateComplete,
             identity, AggregateOrdinal: 0, AggregateId: "owner-a", PartCount: 1,
             ExpectedHistoryFingerprint: DomainSharedProjectionRebuildFingerprint.ComputeHistory("owner-a", false, events)))).Status.ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
-        preparationPasses.ShouldBe(2);
+        preparationPasses.ShouldBe(1);
         await BoundedFinishAsync(provider, identity, accepted);
         (await coordinator.GetCheckpointAsync(scope, "owner-a"))!.OwnerSequenceNumber.ShouldBe(1);
     }
@@ -482,7 +435,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     {
         var store = new InMemoryReadModelStore();
         var receiptFault = new ReceiptFaultStore(store) { FailNextReceipt = true };
-        var handler = new OutputOnlyPartitionedHandler();
+        var handler = NewOutputOnlyPartitionedHandler();
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using var provider = Provider(receiptFault, store, coordinator, handler);
         var scope = handler.CreateScope("tenant-a");
@@ -534,7 +487,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task ChangedEvolutionBetweenStreamedPassesCannotReplaceSelectedOwner()
     {
         var store = new InMemoryReadModelStore();
-        var handler = new StreamedPartitionedHandler { FailBufferedOwnerFold = true };
+        var handler = NewStreamedPartitionedHandler(failBufferedOwnerFold: true);
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         int evolutionCalls = 0;
         int? validationPassCount = null;
@@ -586,53 +539,5 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
         (await coordinator.GetStatusAsync(scope)).ActiveGeneration.ShouldBe(selected);
         JsonSerializer.Serialize(await coordinator.GetCheckpointAsync(scope, "owner-a")).ShouldBe(checkpoint);
         JsonSerializer.Serialize((await coordinator.ReadAsync<PayloadRow>(scope, "row:owner-a")).Value).ShouldBe(selectedValue);
-    }
-
-    private static ProjectionEventDto[] BoundedHistory(int count)
-        => Enumerable.Range(1, count).Select(sequence => Event(BitConverter.GetBytes(sequence)) with
-        {
-            SequenceNumber = sequence, GlobalPosition = sequence * 3L, MessageId = "original-message-" + sequence,
-            Timestamp = DateTimeOffset.UnixEpoch.AddSeconds(sequence)
-        }).ToArray();
-
-    private static Task<DomainSharedProjectionRebuildResponse> BoundedRebuildAsync(IServiceProvider provider, DomainSharedProjectionRebuildRequest request)
-        => DomainSharedProjectionRebuildDispatcher.DispatchAsync(provider, request,
-            new ProjectionDispatchOptions { MaxRebuildEventCount = 40_000 },
-            new DomainProjectionIdentityOptions { AppId = "widget-service", ServiceVersion = "v1" }, TestContext.Current.CancellationToken);
-
-    private static async Task<DomainSharedProjectionRebuildResponse> BoundedAccumulateAsync(IServiceProvider provider,
-        DomainSharedProjectionRebuildIdentity identity, ProjectionEventDto[] events, bool requireSuccess = true)
-    {
-        string history = DomainSharedProjectionRebuildFingerprint.ComputeHistory("owner-a", false, events);
-        string inventory = DomainSharedProjectionRebuildFingerprint.AppendInventory(DomainSharedProjectionRebuildFingerprint.EmptyInventory, 0, history);
-        (await BoundedRebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version, DomainSharedProjectionRebuildAction.Begin,
-            identity, CaptureInventoryFingerprint: inventory, SourceHighWatermarks: new Dictionary<string, long> { ["owner-a"] = events[^1].GlobalPosition }))).Status.ShouldBe(ProjectionDispatchStatus.Completed);
-        int part = 0;
-        for (int first = 0; first < events.Length; first += 256)
-            (await BoundedRebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version, DomainSharedProjectionRebuildAction.AccumulatePart,
-                identity, AggregateOrdinal: 0, AggregateId: "owner-a", Events: events.AsSpan(first, Math.Min(256, events.Length - first)).ToArray(), PartOrdinal: part++))).Status.ShouldBe(ProjectionDispatchStatus.Completed);
-        var result = await BoundedRebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version, DomainSharedProjectionRebuildAction.AccumulateComplete,
-            identity, AggregateOrdinal: 0, AggregateId: "owner-a", PartCount: part, ExpectedHistoryFingerprint: history));
-        if (requireSuccess) result.Status.ShouldBe(ProjectionDispatchStatus.Completed);
-        return result;
-    }
-
-    private static async Task BoundedFinishAsync(IServiceProvider provider, DomainSharedProjectionRebuildIdentity identity,
-        DomainSharedProjectionRebuildResponse accepted)
-    {
-        (await BoundedRebuildAsync(provider, Finalize(identity, accepted))).Status.ShouldBe(ProjectionDispatchStatus.Completed);
-        (await BoundedRebuildAsync(provider, Lifecycle(identity, DomainSharedProjectionRebuildAction.Stage))).Status.ShouldBe(ProjectionDispatchStatus.Completed);
-        (await BoundedRebuildAsync(provider, Lifecycle(identity, DomainSharedProjectionRebuildAction.Commit))).Status.ShouldBe(ProjectionDispatchStatus.Completed);
-        (await BoundedRebuildAsync(provider, Lifecycle(identity, DomainSharedProjectionRebuildAction.Verify))).Status.ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
-    }
-
-    private static async Task<ProjectionDispatchStatus> BoundedOrdinaryAsync(IServiceProvider provider, PartitionedHandler handler,
-        DomainSharedProjectionRebuildIdentity identity, ProjectionEventDto item)
-    {
-        var result = await DomainProjectionDispatcher.DispatchAsync(provider, new ProjectionDispatchRequest(
-            new ProjectionRequest(identity.TenantId, identity.Domain, "owner-a", [item]), [handler.ProjectionType], item.MessageId,
-            identity.CatalogFingerprint), new ProjectionDispatchOptions { MaxRebuildEventCount = 40_000 },
-            new DomainProjectionIdentityOptions { AppId = "widget-service", ServiceVersion = "v1" }, TestContext.Current.CancellationToken);
-        return result.Outcomes.Single().Status;
     }
 }

@@ -66,9 +66,16 @@ internal sealed class DevelopmentRouteCatalogRuntimeSnapshot
         CancellationToken cancellationToken)
     {
         string frameworkRoot = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(typeof(object).Assembly.Location)))! + Path.DirectorySeparatorChar;
-        var frameworks = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty).Split(Path.PathSeparator)
+        string[] frameworkPaths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty).Split(Path.PathSeparator)
             .Where(path => path.StartsWith(frameworkRoot, StringComparison.Ordinal) && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.Ordinal).ToDictionary(path => Path.GetFileNameWithoutExtension(path), path => (Path: path, Digest: Hash(path)), StringComparer.Ordinal);
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var frameworks = new Dictionary<string, (string Path, string Digest)>(frameworkPaths.Length, StringComparer.Ordinal);
+        string[] frameworkDigests = new string[frameworkPaths.Length];
+        Parallel.For(0, frameworkPaths.Length, index => frameworkDigests[index] = Hash(frameworkPaths[index]));
+        for (int index = 0; index < frameworkPaths.Length; index++)
+        {
+            frameworks.Add(Path.GetFileNameWithoutExtension(frameworkPaths[index]), (frameworkPaths[index], frameworkDigests[index]));
+        }
         if (frameworks.Count == 0) throw new InvalidOperationException("The actual prebuild framework inventory is unavailable.");
         var environment = await RuntimeEnvironmentAsync(project, cancellationToken).ConfigureAwait(false);
         string host = RequireOrdinaryLaunchHost(project, environment);
@@ -212,8 +219,9 @@ internal sealed class DevelopmentRouteCatalogRuntimeSnapshot
     {
         var current = await RuntimeEnvironmentAsync(_project, cancellationToken).ConfigureAwait(false);
         string host = RequireOrdinaryLaunchHost(_project, current);
-        if (host != _host || !_environment.SequenceEqual(current) || _inputs.Any(input => (File.Exists(input.Key) ? Hash(input.Key) : null) != input.Value)
-            || _originalContracts.Any(input => (File.Exists(input.Key) ? Hash(input.Key) : null) != input.Value)
+        if (host != _host || !_environment.SequenceEqual(current)
+            || HasAnyDigestMismatch(_inputs)
+            || HasAnyDigestMismatch(_originalContracts)
             || _runtimeDirectories.Any(directory => !Directory.Exists(directory.Key)
                 || !Directory.EnumerateFiles(directory.Key).Order(StringComparer.Ordinal).SequenceEqual(directory.Value, StringComparer.Ordinal)))
             throw new InvalidOperationException("The selected managed runtime inputs changed during owner preparation.");
@@ -258,7 +266,14 @@ internal sealed class DevelopmentRouteCatalogRuntimeSnapshot
     {
         string[] files = Directory.EnumerateFiles(directory).Order(StringComparer.Ordinal).ToArray();
         _runtimeDirectories.TryAdd(directory, files);
-        foreach (string file in files) Track(file);
+        string[] missing = files.Where(file => !_inputs.ContainsKey(file)).ToArray();
+        if (missing.Length == 0) return;
+        string[] digests = new string[missing.Length];
+        Parallel.For(0, missing.Length, index => digests[index] = Hash(missing[index]));
+        for (int index = 0; index < missing.Length; index++)
+        {
+            _inputs.TryAdd(missing[index], digests[index]);
+        }
     }
 
     // Aspire's ordinary ProjectExecutableLaunchRecipe invokes literal "dotnet". Its
@@ -289,8 +304,35 @@ internal sealed class DevelopmentRouteCatalogRuntimeSnapshot
 
     private static string CanonicalPath(string path) => File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? Path.GetFullPath(path);
 
-    private void Track(string path) => _inputs.TryAdd(path, Hash(path));
-    private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+    private void Track(string path)
+    {
+        if (!_inputs.ContainsKey(path))
+        {
+            _inputs.Add(path, Hash(path));
+        }
+    }
+
+    private static bool HasAnyDigestMismatch(Dictionary<string, string?> expected)
+    {
+        if (expected.Count == 0) return false;
+        int mismatch = 0;
+        Parallel.ForEach(expected, (input, state) =>
+        {
+            string? actual = File.Exists(input.Key) ? Hash(input.Key) : null;
+            if (!string.Equals(actual, input.Value, StringComparison.Ordinal))
+            {
+                Interlocked.Exchange(ref mismatch, 1);
+                state.Stop();
+            }
+        });
+        return mismatch != 0;
+    }
+
+    private static string Hash(string path)
+    {
+        using FileStream stream = File.OpenRead(path);
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
+    }
 
     /// <summary>Only runtime selection and host lookup are resolved; application references remain unevaluated.</summary>
     internal static bool IsRuntimeVariable(string name) => name.Equals("PATH", StringComparison.OrdinalIgnoreCase)

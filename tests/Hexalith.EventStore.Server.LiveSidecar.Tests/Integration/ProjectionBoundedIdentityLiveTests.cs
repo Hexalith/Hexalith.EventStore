@@ -6,9 +6,9 @@ using Shouldly;
 namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 
 /// <summary>Qualifies complete original owners across durable staging and promoted checkpoint handoff process replacement.</summary>
-[Collection("DaprTestContainer")]
 [Trait("Category", "LiveSidecar")]
-public sealed class ProjectionBoundedIdentityLiveTests(DaprTestContainerFixture fixture)
+public sealed class ProjectionBoundedIdentityLiveTests(DaprStateSidecarFixture fixture)
+    : IClassFixture<DaprStateSidecarFixture>
 {
     [Theory]
     [InlineData(false)]

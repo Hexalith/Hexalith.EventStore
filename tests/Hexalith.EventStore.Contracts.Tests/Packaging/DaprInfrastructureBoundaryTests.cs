@@ -181,7 +181,7 @@ public sealed class DaprInfrastructureBoundaryTests
 
         _ = Parallel.ForEach(
             projectsToEvaluate,
-            new ParallelOptions { MaxDegreeOfParallelism = 3 },
+            new ParallelOptions { MaxDegreeOfParallelism = PackagingMsBuildEvaluationCache.MaxParallelism },
             projectPath =>
             {
                 DaprBoundaryProjectEvaluation eval = DaprInfrastructureBoundaryEvaluator.EvaluateProjectWithMsBuild(

@@ -66,8 +66,6 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
     private string? _runtimeConfigurationPath;
     private WebApplication? _testHost;
     private Process? _daprProcess;
-    private string? _previousDaprHttpPort;
-    private string? _previousDaprGrpcPort;
     private readonly StringBuilder _daprStdout = new();
     private readonly StringBuilder _daprStderr = new();
 
@@ -112,9 +110,6 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
     /// <inheritdoc/>
     public async ValueTask InitializeAsync()
     {
-        _previousDaprHttpPort = Environment.GetEnvironmentVariable("DAPR_HTTP_PORT");
-        _previousDaprGrpcPort = Environment.GetEnvironmentVariable("DAPR_GRPC_PORT");
-
         try
         {
             await VerifyPrerequisitesAsync().ConfigureAwait(false);
@@ -176,8 +171,6 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
             }
 
             _componentsDir = null;
-            Environment.SetEnvironmentVariable("DAPR_HTTP_PORT", _previousDaprHttpPort);
-            Environment.SetEnvironmentVariable("DAPR_GRPC_PORT", _previousDaprGrpcPort);
         }
     }
 
@@ -487,9 +480,6 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
         _daprInternalGrpcPort = ports[3];
         _daprMetricsPort = ports[4];
         _daprProfilePort = ports[5];
-
-        Environment.SetEnvironmentVariable("DAPR_HTTP_PORT", _daprHttpPort.ToString(CultureInfo.InvariantCulture));
-        Environment.SetEnvironmentVariable("DAPR_GRPC_PORT", _daprGrpcPort.ToString(CultureInfo.InvariantCulture));
 
         await StartTestHostAsync().ConfigureAwait(false);
         StartDaprSidecar();

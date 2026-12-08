@@ -7,6 +7,7 @@ internal sealed class MemoryPayloadProtectionStateStore(TimeProvider? timeProvid
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, (byte[] Bytes, string ETag, DateTimeOffset? Expires)> _values = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _expiringKeys = new(StringComparer.Ordinal);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private long _version;
     /// <summary>Gets or sets a one-shot precommit fault hook for CAS races.</summary>
@@ -61,9 +62,20 @@ internal sealed class MemoryPayloadProtectionStateStore(TimeProvider? timeProvid
             foreach (PayloadProtectionStateMutation mutation in mutations)
             {
                 if (mutation.Bytes is not null && mutation.Key.StartsWith("eventstore:pp:v2:audit:", StringComparison.Ordinal)) { Audits.Add(PayloadProtectionStateCodec.Decode<PayloadProtectionAuditRecord>(mutation.Bytes)); }
-                if (mutation.Bytes is null) { _values.Remove(mutation.Key); }
-                else { _values[mutation.Key] = (mutation.Bytes.ToArray(), (++_version).ToString(CultureInfo.InvariantCulture),
-                    mutation.TtlSeconds.HasValue ? _clock.GetUtcNow().AddSeconds(mutation.TtlSeconds.Value) : null); }
+                if (mutation.Bytes is null)
+                {
+                    _values.Remove(mutation.Key);
+                    _expiringKeys.Remove(mutation.Key);
+                }
+                else
+                {
+                    DateTimeOffset? expires = mutation.TtlSeconds.HasValue
+                        ? _clock.GetUtcNow().AddSeconds(mutation.TtlSeconds.Value)
+                        : null;
+                    _values[mutation.Key] = (mutation.Bytes.ToArray(), (++_version).ToString(CultureInfo.InvariantCulture), expires);
+                    if (expires.HasValue) { _expiringKeys.Add(mutation.Key); }
+                    else { _expiringKeys.Remove(mutation.Key); }
+                }
             }
             bool unknown = LoseNextAcknowledgement;
             LoseNextAcknowledgement = false;
@@ -72,6 +84,21 @@ internal sealed class MemoryPayloadProtectionStateStore(TimeProvider? timeProvid
     }
     private void Expire()
     {
-        foreach (string key in _values.Where(p => p.Value.Expires <= _clock.GetUtcNow()).Select(p => p.Key).ToArray()) { _values.Remove(key); }
+        if (_expiringKeys.Count == 0) { return; }
+        DateTimeOffset now = _clock.GetUtcNow();
+        List<string>? expired = null;
+        foreach (string key in _expiringKeys)
+        {
+            if (_values.TryGetValue(key, out var entry) && entry.Expires <= now)
+            {
+                (expired ??= []).Add(key);
+            }
+        }
+        if (expired is null) { return; }
+        foreach (string key in expired)
+        {
+            _values.Remove(key);
+            _expiringKeys.Remove(key);
+        }
     }
 }

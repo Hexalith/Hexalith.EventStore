@@ -17,6 +17,7 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
     private readonly List<TaskCompletionSource> _drainWaiters = [];
     private readonly CancellationTokenSource _shutdown = new();
     private readonly int _capacity;
+    private readonly int _scopeMetadataLimit;
     private readonly TimeSpan _ttl;
     private readonly TimeProvider _clock;
     private readonly ISensitiveBufferObserver? _observer;
@@ -26,13 +27,14 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
 
     /// <summary>Validates the absolute TTL and hard entry cap before any key can be stored.</summary>
     internal PayloadKeyCache(int capacity = 1024, TimeSpan? ttl = null, TimeProvider? timeProvider = null,
-        ISensitiveBufferObserver? observer = null)
+        ISensitiveBufferObserver? observer = null, int scopeMetadataLimit = PayloadProtectionOperationalLimits.ScopeMetadata)
     {
         _capacity = capacity;
+        _scopeMetadataLimit = scopeMetadataLimit;
         _ttl = ttl ?? TimeSpan.FromSeconds(60);
         _clock = timeProvider ?? TimeProvider.System;
         _observer = observer;
-        if (capacity is < 1 or > 4096 || _ttl <= TimeSpan.Zero || _ttl > TimeSpan.FromMinutes(5)) { throw new PayloadProtectionFormatException(); }
+        if (capacity is < 1 or > 4096 || scopeMetadataLimit < 1 || _ttl <= TimeSpan.Zero || _ttl > TimeSpan.FromMinutes(5)) { throw new PayloadProtectionFormatException(); }
         if (ExecutionContext.IsFlowSuppressed())
         {
             _expiryTimer = _clock.CreateTimer(static state => ((PayloadKeyCache)state!).ExpireOnTimer(), this,
@@ -99,7 +101,7 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
         lock (_gate)
         {
             _ = PayloadProtectionStateKeys.Sha(root);
-            if (_blockedRoots.Count >= PayloadProtectionOperationalLimits.ScopeMetadata && !_blockedRoots.Contains(root)) { throw Capacity(); }
+            if (_blockedRoots.Count >= _scopeMetadataLimit && !_blockedRoots.Contains(root)) { throw Capacity(); }
             _blockedRoots.Add(root);
             scopes = _scopeRoots.Where(p => p.Value == root).Select(p => p.Key).ToArray();
         }
@@ -113,7 +115,7 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
         lock (_gate)
         {
             _ = PayloadProtectionStateKeys.Sha(scope);
-            if (_blocked.Count >= PayloadProtectionOperationalLimits.ScopeMetadata && !_blocked.Contains(scope)) { throw Capacity(); }
+            if (_blocked.Count >= _scopeMetadataLimit && !_blocked.Contains(scope)) { throw Capacity(); }
             _blocked.Add(scope);
             foreach (PayloadKeyCacheKey key in _entries.Keys.Where(k => k.ScopeDigest == scope).ToArray()) { Remove(key); }
             ScheduleExpiry();

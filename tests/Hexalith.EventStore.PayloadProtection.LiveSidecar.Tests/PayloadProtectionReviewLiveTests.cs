@@ -205,14 +205,18 @@ public sealed class PayloadProtectionReviewLiveTests(PayloadProtectionDaprFixtur
         var approval = new CryptoShreddingWorkflowDecision(new(workflow, env.Identity.TenantId, env.Identity.Domain,
             CryptoShreddingWorkflowScope.Aggregate, env.Identity.AggregateId, null, null, KeyReferencePolicy.NoKeyReference, null),
             CryptoShreddingWorkflowState.Approved, "approved", CryptoShreddingNextAction.None, null, null, "qualification-actor", DateTimeOffset.UtcNow, false, false);
-        KeyLifecycleCoordinator lifecycle = env.Lifecycle;
+        var clock = new ManualPayloadClock(DateTimeOffset.UtcNow);
+        var drainWaits = new List<TimeSpan>();
+        var lifecycle = new KeyLifecycleCoordinator(
+            fixture.Store, env.Roots, env.Leases, env.Cache, env.Backend.BackendId, _ => true, "qualification-actor",
+            timeProvider: clock, delay: clock.CreateDrainDelay(drainWaits));
         await lifecycle.BeginAsync(env.Identity, approval, operation, 2, true, token);
         await lifecycle.AcknowledgeAsync(env.Identity, operation, token);
         Should.Throw<PayloadProtectionStateException>(() => env.Leases.LocalOperations.Begin(env.Identity));
         (await fixture.Store.ReadAsync<CacheClearAckV1>(PayloadProtectionStateKeys.ClearAck(env.Scope, 2, env.Leases.InstanceId), token))!.Value.OperationId.ShouldBe(operation);
         int unwraps = 0;
         env.Backend.Unwrapping = (_, _) => { unwraps++; throw new InvalidOperationException("No unwrap is permitted beyond the barrier."); };
-        var claims = new PayloadReconciliationClaims(fixture.Store);
+        var claims = new PayloadReconciliationClaims(fixture.Store, clock);
         ReconciliationV1 drainClaim = (await claims.TryClaimAsync(new(operation, env.Scope), token))!.Value;
         using var worker = new PayloadProtectionReconciler(fixture.Store, env.Roots, lifecycle, env.Backend.BackendId, _ => true, "qualification-actor", rotation: rotation);
         (await worker.RunPassAsync(token)).ShouldBe(1);
@@ -226,9 +230,10 @@ public sealed class PayloadProtectionReviewLiveTests(PayloadProtectionDaprFixtur
         resolved.Result.ShouldBe(missing ? "Failed" : "Succeeded"); resolved.ReasonCode.ShouldBe(missing ? "not-persisted" : "none");
         (await fixture.Store.ReadAsync<ReconciliationV1>(PayloadProtectionStateKeys.Reconciliation(rewrap), token))!.Value.Status.ShouldBe("Completed");
         (await new PayloadProtectionCatalogs(fixture.Store).ReadWorkAsync(env.Root, token)).Pages.SelectMany(p => p.Value.Entries).Select(e => e.OperationId).ShouldBe([operation]);
-        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        long started = clock.GetTimestamp();
         (await lifecycle.ResumeAsync(env.Identity, drainClaim, token)).ShouldBeTrue();
-        System.Diagnostics.Stopwatch.GetElapsedTime(started).ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(60));
+        clock.GetElapsedTime(started).ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(60));
+        drainWaits.ShouldBe([TimeSpan.FromSeconds(60)]);
         (await fixture.Store.ReadAsync<WrappedDekV1>(PayloadProtectionStateCodec.KeyFor(backup.Key), token)).ShouldBeNull();
         (await indexes.ReadScopeAsync(env.Scope, token)).Head!.Value.EntryCount.ShouldBe(0u);
         (await rotation.VerifyInventoryAsync(env.Backend.OldVersion, token)).Head!.Value.EntryCount.ShouldBe(0ul);

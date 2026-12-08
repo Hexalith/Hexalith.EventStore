@@ -5,9 +5,9 @@ using Microsoft.AspNetCore.Hosting;
 using Xunit.Sdk;
 using Xunit.v3;
 
-// Live Dapr actor tests share one sidecar-backed fixture.
-// The fixture sets process-wide DAPR_HTTP_PORT/DAPR_GRPC_PORT values and exposes
-// mutable fake services to the in-process host, so test collections must run
-// serially to avoid routing commands against reset fixture state.
-[assembly: Parallelization(Mode = ParallelMode.None)]
+// Independent live-sidecar collections each own isolated ports, app IDs, and configuration
+// without mutating process-wide DAPR_HTTP_PORT/DAPR_GRPC_PORT environment variables.
+// Tests sharing one mutable sidecar host stay serialized within their [Collection(...)], and
+// process-global environment-mutating tests run in DisableParallelization = true collections.
+[assembly: Parallelization(Mode = ParallelMode.Collections)]
 [assembly: HostingStartup(typeof(Oq8HostingStartup))]

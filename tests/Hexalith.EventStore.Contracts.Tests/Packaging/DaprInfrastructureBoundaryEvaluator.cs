@@ -14,8 +14,6 @@ namespace Hexalith.EventStore.Contracts.Tests.Packaging;
 /// </summary>
 internal static partial class DaprInfrastructureBoundaryEvaluator
 {
-    private static readonly TimeSpan _msBuildTimeout = TimeSpan.FromSeconds(45);
-
     private static readonly HashSet<string> _validClassifications = new(StringComparer.Ordinal)
     {
         "shipped-runtime",
@@ -275,68 +273,31 @@ internal static partial class DaprInfrastructureBoundaryEvaluator
         ArgumentException.ThrowIfNullOrWhiteSpace(relativeProjectPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(configuration);
 
-        List<string> arguments =
-        [
+        PackagingMsBuildProjectEvaluation cached = PackagingMsBuildEvaluationCache.Evaluate(
+            workingDirectory,
             relativeProjectPath,
-            "-nologo",
-            "-getProperty:IsPackable,TargetFramework,UseHexalithProjectReferences",
-            "-getItem:Compile,PackageReference,ProjectReference",
-            $"-p:Configuration={configuration}",
-            $"-p:UseHexalithProjectReferences={(useHexalithProjectReferences ? "true" : "false")}",
-        ];
-
-        string json = RunMsBuild(workingDirectory, arguments);
-        using JsonDocument document = JsonDocument.Parse(json);
-
-        JsonElement properties = document.RootElement.GetProperty("Properties");
+            configuration,
+            useHexalithProjectReferences);
         bool isPackable = string.Equals(
-            properties.GetProperty("IsPackable").GetString(),
+            cached.GetProperty("IsPackable"),
             "true",
             StringComparison.OrdinalIgnoreCase);
-        string targetFramework = properties.GetProperty("TargetFramework").GetString() ?? string.Empty;
-
-        JsonElement items = document.RootElement.GetProperty("Items");
+        string targetFramework = cached.GetProperty("TargetFramework");
         string projectDirectory = Path.GetDirectoryName(Path.GetFullPath(Path.Combine(workingDirectory, relativeProjectPath)))
             ?? workingDirectory;
-
-        List<string> packageReferences = ExtractItemIdentities(items, "PackageReference");
-        List<string> projectReferences = ExtractItemIdentities(items, "ProjectReference")
+        List<string> projectReferences = cached.ProjectReferenceIdentities
             .Select(identity => NormalizeRelativePath(workingDirectory, Path.GetFullPath(Path.Combine(projectDirectory, identity))))
             .OrderBy(p => p, StringComparer.Ordinal)
             .ToList();
-
-        List<string> compileItems = [];
-        List<string> linkedCompileItems = [];
-        if (items.TryGetProperty("Compile", out JsonElement compileCollection))
-        {
-            foreach (JsonElement item in compileCollection.EnumerateArray())
-            {
-                string? identity = item.GetProperty("Identity").GetString();
-                if (string.IsNullOrWhiteSpace(identity))
-                {
-                    continue;
-                }
-
-                string normalized = NormalizeRelativePath(workingDirectory, Path.GetFullPath(Path.Combine(projectDirectory, identity)));
-                compileItems.Add(normalized);
-
-                bool hasLink = item.TryGetProperty("Link", out JsonElement linkElement)
-                    && !string.IsNullOrWhiteSpace(linkElement.GetString());
-                if (hasLink || identity.Contains("..", StringComparison.Ordinal))
-                {
-                    linkedCompileItems.Add(normalized);
-                }
-            }
-        }
 
         return new DaprBoundaryProjectEvaluation(
             NormalizePathSeparators(relativeProjectPath),
             isPackable,
             targetFramework,
-            packageReferences,
+            cached.PackageReferences,
             projectReferences,
-            compileItems,
-            linkedCompileItems);
+            cached.CompileItems,
+            cached.LinkedCompileItems);
     }
 
     /// <summary>
@@ -2524,64 +2485,6 @@ internal static partial class DaprInfrastructureBoundaryEvaluator
         }
 
         return value;
-    }
-
-    private static string RunMsBuild(string workingDirectory, IEnumerable<string> arguments)
-    {
-        using Process process = new()
-        {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = "dotnet",
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                WorkingDirectory = workingDirectory,
-            },
-        };
-
-        process.StartInfo.ArgumentList.Add("msbuild");
-        foreach (string arg in arguments)
-        {
-            process.StartInfo.ArgumentList.Add(arg);
-        }
-
-        if (!process.Start())
-        {
-            throw new InvalidOperationException("Could not start dotnet msbuild for Dapr boundary evaluation.");
-        }
-
-        Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
-        Task<string> errorTask = process.StandardError.ReadToEndAsync();
-
-        if (!process.WaitForExit((int)_msBuildTimeout.TotalMilliseconds))
-        {
-            process.Kill(entireProcessTree: true);
-            throw new TimeoutException($"Dapr boundary MSBuild evaluation timed out after {_msBuildTimeout}.");
-        }
-
-        string output = outputTask.GetAwaiter().GetResult();
-        string error = errorTask.GetAwaiter().GetResult();
-        if (process.ExitCode != 0)
-        {
-            throw new InvalidOperationException($"Dapr boundary MSBuild evaluation failed (exit {process.ExitCode}): {output}{Environment.NewLine}{error}");
-        }
-
-        return output;
-    }
-
-    private static List<string> ExtractItemIdentities(JsonElement items, string itemName)
-    {
-        if (!items.TryGetProperty(itemName, out JsonElement collection))
-        {
-            return [];
-        }
-
-        return collection
-            .EnumerateArray()
-            .Select(item => item.GetProperty("Identity").GetString())
-            .OfType<string>()
-            .ToList();
     }
 
     private static string ScalarText(YamlNode node)

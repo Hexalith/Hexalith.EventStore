@@ -30,7 +30,10 @@ internal sealed class LifecycleQualificationEnvironment : IAsyncDisposable
     /// <summary>Creates all required authority explicitly; no scan or implicit enrollment occurs.</summary>
     internal static async ValueTask<LifecycleQualificationEnvironment> CreateAsync(DaprPayloadProtectionStateStore store, string tenant, CancellationToken token, LifecycleQualificationBackend? backend = null, PayloadProtectionScopeRegistry? roots = null)
     {
-        await new PayloadProtectionCapabilityProbe(store).ProbeAsync(token);
+        if (!store.IsQualified)
+        {
+            await new PayloadProtectionCapabilityProbe(store).ProbeAsync(token);
+        }
         var env = new LifecycleQualificationEnvironment { Store = store, Backend = backend ?? new(tenant), Identity = new(tenant, "qualification", "aggregate-01"), Roots = roots ?? new([new(tenant, "qualification")]) };
         string now = PayloadProtectionStateCodec.Timestamp(DateTimeOffset.UtcNow);
         (await new PayloadProtectionCatalogs(store).InitializeAsync(env.Root, token)).ShouldBe(PayloadStateCommitResult.Committed);

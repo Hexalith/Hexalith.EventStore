@@ -119,7 +119,8 @@ public sealed class FreshExecutableStreamDigestTests(ITestOutputHelper output)
     }
 
     /// <summary>Measures complete fresh FileStream/EOF/capture/scope/memo costs, with separately recorded first cold retention.</summary>
-    [Fact]
+    [Fact(Explicit = true)]
+    [Trait("Lane", "Benchmark")]
     public void MeasureCompleteWarmExecutableStreamObservation()
     {
         foreach (Assembly assembly in new[] { typeof(DevelopmentDomainRouteCatalog).Assembly, typeof(RouteCatalogAuthority).Assembly, typeof(object).Assembly })

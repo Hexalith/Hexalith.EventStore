@@ -31,6 +31,8 @@ public sealed partial class SharedProjectionEpochCoordinator
     private readonly IReadModelStore _store;
     private readonly IReadModelBatchStore _batches;
     private readonly SharedProjectionControlIndexWriter _controlIndexes;
+    private readonly object _captureCacheGate = new();
+    private readonly List<(string StoreName, string ScopeHash, SharedProjectionChunkReference Reference, Dictionary<string, long> Positions)> _captureCache = new(4);
 
     /// <summary>Creates a coordinator over one durable read-model and batch-store pair.</summary>
     public SharedProjectionEpochCoordinator(IReadModelStore store, IReadModelBatchStore batches)
@@ -354,6 +356,58 @@ public sealed partial class SharedProjectionEpochCoordinator
         return marker is { } encoded && (encoded < 0) == isErased;
     }
 
+    /// <summary>Checks both erasure status and event positions for an owner in one epoch state read.</summary>
+    internal async Task<bool> MatchesCapturedOwnerAsync(
+        SharedProjectionScope scope,
+        string operationId,
+        string sourceStream,
+        bool isErased,
+        IReadOnlyList<long>? eventPositions,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        scope.Validate();
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceStream);
+        if (!isErased && (eventPositions is null || eventPositions.Count == 0))
+        {
+            return false;
+        }
+
+        SharedProjectionEpochState state = await RequireStateAsync(scope, cancellationToken).ConfigureAwait(false);
+        ValidateBoundary(state, scope);
+        if (state.Phase != SharedProjectionEpochPhase.Building
+            || !string.Equals(state.OperationId, operationId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        long? marker = await GetCapturedMarkerAsync(scope, state, sourceStream, cancellationToken)
+            .ConfigureAwait(false);
+        if (marker is not { } encoded || (encoded < 0) != isErased)
+        {
+            return false;
+        }
+
+        if (isErased)
+        {
+            return true;
+        }
+
+        long precedingPosition = 0;
+        foreach (long position in eventPositions!)
+        {
+            if (position <= precedingPosition || position > encoded)
+            {
+                return false;
+            }
+
+            precedingPosition = position;
+        }
+
+        return encoded == precedingPosition;
+    }
+
     /// <summary>Returns every source owner sealed into the named rebuild capture.</summary>
     /// <param name="scope">The selected tenant and projection family.</param>
     /// <param name="operationId">The active rebuild operation.</param>
@@ -380,10 +434,8 @@ public sealed partial class SharedProjectionEpochCoordinator
             return [.. state.CaptureHighWatermarks.Keys.Order(StringComparer.Ordinal)];
         }
 
-        byte[] bytes = await new SharedProjectionChunkStore(_store)
-            .ReadAsync(scope, reference, cancellationToken).ConfigureAwait(false);
-        Dictionary<string, long> positions = JsonSerializer.Deserialize<Dictionary<string, long>>(bytes)
-            ?? throw new InvalidOperationException("The shared rebuild capture chunks contain no high-watermarks.");
+        Dictionary<string, long> positions = await ReadCaptureHighWatermarksAsync(scope, reference, cancellationToken)
+            .ConfigureAwait(false);
         return [.. positions.Keys.Order(StringComparer.Ordinal)];
     }
 
@@ -2341,6 +2393,7 @@ public sealed partial class SharedProjectionEpochCoordinator
 
             if (state.StageChunks is { } abandonedChunks)
             {
+                EvictCaptureCache(scope, abandonedChunks);
                 await new SharedProjectionChunkStore(_store)
                     .TombstoneAsync(scope, abandonedChunks, cancellationToken).ConfigureAwait(false);
             }
@@ -3110,6 +3163,7 @@ public sealed partial class SharedProjectionEpochCoordinator
             var chunkStore = new SharedProjectionChunkStore(_store);
             if (current.CleanupChunks is { } payloadReference)
             {
+                EvictCaptureCache(scope, payloadReference);
                 await chunkStore.TombstoneAsync(scope, payloadReference, cancellationToken).ConfigureAwait(false);
             }
 
@@ -3319,11 +3373,76 @@ public sealed partial class SharedProjectionEpochCoordinator
             return state.CaptureHighWatermarks.TryGetValue(sourceStream, out long position) ? position : null;
         }
 
+        Dictionary<string, long> positions = await ReadCaptureHighWatermarksAsync(scope, reference, cancellationToken)
+            .ConfigureAwait(false);
+        return positions.TryGetValue(sourceStream, out long captured) ? captured : null;
+    }
+
+    private async Task<Dictionary<string, long>> ReadCaptureHighWatermarksAsync(
+        SharedProjectionScope scope,
+        SharedProjectionChunkReference reference,
+        CancellationToken cancellationToken)
+    {
+        string scopeHash = scope.ComputeHash();
+        lock (_captureCacheGate)
+        {
+            for (int index = 0; index < _captureCache.Count; index++)
+            {
+                var cached = _captureCache[index];
+                if (cached.Reference == reference
+                    && string.Equals(cached.ScopeHash, scopeHash, StringComparison.Ordinal)
+                    && string.Equals(cached.StoreName, scope.StoreName, StringComparison.Ordinal))
+                {
+                    return cached.Positions;
+                }
+            }
+        }
+
         byte[] bytes = await new SharedProjectionChunkStore(_store)
             .ReadAsync(scope, reference, cancellationToken).ConfigureAwait(false);
         Dictionary<string, long> positions = JsonSerializer.Deserialize<Dictionary<string, long>>(bytes)
             ?? throw new InvalidOperationException("The shared rebuild capture chunks contain no high-watermarks.");
-        return positions.TryGetValue(sourceStream, out long captured) ? captured : null;
+
+        lock (_captureCacheGate)
+        {
+            for (int index = 0; index < _captureCache.Count; index++)
+            {
+                var cached = _captureCache[index];
+                if (cached.Reference == reference
+                    && string.Equals(cached.ScopeHash, scopeHash, StringComparison.Ordinal)
+                    && string.Equals(cached.StoreName, scope.StoreName, StringComparison.Ordinal))
+                {
+                    return cached.Positions;
+                }
+            }
+
+            if (_captureCache.Count >= 4)
+            {
+                _captureCache.RemoveAt(0);
+            }
+
+            _captureCache.Add((scope.StoreName, scopeHash, reference, positions));
+        }
+
+        return positions;
+    }
+
+    private void EvictCaptureCache(SharedProjectionScope scope, SharedProjectionChunkReference reference)
+    {
+        string scopeHash = scope.ComputeHash();
+        lock (_captureCacheGate)
+        {
+            for (int index = _captureCache.Count - 1; index >= 0; index--)
+            {
+                var cached = _captureCache[index];
+                if (cached.Reference == reference
+                    && string.Equals(cached.ScopeHash, scopeHash, StringComparison.Ordinal)
+                    && string.Equals(cached.StoreName, scope.StoreName, StringComparison.Ordinal))
+                {
+                    _captureCache.RemoveAt(index);
+                }
+            }
+        }
     }
 
     private static string HashIdentity(string sourceStream, long position)

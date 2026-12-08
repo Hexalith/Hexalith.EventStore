@@ -35,10 +35,12 @@ public sealed partial class AdminOperationalIndexHostedService(
     IOptions<ProjectionOptions> projectionOptions,
     INamedProjectionRouteCatalog namedProjectionRouteCatalog,
     ILogger<AdminOperationalIndexHostedService> logger,
-    IOptions<ProjectionDispatchOptions>? projectionDispatchOptions = null) : IHostedService, INamedProjectionCatalogRefresher {
+    IOptions<ProjectionDispatchOptions>? projectionDispatchOptions = null,
+    TimeProvider? timeProvider = null) : IHostedService, INamedProjectionCatalogRefresher {
     private const string MetadataMethodName = "admin/operational-index-metadata";
     private const int MaxStartupWriteAttempts = 30;
     private static readonly TimeSpan StartupWriteRetryDelay = TimeSpan.FromSeconds(1);
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly string _stateStoreName = commandStatusOptions.Value.StateStoreName;
     private readonly ConcurrentDictionary<string, DomainServiceRegistration> _knownRegistrations = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _refreshStopping = new();
@@ -83,7 +85,7 @@ public sealed partial class AdminOperationalIndexHostedService(
                 }
 
                 Log.StartupWriteRetry(logger, attempt, MaxStartupWriteAttempts);
-                await Task.Delay(StartupWriteRetryDelay, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(StartupWriteRetryDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
             }
         }
 

@@ -21,7 +21,8 @@ internal sealed class PayloadProtectionLeaseCoordinator
     /// <summary>Creates a fresh process-incarnation identity. Restarted coordinators never inherit another process's membership.</summary>
     internal PayloadProtectionLeaseCoordinator(IPayloadProtectionStateStore store, PayloadProtectionScopeRegistry roots,
         PayloadProtectionInstanceProfile profile, TimeProvider? timeProvider = null, IPayloadProtectionEntropy? entropy = null,
-        Func<TimeSpan, CancellationToken, ValueTask>? delay = null, PayloadProtectionAuthorityProfile? authorityProfile = null)
+        Func<TimeSpan, CancellationToken, ValueTask>? delay = null, PayloadProtectionAuthorityProfile? authorityProfile = null,
+        PayloadLocalOperations? localOperations = null)
     {
         AuthorityProfile = authorityProfile ?? PayloadProtectionAuthorityProfile.Predecessor;
         _store = store;
@@ -30,6 +31,7 @@ internal sealed class PayloadProtectionLeaseCoordinator
         _clock = timeProvider ?? TimeProvider.System;
         _catalogs = new(store, _clock);
         _delay = delay;
+        LocalOperations = localOperations ?? new();
         InstanceId = (entropy ?? new CryptographicPayloadProtectionEntropy()).CreateKeyReference();
         if (!CanonicalUlid.IsValid(InstanceId)) { throw Mismatch(); }
         // Supplement section 6: the V2 key reader capability is mandatory under its authority and unknown to every other authority.
@@ -45,7 +47,7 @@ internal sealed class PayloadProtectionLeaseCoordinator
     internal string InstanceId { get; }
 
     /// <summary>Gets the common process-local operation lifetime used by drains, reads and writes.</summary>
-    internal PayloadLocalOperations LocalOperations { get; } = new();
+    internal PayloadLocalOperations LocalOperations { get; }
 
     /// <summary>Atomically appends permanent membership and creates its exact 60-second capability.</summary>
     internal async ValueTask RegisterAsync(AggregateIdentity identity, CancellationToken cancellationToken = default)
@@ -131,14 +133,17 @@ internal sealed class PayloadProtectionLeaseCoordinator
 
     /// <summary>Admits a read only by CAS with the allowed lifecycle and serving member before cache access.</summary>
     internal async ValueTask<PayloadProtectionLease> AcquireReadAsync(AggregateIdentity identity, string keyRef, uint version,
-        string operationId, PayloadProtectionStateValue<LifecycleV1> lifecycle, CancellationToken cancellationToken = default)
+        string operationId, PayloadProtectionStateValue<LifecycleV1> lifecycle, CancellationToken cancellationToken = default,
+        TimeSpan? readLeaseDuration = null)
     {
+        TimeSpan duration = readLeaseDuration ?? TimeSpan.FromSeconds(45);
+        if (duration <= TimeSpan.Zero || duration > TimeSpan.FromSeconds(45)) { throw new PayloadProtectionFormatException(); }
         using var operationBudget = new PayloadOperationBudget(_clock, cancellationToken);
         long started = _clock.GetTimestamp();
         LifecycleV1 observed = lifecycle.Value;
         DateTimeOffset issued = _clock.GetUtcNow();
         var lease = new ReadLeaseV1(operationId, PayloadProtectionStateKeys.ScopeDigest(identity), keyRef, version, InstanceId,
-            observed.Epoch, PayloadProtectionStateCodec.Timestamp(issued), PayloadProtectionStateCodec.Timestamp(issued.AddSeconds(45)));
+            observed.Epoch, PayloadProtectionStateCodec.Timestamp(issued), PayloadProtectionStateCodec.Timestamp(issued.Add(duration)));
         for (int attempt = 0; ; attempt++)
         {
             lifecycle = await RequiredAsync<LifecycleV1>(PayloadProtectionStateKeys.Lifecycle(observed.ScopeDigest), cancellationToken).ConfigureAwait(false);
@@ -156,7 +161,7 @@ internal sealed class PayloadProtectionLeaseCoordinator
                 else { await PayloadStateCasRetry.PauseAsync(attempt, cancellationToken).ConfigureAwait(false); continue; }
             }
             RequireCommit(result);
-            var admitted = new PayloadProtectionLease(_clock, started, TimeSpan.FromSeconds(45), lifecycle.Value.Epoch,
+            var admitted = new PayloadProtectionLease(_clock, started, duration, lifecycle.Value.Epoch,
                 () => ReleaseReadAsync(lease));
             try { admitted.AssertCurrent(cancellationToken); return admitted; }
             catch { await admitted.DisposeAsync().ConfigureAwait(false); throw; }

@@ -14,9 +14,9 @@ using StackExchange.Redis;
 namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 
 /// <summary>Qualifies physical retention and replaced-coordinator recovery against disposable fixture-owned Dapr/Redis state.</summary>
-[Collection("DaprTestContainer")]
 [Trait("Category", "LiveSidecar")]
-public sealed partial class ProjectionExpiryAndScratchRecoveryLiveTests(DaprTestContainerFixture fixture) : IAsyncLifetime
+public sealed partial class ProjectionExpiryAndScratchRecoveryLiveTests(DaprStateSidecarFixture fixture)
+    : IClassFixture<DaprStateSidecarFixture>, IAsyncLifetime
 {
     private ConnectionMultiplexer _redis = null!;
     private HashSet<RedisKey> _before = [];

@@ -11,12 +11,18 @@ using Hexalith.EventStore.Sample.Counter;
 using Hexalith.Tenants.Server.Routing;
 using Microsoft.Extensions.Options;
 
-using NSubstitute;
-
 namespace Hexalith.EventStore.Server.Tests.Routing;
 
 internal sealed class RouteCatalogTestFixture
 {
+    private static readonly Lazy<RouteCatalogEnvelope> _cachedFileEnvelope = new(LoadFileEnvelope, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<IReadOnlyList<IdempotencyCatalogEntry>> _cachedSchemaTwoAdmission = new(() => CaptureAdmission(compiledSchemaThree: false), LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<IReadOnlyList<IdempotencyCatalogEntry>> _cachedSchemaThreeAdmission = new(() => CaptureAdmission(compiledSchemaThree: true), LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<RouteCatalogEnvelope> _cachedCompiledSchemaThreeEnvelope = new(BuildCompiledSchemaThreeEnvelope, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<string> _cachedSampleAssemblyDigest = new(() => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(SampleCatalog).Assembly.Location))), LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly byte[] _observedAuthenticationBytes = Encoding.UTF8.GetBytes("observed-authentication-v1");
+    private static readonly byte[] _defaultAccessControlBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { spec = new { accessControl = new { defaultAction = "deny", trustDomain = "public" } } });
+
     private readonly Dictionary<string, RouteCatalogHostOptions> _options = new(StringComparer.Ordinal);
     public Func<RouteCatalogHostObservation, RouteCatalogHostObservation>? Recapture { get; set; }
     public RouteCatalogTestStateStore Store { get; } = new();
@@ -28,36 +34,19 @@ internal sealed class RouteCatalogTestFixture
     public RouteCatalogTestFixture(RouteCatalogStateCoordinates? coordinates = null, IReadOnlyList<string>? additionalAppIds = null, bool compiledSchemaThree = false, string? replicaAppId = null)
     {
         if (coordinates is not null) Store.Coordinates = coordinates;
-        DirectoryInfo? directory = new(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Hexalith.EventStore.slnx"))) directory = directory.Parent;
-        Envelope = RouteCatalogCodec.Decode(File.ReadAllBytes(Path.Combine(directory!.FullName, "deploy/dapr/eventstore-routing-catalog.json")));
+        IReadOnlyList<IdempotencyCatalogEntry> admission = compiledSchemaThree ? _cachedSchemaThreeAdmission.Value : _cachedSchemaTwoAdmission.Value;
+        Envelope = compiledSchemaThree ? _cachedCompiledSchemaThreeEnvelope.Value : _cachedFileEnvelope.Value;
         string[] appIds = [.. new[] { "eventstore" }.Concat(Envelope.Routes.Select(r => r.AppId)).Concat(["sample-api", "tenants-api"]).Concat(additionalAppIds ?? []).Distinct(StringComparer.Ordinal)];
-        var services = new ServiceCollection();
-        RouteCatalogAdmissionFixture.Configure(services, compiledSchemaThree ? SampleCatalog.CreateAdapters() : [.. SampleCatalog.CreateAdapters(), .. TenantIntentAdapters.Create()]);
-        using var provider = services.BuildServiceProvider();
-        var admission = RouteCatalogAdmissionObservation.CaptureAsync(provider, "eventstore").GetAwaiter().GetResult();
-        if (compiledSchemaThree)
-        {
-            var declarations = CompiledRouteCatalogDeclarations.Read([typeof(SampleCatalog).Assembly]);
-            var operations = CompiledRouteCatalogDeclarations.ReadOperations([typeof(SampleCatalog).Assembly]);
-            Envelope = Hexalith.EventStore.Client.Routing.VersionedRouteCatalogBuilder.Build(new(1, "Development", declarations, operations,
-                declarations.Select(declaration => new Hexalith.EventStore.Client.Routing.RouteCompositionBinding(declaration.RouteId,
-                    declaration.Execution!.TargetKind == "projection-actor" ? "eventstore" : "sample", SampleCatalog.ReceiverMethods[declaration.RouteId],
-                    declaration.ContractVersion, false, "*")).ToArray(), admission));
-            appIds = [.. new[] { "eventstore" }.Concat(Envelope.Routes.Select(route => route.AppId)).Concat(["sample-api", "tenants-api"])
-                .Concat(additionalAppIds ?? []).Distinct(StringComparer.Ordinal)];
-        }
+        byte[] componentBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { kind = "Component", metadata = new { name = Store.Coordinates.StateStore }, spec = new { type = "state.redis", metadata = new[] { new { name = "keyPrefix", value = "none" } } }, scopes = appIds });
         Observations = [.. appIds.Select(app => new RouteCatalogHostObservation(app, app,
             Envelope.Declarations.Where(d => Envelope.Routes.Any(r => r.RouteId == d.RouteId && r.AppId == app)).ToArray(),
             Envelope.Routes.Where(r => r.AppId == app).ToArray(), appIds,
-            [System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { kind = "Component", metadata = new { name = Store.Coordinates.StateStore }, spec = new { type = "state.redis", metadata = new[] { new { name = "keyPrefix", value = "none" } } }, scopes = appIds }),
-             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { spec = new { accessControl = new { defaultAction = "deny", trustDomain = "public" } } })], Encoding.UTF8.GetBytes("observed-authentication-v1"), app == "eventstore" ? admission : [], [], [], Store.Coordinates, Operations: compiledSchemaThree ? Envelope.Operations!.Where(operation => Envelope.Routes.Any(route => route.RouteId == operation.RouteId && route.AppId == app)).ToArray() : null))];
+            [componentBytes, _defaultAccessControlBytes], _observedAuthenticationBytes, app == "eventstore" ? admission : [], [], [], Store.Coordinates, Operations: compiledSchemaThree ? Envelope.Operations!.Where(operation => Envelope.Routes.Any(route => route.RouteId == operation.RouteId && route.AppId == app)).ToArray() : null))];
         if (replicaAppId is not null)
         {
             string replicaHost = replicaAppId + "-ha";
             string[] required = [.. appIds, replicaHost];
-            var executable = new Dictionary<string, string> { [typeof(SampleCatalog).Assembly.FullName!] =
-                Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(SampleCatalog).Assembly.Location))) };
+            var executable = new Dictionary<string, string> { [typeof(SampleCatalog).Assembly.FullName!] = _cachedSampleAssemblyDigest.Value };
             var original = Observations.Single(observation => observation.AppId == replicaAppId);
             Observations = [.. Observations.Select(observation => observation with
             { RequiredHostIds = required, ExecutableOwners = observation.AppId == replicaAppId ? executable : null }),
@@ -68,13 +57,37 @@ internal sealed class RouteCatalogTestFixture
         Authorities = [.. Hosts.Select(host => CreateAuthority(host))];
     }
 
+    private static RouteCatalogEnvelope LoadFileEnvelope()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Hexalith.EventStore.slnx"))) directory = directory.Parent;
+        return RouteCatalogCodec.Decode(File.ReadAllBytes(Path.Combine(directory!.FullName, "deploy/dapr/eventstore-routing-catalog.json")));
+    }
+
+    private static IReadOnlyList<IdempotencyCatalogEntry> CaptureAdmission(bool compiledSchemaThree)
+    {
+        var services = new ServiceCollection();
+        RouteCatalogAdmissionFixture.Configure(services, compiledSchemaThree ? SampleCatalog.CreateAdapters() : [.. SampleCatalog.CreateAdapters(), .. TenantIntentAdapters.Create()]);
+        using var provider = services.BuildServiceProvider();
+        return RouteCatalogAdmissionObservation.CaptureAsync(provider, "eventstore").GetAwaiter().GetResult();
+    }
+
+    private static RouteCatalogEnvelope BuildCompiledSchemaThreeEnvelope()
+    {
+        var declarations = CompiledRouteCatalogDeclarations.Read([typeof(SampleCatalog).Assembly]);
+        var operations = CompiledRouteCatalogDeclarations.ReadOperations([typeof(SampleCatalog).Assembly]);
+        return Hexalith.EventStore.Client.Routing.VersionedRouteCatalogBuilder.Build(new(1, "Development", declarations, operations,
+            declarations.Select(declaration => new Hexalith.EventStore.Client.Routing.RouteCompositionBinding(declaration.RouteId,
+                declaration.Execution!.TargetKind == "projection-actor" ? "eventstore" : "sample", SampleCatalog.ReceiverMethods[declaration.RouteId],
+                declaration.ContractVersion, false, "*")).ToArray(), _cachedSchemaThreeAdmission.Value));
+    }
+
     public RouteCatalogAuthority CreateAuthority(RouteCatalogHostIdentity host, string environment = "Development", IRouteCatalogQuiescenceVerifier? verifier = null)
     {
         var local = new RouteCatalogHostOptions { Identity = host, Profile = "Development", DevelopmentFixture = true };
         _options[host.HostId] = local;
         var options = Options.Create(local);
-        IHostEnvironment env = Substitute.For<IHostEnvironment>();
-        env.EnvironmentName.Returns(environment);
+        IHostEnvironment env = new RouteCatalogHostEnvironmentStub(environment);
         var observer = new ObservedRouteCatalogHost(_ => Task.FromResult(Capture(host.HostId)));
         return new(Store, new DevelopmentRouteCatalogTrustValidator(options, env), options, observer, verifier);
     }

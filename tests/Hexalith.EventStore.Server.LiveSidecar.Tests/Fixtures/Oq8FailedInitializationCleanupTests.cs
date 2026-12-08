@@ -5,6 +5,7 @@ using Shouldly;
 namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 
 /// <summary>Failed preflight disposal retains failure evidence without reading an absent shadow runtime.</summary>
+[Collection("LiveSidecarEnvironmentMutation")]
 public sealed class Oq8FailedInitializationCleanupTests
 {
     /// <summary>An invalid preflight stays failed and disposal emits only a separate initialization-failure receipt.</summary>

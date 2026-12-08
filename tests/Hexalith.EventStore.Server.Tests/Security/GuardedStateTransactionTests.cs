@@ -8,6 +8,7 @@ using Shouldly;
 namespace Hexalith.EventStore.Server.Tests.Security;
 
 /// <summary>Actual Dapr transaction source over a serialized all-or-none model; real backend partition/ETag/restore qualification remains separate.</summary>
+[Collection("ProcessWideObservation")]
 public sealed class GuardedStateTransactionTests
 {
     /// <summary>Lost acknowledgement and exact restart lookup retain one joint commit, immutable original receipt and source creation.</summary>

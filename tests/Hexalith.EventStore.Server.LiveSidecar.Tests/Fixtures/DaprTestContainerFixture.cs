@@ -116,9 +116,6 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
     private int _replicaDaprProfilePort;
     private string? _componentsDir;
     private string? _runtimeConfigurationPath;
-
-    private string? _previousDaprHttpPort;
-    private string? _previousDaprGrpcPort;
     private readonly StringBuilder _daprStdout = new();
     private readonly StringBuilder _daprStderr = new();
     private readonly StringBuilder _replicaDaprStdout = new();
@@ -212,13 +209,6 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         _daprMetricsPort = ports[4];
         _daprProfilePort = ports[5];
 
-        // The Dapr .NET Actors runtime uses the DAPR_* env vars to find the sidecar.
-        // Since the fixture starts daprd on random ports, we must set these for the in-process app.
-        _previousDaprHttpPort = Environment.GetEnvironmentVariable("DAPR_HTTP_PORT");
-        _previousDaprGrpcPort = Environment.GetEnvironmentVariable("DAPR_GRPC_PORT");
-        Environment.SetEnvironmentVariable("DAPR_HTTP_PORT", _daprHttpPort.ToString());
-        Environment.SetEnvironmentVariable("DAPR_GRPC_PORT", _daprGrpcPort.ToString());
-
         try
         {
             await VerifyPrerequisitesAsync().ConfigureAwait(false);
@@ -252,7 +242,6 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         catch
         {
             await DisposeTestResourcesAsync().ConfigureAwait(false);
-            RestoreDaprPortEnvironment();
             throw;
         }
     }
@@ -340,7 +329,6 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
     public async ValueTask DisposeAsync()
     {
         await DisposeTestResourcesAsync().ConfigureAwait(false);
-        RestoreDaprPortEnvironment();
     }
 
     /// <summary>
@@ -415,17 +403,7 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
             _replicaDaprMetricsPort = ports[4];
             _replicaDaprProfilePort = ports[5];
 
-            Environment.SetEnvironmentVariable("DAPR_HTTP_PORT", _replicaDaprHttpPort.ToString());
-            Environment.SetEnvironmentVariable("DAPR_GRPC_PORT", _replicaDaprGrpcPort.ToString());
-            try
-            {
-                await StartReplicaTestHostAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                Environment.SetEnvironmentVariable("DAPR_HTTP_PORT", _daprHttpPort.ToString());
-                Environment.SetEnvironmentVariable("DAPR_GRPC_PORT", _daprGrpcPort.ToString());
-            }
+            await StartReplicaTestHostAsync().ConfigureAwait(false);
 
             StartReplicaDaprSidecar();
             await WaitForReplicaDaprHealthAsync().ConfigureAwait(false);
@@ -676,12 +654,6 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         {
             await StopReplicaTestHostAsync().ConfigureAwait(false);
         }
-    }
-
-    private void RestoreDaprPortEnvironment()
-    {
-        Environment.SetEnvironmentVariable("DAPR_HTTP_PORT", _previousDaprHttpPort);
-        Environment.SetEnvironmentVariable("DAPR_GRPC_PORT", _previousDaprGrpcPort);
     }
 
     private static async Task VerifyPrerequisitesAsync()
@@ -1035,7 +1007,7 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         }
     }
 
-    private static string ResolveDaprdPath()
+    internal static string ResolveDaprdPath()
     {
         string? configured = Environment.GetEnvironmentVariable("EVENTSTORE_TEST_DAPRD_PATH");
         if (configured is not null)

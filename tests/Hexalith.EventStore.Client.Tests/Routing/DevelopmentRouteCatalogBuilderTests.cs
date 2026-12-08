@@ -10,7 +10,8 @@ using Shouldly;
 
 namespace Hexalith.EventStore.Client.Tests.Routing;
 
-public class DevelopmentRouteCatalogBuilderTests
+public class DevelopmentRouteCatalogBuilderTests(DevelopmentRouteCatalogToolFixture toolFixture)
+    : IClassFixture<DevelopmentRouteCatalogToolFixture>
 {
     [Theory]
     [InlineData("invalid-utf8")]
@@ -282,7 +283,7 @@ public class DevelopmentRouteCatalogBuilderTests
         Directory.CreateDirectory(directory);
         try
         {
-            string tool = await BuildToolAsync(Path.Combine(directory, "artifacts"));
+            string tool = toolFixture.ToolPath;
             string profile = Path.Combine(directory, "profile");
             string settings = Path.Combine(profile, "src", "Hexalith.EventStore");
             Directory.CreateDirectory(settings);
@@ -305,27 +306,32 @@ public class DevelopmentRouteCatalogBuilderTests
             string retainedCatalog = Path.Combine(directory, "retained.json");
             File.WriteAllBytes(retainedCatalog, expected);
 
-            foreach (string name in names)
+            (string Root, string Output)[] overlapCases =
+            [
+                .. names.SelectMany(name => new[]
+                {
+                    (profile, Path.Combine(settingsAlias, name)),
+                    (profile, Path.Combine(sourceAlias, "Hexalith.EventStore", name)),
+                    (profile, Path.Combine(nestedAlias, name)),
+                    (profileAlias, Path.Combine(settings, name)),
+                }),
+            ];
+            (int Exit, string Log)[] overlapResults = await RunToolBatchAsync(
+                tool,
+                overlapCases.Select(item => new[] { "development", item.Root, item.Output }).ToArray());
+            foreach ((int exit, string log) in overlapResults)
             {
-                foreach ((string root, string parent) in new[]
-                {
-                    (profile, settingsAlias),
-                    (profile, Path.Combine(sourceAlias, "Hexalith.EventStore")),
-                    (profile, nestedAlias),
-                    (profileAlias, settings),
-                })
-                {
-                    (int exit, string log) = await RunToolAsync(tool, "development", root, Path.Combine(parent, name));
-                    exit.ShouldBe(2, log);
-                    log.Trim().ShouldBe("Route catalog rejected: $: development-output-input-overlap");
-                    for (int index = 0; index < names.Length; index++)
-                    {
-                        File.ReadAllBytes(Path.Combine(settings, names[index])).ShouldBe(original[index]);
-                    }
-                    File.ReadAllBytes(retainedCatalog).ShouldBe(expected);
-                    Directory.GetFiles(directory, ".routing-catalog-*.tmp", SearchOption.AllDirectories).ShouldBeEmpty();
-                }
+                exit.ShouldBe(2, log);
+                log.Trim().ShouldBe("Route catalog rejected: $: development-output-input-overlap");
             }
+
+            for (int index = 0; index < names.Length; index++)
+            {
+                File.ReadAllBytes(Path.Combine(settings, names[index])).ShouldBe(original[index]);
+            }
+
+            File.ReadAllBytes(retainedCatalog).ShouldBe(expected);
+            Directory.GetFiles(directory, ".routing-catalog-*.tmp", SearchOption.AllDirectories).ShouldBeEmpty();
 
             string outputDirectory = Path.Combine(directory, "output");
             string outputAlias = Path.Combine(directory, "output-alias");
@@ -333,16 +339,27 @@ public class DevelopmentRouteCatalogBuilderTests
             Directory.CreateSymbolicLink(outputAlias, "output");
             foreach (string name in names)
             {
-                string output = Path.Combine(outputAlias, name);
-                File.WriteAllText(output, "previous-catalog-sentinel");
-                (int exit, string log) = await RunToolAsync(tool, "development", profileAlias, output);
+                File.WriteAllText(Path.Combine(outputAlias, name), "previous-catalog-sentinel");
+            }
+
+            (int Exit, string Log)[] writeResults = await RunToolBatchAsync(
+                tool,
+                names.Select(name => new[] { "development", profileAlias, Path.Combine(outputAlias, name) }).ToArray());
+            foreach ((int exit, string log) in writeResults)
+            {
                 exit.ShouldBe(0, log);
+            }
+
+            foreach (string name in names)
+            {
                 File.ReadAllBytes(Path.Combine(outputDirectory, name)).ShouldBe(expected);
             }
+
             for (int index = 0; index < names.Length; index++)
             {
                 File.ReadAllBytes(Path.Combine(settings, names[index])).ShouldBe(original[index]);
             }
+
             File.ReadAllBytes(retainedCatalog).ShouldBe(expected);
             Directory.GetFiles(directory, ".routing-catalog-*.tmp", SearchOption.AllDirectories).ShouldBeEmpty();
         }
@@ -359,7 +376,7 @@ public class DevelopmentRouteCatalogBuilderTests
         Directory.CreateDirectory(directory);
         try
         {
-            string tool = await BuildToolAsync(Path.Combine(directory, "artifacts"));
+            string tool = toolFixture.ToolPath;
             string output = Path.Combine(directory, "catalog.json");
             (int exit, string log) = await RunToolAsync(tool, "generate", FixturePath("CompleteInput.json"), output);
             exit.ShouldBe(0, log);
@@ -367,20 +384,24 @@ public class DevelopmentRouteCatalogBuilderTests
             File.ReadAllBytes(output).ShouldBe(expected);
             string root = RouteCatalogCodec.ComputeRootDigest(RouteCatalogCodec.Decode(expected));
             log.ShouldContain(root);
-            (exit, log) = await RunToolAsync(tool, "validate", output, root);
-            exit.ShouldBe(0, log);
-            (exit, log) = await RunToolAsync(tool, "validate", output, new string('0', 64));
-            exit.ShouldBe(2, log);
-            log.ShouldContain("root-digest-mismatch");
 
             string incomplete = Path.Combine(directory, "incomplete.json");
             File.WriteAllText(incomplete, JsonSerializer.Serialize(ReadFixture() with { Idempotency = [] }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
             string absent = Path.Combine(directory, "must-not-exist.json");
-            (exit, log) = await RunToolAsync(tool, "generate", incomplete, absent);
-            exit.ShouldBe(2, log);
+            (int Exit, string Log)[] initialChecks = await RunToolBatchAsync(
+                tool,
+                [
+                    ["validate", output, root],
+                    ["validate", output, new string('0', 64)],
+                    ["generate", incomplete, absent],
+                    ["generate", incomplete, output],
+                ]);
+            initialChecks[0].Exit.ShouldBe(0, initialChecks[0].Log);
+            initialChecks[1].Exit.ShouldBe(2, initialChecks[1].Log);
+            initialChecks[1].Log.ShouldContain("root-digest-mismatch");
+            initialChecks[2].Exit.ShouldBe(2, initialChecks[2].Log);
+            initialChecks[3].Exit.ShouldBe(2, initialChecks[3].Log);
             File.Exists(absent).ShouldBeFalse();
-            (exit, log) = await RunToolAsync(tool, "generate", incomplete, output);
-            exit.ShouldBe(2, log);
             File.ReadAllBytes(output).ShouldBe(expected);
 
             // Real Development construction binds only its bounded retained configuration bytes.
@@ -401,25 +422,31 @@ public class DevelopmentRouteCatalogBuilderTests
                 log.ShouldContain("Development declarations verified; runtime certification, secret availability and catalog activation are unverified.");
                 File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
             }
+
             (exit, log) = await RunToolAsync(tool, "check-development", profile, developmentOutput);
             exit.ShouldBe(0, log);
             log.ShouldContain("runtime certification, secret availability and catalog activation are unverified.");
 
             byte[] originalBase = File.ReadAllBytes(baseSettings);
             byte[] originalDevelopment = File.ReadAllBytes(developmentSettings);
-            foreach (string input in new[] { baseSettings, developmentSettings })
-            {
-                foreach (string destination in new[] { input, Path.Combine(settings, "..", "Hexalith.EventStore", ".", Path.GetFileName(input)) })
+            string[][] overlapCommands = new[] { baseSettings, developmentSettings }
+                .SelectMany(input => new[]
                 {
-                    (exit, log) = await RunToolAsync(tool, "development", profile, destination);
-                    exit.ShouldBe(2, log);
-                    log.Trim().ShouldBe("Route catalog rejected: $: development-output-input-overlap");
-                    File.ReadAllBytes(baseSettings).ShouldBe(originalBase);
-                    File.ReadAllBytes(developmentSettings).ShouldBe(originalDevelopment);
-                    File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
-                    Directory.GetFiles(settings, ".routing-catalog-*.tmp").ShouldBeEmpty();
-                }
+                    new[] { "development", profile, input },
+                    ["development", profile, Path.Combine(settings, "..", "Hexalith.EventStore", ".", Path.GetFileName(input))],
+                })
+                .ToArray();
+            foreach ((int overlapExit, string overlapLog) in await RunToolBatchAsync(tool, overlapCommands))
+            {
+                overlapExit.ShouldBe(2, overlapLog);
+                overlapLog.Trim().ShouldBe("Route catalog rejected: $: development-output-input-overlap");
             }
+
+            File.ReadAllBytes(baseSettings).ShouldBe(originalBase);
+            File.ReadAllBytes(developmentSettings).ShouldBe(originalDevelopment);
+            File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
+            Directory.GetFiles(settings, ".routing-catalog-*.tmp").ShouldBeEmpty();
+
             (exit, log) = await RunToolAsync(tool, "development", profile, developmentOutput);
             exit.ShouldBe(0, log);
             File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
@@ -435,46 +462,64 @@ public class DevelopmentRouteCatalogBuilderTests
             exit.ShouldBe(2, log);
             log.Trim().ShouldBe("Route catalog rejected: $.developmentProfile: unrepresented-unbounded-query-fallback");
             File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
-            foreach (string source in new[] { baseSettings, developmentSettings })
+
+            List<(string Failure, string[] Arguments)> corruptedCommands = [];
+            int corruptedIndex = 0;
+            foreach (string sourceName in new[] { "appsettings.json", "appsettings.Development.json" })
             {
-                byte[] retained = File.ReadAllBytes(source);
                 foreach (string failure in new[] { "conversion", "oversized" })
                 {
+                    string caseProfile = Path.Combine(directory, $"corrupted-profile-{corruptedIndex++}");
+                    string caseSettings = Path.Combine(caseProfile, "src", "Hexalith.EventStore");
+                    Directory.CreateDirectory(caseSettings);
+                    File.WriteAllBytes(Path.Combine(caseSettings, "appsettings.json"), originalBase);
+                    File.WriteAllBytes(Path.Combine(caseSettings, "appsettings.Development.json"), originalDevelopment);
+                    string targetSettings = Path.Combine(caseSettings, sourceName);
                     if (failure == "conversion")
                     {
-                        var configuration = System.Text.Json.Nodes.JsonNode.Parse(retained)!;
+                        var configuration = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(targetSettings))!;
                         configuration["EventStore"]!["DomainServices"]!["InvocationTimeoutSeconds"] = "never-print-this-conversion-value";
-                        File.WriteAllText(source, configuration.ToJsonString());
+                        File.WriteAllText(targetSettings, configuration.ToJsonString());
                     }
                     else
                     {
-                        using var oversizedSettings = new FileStream(source, FileMode.Create, FileAccess.Write);
+                        using var oversizedSettings = new FileStream(targetSettings, FileMode.Create, FileAccess.Write);
                         oversizedSettings.SetLength(RouteCatalogCodec.MaximumByteLength + 1L);
                     }
+
                     foreach (string mode in new[] { "development", "check-development", "check-development-runtime" })
                     {
-                        string[] arguments = mode == "check-development-runtime" ? [mode, profile] : [mode, profile, developmentOutput];
-                        (exit, log) = await RunToolAsync(tool, arguments);
-                        exit.ShouldBe(2, log);
-                        log.Trim().ShouldBe(failure == "conversion"
-                            ? "Route catalog rejected: $.developmentProfile.configuration: invalid-configuration"
-                            : "Route catalog rejected: $.developmentProfile: size-limit");
-                        log.ShouldNotContain("never-print-this-conversion-value");
-                        File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
-                        Directory.GetFiles(directory, ".routing-catalog-*.tmp").ShouldBeEmpty();
+                        string[] arguments = mode == "check-development-runtime"
+                            ? [mode, caseProfile]
+                            : [mode, caseProfile, developmentOutput];
+                        corruptedCommands.Add((failure, arguments));
                     }
-                    File.WriteAllBytes(source, retained);
                 }
             }
+
+            (int Exit, string Log)[] corruptedResults = await RunToolBatchAsync(
+                tool,
+                corruptedCommands.Select(static item => item.Arguments).ToArray());
+            for (int index = 0; index < corruptedCommands.Count; index++)
+            {
+                corruptedResults[index].Exit.ShouldBe(2, corruptedResults[index].Log);
+                corruptedResults[index].Log.Trim().ShouldBe(corruptedCommands[index].Failure == "conversion"
+                    ? "Route catalog rejected: $.developmentProfile.configuration: invalid-configuration"
+                    : "Route catalog rejected: $.developmentProfile: size-limit");
+                corruptedResults[index].Log.ShouldNotContain("never-print-this-conversion-value");
+            }
+
+            File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
+            Directory.GetFiles(directory, ".routing-catalog-*.tmp", SearchOption.AllDirectories).ShouldBeEmpty();
+
             (exit, log) = await RunToolAsync(tool, "check-development", profile, developmentOutput);
             exit.ShouldBe(0, log);
             log.ShouldContain("runtime certification, secret availability and catalog activation are unverified.");
             File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
 
             // Every file argument rejects empty/blank paths with a bounded error and preserves existing output.
-            foreach (string invalidPath in new[] { string.Empty, " ", "\t" })
-            {
-                foreach (string[] arguments in new[]
+            string[][] blankPathCommands = new[] { string.Empty, " ", "\t" }
+                .SelectMany(invalidPath => new[]
                 {
                     new[] { "generate", invalidPath, absent },
                     ["generate", invalidPath, output],
@@ -488,48 +533,32 @@ public class DevelopmentRouteCatalogBuilderTests
                     ["check-development", profile, invalidPath],
                     ["check-development-runtime", invalidPath],
                 })
-                {
-                    (exit, log) = await RunToolAsync(tool, arguments);
-                    exit.ShouldBe(3, log);
-                    log.Trim().ShouldBe("Route catalog file access failed.");
-                    File.Exists(absent).ShouldBeFalse();
-                    File.ReadAllBytes(output).ShouldBe(expected);
-                    File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
-                    Directory.GetFiles(directory, ".routing-catalog-*.tmp").ShouldBeEmpty();
-                }
+                .ToArray();
+            foreach ((int blankExit, string blankLog) in await RunToolBatchAsync(tool, blankPathCommands))
+            {
+                blankExit.ShouldBe(3, blankLog);
+                blankLog.Trim().ShouldBe("Route catalog file access failed.");
             }
+
+            File.Exists(absent).ShouldBeFalse();
+            File.ReadAllBytes(output).ShouldBe(expected);
+            File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
+            Directory.GetFiles(directory, ".routing-catalog-*.tmp").ShouldBeEmpty();
 
             string duplicate = Path.Combine(directory, "duplicate.json");
             File.WriteAllText(duplicate, WithNestedDuplicate(File.ReadAllText(FixturePath("CompleteInput.json")), "descriptor"));
-            foreach (string destination in new[] { absent, output })
-            {
-                (exit, log) = await RunToolAsync(tool, "generate", duplicate, destination);
-                exit.ShouldBe(2, log);
-                log.ShouldContain("duplicate-field");
-                File.Exists(absent).ShouldBeFalse();
-                File.ReadAllBytes(output).ShouldBe(expected);
-            }
 
+            List<string[]> malformedCommands = [];
+            byte[] completeBytes = File.ReadAllBytes(FixturePath("CompleteInput.json"));
             foreach (string scenario in new[] { "invalid-utf8", "unpaired-high", "unpaired-low" })
             {
-                string invalidInput = Path.Combine(directory, "invalid-input.json");
-                string invalidCatalog = Path.Combine(directory, "invalid-catalog.json");
-                File.WriteAllBytes(invalidInput, WithMalformedPropertyName(File.ReadAllBytes(FixturePath("CompleteInput.json")), scenario));
+                string invalidInput = Path.Combine(directory, $"invalid-input-{scenario}.json");
+                string invalidCatalog = Path.Combine(directory, $"invalid-catalog-{scenario}.json");
+                File.WriteAllBytes(invalidInput, WithMalformedPropertyName(completeBytes, scenario));
                 File.WriteAllBytes(invalidCatalog, WithMalformedPropertyName(expected, scenario));
-                foreach (string[] arguments in new[]
-                {
-                    new[] { "generate", invalidInput, absent },
-                    ["generate", invalidInput, output],
-                    ["validate", invalidCatalog],
-                })
-                {
-                    (exit, log) = await RunToolAsync(tool, arguments);
-                    exit.ShouldBe(2, log);
-                    log.Trim().ShouldBe("Route catalog rejected: $: invalid-json-or-closed-schema");
-                    File.Exists(absent).ShouldBeFalse();
-                    File.ReadAllBytes(output).ShouldBe(expected);
-                    Directory.GetFiles(directory, ".routing-catalog-*.tmp").ShouldBeEmpty();
-                }
+                malformedCommands.Add(["generate", invalidInput, absent]);
+                malformedCommands.Add(["generate", invalidInput, output]);
+                malformedCommands.Add(["validate", invalidCatalog]);
             }
 
             // The input guard accepts this valid document; only the expanded encoded envelope exceeds 4 MiB.
@@ -543,15 +572,6 @@ public class DevelopmentRouteCatalogBuilderTests
                 .ShouldBe(new RouteCatalogDiagnostic("$", "size-limit"));
             string largeInput = Path.Combine(directory, "large-input.json");
             File.WriteAllBytes(largeInput, largeInputBytes);
-            foreach (string destination in new[] { absent, output })
-            {
-                (exit, log) = await RunToolAsync(tool, "generate", largeInput, destination);
-                exit.ShouldBe(2, log);
-                log.Trim().ShouldBe("Route catalog rejected: $: size-limit");
-                File.Exists(absent).ShouldBeFalse();
-                File.ReadAllBytes(output).ShouldBe(expected);
-                Directory.GetFiles(directory, ".routing-catalog-*.tmp").ShouldBeEmpty();
-            }
 
             string oversized = Path.Combine(directory, "oversized.json");
             using (FileStream file = File.Create(oversized))
@@ -559,21 +579,53 @@ public class DevelopmentRouteCatalogBuilderTests
                 file.SetLength(RouteCatalogCodec.MaximumByteLength + 1L);
             }
 
-            foreach (string[] arguments in new[]
-            {
-                new[] { "generate", oversized, absent },
+            string[][] validationBatchCommands =
+            [
+                ["generate", duplicate, absent],
+                ["generate", duplicate, output],
+                .. malformedCommands,
+                ["generate", largeInput, absent],
+                ["generate", largeInput, output],
+                ["generate", oversized, absent],
                 ["generate", oversized, output],
                 ["validate", oversized],
                 ["inspect", oversized, SettingsPath("appsettings.Development.json")],
                 ["inspect", SettingsPath("appsettings.json"), oversized],
-            })
+                ["inspect", SettingsPath("appsettings.json"), SettingsPath("appsettings.Development.json")],
+            ];
+            (int Exit, string Log)[] validationResults = await RunToolBatchAsync(tool, validationBatchCommands);
+            int cursor = 0;
+            for (int i = 0; i < 2; i++, cursor++)
             {
-                (exit, log) = await RunToolAsync(tool, arguments);
-                exit.ShouldBe(2, log);
-                log.ShouldContain("size-limit");
-                File.Exists(absent).ShouldBeFalse();
-                File.ReadAllBytes(output).ShouldBe(expected);
+                validationResults[cursor].Exit.ShouldBe(2, validationResults[cursor].Log);
+                validationResults[cursor].Log.ShouldContain("duplicate-field");
             }
+
+            for (int i = 0; i < malformedCommands.Count; i++, cursor++)
+            {
+                validationResults[cursor].Exit.ShouldBe(2, validationResults[cursor].Log);
+                validationResults[cursor].Log.Trim().ShouldBe("Route catalog rejected: $: invalid-json-or-closed-schema");
+            }
+
+            for (int i = 0; i < 2; i++, cursor++)
+            {
+                validationResults[cursor].Exit.ShouldBe(2, validationResults[cursor].Log);
+                validationResults[cursor].Log.Trim().ShouldBe("Route catalog rejected: $: size-limit");
+            }
+
+            for (int i = 0; i < 5; i++, cursor++)
+            {
+                validationResults[cursor].Exit.ShouldBe(2, validationResults[cursor].Log);
+                validationResults[cursor].Log.ShouldContain("size-limit");
+            }
+
+            validationResults[cursor].Exit.ShouldBe(2, validationResults[cursor].Log);
+            validationResults[cursor].Log.ShouldContain("idempotency-adapter-and-operation");
+            validationResults[cursor].Log.ShouldContain("runtime parity remains unverified");
+
+            File.Exists(absent).ShouldBeFalse();
+            File.ReadAllBytes(output).ShouldBe(expected);
+            Directory.GetFiles(directory, ".routing-catalog-*.tmp").ShouldBeEmpty();
 
             // Failed replacement also cleans up the completed temporary sibling.
             string blocked = Path.Combine(directory, "blocked");
@@ -598,11 +650,6 @@ public class DevelopmentRouteCatalogBuilderTests
             }
 
             Directory.GetFiles(directory, ".routing-catalog-*.tmp").ShouldBeEmpty();
-
-            (exit, log) = await RunToolAsync(tool, "inspect", SettingsPath("appsettings.json"), SettingsPath("appsettings.Development.json"));
-            exit.ShouldBe(2, log);
-            log.ShouldContain("idempotency-adapter-and-operation");
-            log.ShouldContain("runtime parity remains unverified");
         }
         finally
         {
@@ -683,22 +730,60 @@ public class DevelopmentRouteCatalogBuilderTests
         return directory?.FullName ?? throw new InvalidOperationException("Repository root unavailable.");
     }
 
-    private static async Task<string> BuildToolAsync(string artifacts)
+    internal static async Task<string> BuildToolOnceAsync()
     {
-        // The retained Development catalog binds the released owner declarations.
-        var arguments = new List<string> {
-            "build", "tools/routing-catalog.cs", "--artifacts-path", artifacts, "-v", "quiet",
+        // Reuse the repository's already-built project references rather than rebuilding the full
+        // solution graph into an empty --artifacts-path twice per test run.
+        var buildArguments = new List<string> {
+            "build", "tools/routing-catalog.cs", "-v", "quiet",
             "-p:UseHexalithProjectReferences=false", "-p:UseNuGetDeps=true",
         };
+        var propertyArguments = new List<string> {
+            "build", "tools/routing-catalog.cs", "-v", "quiet",
+            "-p:UseHexalithProjectReferences=false", "-p:UseNuGetDeps=true",
+            "-getProperty:TargetPath",
+        };
 #if DEBUG
-        arguments.Add("-c=Debug");
+        buildArguments.Add("-c=Debug");
+        propertyArguments.Add("-c=Debug");
 #else
-        arguments.Add("-c=Release");
+        buildArguments.Add("-c=Release");
+        propertyArguments.Add("-c=Release");
 #endif
-        // This build starts with empty artifacts and compiles the tool and its project references.
-        (int exit, string log) = await RunProcessAsync("dotnet", arguments, TimeSpan.FromMinutes(5));
+        (int buildExit, string buildLog) = await RunProcessAsync("dotnet", buildArguments, TimeSpan.FromMinutes(5));
+        buildExit.ShouldBe(0, buildLog);
+        (int exit, string log) = await RunProcessAsync("dotnet", propertyArguments, TimeSpan.FromMinutes(5));
         exit.ShouldBe(0, log);
-        return Directory.GetFiles(Path.Combine(artifacts, "bin"), "routing-catalog.dll", SearchOption.AllDirectories).Single();
+        string toolPath = log.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Last(static line => line.EndsWith("routing-catalog.dll", StringComparison.OrdinalIgnoreCase));
+        File.Exists(toolPath).ShouldBeTrue($"Expected built routing-catalog.dll at '{toolPath}'.");
+        return toolPath;
+    }
+
+    private static async Task<(int Exit, string Log)[]> RunToolBatchAsync(string tool, string[][] invocations)
+    {
+        (int Exit, string Log)[] results = new (int Exit, string Log)[invocations.Length];
+        using SemaphoreSlim gate = new(Math.Min(Math.Max(Environment.ProcessorCount, 2), 8));
+        Task[] tasks = new Task[invocations.Length];
+        for (int index = 0; index < invocations.Length; index++)
+        {
+            int captured = index;
+            tasks[captured] = Task.Run(async () =>
+            {
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    results[captured] = await RunToolAsync(tool, invocations[captured]).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _ = gate.Release();
+                }
+            });
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results;
     }
 
     private static Task<(int Exit, string Log)> RunToolAsync(string tool, params string[] arguments)

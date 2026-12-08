@@ -210,10 +210,16 @@ class ManagedStageBoundaryTests(unittest.TestCase):
         self.assertNotIn("--no-build", command)
 
     def test_offline_runs_latest_product_checks_without_legacy_compatibility_suites(self):
-        with mock.patch.object(product, "run_dotnet_test"), mock.patch.object(product.subprocess, "run") as invoke:
+        prebuilt = {"EXT_PROTECTION_SNAPSHOT_COMPONENT_ASSEMBLY": "/tmp/Hexalith.Platform.Protection.Tests.dll"}
+        with mock.patch.object(product, "run_dotnet_test"), \
+                mock.patch.object(product, "_build_ext_protection_component_assembly", return_value=prebuilt) as build_component, \
+                mock.patch.object(product.subprocess, "run") as invoke:
             product.offline(Path("unused"))
+        build_component.assert_called_once()
         commands = [call.args[0] for call in invoke.call_args_list]
-        self.assertTrue(any("test_ext_protection_1*.py" in cmd for cmd in commands))
+        ext_calls = [call for call in invoke.call_args_list if "test_ext_protection_1*.py" in call.args[0]]
+        self.assertEqual(1, len(ext_calls))
+        self.assertEqual(prebuilt, ext_calls[0].kwargs["env"])
         self.assertTrue(any("test_install_dapr_1193_tools.py" in cmd for cmd in commands))
         self.assertFalse(any("test_builds_pin_alignment.py" in cmd for cmd in commands))
         self.assertFalse(any("test_dapr_qualification_locks.py" in cmd for cmd in commands))
@@ -221,6 +227,26 @@ class ManagedStageBoundaryTests(unittest.TestCase):
         self.assertFalse(any("test_release_api_compatibility.py" in cmd for cmd in commands))
         self.assertFalse(any("Microsoft.DotNet.ApiCompat.Tool" in cmd for cmd in commands))
         self.assertFalse(any("tools/folded-snapshot-compatibility/run.py" in cmd for cmd in commands))
+
+    def test_build_ext_protection_component_assembly_sets_all_pinned_reuse_variables(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output_dir = scratch / "ext-protection-component"
+            output_dir.mkdir(parents=True)
+            assembly = output_dir / "Hexalith.Platform.Protection.Tests.dll"
+            assembly.write_bytes(b"prebuilt-assembly")
+            expected_sha = hashlib.sha256(b"prebuilt-assembly").hexdigest()
+            with mock.patch.dict(os.environ, {"CI": "true"}, clear=False), \
+                    mock.patch.object(product.subprocess, "run") as invoke:
+                env = product._build_ext_protection_component_assembly(scratch)
+            self.assertEqual(1, invoke.call_count)
+            args = invoke.call_args.args[0]
+            self.assertEqual(["dotnet", "build"], args[:2])
+            self.assertIn("Release", args)
+            self.assertIn("-p:UseHexalithProjectReferences=false", args)
+            for prefix in ("LOOP7", "SNAPSHOT", "P13", "P34"):
+                self.assertEqual(str(assembly.resolve()), env[f"EXT_PROTECTION_{prefix}_COMPONENT_ASSEMBLY"])
+                self.assertEqual(expected_sha, env[f"EXT_PROTECTION_{prefix}_COMPONENT_SHA256"])
 
     def test_folded_standalone_builds_and_managed_offline_skips_legacy_folded_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -248,7 +274,9 @@ class ManagedStageBoundaryTests(unittest.TestCase):
                     self.assertEqual(5, len(packs))
                     self.assertTrue(all(("--no-build" in arguments) == reuse for arguments in packs))
                     self.assertTrue(all(("--no-restore" in arguments) == reuse for arguments in packs))
-        with mock.patch.object(product, "run_dotnet_test"), mock.patch.object(product.subprocess, "run") as invoke:
+        with mock.patch.object(product, "run_dotnet_test"), \
+                mock.patch.object(product, "_build_ext_protection_component_assembly", return_value={}), \
+                mock.patch.object(product.subprocess, "run") as invoke:
             product.offline(Path("unused"))
         folded = [call for call in invoke.call_args_list if call.args[0][1:3] == ["-B", "tools/folded-snapshot-compatibility/run.py"]]
         self.assertEqual(0, len(folded))

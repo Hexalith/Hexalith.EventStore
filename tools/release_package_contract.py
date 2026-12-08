@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -11,6 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 
@@ -206,22 +208,30 @@ def evaluate_project_properties(
 def validate_manifest_projects(packages: Iterable[ManifestPackage]) -> None:
     """Prove all manifest projects are packable and produce their declared IDs."""
 
+    package_list = list(packages)
     failures: list[str] = []
     # The per-project timeout alone lets a whole-inventory sweep stall semantic-release
     # prepare for fourteen times that budget, so the sweep carries its own deadline.
     deadline = time.monotonic() + MANIFEST_EVALUATION_BUDGET_SECONDS
-    for package in packages:
+
+    def _evaluate(package: ManifestPackage) -> tuple[ManifestPackage, dict[str, str]]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ValueError(
                 "Release package project evaluation exceeded its whole-inventory budget of "
                 f"{MANIFEST_EVALUATION_BUDGET_SECONDS} seconds at {package.project}."
             )
-        properties = evaluate_project_properties(
+        return package, evaluate_project_properties(
             package,
             ("IsPackable", "PackageId"),
             min(PROJECT_EVALUATION_TIMEOUT_SECONDS, remaining),
         )
+
+    workers = min(max(1, len(package_list)), min(8, os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        results = list(executor.map(_evaluate, package_list))
+
+    for package, properties in results:
         if properties["IsPackable"].casefold() != "true":
             failures.append(f"{package.project} evaluates IsPackable={properties['IsPackable'] or '<empty>'}")
         if properties["PackageId"] != package.package_id:

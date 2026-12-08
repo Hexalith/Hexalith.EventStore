@@ -28,6 +28,7 @@ UNIT_TEST_PATTERNS = (
     "test_ext_protection_1*.py",
     "test_route_catalog_ci_tools.py",
     "test_qualify_internal_actor_admission.py",
+    "test_run_actor_admission_runtime.py",
     "test_actor_admission_diagnostics.py",
     "test_dapr_broker_execution_profile.py",
     "test_profile_bridge_build.py",
@@ -62,6 +63,48 @@ def run_dotnet_test(
     )
 
 
+def _build_ext_protection_component_assembly(scratch: Path) -> dict[str, str]:
+    in_ci = any(name.lower() == "ci" and value.strip().lower() == "true" for name, value in os.environ.items())
+    configuration = os.environ.get("EXT_PROTECTION_INTEROP_CONFIGURATION", "Release" if in_ci else "Debug")
+    project_references = os.environ.get("EXT_PROTECTION_INTEROP_PROJECT_REFERENCES", "false" if in_ci else "true")
+    if configuration not in ("Debug", "Release") or project_references not in ("true", "false"):
+        raise ValueError("Invalid offline interop build configuration")
+    if in_ci and (configuration != "Release" or project_references != "false"):
+        raise ValueError("Offline interop in CI requires Release assets and package references")
+
+    platform = ROOT / "references/Hexalith.Platform"
+    project = platform / "tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj"
+    if not project.is_file():
+        platform = ROOT.parent / "platform"
+        project = platform / "tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj"
+
+    output_dir = scratch / "ext-protection-component"
+    argv = [
+        "dotnet", "build", str(project),
+        "-c", configuration,
+        "-p:UseHexalithProjectReferences=" + project_references,
+        "-p:HexalithEventStoreRoot=" + str(ROOT),
+        "-p:OutputPath=" + str(output_dir) + "/",
+        "-p:AppendTargetFrameworkToOutputPath=false",
+        *(["-p:CustomAfterMicrosoftCommonProps=" + str(ROOT / "tools/tests/ext_protection_component_runtime.props")]
+          if project_references == "false" else []),
+        "-p:GeneratePackageOnBuild=false",
+        "-p:RunAnalyzers=false",
+        "-nodeReuse:false",
+    ]
+    subprocess.run(argv, cwd=platform, env=os.environ.copy(), check=True)
+    assembly = (output_dir / "Hexalith.Platform.Protection.Tests.dll").resolve()
+    digest = _file_sha256(assembly)
+    if digest is None:
+        raise ValueError(f"Expected prebuilt Platform protection test assembly at {assembly}")
+
+    env = os.environ.copy()
+    for prefix in ("LOOP7", "SNAPSHOT", "P13", "P34"):
+        env[f"EXT_PROTECTION_{prefix}_COMPONENT_ASSEMBLY"] = str(assembly)
+        env[f"EXT_PROTECTION_{prefix}_COMPONENT_SHA256"] = digest
+    return env
+
+
 def offline(output: Path) -> None:
     # The live project's offline schema class never receives Azure switches or secrets.
     run_dotnet_test(
@@ -82,10 +125,16 @@ def offline(output: Path) -> None:
 
     with tempfile.TemporaryDirectory(prefix="eventstore-package-checks-") as temporary:
         scratch = Path(temporary)
+        ext_protection_env: dict[str, str] | None = None
         for pattern in UNIT_TEST_PATTERNS:
+            env = None
+            if pattern == "test_ext_protection_1*.py":
+                ext_protection_env = _build_ext_protection_component_assembly(scratch)
+                env = ext_protection_env
             subprocess.run(
                 [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/tests", "-p", pattern],
                 cwd=ROOT,
+                env=env,
                 check=True,
             )
         packages = scratch / "packages"

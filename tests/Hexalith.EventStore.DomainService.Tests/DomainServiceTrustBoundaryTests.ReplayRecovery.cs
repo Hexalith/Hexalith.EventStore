@@ -19,7 +19,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainServiceTrustBoundaryTests
+public sealed class DomainServiceReplayRecoveryTests : DomainServiceTrustBoundaryTestBase
 {
     [Theory]
     [InlineData("stage")]

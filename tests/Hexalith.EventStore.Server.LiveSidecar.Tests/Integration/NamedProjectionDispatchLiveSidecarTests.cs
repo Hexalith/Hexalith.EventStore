@@ -34,7 +34,7 @@ using StackExchange.Redis;
 namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 
 /// <summary>Tier-3 persisted-state evidence for normal v2 detail/index delivery and partial retry.</summary>
-[Collection("DaprTestContainer")]
+[Collection("NamedProjectionCostObservation")]
 [Trait("Category", "LiveSidecar")]
 public sealed partial class NamedProjectionDispatchLiveSidecarTests(DaprTestContainerFixture fixture) {
     private const int RetryLedgerShardCount = 64;

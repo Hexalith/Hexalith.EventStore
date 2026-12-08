@@ -73,7 +73,7 @@ public sealed class TestEnvironmentDescriptorReaderTests
         {
             ["originalAttachmentRequestId"] = "request-1", ["environmentId"] = "sample-environment",
             ["ownerRunId"] = "sample-owner-run", ["attachedRunId"] = "attached-run", ["acceptedAt"] = accepted.UtcDateTime.ToString("O"),
-            ["requestedHoldSeconds"] = 15, ["effectiveHoldSeconds"] = 15, ["expiresAt"] = accepted.AddSeconds(15).UtcDateTime.ToString("O"),
+            ["requestedHoldSeconds"] = 2, ["effectiveHoldSeconds"] = 2, ["expiresAt"] = accepted.AddSeconds(2).UtcDateTime.ToString("O"),
             ["end"] = new JsonObject { ["state"] = "active" },
         }) };
         File.WriteAllText(file.Path, root.ToJsonString());

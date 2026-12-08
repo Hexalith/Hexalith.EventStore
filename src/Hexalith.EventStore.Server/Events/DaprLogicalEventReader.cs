@@ -379,20 +379,21 @@ internal sealed class DaprLogicalEventReader
                 input.RequireStoredUnchanged();
             }
 
-            async Task RequirePreparedPageAsync(CancellationToken token)
-            {
-                _resolver.RequireNoObservedLoss(token);
-                foreach (DaprLogicalEventPreparation input in prepared) { input.RequireStoredUnchanged(); }
-                await RequireStableMetadataAsync(identity, before, token).ConfigureAwait(false);
-                if (sourceFence is not null) { await sourceFence(token).ConfigureAwait(false); }
-                _resolver.RequireNoObservedLoss(token);
-                foreach (DaprLogicalEventPreparation input in prepared) { input.RequireStoredUnchanged(); }
-            }
-
             for (int index = 0; index < count; index++)
             {
-                views[index] = await ResolvePreparedAsync(prepared[index], budget, cancellationToken,
-                    RequirePreparedPageAsync).ConfigureAwait(false);
+                DaprLogicalEventPreparation current = prepared[index];
+                async Task RequirePreparedEventAsync(CancellationToken token)
+                {
+                    _resolver.RequireNoObservedLoss(token);
+                    current.RequireStoredUnchanged();
+                    await RequireStableMetadataAsync(identity, before, token).ConfigureAwait(false);
+                    if (sourceFence is not null) { await sourceFence(token).ConfigureAwait(false); }
+                    _resolver.RequireNoObservedLoss(token);
+                    current.RequireStoredUnchanged();
+                }
+
+                views[index] = await ResolvePreparedAsync(current, budget, cancellationToken,
+                    RequirePreparedEventAsync).ConfigureAwait(false);
             }
 
             if (count > 0)

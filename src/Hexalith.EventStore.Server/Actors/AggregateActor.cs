@@ -2641,7 +2641,7 @@ public partial class AggregateActor(
 
         try {
             await EnsureStateCacheBarrierAsync(correlationId, activity: null).ConfigureAwait(false);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30), IdempotencyTimeProvider);
             CancellationToken cancellationToken = timeout.Token;
 
             // Manual completion must inspect persisted state, including the AlreadyCurrent path.

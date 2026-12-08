@@ -8,7 +8,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainPartitionedSharedProjectionRebuildTests
+public sealed class DomainPartitionedSharedProjectionReviewFiveTests : DomainPartitionedSharedProjectionRebuildTestBase
 {
     [Theory]
     [InlineData(false)]
@@ -16,7 +16,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task TerminalNamedAbortRefusesUnavailableOrCorruptOriginalOwnerInventoryAndPreservesOpen(bool corrupt)
     {
         var store = new InMemoryReadModelStore();
-        var handler = new PartitionedHandler { FoldOrdinaryRows = true };
+        var handler = NewPartitionedHandler(foldOrdinaryRows: true);
         var scope = handler.CreateScope("tenant-a");
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using var provider = Provider(store, store, coordinator, handler);
@@ -62,7 +62,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task TerminalAcceptedStreamedOwnerReconcilesLateFragmentPartAndHashPageAndAllowsFreshNamedGrowth()
     {
         var store = new InMemoryReadModelStore();
-        var handler = new StreamedPartitionedHandler { FoldOrdinaryRows = true, FailBufferedOwnerFold = true };
+        var handler = NewStreamedPartitionedHandler(foldOrdinaryRows: true, failBufferedOwnerFold: true);
         var scope = handler.CreateScope("tenant-a");
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using var provider = Provider(store, store, coordinator, handler);
@@ -121,7 +121,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task NamedMultiOwnerAccumulateRetriesRetainedFenceConflictAndKeepsOrdinaryGrowthAndFreshRebuild()
     {
         var store = new InMemoryReadModelStore();
-        var handler = new PartitionedHandler { FoldOrdinaryRows = true };
+        var handler = NewPartitionedHandler(foldOrdinaryRows: true);
         var scope = handler.CreateScope("tenant-a");
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using var provider = Provider(store, store, coordinator, handler);

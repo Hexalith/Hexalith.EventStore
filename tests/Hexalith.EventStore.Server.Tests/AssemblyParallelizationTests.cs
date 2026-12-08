@@ -13,15 +13,15 @@ namespace Hexalith.EventStore.Server.Tests;
 public sealed class AssemblyParallelizationTests
 {
     /// <summary>
-    /// Verifies server tests remain serialized under xUnit 4.
+    /// Verifies server unit tests parallelize independent collections while honoring non-parallel collections.
     /// </summary>
     [Fact]
-    public void AssemblyDisablesTestParallelization()
+    public void AssemblyEnablesCollectionParallelization()
     {
         ParallelizationAttribute attribute = typeof(AssemblyParallelizationTests).Assembly
             .GetCustomAttribute<ParallelizationAttribute>()
             .ShouldNotBeNull();
 
-        attribute.GetMode().ShouldBe(ParallelMode.None);
+        attribute.GetMode().ShouldBe(ParallelMode.Collections);
     }
 }

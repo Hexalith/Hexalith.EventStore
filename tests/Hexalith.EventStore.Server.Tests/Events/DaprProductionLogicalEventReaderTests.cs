@@ -1049,13 +1049,20 @@ public sealed class DaprProductionLogicalEventReaderTests
     {
         _ = stateManager.TryGetStateAsync<AggregateMetadata>(Identity.MetadataKey, Arg.Any<CancellationToken>())
             .Returns(new ConditionalValue<AggregateMetadata>(true, new AggregateMetadata(head, DateTimeOffset.UnixEpoch, "etag")));
+        var events = new Dictionary<string, EventEnvelope>(count, StringComparer.Ordinal);
         for (int sequence = 1; sequence <= count; sequence++)
         {
-            EventEnvelope envelope = stored with { SequenceNumber = sequence, MessageId = $"01J{sequence:D23}" };
-            _ = stateManager.TryGetStateAsync<EventEnvelope>(
-                $"{Identity.EventStreamKeyPrefix}{sequence}", Arg.Any<CancellationToken>())
-                .Returns(new ConditionalValue<EventEnvelope>(true, envelope));
+            events[$"{Identity.EventStreamKeyPrefix}{sequence}"] = stored with
+            {
+                SequenceNumber = sequence,
+                MessageId = $"01J{sequence:D23}",
+            };
         }
+
+        _ = stateManager.TryGetStateAsync<EventEnvelope>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => events.TryGetValue(callInfo.ArgAt<string>(0), out EventEnvelope? envelope)
+                ? new ConditionalValue<EventEnvelope>(true, envelope)
+                : default);
     }
 
     private static DaprAggregateStateReconstructor CreateReconstructor(out IDomainServiceResolver resolver)

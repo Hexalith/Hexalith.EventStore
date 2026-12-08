@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import pathlib
@@ -982,12 +983,21 @@ def main() -> int:
     library_packages = [package for package in packages if package.package_id not in TOOL_PACKAGE_IDS]
 
     results: list[dict[str, object]] = []
-    for package in library_packages:
-        print(f"Validating isolated package-only consumer for {package.package_id}...", flush=True)
-        try:
-            results.append(validate_library_package(package, package_path))
-        except Exception as error:
-            raise ValueError(f"Package-only consumer failed for {package.package_id}: {error}") from error
+    if library_packages:
+        max_workers = min(4, len(library_packages))
+
+        def _validate_one(package: PackageMetadata) -> dict[str, object]:
+            print(f"Validating isolated package-only consumer for {package.package_id}...", flush=True)
+            try:
+                return validate_library_package(package, package_path)
+            except Exception as error:
+                raise ValueError(f"Package-only consumer failed for {package.package_id}: {error}") from error
+
+        if max_workers == 1:
+            results.append(_validate_one(library_packages[0]))
+        else:
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                results.extend(executor.map(_validate_one, library_packages))
 
     for package in tool_packages:
         print(f"Validating isolated tool consumer for {package.package_id}...", flush=True)

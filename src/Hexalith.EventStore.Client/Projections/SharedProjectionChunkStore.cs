@@ -106,22 +106,31 @@ internal sealed class SharedProjectionChunkStore(IReadModelStore store)
     {
         Validate(reference);
         byte[] bytes = new byte[reference.ByteLength];
-        for (int ordinal = 0; ordinal < reference.ChunkCount; ordinal++)
+        if (store is IReadModelBulkStore bulkStore && reference.ChunkCount > 1)
         {
-            ReadModelEntry<SharedProjectionChunk> entry = await store
-                .GetAsync<SharedProjectionChunk>(scope.StoreName, Key(scope, reference, ordinal), cancellationToken)
-                .ConfigureAwait(false);
-            int expectedLength = Math.Min(ChunkByteLength, reference.ByteLength - ordinal * ChunkByteLength);
-            if (entry.Value is not { Tombstone: false } chunk
-                || chunk.RootDigest != reference.Digest
-                || chunk.Data is null
-                || chunk.Data.Length != expectedLength
-                || chunk.SegmentDigest != Convert.ToHexString(SHA256.HashData(chunk.Data)))
+            string[] keys = new string[reference.ChunkCount];
+            for (int ordinal = 0; ordinal < reference.ChunkCount; ordinal++)
             {
-                throw new InvalidOperationException("The shared projection chunk is absent or corrupt.");
+                keys[ordinal] = Key(scope, reference, ordinal);
             }
 
-            chunk.Data.CopyTo(bytes, ordinal * ChunkByteLength);
+            IReadOnlyList<ReadModelBulkEntry<SharedProjectionChunk>> entries = await bulkStore
+                .GetManyAsync<SharedProjectionChunk>(scope.StoreName, keys, parallelism: 16, cancellationToken)
+                .ConfigureAwait(false);
+            for (int ordinal = 0; ordinal < reference.ChunkCount; ordinal++)
+            {
+                ValidateAndCopyChunk(reference, ordinal, entries[ordinal].Value, bytes);
+            }
+        }
+        else
+        {
+            for (int ordinal = 0; ordinal < reference.ChunkCount; ordinal++)
+            {
+                ReadModelEntry<SharedProjectionChunk> entry = await store
+                    .GetAsync<SharedProjectionChunk>(scope.StoreName, Key(scope, reference, ordinal), cancellationToken)
+                    .ConfigureAwait(false);
+                ValidateAndCopyChunk(reference, ordinal, entry.Value, bytes);
+            }
         }
 
         if (Convert.ToHexString(SHA256.HashData(bytes)) != reference.Digest)
@@ -130,6 +139,25 @@ internal sealed class SharedProjectionChunkStore(IReadModelStore store)
         }
 
         return bytes;
+    }
+
+    private static void ValidateAndCopyChunk(
+        SharedProjectionChunkReference reference,
+        int ordinal,
+        SharedProjectionChunk? value,
+        byte[] destination)
+    {
+        int expectedLength = Math.Min(ChunkByteLength, reference.ByteLength - ordinal * ChunkByteLength);
+        if (value is not { Tombstone: false } chunk
+            || chunk.RootDigest != reference.Digest
+            || chunk.Data is null
+            || chunk.Data.Length != expectedLength
+            || chunk.SegmentDigest != Convert.ToHexString(SHA256.HashData(chunk.Data)))
+        {
+            throw new InvalidOperationException("The shared projection chunk is absent or corrupt.");
+        }
+
+        chunk.Data.CopyTo(destination, ordinal * ChunkByteLength);
     }
 
     internal async Task TombstoneAsync(

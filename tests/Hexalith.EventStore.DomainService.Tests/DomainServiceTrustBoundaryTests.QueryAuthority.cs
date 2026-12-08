@@ -12,7 +12,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainServiceTrustBoundaryTests
+public sealed class DomainServiceQueryAuthorityTests : DomainServiceTrustBoundaryTestBase
 {
     [Theory]
     [InlineData("valid")]

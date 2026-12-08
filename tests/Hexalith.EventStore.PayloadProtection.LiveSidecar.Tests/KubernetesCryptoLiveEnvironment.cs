@@ -40,7 +40,10 @@ internal sealed class KubernetesCryptoLiveEnvironment
     /// <summary>Qualifies the store, then creates catalogs, lifecycle, deployment and fence under the third authority and registers one reader.</summary>
     internal static async ValueTask<KubernetesCryptoLiveEnvironment> CreateAsync(DaprPayloadProtectionStateStore store, string tenant, CancellationToken token)
     {
-        await new PayloadProtectionCapabilityProbe(store).ProbeAsync(token);
+        if (!store.IsQualified)
+        {
+            await new PayloadProtectionCapabilityProbe(store).ProbeAsync(token);
+        }
         var env = new KubernetesCryptoLiveEnvironment(store, tenant);
         PayloadProtectionAuthorityProfile authority = PayloadProtectionAuthorityProfile.DaprKubernetesCrypto;
         string now = PayloadProtectionStateCodec.Timestamp(DateTimeOffset.UtcNow);

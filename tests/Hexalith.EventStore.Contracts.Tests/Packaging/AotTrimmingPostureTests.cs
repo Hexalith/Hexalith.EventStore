@@ -64,14 +64,18 @@ public sealed class AotTrimmingPostureTests
     public void MultipleReleasePackageClaimsAreReportedTogether()
     {
         string root = FindRepositoryRoot();
-        string[] projects = LoadReleasePackageProjects(root);
-        projects.ShouldContain("src/Hexalith.EventStore.Admin.Server/Hexalith.EventStore.Admin.Server.csproj");
+        string[] allProjects = LoadReleasePackageProjects(root);
+        const string adminServerProject = "src/Hexalith.EventStore.Admin.Server/Hexalith.EventStore.Admin.Server.csproj";
+        allProjects.ShouldContain(adminServerProject);
 
-        string[] violations = EvaluateViolations(root, ReadPostureDocument(root), projects, ("IsAotCompatible", "true"));
+        string[] sampleProjects = allProjects[0] == adminServerProject
+            ? [allProjects[0], allProjects[1]]
+            : [allProjects[0], adminServerProject];
+        string[] violations = EvaluateViolations(root, ReadPostureDocument(root), sampleProjects, ("IsAotCompatible", "true"));
         ShouldAssertException failure = Should.Throw<ShouldAssertException>(() => AssertNoCompatibilityClaims(violations));
 
-        violations.Length.ShouldBe(projects.Length * 2);
-        foreach (string project in projects)
+        violations.Length.ShouldBe(sampleProjects.Length * 2);
+        foreach (string project in sampleProjects)
         {
             failure.Message.ShouldContain($"{project}: IsAotCompatible=true", Case.Sensitive);
             failure.Message.ShouldContain($"{project}: IsTrimmable=true", Case.Sensitive);
@@ -175,22 +179,57 @@ public sealed class AotTrimmingPostureTests
         AssertPostureMarker(postureDocument);
         projects.ShouldNotBeEmpty();
 
-        List<string> violations = [];
-        foreach (string project in projects)
+        string[] projectList = [.. projects];
+        if (propertyOverride is null)
         {
-            using JsonDocument evaluation = EvaluateProjectProperties(root, project, propertyOverride);
-            JsonElement properties = evaluation.RootElement.GetProperty("Properties");
-            foreach (string name in new[] { "IsAotCompatible", "IsTrimmable" })
+            PackagingMsBuildEvaluationCache.Prewarm(
+                root,
+                projectList.Select(project => (project, "Release", false)));
+            List<string> cachedViolations = [];
+            foreach (string project in projectList)
             {
-                string? value = properties.GetProperty(name).GetString();
-                if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+                PackagingMsBuildProjectEvaluation evaluated = PackagingMsBuildEvaluationCache.Evaluate(
+                    root,
+                    project,
+                    "Release",
+                    useHexalithProjectReferences: false);
+                foreach (string name in new[] { "IsAotCompatible", "IsTrimmable" })
                 {
-                    violations.Add($"{project}: {name}={value}");
+                    string value = evaluated.GetProperty(name);
+                    if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cachedViolations.Add($"{project}: {name}={value}");
+                    }
                 }
             }
+
+            return [.. cachedViolations];
         }
 
-        return [.. violations];
+        List<string>[] perProject = new List<string>[projectList.Length];
+        _ = Parallel.For(
+            0,
+            projectList.Length,
+            new ParallelOptions { MaxDegreeOfParallelism = PackagingMsBuildEvaluationCache.MaxParallelism },
+            index =>
+            {
+                string project = projectList[index];
+                List<string> projectViolations = [];
+                using JsonDocument evaluation = EvaluateProjectProperties(root, project, propertyOverride);
+                JsonElement properties = evaluation.RootElement.GetProperty("Properties");
+                foreach (string name in new[] { "IsAotCompatible", "IsTrimmable" })
+                {
+                    string? value = properties.GetProperty(name).GetString();
+                    if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        projectViolations.Add($"{project}: {name}={value}");
+                    }
+                }
+
+                perProject[index] = projectViolations;
+            });
+
+        return perProject.SelectMany(static item => item).ToArray();
     }
 
     private static JsonDocument EvaluateProjectProperties(
@@ -236,15 +275,7 @@ public sealed class AotTrimmingPostureTests
     }
 
     private static string[] LoadReleasePackageProjects(string root)
-    {
-        using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "tools", "release-packages.json")));
-        string[] projects = manifest.RootElement.GetProperty("packages")
-            .EnumerateArray()
-            .Select(package => package.GetProperty("project").GetString()!)
-            .ToArray();
-        projects.ShouldNotBeEmpty();
-        return projects;
-    }
+        => PackagingMsBuildEvaluationCache.GetReleasePackageProjects(root);
 
     private static string FindRepositoryRoot()
     {

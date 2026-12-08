@@ -976,26 +976,16 @@ public static class DomainSharedProjectionRebuildDispatcher {
             }
 
             SharedProjectionEpochCoordinator captureCoordinator = serviceProvider.GetRequiredService<SharedProjectionEpochCoordinator>();
-            if (!await captureCoordinator.MatchesCapturedOwnerErasureAsync(
+            long[]? eventPositions = request.IsErased
+                ? null
+                : [.. request.Events!.Select(static item => item.GlobalPosition)];
+            if (!await captureCoordinator.MatchesCapturedOwnerAsync(
                 FencedScope(handler, identity), identity.OperationId,
                 handler.SourceStreamKey(identity.TenantId, request.AggregateId!), request.IsErased,
-                cancellationToken).ConfigureAwait(false))
+                eventPositions, cancellationToken).ConfigureAwait(false))
             {
                 return FromState(state, ProjectionDispatchStatus.Failed,
                     ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
-            }
-
-            if (!request.IsErased)
-            {
-                long[] eventPositions = [.. request.Events!.Select(static item => item.GlobalPosition)];
-                if (!await captureCoordinator.MatchesCapturedOwnerPositionAsync(
-                    FencedScope(handler, identity), identity.OperationId,
-                    handler.SourceStreamKey(identity.TenantId, request.AggregateId!), eventPositions,
-                    cancellationToken).ConfigureAwait(false))
-                {
-                    return FromState(state, ProjectionDispatchStatus.Failed,
-                        ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
-                }
             }
 
             ProjectionRequest? evolvedOwner = request.IsErased ? null : DomainProjectionDispatcher.UpcastRequest(
@@ -1027,7 +1017,29 @@ public static class DomainSharedProjectionRebuildDispatcher {
                     continue;
                 }
 
-                continue;
+                // Reload the updated session ETag without re-validating capture or re-running PreparePartitionChunksAsync.
+                DomainSharedProjectionRebuildSessionState observed = state;
+                entry = await sessionStore.GetAsync<DomainSharedProjectionRebuildSessionState>(
+                    handler.RebuildStoreName, sessionKey, cancellationToken).ConfigureAwait(false);
+                if (!TryValidateState(entry.Value, identity, options, out failure))
+                {
+                    return failure!;
+                }
+
+                state = entry.Value!;
+                if (!state.Partitioned)
+                {
+                    return CorruptState();
+                }
+
+                if (state.Phase != DomainSharedProjectionRebuildPhase.Accumulating
+                    || state.AcceptedAggregateCount != ordinal
+                    || state.LastAggregateId != observed.LastAggregateId
+                    || state.InventoryFingerprint != observed.InventoryFingerprint
+                    || state.PendingScratchChunkCount != chunks.Length)
+                {
+                    continue;
+                }
             }
 
             if (state.PendingScratchChunkCount != chunks.Length)

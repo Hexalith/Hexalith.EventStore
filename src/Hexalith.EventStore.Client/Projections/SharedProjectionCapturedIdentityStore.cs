@@ -107,13 +107,31 @@ public sealed class SharedProjectionCapturedIdentityStore
             if (page.FirstSequence != ordinal * EntriesPerPage + 1 || page.Positions[0] <= preceding
                 || page.Count != Math.Min(EntriesPerPage, reference.Count - ordinal * EntriesPerPage))
                 throw new InvalidOperationException("Captured identity leaves have a gap or conflicting source position.");
-            for (int index = 0; index < page.MessageHashes.Length; index++)
+            if (page.MessageHashes.Length > 0)
             {
-                string message = page.MessageHashes[index];
-                if (message.Length == 0) continue;
-                var known = await _store.GetAsync<SharedProjectionCapturedMessageIdentity>(scope.StoreName, MessageKey(reference, message), cancellationToken).ConfigureAwait(false);
-                if (known.Value?.Sequence != page.FirstSequence + index)
-                    throw new InvalidOperationException("Captured identity message index is missing or contradictory.");
+                var distinctKeys = new List<string>(page.MessageHashes.Length);
+                var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                for (int index = 0; index < page.MessageHashes.Length; index++)
+                {
+                    string message = page.MessageHashes[index];
+                    if (message.Length == 0) continue;
+                    string messageKey = MessageKey(reference, message);
+                    if (seenKeys.Add(messageKey)) distinctKeys.Add(messageKey);
+                }
+
+                if (distinctKeys.Count > 0)
+                {
+                    Dictionary<string, ReadModelEntry<SharedProjectionCapturedMessageIdentity>> knownMessages =
+                        await ReadMessageIdentitiesAsync(scope, distinctKeys, cancellationToken).ConfigureAwait(false);
+                    for (int index = 0; index < page.MessageHashes.Length; index++)
+                    {
+                        string message = page.MessageHashes[index];
+                        if (message.Length == 0) continue;
+                        if (!knownMessages.TryGetValue(MessageKey(reference, message), out ReadModelEntry<SharedProjectionCapturedMessageIdentity>? known)
+                            || known.Value?.Sequence != page.FirstSequence + index)
+                            throw new InvalidOperationException("Captured identity message index is missing or contradictory.");
+                    }
+                }
             }
             preceding = page.LastPosition;
         }
@@ -367,22 +385,61 @@ public sealed class SharedProjectionCapturedIdentityStore
             if (page.Level == 0)
             {
                 var messages = new HashSet<string>(StringComparer.Ordinal);
+                var messageEntries = new List<(int Index, string Key)>(page.MessageHashes.Length);
+                var messageKeys = new List<string>(page.MessageHashes.Length);
                 for (int index = 0; index < page.MessageHashes.Length; index++)
                 {
                     string message = page.MessageHashes[index];
                     if (message.Length == 0) continue;
                     if (!messages.Add(message)) throw new InvalidOperationException("Captured owner history repeats a message identity.");
-                    var knownMessage = await _store.GetAsync<SharedProjectionCapturedMessageIdentity>(scope.StoreName, MessageKey(reference, message), token).ConfigureAwait(false);
-                    if (knownMessage.Value is not null && knownMessage.Value.Sequence != page.FirstSequence + index)
-                        throw new InvalidOperationException("Captured owner history repeats a distant message identity.");
-                    operations.Add(ReadModelBatchOperation.Write(MessageKey(reference, message), new SharedProjectionCapturedMessageIdentity(page.FirstSequence + index),
-                        knownMessage.Value is null ? ReadModelBatchConcurrency.CreateOnly : ReadModelBatchConcurrency.Match(knownMessage.ETag!)));
+                    string messageKey = MessageKey(reference, message);
+                    messageEntries.Add((index, messageKey));
+                    messageKeys.Add(messageKey);
+                }
+
+                if (messageKeys.Count > 0)
+                {
+                    Dictionary<string, ReadModelEntry<SharedProjectionCapturedMessageIdentity>> knownMessages =
+                        await ReadMessageIdentitiesAsync(scope, messageKeys, token).ConfigureAwait(false);
+                    foreach ((int index, string messageKey) in messageEntries)
+                    {
+                        ReadModelEntry<SharedProjectionCapturedMessageIdentity> knownMessage = knownMessages[messageKey];
+                        if (knownMessage.Value is not null && knownMessage.Value.Sequence != page.FirstSequence + index)
+                            throw new InvalidOperationException("Captured owner history repeats a distant message identity.");
+                        operations.Add(ReadModelBatchOperation.Write(messageKey, new SharedProjectionCapturedMessageIdentity(page.FirstSequence + index),
+                            knownMessage.Value is null ? ReadModelBatchConcurrency.CreateOnly : ReadModelBatchConcurrency.Match(knownMessage.ETag!)));
+                    }
                 }
             }
             if (await _coordinator.TryWriteCapturedIdentityRecordsAsync(scope, operationId, reference.Epoch,
                 NodeBatchId(reference, page.Level, ordinal), operations, token).ConfigureAwait(false)) return;
         }
         throw new InvalidOperationException("Captured identity page exhausted its CAS retries.");
+    }
+
+    private async Task<Dictionary<string, ReadModelEntry<SharedProjectionCapturedMessageIdentity>>> ReadMessageIdentitiesAsync(
+        SharedProjectionScope scope, IReadOnlyList<string> messageKeys, CancellationToken token)
+    {
+        var results = new Dictionary<string, ReadModelEntry<SharedProjectionCapturedMessageIdentity>>(messageKeys.Count, StringComparer.Ordinal);
+        if (_store is IReadModelBulkStore bulkStore && messageKeys.Count > 1)
+        {
+            IReadOnlyList<ReadModelBulkEntry<SharedProjectionCapturedMessageIdentity>> entries = await bulkStore
+                .GetManyAsync<SharedProjectionCapturedMessageIdentity>(scope.StoreName, messageKeys, parallelism: 16, token)
+                .ConfigureAwait(false);
+            foreach (ReadModelBulkEntry<SharedProjectionCapturedMessageIdentity> entry in entries)
+            {
+                results[entry.Key] = new ReadModelEntry<SharedProjectionCapturedMessageIdentity>(entry.Value, entry.ETag);
+            }
+
+            return results;
+        }
+
+        foreach (string key in messageKeys)
+        {
+            results[key] = await _store.GetAsync<SharedProjectionCapturedMessageIdentity>(scope.StoreName, key, token).ConfigureAwait(false);
+        }
+
+        return results;
     }
 
     private async Task<ReadModelEntry<SharedProjectionCapturedIdentityInventory>> RequireInventoryAsync(

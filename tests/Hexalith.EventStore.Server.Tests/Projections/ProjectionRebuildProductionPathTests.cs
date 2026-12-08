@@ -9,6 +9,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.Server.Tests.Projections;
 
+[Collection("ProcessWideObservation")]
 public sealed partial class ProjectionRebuildProductionPathTests {
     [Fact]
     public async Task Rebuild_MoreThanTwoPages_PersistsOracleEquivalentActorDetailIndexVersionsAndCheckpoints() {

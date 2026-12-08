@@ -14,9 +14,31 @@ public sealed partial class ContractsPackageDependencyTests
     [InlineData("raw-version")]
     [InlineData("effective")]
     [InlineData("crlf-authority")]
-    public async Task AuthorizedRootPackageAdapterPreservesAllOtherAuthorityChecksAsync(string mutation)
+    public void AuthorizedRootPackageAdapterPreservesAllOtherAuthorityChecksAsync(string mutation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mutation);
+        (int exitCode, string output, string error, string optionsVersion, string differentOptionsVersion) =
+            fixture.GetAdapterCheckResult(mutation);
+        string metadata = mutation == "raw-version" ? "Version" : "VersionOverride";
+        bool expectedSuccess = mutation is "none" or "crlf-authority";
+        exitCode.ShouldBe(expectedSuccess ? 0 : 1, $"{output}{Environment.NewLine}{error}");
+        if (expectedSuccess)
+        {
+            output.ShouldContain("Consumer package authority validation passed for 1 projects");
+        }
+        else if (mutation.StartsWith("raw", StringComparison.Ordinal))
+        {
+            error.ShouldContain($"contains PackageReference {metadata} metadata '9.9.9'");
+        }
+        else
+        {
+            error.ShouldContain($"resolves 'Microsoft.Extensions.Options' to '{differentOptionsVersion}' instead of '{optionsVersion}'");
+        }
+    }
+
+    internal static async Task<(int ExitCode, string Output, string Error, string OptionsVersion, string DifferentOptionsVersion)>
+        EvaluateAdapterCheckMutationAsync(string mutation)
+    {
         string root = FindRepositoryRoot();
         string catalog = ResolveSharedPackageVersionsPath(root,
             XDocument.Load(Path.Combine(root, "Directory.Packages.props")));
@@ -25,8 +47,8 @@ public sealed partial class ContractsPackageDependencyTests
             .Attribute("Version").ShouldNotBeNull().Value;
         string differentOptionsVersion = optionsVersion == "0.0.0" ? "0.0.1" : "0.0.0";
         string directory = Path.Combine(Path.GetTempPath(), "eventstore-authority-checks-" + Guid.NewGuid().ToString("N"));
-        string fixture = Path.Combine(directory, "consumer");
-        Directory.CreateDirectory(fixture);
+        string fixtureDirectory = Path.Combine(directory, "consumer");
+        Directory.CreateDirectory(fixtureDirectory);
         try
         {
             if (mutation == "crlf-authority")
@@ -43,15 +65,16 @@ public sealed partial class ContractsPackageDependencyTests
                     "validate-consumer-package-authority.ps1", "validate-central-package-versions.ps1",
                 })
                 {
-                    string content = await File.ReadAllTextAsync(Path.Combine(originalTools, name)).ConfigureAwait(true);
+                    string content = await File.ReadAllTextAsync(Path.Combine(originalTools, name)).ConfigureAwait(false);
                     await File.WriteAllTextAsync(Path.Combine(tools, name),
                         content.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal))
-                        .ConfigureAwait(true);
+                        .ConfigureAwait(false);
                 }
             }
+
             new XDocument(new XElement("Project",
                 new XElement("PropertyGroup", new XElement("ManagePackageVersionsCentrally", "true")),
-                new XElement("Import", new XAttribute("Project", catalog)))).Save(Path.Combine(fixture, "Directory.Packages.props"));
+                new XElement("Import", new XAttribute("Project", catalog)))).Save(Path.Combine(fixtureDirectory, "Directory.Packages.props"));
             XElement project = new("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
                 new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0")),
                 new XElement("ItemGroup",
@@ -69,24 +92,12 @@ public sealed partial class ContractsPackageDependencyTests
                         new XAttribute("Version", differentOptionsVersion))))).Save(imported);
                 project.Add(new XElement("Import", new XAttribute("Project", imported)));
             }
-            new XDocument(project).Save(Path.Combine(fixture, "Consumer.csproj"));
+
+            new XDocument(project).Save(Path.Combine(fixtureDirectory, "Consumer.csproj"));
 
             (int exitCode, string output, string error) = await RunEventStorePackageAuthorityAsync(
-                fixture, catalog, validateWrapperOnly: false).ConfigureAwait(true);
-            bool expectedSuccess = mutation is "none" or "crlf-authority";
-            exitCode.ShouldBe(expectedSuccess ? 0 : 1, $"{output}{Environment.NewLine}{error}");
-            if (expectedSuccess)
-            {
-                output.ShouldContain("Consumer package authority validation passed for 1 projects");
-            }
-            else if (mutation.StartsWith("raw", StringComparison.Ordinal))
-            {
-                error.ShouldContain($"contains PackageReference {metadata} metadata '9.9.9'");
-            }
-            else
-            {
-                error.ShouldContain($"resolves 'Microsoft.Extensions.Options' to '{differentOptionsVersion}' instead of '{optionsVersion}'");
-            }
+                fixtureDirectory, catalog, validateWrapperOnly: false).ConfigureAwait(false);
+            return (exitCode, output, error, optionsVersion, differentOptionsVersion);
         }
         finally
         {
@@ -99,22 +110,29 @@ public sealed partial class ContractsPackageDependencyTests
     [Theory]
     [InlineData("validate-consumer-package-authority.ps1")]
     [InlineData("validate-central-package-versions.ps1")]
-    public async Task AuthorizedRootPackageAdapterRejectsChangedSharedAuthorityAsync(string fileName)
+    public void AuthorizedRootPackageAdapterRejectsChangedSharedAuthorityAsync(string fileName)
+    {
+        (int exitCode, _, string error) = fixture.GetChangedAuthorityResult(fileName);
+        exitCode.ShouldBe(1);
+        error.ShouldContain("EventStore exact package authority validation failed.");
+    }
+
+    internal static async Task<(int ExitCode, string Output, string Error)> EvaluateChangedSharedAuthorityAsync(string fileName)
     {
         string root = FindRepositoryRoot();
         string catalog = ResolveSharedPackageVersionsPath(root,
             XDocument.Load(Path.Combine(root, "Directory.Packages.props")));
         string directory = Path.Combine(Path.GetTempPath(), "eventstore-authority-hash-" + Guid.NewGuid().ToString("N"));
-        string fixture = Path.Combine(directory, "consumer");
+        string fixtureDirectory = Path.Combine(directory, "consumer");
         string copiedCatalog = Path.Combine(directory, "shared", "Props", "Directory.Packages.props");
         string tools = Path.Combine(directory, "shared", "Tools");
-        Directory.CreateDirectory(fixture);
+        Directory.CreateDirectory(fixtureDirectory);
         Directory.CreateDirectory(Path.GetDirectoryName(copiedCatalog)!);
         Directory.CreateDirectory(tools);
         try
         {
             File.Copy(catalog, copiedCatalog);
-            File.Copy(Path.Combine(root, "Directory.Packages.props"), Path.Combine(fixture, "Directory.Packages.props"));
+            File.Copy(Path.Combine(root, "Directory.Packages.props"), Path.Combine(fixtureDirectory, "Directory.Packages.props"));
             string originalTools = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(catalog)!, "..", "Tools"));
             foreach (string name in new[]
             {
@@ -123,11 +141,10 @@ public sealed partial class ContractsPackageDependencyTests
             {
                 File.Copy(Path.Combine(originalTools, name), Path.Combine(tools, name));
             }
-            await File.AppendAllTextAsync(Path.Combine(tools, fileName), "\n# changed authority\n").ConfigureAwait(true);
-            (int exitCode, _, string error) = await RunEventStorePackageAuthorityAsync(
-                fixture, copiedCatalog, validateWrapperOnly: false).ConfigureAwait(true);
-            exitCode.ShouldBe(1);
-            error.ShouldContain("EventStore exact package authority validation failed.");
+
+            await File.AppendAllTextAsync(Path.Combine(tools, fileName), "\n# changed authority\n").ConfigureAwait(false);
+            return await RunEventStorePackageAuthorityAsync(
+                fixtureDirectory, copiedCatalog, validateWrapperOnly: false).ConfigureAwait(false);
         }
         finally
         {
@@ -151,9 +168,11 @@ public sealed partial class ContractsPackageDependencyTests
     [InlineData("unexpected-attribute")]
     [InlineData("nested-version")]
     [InlineData("namespace")]
-    public async Task AuthorizedRootPackageExceptionRejectsChangedDeclarationAsync(string mutation)
+    public void AuthorizedRootPackageExceptionRejectsChangedDeclarationAsync(string mutation)
+        => fixture.GetWrapperMutationExitCode(mutation).ShouldBe(1);
+
+    internal static XDocument CreateMutatedRootWrapper(string root, string mutation)
     {
-        string root = FindRepositoryRoot();
         XDocument wrapper = XDocument.Load(Path.Combine(root, "Directory.Packages.props"));
         wrapper.Root!.Add(new XElement("ItemGroup",
             new XElement("PackageVersion", new XAttribute("Update", "Microsoft.AspNetCore.SignalR.Common"), new XAttribute("Version", "10.0.13")),
@@ -209,21 +228,7 @@ public sealed partial class ContractsPackageDependencyTests
                 throw new ArgumentOutOfRangeException(nameof(mutation));
         }
 
-        string fixture = Path.Combine(Path.GetTempPath(), "eventstore-root-pins-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(fixture);
-        try
-        {
-            wrapper.Save(Path.Combine(fixture, "Directory.Packages.props"));
-            string catalog = ResolveSharedPackageVersionsPath(root,
-                XDocument.Load(Path.Combine(root, "Directory.Packages.props")));
-            (int exitCode, _, _) = await RunEventStorePackageAuthorityAsync(
-                fixture, catalog, validateWrapperOnly: true).ConfigureAwait(true);
-            exitCode.ShouldBe(1);
-        }
-        finally
-        {
-            Directory.Delete(fixture, recursive: true);
-        }
+        return wrapper;
     }
 
     private static async Task<(int ExitCode, string Output, string Error)> RunEventStorePackageAuthorityAsync(

@@ -7,7 +7,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
 
-public sealed partial class DomainPartitionedSharedProjectionRebuildTests
+public sealed class DomainPartitionedSharedProjectionScratchRecoveryTests : DomainPartitionedSharedProjectionRebuildTestBase
 {
     [Theory]
     [InlineData(false)]
@@ -15,7 +15,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
     public async Task ProductionLegacyScratchCompensationConvergesForSameActionRetryOrDirectAbort(bool retry)
     {
         var store = new InMemoryReadModelStore();
-        var handler = new PartitionedHandler { FoldOrdinaryRows = true };
+        var handler = NewPartitionedHandler(foldOrdinaryRows: true);
         SharedProjectionScope scope = handler.CreateScope("tenant-a");
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         using ServiceProvider original = Provider(store, store, coordinator, handler);
@@ -94,7 +94,7 @@ public sealed partial class DomainPartitionedSharedProjectionRebuildTests
         ReadModelBatchPhase failure, int failureOrdinal, bool retryFirst, bool global, bool populated, bool cleanupFailure)
     {
         var store = new InMemoryReadModelStore();
-        PartitionedHandler handler = global ? new GlobalPartitionedHandler() : new PartitionedHandler();
+        PartitionedHandler handler = global ? NewGlobalPartitionedHandler() : NewPartitionedHandler();
         handler.FoldOrdinaryRows = true;
         SharedProjectionScope scope = handler.CreateScope("tenant-a");
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
