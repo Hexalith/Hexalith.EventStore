@@ -106,9 +106,11 @@ public sealed class AppHostDaprMetadataLiveProbeTests
         IReadOnlyList<string> resourcesPaths,
         CancellationToken cancellationToken)
     {
-        int httpPort = AllocateEphemeralPort();
-        int grpcPort = AllocateEphemeralPort();
-        int metricsPort = AllocateEphemeralPort();
+        int[] ports = AllocateDistinctEphemeralPorts(4);
+        int httpPort = ports[0];
+        int grpcPort = ports[1];
+        int internalGrpcPort = ports[2];
+        int metricsPort = ports[3];
 
         ProcessStartInfo startInfo = new(daprdPath)
         {
@@ -119,10 +121,14 @@ public sealed class AppHostDaprMetadataLiveProbeTests
         };
         startInfo.ArgumentList.Add("--app-id");
         startInfo.ArgumentList.Add(appId);
+        startInfo.ArgumentList.Add("--dapr-listen-addresses");
+        startInfo.ArgumentList.Add("127.0.0.1");
         startInfo.ArgumentList.Add("--dapr-http-port");
         startInfo.ArgumentList.Add(httpPort.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("--dapr-grpc-port");
         startInfo.ArgumentList.Add(grpcPort.ToString(CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add("--dapr-internal-grpc-port");
+        startInfo.ArgumentList.Add(internalGrpcPort.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("--metrics-port");
         startInfo.ArgumentList.Add(metricsPort.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("--enable-metrics=false");
@@ -170,7 +176,7 @@ public sealed class AppHostDaprMetadataLiveProbeTests
         {
             using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(2) };
             string metadataUrl = $"http://127.0.0.1:{httpPort}/v1.0/metadata";
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(30);
             string? metadataJson = null;
 
             while (DateTimeOffset.UtcNow < deadline)
@@ -291,12 +297,27 @@ public sealed class AppHostDaprMetadataLiveProbeTests
         }
     }
 
-    private static int AllocateEphemeralPort()
+    private static int[] AllocateDistinctEphemeralPorts(int count)
     {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        TcpListener[] listeners = new TcpListener[count];
+        int[] ports = new int[count];
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                listeners[i] = new TcpListener(IPAddress.Loopback, 0);
+                listeners[i].Start();
+                ports[i] = ((IPEndPoint)listeners[i].LocalEndpoint).Port;
+            }
+
+            return ports;
+        }
+        finally
+        {
+            foreach (TcpListener? listener in listeners)
+            {
+                listener?.Stop();
+            }
+        }
     }
 }
