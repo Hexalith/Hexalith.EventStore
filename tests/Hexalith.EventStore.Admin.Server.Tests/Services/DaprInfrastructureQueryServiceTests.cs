@@ -48,19 +48,26 @@ public class DaprInfrastructureQueryServiceTests {
         components: components);
 
     [Fact]
-    public async Task GetActorInstanceStateAsync_LocalJsonElementValue_IsCappedForDisplay() {
+    public async Task GetActorInstanceStateAsync_OwnerSidecarJsonElementValue_IsCappedForDisplay() {
         DaprClient daprClient = Substitute.For<DaprClient>();
         string largeValue = new('x', 70 * 1024);
-        using var document = JsonDocument.Parse(JsonSerializer.Serialize(largeValue));
-        JsonElement stateValue = document.RootElement.Clone();
+        string rawJson = JsonSerializer.Serialize(largeValue);
+        TestHttpMessageHandler handler = new();
+        handler.SetupResponse(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new StringContent(rawJson, Encoding.UTF8, "application/json"),
+        });
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(handler));
 
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            "statestore",
-            "eventstore||ETagActor||actor-1||etag",
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns((JsonElement?)stateValue);
-
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = "operational-statestore",
+                EventStoreAppId = "eventstore",
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("ETagActor", "actor-1");
 
@@ -69,6 +76,10 @@ public class DaprInfrastructureQueryServiceTests {
         _ = entry.JsonValue.ShouldNotBeNull();
         entry.JsonValue.Length.ShouldBeLessThan(largeValue.Length);
         entry.JsonValue.ShouldContain("[truncated, exceeds 64 KiB display cap]");
+        _ = await daprClient.DidNotReceive().GetStateAsync<JsonElement?>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]

@@ -276,29 +276,50 @@ public class DaprActorQueryServiceTests {
         result.ShouldBeNull();
     }
 
-    [Fact]
-    public async Task GetActorInstanceStateAsync_ReadsStateKeys_ForETagActor() {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task GetActorInstanceStateAsync_WhenOwnerEndpointMissingOrBlank_ReturnsLookupUnavailableWithoutGenericStateReads(string? endpoint) {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        string composedKey = $"{EventStoreAppId}||ETagActor||Proj:Tenant1||etag";
-
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            StateStoreName,
-            composedKey,
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => JsonState("{\"value\":\"abc123\"}"));
-
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = "operational-statestore",
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = endpoint,
+            });
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("ETagActor", "Proj:Tenant1");
 
         _ = result.ShouldNotBeNull();
         result.ActorType.ShouldBe("ETagActor");
         result.ActorId.ShouldBe("Proj:Tenant1");
-        result.StateEntries.Count.ShouldBe(1);
-        result.StateEntries[0].Key.ShouldBe("etag");
-        result.StateEntries[0].Found.ShouldBeTrue();
-        result.StateEntries[0].JsonValue.ShouldBe("{\"value\":\"abc123\"}");
-        result.StateEntries[0].EstimatedSizeBytes.ShouldBeGreaterThan(0);
+        result.LookupStatus.ShouldBe(DaprActorLookupStatus.LookupUnavailable);
+        result.LookupSource.ShouldBe("RemoteOwnerSidecarActorStateApi");
+        result.TotalSizeBytes.ShouldBe(0);
+        result.StateEntries.ShouldAllBe(e => !e.Found && e.JsonValue == null);
+        result.Message.ShouldNotBeNull().ShouldContain("EventStoreDaprHttpEndpoint");
+        _ = await daprClient.DidNotReceive().GetStateAsync<JsonElement?>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task GetActorInstanceStateAsync_WhenCancelledWithoutOwnerEndpoint_PropagatesCancellation() {
+        using CancellationTokenSource cts = new();
+        await cts.CancelAsync();
+
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        DaprInfrastructureQueryService service = CreateService(daprClient);
+
+        _ = await Should.ThrowAsync<OperationCanceledException>(
+            () => service.GetActorInstanceStateAsync("ETagActor", "Proj:Tenant1", cts.Token));
+        _ = await daprClient.DidNotReceive().GetStateAsync<JsonElement?>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -325,6 +346,7 @@ public class DaprActorQueryServiceTests {
         result.LookupSource.ShouldBe("RemoteOwnerSidecarActorStateApi");
         result.StateEntries[0].Found.ShouldBeTrue();
         result.StateEntries[0].JsonValue.ShouldBe("{\"value\":\"abc123\"}");
+        result.StateEntries[0].EstimatedSizeBytes.ShouldBeGreaterThan(0);
         _ = handler.RequestUri.ShouldNotBeNull();
         handler.RequestUri!.AbsoluteUri.ShouldBe("http://owner-sidecar/v1.0/actors/ETagActor/Proj%3ATenant1/state/etag");
         _ = await daprClient.DidNotReceive().GetStateAsync<JsonElement?>(
@@ -334,17 +356,20 @@ public class DaprActorQueryServiceTests {
     }
 
     [Fact]
-    public async Task GetActorInstanceStateAsync_HandlesNotFoundStateKeys() {
+    public async Task GetActorInstanceStateAsync_OwnerSidecarReturnsNotFound_ReturnsNotFoundStatus() {
         DaprClient daprClient = Substitute.For<DaprClient>();
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new FakeHandler(HttpStatusCode.NotFound, string.Empty)));
 
-        // Returns null for all state reads (not found)
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => (JsonElement?)null);
-
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = StateStoreName,
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("ETagActor", "Proj:Tenant1");
 
@@ -355,17 +380,20 @@ public class DaprActorQueryServiceTests {
     }
 
     [Fact]
-    public async Task GetActorInstanceStateAsync_ComputesTotalSize() {
+    public async Task GetActorInstanceStateAsync_OwnerSidecarComputesTotalSize() {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        string composedKey = $"{EventStoreAppId}||ETagActor||Proj:T1||etag";
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new FakeHandler(HttpStatusCode.OK, "\"test\"")));
 
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            StateStoreName,
-            composedKey,
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => JsonState("\"test\""));
-
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = StateStoreName,
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("ETagActor", "Proj:T1");
 
@@ -373,17 +401,23 @@ public class DaprActorQueryServiceTests {
         result.TotalSizeBytes.ShouldBe(4); // "test" = 4 UTF-8 bytes
     }
 
-    [Fact]
-    public async Task GetActorInstanceStateAsync_HandlesExceptionOnStateRead() {
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task GetActorInstanceStateAsync_OwnerSidecarDenialOrError_ReturnsLookupUnavailable(HttpStatusCode statusCode) {
         DaprClient daprClient = Substitute.For<DaprClient>();
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new FakeHandler(statusCode, "denied")));
 
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .ThrowsAsync(new InvalidOperationException("State store error"));
-
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = StateStoreName,
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("ETagActor", "Proj:T1");
 
@@ -396,25 +430,28 @@ public class DaprActorQueryServiceTests {
     }
 
     [Fact]
-    public async Task GetActorInstanceStateAsync_ActorIdWithColons_RoundTrips() {
+    public async Task GetActorInstanceStateAsync_ActorIdWithColons_RoundTripsThroughOwnerSidecar() {
         DaprClient daprClient = Substitute.For<DaprClient>();
         string actorId = "tenant1:mydomain:aggregate-123";
-        string composedKey = $"{EventStoreAppId}||AggregateActor||{actorId}||pending_command_count";
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+                ["pending_command_count"] = "5",
+            })));
 
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            StateStoreName,
-            composedKey,
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => JsonState("5"));
-
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = StateStoreName,
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("AggregateActor", actorId);
 
         _ = result.ShouldNotBeNull();
         result.ActorId.ShouldBe(actorId);
-
-        // Verify the pending_command_count key was read
         DaprActorStateEntry? pendingEntry = result.StateEntries
             .FirstOrDefault(e => e.Key == "pending_command_count");
         _ = pendingEntry.ShouldNotBeNull();
@@ -423,24 +460,27 @@ public class DaprActorQueryServiceTests {
     }
 
     [Fact]
-    public async Task GetActorInstanceStateAsync_ResolvesActorIdInStateKeys() {
+    public async Task GetActorInstanceStateAsync_ResolvesActorIdInStateKeysThroughOwnerSidecar() {
         DaprClient daprClient = Substitute.For<DaprClient>();
         string actorId = "t1:domain:agg1";
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+                [$"{actorId}:metadata"] = "{\"seq\":42}",
+            })));
 
-        // The metadata key should be resolved to "t1:domain:agg1:metadata"
-        string metadataKey = $"{EventStoreAppId}||AggregateActor||{actorId}||{actorId}:metadata";
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            StateStoreName,
-            metadataKey,
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => JsonState("{\"seq\":42}"));
-
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = StateStoreName,
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("AggregateActor", actorId);
 
         _ = result.ShouldNotBeNull();
-
         DaprActorStateEntry? metadataEntry = result.StateEntries
             .FirstOrDefault(e => e.Key == "{actorId}:metadata");
         _ = metadataEntry.ShouldNotBeNull();
@@ -451,16 +491,24 @@ public class DaprActorQueryServiceTests {
     }
 
     [Fact]
-    public async Task GetActorInstanceStateAsync_LocalSnapshotKeyReturnsOnlySafeEvidence() {
-        DaprClient daprClient = Substitute.For<DaprClient>();
+    public async Task GetActorInstanceStateAsync_OwnerSidecarSnapshotKeyReturnsOnlySafeEvidence() {
         const string actorId = "tenant:domain:aggregate";
-        string key = $"{EventStoreAppId}||AggregateActor||{actorId}||{actorId}:snapshot";
         const string raw = """{"snapshotEnvelopeVersion":1,"sequenceNumber":7,"state":{"secret":"private"},"protectionMetadata":{"state":0,"metadataVersion":1,"keyAlias":"sensitive-key"}}""";
-        _ = daprClient.GetStateAsync<JsonElement?>(StateStoreName, key,
-            cancellationToken: Arg.Any<CancellationToken>()).Returns(_ => JsonState(raw));
+        IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
+        _ = factory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+                [$"{actorId}:snapshot"] = raw,
+            })));
+        DaprInfrastructureQueryService service = CreateService(
+            serverOptions: new AdminServerOptions {
+                StateStoreName = StateStoreName,
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory: factory);
 
-        DaprActorInstanceState result = (await CreateService(daprClient)
-            .GetActorInstanceStateAsync("AggregateActor", actorId)).ShouldNotBeNull();
+        DaprActorInstanceState result = (await service.GetActorInstanceStateAsync("AggregateActor", actorId))
+            .ShouldNotBeNull();
         DaprActorStateEntry snapshot = result.StateEntries.Single(entry => entry.Key == "{actorId}:snapshot");
         snapshot.Found.ShouldBeTrue();
         snapshot.EstimatedSizeBytes.ShouldBe(0);
@@ -502,12 +550,10 @@ public class DaprActorQueryServiceTests {
     }
 
     [Theory]
-    [InlineData(false, 1, "ProtectedUnreadableUnknown")]
-    [InlineData(true, 1, "ProtectedUnreadableUnknown")]
-    [InlineData(false, 2, "ProviderOpaque")]
-    [InlineData(true, 2, "ProviderOpaque")]
-    public async Task GetActorInstanceStateAsync_SnapshotProtectionClassIsRedactedOnBothRoutes(
-        bool ownerSidecar, int protectionState, string expectedClass)
+    [InlineData(1, "ProtectedUnreadableUnknown")]
+    [InlineData(2, "ProviderOpaque")]
+    public async Task GetActorInstanceStateAsync_SnapshotProtectionClassIsRedactedOnOwnerSidecarRoute(
+        int protectionState, string expectedClass)
     {
         const string actorId = "tenant:domain:aggregate";
         string raw = JsonSerializer.Serialize(new
@@ -517,26 +563,14 @@ public class DaprActorQueryServiceTests {
             state = new { payload = "private" },
             protectionMetadata = new { state = protectionState, keyAlias = "sensitive-key" },
         });
-        DaprInfrastructureQueryService service;
-        if (ownerSidecar)
-        {
-            IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
-            _ = factory.CreateClient(Arg.Any<string>())
-                .Returns(_ => new HttpClient(new FakeHandler(HttpStatusCode.OK, raw)));
-            service = CreateService(serverOptions: new AdminServerOptions {
-                StateStoreName = StateStoreName,
-                EventStoreAppId = EventStoreAppId,
-                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
-            }, httpClientFactory: factory);
-        }
-        else
-        {
-            DaprClient daprClient = Substitute.For<DaprClient>();
-            string key = $"{EventStoreAppId}||AggregateActor||{actorId}||{actorId}:snapshot";
-            _ = daprClient.GetStateAsync<JsonElement?>(StateStoreName, key,
-                cancellationToken: Arg.Any<CancellationToken>()).Returns(_ => JsonState(raw));
-            service = CreateService(daprClient);
-        }
+        IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
+        _ = factory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new FakeHandler(HttpStatusCode.OK, raw)));
+        DaprInfrastructureQueryService service = CreateService(serverOptions: new AdminServerOptions {
+            StateStoreName = StateStoreName,
+            EventStoreAppId = EventStoreAppId,
+            EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+        }, httpClientFactory: factory);
 
         DaprActorInstanceState result = (await service.GetActorInstanceStateAsync("AggregateActor", actorId))
             .ShouldNotBeNull();
@@ -552,30 +586,18 @@ public class DaprActorQueryServiceTests {
         snapshot.JsonValue.ShouldNotContain("sensitive-key");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GetActorInstanceStateAsync_AmbiguousProtectionMetadataIsUnknown(bool ownerSidecar) {
+    [Fact]
+    public async Task GetActorInstanceStateAsync_AmbiguousProtectionMetadataIsUnknown() {
         const string actorId = "tenant:domain:aggregate";
         const string raw = """{"snapshotEnvelopeVersion":1,"sequenceNumber":7,"state":{"secret":"private"},"protectionMetadata":null,"ProtectionMetadata":{"state":0}}""";
-        DaprInfrastructureQueryService service;
-        if (ownerSidecar) {
-            IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
-            _ = factory.CreateClient(Arg.Any<string>())
-                .Returns(_ => new HttpClient(new FakeHandler(HttpStatusCode.OK, raw)));
-            service = CreateService(serverOptions: new AdminServerOptions {
-                StateStoreName = StateStoreName,
-                EventStoreAppId = EventStoreAppId,
-                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
-            }, httpClientFactory: factory);
-        }
-        else {
-            DaprClient daprClient = Substitute.For<DaprClient>();
-            string key = $"{EventStoreAppId}||AggregateActor||{actorId}||{actorId}:snapshot";
-            _ = daprClient.GetStateAsync<JsonElement?>(StateStoreName, key,
-                cancellationToken: Arg.Any<CancellationToken>()).Returns(_ => JsonState(raw));
-            service = CreateService(daprClient);
-        }
+        IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
+        _ = factory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new FakeHandler(HttpStatusCode.OK, raw)));
+        DaprInfrastructureQueryService service = CreateService(serverOptions: new AdminServerOptions {
+            StateStoreName = StateStoreName,
+            EventStoreAppId = EventStoreAppId,
+            EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+        }, httpClientFactory: factory);
 
         DaprActorInstanceState result = (await service.GetActorInstanceStateAsync("AggregateActor", actorId))
             .ShouldNotBeNull();
@@ -585,31 +607,19 @@ public class DaprActorQueryServiceTests {
         snapshot.JsonValue.ShouldNotContain("private");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GetActorInstanceStateAsync_SnapshotReadFailureLogsOnlySafeFailureClass(bool ownerSidecar) {
+    [Fact]
+    public async Task GetActorInstanceStateAsync_SnapshotReadFailureLogsOnlySafeFailureClass() {
         const string actorId = "tenant:domain:aggregate";
         const string sentinel = "provider-detail-sentinel";
         var logger = new RecordingLogger<DaprInfrastructureQueryService>();
-        DaprInfrastructureQueryService service;
-        if (ownerSidecar) {
-            IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
-            _ = factory.CreateClient(Arg.Any<string>())
-                .Returns(_ => new HttpClient(new SnapshotReadFailureHandler(sentinel)));
-            service = CreateService(serverOptions: new AdminServerOptions {
-                StateStoreName = StateStoreName,
-                EventStoreAppId = EventStoreAppId,
-                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
-            }, httpClientFactory: factory, logger: logger);
-        }
-        else {
-            DaprClient daprClient = Substitute.For<DaprClient>();
-            string key = $"{EventStoreAppId}||AggregateActor||{actorId}||{actorId}:snapshot";
-            _ = daprClient.GetStateAsync<JsonElement?>(StateStoreName, key,
-                cancellationToken: Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException(sentinel));
-            service = CreateService(daprClient, logger: logger);
-        }
+        IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
+        _ = factory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new SnapshotReadFailureHandler(sentinel)));
+        DaprInfrastructureQueryService service = CreateService(serverOptions: new AdminServerOptions {
+            StateStoreName = StateStoreName,
+            EventStoreAppId = EventStoreAppId,
+            EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+        }, httpClientFactory: factory, logger: logger);
 
         DaprActorInstanceState result = (await service.GetActorInstanceStateAsync("AggregateActor", actorId))
             .ShouldNotBeNull();
@@ -631,20 +641,20 @@ public class DaprActorQueryServiceTests {
         DaprClient daprClient = Substitute.For<DaprClient>();
         const string ownerAppId = "eventstore-owner";
         string actorId = "tenant-a:counter:counter-1";
-        string metadataKey = $"{ownerAppId}||AggregateActor||{actorId}||{actorId}:metadata";
-
-        _ = daprClient.GetStateAsync<JsonElement?>(
-            StateStoreName,
-            metadataKey,
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => JsonState("{\"sequence\":18}"));
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new ActorStateKeyRoutingHandler(new Dictionary<string, string>(StringComparer.Ordinal) {
+                [$"{actorId}:metadata"] = "{\"sequence\":18}",
+            })));
 
         DaprInfrastructureQueryService service = CreateService(
             daprClient,
             new AdminServerOptions {
                 StateStoreName = StateStoreName,
                 EventStoreAppId = ownerAppId,
-            });
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("AggregateActor", actorId);
 
@@ -652,16 +662,26 @@ public class DaprActorQueryServiceTests {
         result.LookupStatus.ShouldBe(DaprActorLookupStatus.Available);
         result.OwnerAppId.ShouldBe(ownerAppId);
         _ = await daprClient.DidNotReceive().GetStateAsync<JsonElement?>(
-            StateStoreName,
-            Arg.Is<string>(key => key.StartsWith("eventstore-admin||", StringComparison.Ordinal)),
+            Arg.Any<string>(),
+            Arg.Any<string>(),
             cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task GetActorInstanceStateAsync_DynamicFamilies_ReturnedAsNotFound() {
         DaprClient daprClient = Substitute.For<DaprClient>();
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>())
+            .Returns(_ => new HttpClient(new FakeHandler(HttpStatusCode.NotFound, string.Empty)));
 
-        DaprInfrastructureQueryService service = CreateService(daprClient);
+        DaprInfrastructureQueryService service = CreateService(
+            daprClient,
+            new AdminServerOptions {
+                StateStoreName = StateStoreName,
+                EventStoreAppId = EventStoreAppId,
+                EventStoreDaprHttpEndpoint = "http://owner-sidecar",
+            },
+            httpClientFactory);
 
         DaprActorInstanceState? result = await service.GetActorInstanceStateAsync("AggregateActor", "t:d:a");
 
@@ -696,10 +716,5 @@ public class DaprActorQueryServiceTests {
             => request.RequestUri!.OriginalString.EndsWith("snapshot", StringComparison.Ordinal)
                 ? throw new HttpRequestException(detail)
                 : Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-    }
-
-    private static JsonElement? JsonState(string json) {
-        using var document = JsonDocument.Parse(json);
-        return document.RootElement.Clone();
     }
 }

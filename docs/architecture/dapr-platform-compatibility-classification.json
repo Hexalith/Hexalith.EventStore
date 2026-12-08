@@ -9,7 +9,6 @@
   "overall_status": "blocked-unresolved",
   "downstream_blocked_stories": [
     "7.11",
-    "5.6",
     "5.7",
     "7.19"
   ],
@@ -243,7 +242,8 @@
     },
     "ac4-admin-actor-lookup": {
       "surface_id": "ac4-admin-actor-lookup",
-      "status": "blocked-unresolved",
+      "status": "migrated-approved",
+      "approved_proposal_id": "BCP-2026-0506",
       "owning_package": "Hexalith.EventStore.Admin.Abstractions",
       "companion_package": "Hexalith.EventStore.Admin.Server",
       "downstream_stories": [

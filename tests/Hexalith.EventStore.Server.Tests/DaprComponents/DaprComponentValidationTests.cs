@@ -18,6 +18,9 @@ public class DaprComponentValidationTests {
         Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
 
     private static readonly string StateStorePath = Path.Combine(DaprComponentsDir, "statestore.yaml");
+    private static readonly string OperationalStateStorePath = Path.Combine(DaprComponentsDir, "operational-statestore.yaml");
+    private static readonly string TenantsStateStorePath = Path.Combine(DaprComponentsDir, "statestore-tenants.yaml");
+    private static readonly string SubscriberProofStateStorePath = Path.Combine(DaprComponentsDir, "statestore-subscriber-proof.yaml");
     private static readonly string PubSubPath = Path.Combine(DaprComponentsDir, "pubsub.yaml");
     private static readonly string ResiliencyPath = Path.Combine(DaprComponentsDir, "resiliency.yaml");
     private static readonly string EventStoreAccessControlPath = Path.Combine(DaprComponentsDir, "accesscontrol.yaml");
@@ -46,8 +49,69 @@ public class DaprComponentValidationTests {
         Nav(doc, "spec", "type")?.ToString().ShouldBe("state.redis");
         GetComponentMetadataValue(doc, "redisHost")
             .ShouldBe("localhost:6379", "Local statestore pins the literal dapr-init Redis host -- DAPR does not interpolate the {env:VAR|default} template for redisHost, so the template form left the literal string as the hostname and daprd failed with 'no such host'");
+        GetComponentMetadataValue(doc, "redisDB")
+            .ShouldBe("0", "Actor statestore is isolated on Redis DB 0 (AD-5, Story 5.6)");
         GetComponentMetadataValue(doc, "keyPrefix")
-            .ShouldBe("none", "Admin.Server reads EventStore-owned keys through a separate DAPR app-id");
+            .ShouldBe("none", "statestore keeps explicit keyPrefix=none metadata");
+    }
+
+    [Fact]
+    public void OperationalStateStoreComponent_IsNonActorScopedToEventStoreAndAdminOnDb1() {
+        Dictionary<string, object> doc = LoadYaml(OperationalStateStorePath);
+
+        Nav(doc, "metadata", "name")?.ToString().ShouldBe("operational-statestore");
+        Nav(doc, "spec", "type")?.ToString().ShouldBe("state.redis");
+        GetComponentMetadataValue(doc, "redisHost").ShouldBe("localhost:6379");
+        GetComponentMetadataValue(doc, "redisPassword").ShouldBe(string.Empty);
+        GetComponentMetadataValue(doc, "redisDB").ShouldBe("1");
+        GetComponentMetadataValue(doc, "actorStateStore").ShouldBe("false");
+        GetComponentMetadataValue(doc, "keyPrefix").ShouldBe("none");
+
+        List<object>? scopes = GetScopes(doc);
+        _ = scopes.ShouldNotBeNull();
+        scopes.Select(s => s?.ToString()).ShouldBe(["eventstore", "eventstore-admin"], ignoreOrder: true);
+    }
+
+    [Fact]
+    public void TenantsStateStoreComponent_IsNonActorScopedOnlyToTenantsOnDb2() {
+        Dictionary<string, object> doc = LoadYaml(TenantsStateStorePath);
+
+        Nav(doc, "metadata", "name")?.ToString().ShouldBe("tenants-statestore");
+        Nav(doc, "spec", "type")?.ToString().ShouldBe("state.redis");
+        GetComponentMetadataValue(doc, "redisHost").ShouldBe("localhost:6379");
+        GetComponentMetadataValue(doc, "redisPassword").ShouldBe(string.Empty);
+        GetComponentMetadataValue(doc, "redisDB").ShouldBe("2");
+        GetComponentMetadataValue(doc, "actorStateStore").ShouldBe("false");
+        GetComponentMetadataValue(doc, "keyPrefix").ShouldBe("none");
+
+        List<object>? scopes = GetScopes(doc);
+        _ = scopes.ShouldNotBeNull();
+        scopes.Select(s => s?.ToString()).ShouldBe(["tenants"]);
+    }
+
+    [Fact]
+    public void SubscriberProofStateStoreComponent_IsNonActorScopedOnlyToTestSubscriberOnDb3() {
+        Dictionary<string, object> doc = LoadYaml(SubscriberProofStateStorePath);
+
+        Nav(doc, "metadata", "name")?.ToString().ShouldBe("subscriber-proof-state");
+        Nav(doc, "spec", "type")?.ToString().ShouldBe("state.redis");
+        GetComponentMetadataValue(doc, "redisHost").ShouldBe("localhost:6379");
+        GetComponentMetadataValue(doc, "redisPassword").ShouldBe(string.Empty);
+        GetComponentMetadataValue(doc, "redisDB").ShouldBe("3");
+        GetComponentMetadataValue(doc, "actorStateStore").ShouldBe("false");
+        GetComponentMetadataValue(doc, "keyPrefix").ShouldBe("appid");
+
+        List<object>? scopes = GetScopes(doc);
+        _ = scopes.ShouldNotBeNull();
+        scopes.Select(s => s?.ToString()).ShouldBe(["eventstore-test-subscriber"]);
+    }
+
+    [Fact]
+    public void PubSubComponent_UsesLiteralLocalRedisHostAndPassword() {
+        Dictionary<string, object> doc = LoadYaml(PubSubPath);
+
+        GetComponentMetadataValue(doc, "redisHost").ShouldBe("localhost:6379");
+        GetComponentMetadataValue(doc, "redisPassword").ShouldBe(string.Empty);
     }
 
     [Fact]
@@ -55,8 +119,13 @@ public class DaprComponentValidationTests {
         string appHost = ReadSource(Path.Combine(ProjectRoot, "src", "Hexalith.EventStore.AppHost", "Program.cs"));
         string extension = ReadSource(Path.Combine(ProjectRoot, "src", "Hexalith.EventStore.Aspire", "HexalithEventStoreExtensions.cs"));
 
-        appHost.ShouldContain("DaprResourceDirectory.Create(ResolveDaprConfigPath(\"statestore.yaml\"), manifestPath)");
+        appHost.ShouldContain("DaprComponentPathResolver.ResolveDaprComponentsRoot(builder.AppHostDirectory)");
+        appHost.ShouldContain("DaprResourceDirectory.Create(");
         appHost.ShouldContain("stateStoreComponentPath: daprResources.StateStorePath");
+        appHost.ShouldContain("operationalStateStoreComponentPath: daprResources.OperationalStateStorePath");
+        appHost.ShouldContain("pubSubComponentPath: daprResources.PubSubPath");
+        appHost.ShouldContain("resiliencyResourcesPath: daprResources.ResiliencyResourcesPath");
+        appHost.ShouldContain("emptyResourcesPath: daprResources.EmptyResourcesPath");
         extension.ShouldContain("File.Exists(resolvedStateStoreComponentPath)");
         extension.ShouldContain("new DaprComponentOptions { LocalPath = resolvedStateStoreComponentPath }");
     }
@@ -78,12 +147,13 @@ public class DaprComponentValidationTests {
     // --- Task 5.3: StateStoreComponent_ScopedToEventStoreAdminServerAndTenants ---
 
     [Fact]
-    public void StateStoreComponent_ScopedToEventStoreAdminServerAndTenants() {
+    public void StateStoreComponent_ScopedExclusivelyToEventStore() {
         Dictionary<string, object> doc = LoadYaml(StateStorePath);
         List<object>? scopes = GetScopes(doc);
         _ = scopes.ShouldNotBeNull("State store must have scopes defined");
-        scopes.Count.ShouldBe(3, "State store scopes must contain exactly three entries (eventstore, eventstore-admin, and tenants)");
-        scopes.Select(s => s?.ToString()).ShouldBe(["eventstore", "eventstore-admin", "tenants"], ignoreOrder: true);
+        scopes.Select(s => s?.ToString()).ShouldBe(["eventstore"]);
+        scopes.Select(s => s?.ToString()).ShouldNotContain("eventstore-admin");
+        scopes.Select(s => s?.ToString()).ShouldNotContain("tenants");
         scopes.Select(s => s?.ToString()).ShouldNotContain("sample");
         scopes.Select(s => s?.ToString()).ShouldNotContain("sample-blazor-ui");
         scopes.Select(s => s?.ToString()).ShouldNotContain("eventstore-admin-ui");
@@ -93,9 +163,8 @@ public class DaprComponentValidationTests {
     public void DomainServiceSidecars_DoNotReferenceStateStoreOrPubSubComponents() {
         string appHost = ReadSource(Path.Combine(ProjectRoot, "src", "Hexalith.EventStore.AppHost", "Program.cs"));
 
-        // A4: the per-sidecar wiring now lives in the AddEventStoreDomainModule extension, so the AppHost
-        // expresses isolation vs. sharing through the isolatedDaprResourcesPath opt-in argument. Sample passes
-        // it (zero infrastructure access); tenants omits it (shared state-store / pub/sub).
+        // Sample uses isolated empty resources path (zero infrastructure access).
+        // Tenants uses its own dedicated tenants-statestore (zero access to eventstore statestore or pubsub).
         string sampleBlock = GetBlock(appHost, "IResourceBuilder<ProjectResource> sample =", "IResourceBuilder<ProjectResource> blazorUi =");
         sampleBlock.ShouldContain("AddEventStoreDomainModule");
         sampleBlock.ShouldContain("isolatedDaprResourcesPath: daprResources.EmptyResourcesPath");
@@ -105,11 +174,10 @@ public class DaprComponentValidationTests {
             "if (tenants is not null && tenantsApi is not null) {",
             "IResourceBuilder<ProjectResource> sample =");
         tenantsBlock.ShouldContain("AddEventStoreDomainModule");
-        tenantsBlock.ShouldNotContain("isolatedDaprResourcesPath");
+        tenantsBlock.ShouldContain("dedicatedStateStore: tenantsStateStore");
+        tenantsBlock.ShouldNotContain("eventStoreResources.StateStore");
+        tenantsBlock.ShouldNotContain("eventStoreResources.PubSub");
 
-        // Verify the isolation mechanism itself in the A4 extension: the public EventStore facade now delegates
-        // to the shared Aspire helper while still selecting isolated mode with only the empty resources path and
-        // shared mode with the EventStore state-store / pub-sub references.
         string moduleExtension = ReadSource(Path.Combine(ProjectRoot, "src", "Hexalith.EventStore.Aspire", "HexalithEventStoreDomainModuleExtensions.cs"));
         moduleExtension.ShouldContain("AddAspireDaprDomainModule");
         moduleExtension.ShouldContain("isolated ? AspireDaprInfrastructureMode.Isolated : AspireDaprInfrastructureMode.Shared");
@@ -119,6 +187,7 @@ public class DaprComponentValidationTests {
         string sampleBlazorBlock = GetBlock(appHost, "IResourceBuilder<ProjectResource> blazorUi =", "if (security is not null");
         sampleBlazorBlock.ShouldNotContain("eventStoreResources.StateStore");
         sampleBlazorBlock.ShouldNotContain("eventStoreResources.PubSub");
+        sampleBlazorBlock.ShouldContain("daprResources.EmptyResourcesPath");
 
         string adminUiBlock = GetBlock(
             ReadSource(Path.Combine(ProjectRoot, "src", "Hexalith.EventStore.Aspire", "HexalithEventStoreExtensions.cs")),
@@ -288,6 +357,8 @@ public class DaprComponentValidationTests {
     [Fact]
     public void AllComponentFiles_ExistInDaprComponentsDirectory() {
         File.Exists(StateStorePath).ShouldBeTrue($"statestore.yaml must exist at {StateStorePath}");
+        File.Exists(OperationalStateStorePath).ShouldBeTrue($"operational-statestore.yaml must exist at {OperationalStateStorePath}");
+        File.Exists(TenantsStateStorePath).ShouldBeTrue($"statestore-tenants.yaml must exist at {TenantsStateStorePath}");
         File.Exists(PubSubPath).ShouldBeTrue($"pubsub.yaml must exist at {PubSubPath}");
         File.Exists(ResiliencyPath).ShouldBeTrue($"resiliency.yaml must exist at {ResiliencyPath}");
         File.Exists(EventStoreAccessControlPath).ShouldBeTrue($"accesscontrol.yaml must exist at {EventStoreAccessControlPath}");
@@ -307,6 +378,15 @@ public class DaprComponentValidationTests {
             .ShouldNotBeNullOrEmpty("Statestore target must have a retry policy");
         Nav(doc, "spec", "targets", "components", "statestore", "circuitBreaker")?.ToString()
             .ShouldNotBeNullOrEmpty("Statestore target must have a circuit breaker policy");
+
+        _ = Nav(doc, "spec", "targets", "components", "operational-statestore").ShouldNotBeNull(
+            "Resiliency must have an operational-statestore component target mirroring statestore (Story 5.6)");
+        Nav(doc, "spec", "targets", "components", "operational-statestore", "retry")?.ToString()
+            .ShouldBe("defaultRetry");
+        Nav(doc, "spec", "targets", "components", "operational-statestore", "timeout")?.ToString()
+            .ShouldBe("daprSidecar");
+        Nav(doc, "spec", "targets", "components", "operational-statestore", "circuitBreaker")?.ToString()
+            .ShouldBe("defaultBreaker");
     }
 
     [Fact]

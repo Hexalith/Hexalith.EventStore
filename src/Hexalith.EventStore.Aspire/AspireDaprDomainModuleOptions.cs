@@ -1,5 +1,7 @@
 using Aspire.Hosting.ApplicationModel;
 
+using CommunityToolkit.Aspire.Hosting.Dapr;
+
 namespace Hexalith.EventStore.Aspire;
 
 /// <summary>
@@ -24,6 +26,12 @@ public sealed class AspireDaprDomainModuleOptions(
     /// Gets or sets the shared state-store/pub-sub components used by shared mode.
     /// </summary>
     public AspireDaprSharedComponents? SharedComponents { get; set; }
+
+    /// <summary>
+    /// Gets or sets explicit DAPR component references attached to this module's sidecar
+    /// (for example a dedicated per-module non-actor state store in isolated mode).
+    /// </summary>
+    public IReadOnlyCollection<IResourceBuilder<IDaprComponentResource>> ComponentReferences { get; set; } = [];
 
     /// <summary>
     /// Gets or sets the optional DAPR Configuration CRD path.

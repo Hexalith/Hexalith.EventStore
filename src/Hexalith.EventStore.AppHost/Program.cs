@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using CommunityToolkit.Aspire.Hosting.Dapr;
 
 using Hexalith.EventStore.AppHost;
@@ -111,12 +113,72 @@ else if (builder.ExecutionContext.IsPublishMode) {
     builder.Configuration[AspireDaprLocalServiceEndpoints.PlacementHostAddressKey],
     builder.Configuration[AspireDaprLocalServiceEndpoints.SchedulerHostAddressKey]);
 
-// Resolve DAPR access control configuration paths (D4, FR34).
-// Each receiving service now has its own Configuration CRD so policies apply only
-// to the intended inbound surface instead of every sidecar sharing one config file.
-string eventStoreAccessControlConfigPath = ResolveDaprConfigPath("accesscontrol.yaml");
-string adminServerAccessControlConfigPath = ResolveDaprConfigPath("accesscontrol.eventstore-admin.yaml");
-string sampleAccessControlConfigPath = ResolveDaprConfigPath("accesscontrol.sample.yaml");
+// Resolve DAPR access control, component, and resiliency paths anchored strictly to the
+// canonical AppHost DaprComponents tree (R6, AD-5, AD-9, Story 5.6).
+string daprComponentsRoot = DaprComponentPathResolver.ResolveDaprComponentsRoot(builder.AppHostDirectory);
+string eventStoreAccessControlConfigPath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+    daprComponentsRoot,
+    builder.Configuration["EventStore:DaprConfigPath"],
+    "accesscontrol.yaml",
+    "eventstore",
+    "EventStore:DaprConfigPath");
+string adminServerAccessControlConfigPath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+    daprComponentsRoot,
+    builder.Configuration["AdminServer:DaprConfigPath"],
+    "accesscontrol.eventstore-admin.yaml",
+    "eventstore-admin",
+    "AdminServer:DaprConfigPath");
+string sampleAccessControlConfigPath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+    daprComponentsRoot,
+    builder.Configuration["Sample:DaprConfigPath"],
+    "accesscontrol.sample.yaml",
+    "sample",
+    "Sample:DaprConfigPath");
+string stateStoreSourcePath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+    daprComponentsRoot,
+    builder.Configuration["EventStore:StateStoreComponentPath"],
+    "statestore.yaml",
+    "eventstore",
+    "EventStore:StateStoreComponentPath");
+string operationalStateStoreSourcePath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+    daprComponentsRoot,
+    builder.Configuration["EventStore:OperationalStateStoreComponentPath"],
+    "operational-statestore.yaml",
+    "eventstore",
+    "EventStore:OperationalStateStoreComponentPath");
+string pubSubSourcePath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+    daprComponentsRoot,
+    builder.Configuration["EventStore:PubSubComponentPath"],
+    "pubsub.yaml",
+    "eventstore",
+    "EventStore:PubSubComponentPath");
+string resiliencyConfigPath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+    daprComponentsRoot,
+    builder.Configuration["EventStore:ResiliencyConfigPath"],
+    "resiliency.yaml",
+    "eventstore",
+    "EventStore:ResiliencyConfigPath");
+
+bool testSubscriberEnabled = bool.TryParse(builder.Configuration["EnablePubSubTestSubscriber"]?.Trim(), out bool parsed) && parsed;
+bool includeTestSubscriber = testSubscriberEnabled && builder.Environment.IsDevelopment();
+
+string? tenantsStateStoreSourcePath = builder.ExecutionContext.IsRunMode
+    ? DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+        daprComponentsRoot,
+        builder.Configuration["Tenants:StateStoreComponentPath"],
+        "statestore-tenants.yaml",
+        "tenants",
+        "Tenants:StateStoreComponentPath")
+    : null;
+string? subscriberProofStateSourcePath = includeTestSubscriber
+    ? DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+        daprComponentsRoot,
+        builder.Configuration["TestSubscriber:StateStoreComponentPath"],
+        "statestore-subscriber-proof.yaml",
+        "eventstore-test-subscriber",
+        "TestSubscriber:StateStoreComponentPath")
+    : null;
+
 // The legacy manifest publishes references to Dapr files. Keep those files beside the manifest.
 string? manifestPath = builder.ExecutionContext.IsPublishMode
     && string.Equals(builder.Configuration["Publishing:Publisher"], "manifest", StringComparison.OrdinalIgnoreCase)
@@ -126,22 +188,20 @@ string? manifestPath = builder.ExecutionContext.IsPublishMode
 // DistributedApplicationTestingBuilder.BuildAsync continues the entry point into
 // RunAsync; a failed DCP start must not delete these directories while another
 // AppHost model is still inspecting them.
-DaprResourceDirectory daprResources = DaprResourceDirectory.Create(ResolveDaprConfigPath("statestore.yaml"), manifestPath);
+DaprResourceDirectory daprResources = DaprResourceDirectory.Create(
+    stateStoreSourcePath,
+    operationalStateStoreSourcePath,
+    pubSubSourcePath,
+    resiliencyConfigPath,
+    tenantsStateStoreSource: tenantsStateStoreSourcePath,
+    subscriberProofStateSource: subscriberProofStateSourcePath,
+    manifestPath: manifestPath);
 
-// Resolve the DAPR resiliency YAML path so the Admin.Server can render /dapr/resiliency
-// without requiring an appsettings.json edit. The AppHost is the only component that knows
-// the absolute on-disk location of the DAPR resources directory, so it owns this path and
-// injects it as an env var on the Admin.Server resource.
-string resiliencyConfigPath = ResolveDaprConfigPath("resiliency.yaml");
-
-// Add EventStore topology using the convenience extension
-// launchSettings.json specifies port 8080 to match DAPR AppPort configuration.
-// Story 5.5 (FR28): no internal caller is allow-listed by app id. A plaintext `dapr-caller-app-id` never
-// authenticates; an internal caller needs the app-channel token plus a short-lived workload assertion, and the
-// Tenants bootstrap submits `BootstrapGlobalAdmin` with the delegated administrator's own token. No domain module
-// in this topology submits trusted effects; one that does is allow-listed with
-// `eventStore.WithEventStoreTrustedEffectSubmitter(appId)` and, in authority mode, receives its own client through
-// `WithEventStoreWorkloadClientCredentials` (see docs/guides/typed-reminders.md).
+// Add EventStore topology using the isolated actor/operational-store extension overload.
+// statestore (actorStateStore=true, Redis DB 0) is scoped strictly to eventstore.
+// operational-statestore (actorStateStore=false, Redis DB 1) is scoped to [eventstore, eventstore-admin].
+// Tracked pubsub.yaml and resiliency.yaml are mounted from isolated staging directories.
+// eventstore-admin-ui mounts EmptyResourcesPath so ambient ~/.dapr/components is never discovered.
 IResourceBuilder<ProjectResource> eventStore = builder.AddProject<Projects.Hexalith_EventStore>("eventstore");
 IResourceBuilder<ProjectResource> adminServer = builder.AddProject<Projects.Hexalith_EventStore_Admin_Server_Host>("eventstore-admin");
 IResourceBuilder<ProjectResource> adminUI = builder.AddProject<Projects.Hexalith_EventStore_Admin_UI>("eventstore-admin-ui");
@@ -153,8 +213,16 @@ HexalithEventStoreResources eventStoreResources = builder.AddHexalithEventStore(
     adminServerAccessControlConfigPath,
     resiliencyConfigPath,
     stateStoreComponentPath: daprResources.StateStorePath,
+    eventStoreDaprHttpPort: 3501,
     daprPlacementHostAddress: daprPlacementHostAddress,
-    daprSchedulerHostAddress: daprSchedulerHostAddress);
+    daprSchedulerHostAddress: daprSchedulerHostAddress,
+    pubSubComponentPath: daprResources.PubSubPath,
+    stateStoreComponentName: "statestore",
+    pubSubComponentName: "pubsub",
+    operationalStateStoreComponentPath: daprResources.OperationalStateStorePath,
+    operationalStateStoreComponentName: "operational-statestore",
+    resiliencyResourcesPath: daprResources.ResiliencyResourcesPath,
+    emptyResourcesPath: daprResources.EmptyResourcesPath);
 
 ForwardEventStoreEnvironment("EventStore:Publisher:TestPublishFaultFilePath", "EventStore__Publisher__TestPublishFaultFilePath");
 ForwardEventStoreEnvironment("EventStore:Publisher:TestPublishFaultCorrelationIdPrefix", "EventStore__Publisher__TestPublishFaultCorrelationIdPrefix");
@@ -217,11 +285,22 @@ if (builder.ExecutionContext.IsRunMode) {
 #endif
 
 if (tenants is not null && tenantsApi is not null) {
-    string tenantsAccessControlConfigPath = ResolveDaprConfigPath("accesscontrol.tenants.yaml");
+    string tenantsAccessControlConfigPath = DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+        daprComponentsRoot,
+        builder.Configuration["Tenants:DaprConfigPath"],
+        "accesscontrol.tenants.yaml",
+        "tenants",
+        "Tenants:DaprConfigPath");
+    IResourceBuilder<IDaprComponentResource> tenantsStateStore = builder.AddDaprComponent(
+        "tenants-statestore",
+        "state.redis",
+        new DaprComponentOptions { LocalPath = daprResources.TenantsStateStorePath! });
     IResourceBuilder<ProjectResource> configuredTenants = tenants.AddEventStoreDomainModule(
         eventStoreResources,
         "tenants",
         tenantsAccessControlConfigPath,
+        dedicatedStateStore: tenantsStateStore,
+        resiliencyResourcesPath: daprResources.ResiliencyResourcesPath,
         daprPlacementHostAddress: daprPlacementHostAddress,
         daprSchedulerHostAddress: daprSchedulerHostAddress);
     if (localAdminUserId is not null) {
@@ -237,7 +316,7 @@ if (tenants is not null && tenantsApi is not null) {
     }
 
     // The external-facing Tenants REST API host reaches EventStore through DAPR service
-    // invocation and receives no state-store or pub/sub component references.
+    // invocation, mounts an isolated empty resources directory, and receives no state-store or pub/sub components.
     _ = tenantsApi
         .WithReference(eventStore)
         .WaitFor(eventStore)
@@ -247,6 +326,7 @@ if (tenants is not null && tenantsApi is not null) {
                 AppId = "tenants-api",
                 PlacementHostAddress = daprPlacementHostAddress,
                 SchedulerHostAddress = daprSchedulerHostAddress,
+                ResourcesPaths = ImmutableHashSet.Create(StringComparer.Ordinal, daprResources.EmptyResourcesPath),
             }));
 }
 
@@ -282,6 +362,7 @@ IResourceBuilder<ProjectResource> blazorUi = builder.AddProject<Projects.Hexalit
             AppId = "sample-blazor-ui",
             PlacementHostAddress = daprPlacementHostAddress,
             SchedulerHostAddress = daprSchedulerHostAddress,
+            ResourcesPaths = ImmutableHashSet.Create(StringComparer.Ordinal, daprResources.EmptyResourcesPath),
         }))
     // SignalR HubConnectionBuilder bypasses Aspire service discovery (it doesn't use HttpClientFactory),
     // so we must pass the resolved eventstore endpoint URL explicitly.
@@ -300,6 +381,7 @@ IResourceBuilder<ProjectResource> sampleApi = builder.AddProject<Projects.Hexali
             AppId = "sample-api",
             PlacementHostAddress = daprPlacementHostAddress,
             SchedulerHostAddress = daprSchedulerHostAddress,
+            ResourcesPaths = ImmutableHashSet.Create(StringComparer.Ordinal, daprResources.EmptyResourcesPath),
         }));
 
 string[] configuredValidAudiences = builder.Configuration
@@ -441,19 +523,19 @@ ConfigurePublishEnvironment(builder);
 // EnablePubSubTestSubscriber accepts any value parseable as bool (true/false/1/0, case-insensitive,
 // trimmed). The eventstore-test-subscriber app-id grants in DaprComponents/pubsub.yaml are documented
 // dev-only -- production deployment overlays (k8s/docker/aca via aspire publish) must strip them.
-bool testSubscriberEnabled = bool.TryParse(builder.Configuration["EnablePubSubTestSubscriber"]?.Trim(), out bool parsed) && parsed;
 string testSubscriberTopic = builder.Configuration["EVENTSTORE_TEST_SUBSCRIBER_TOPIC"]?.Trim() ?? "tenant-a.counter.events";
 string testSubscriberAuthSecret = builder.Configuration["EVENTSTORE_TEST_SUBSCRIBER_AUTH_SECRET"]?.Trim() ?? Guid.NewGuid().ToString("N");
-if (testSubscriberEnabled && builder.Environment.IsDevelopment()) {
+if (includeTestSubscriber) {
     var testSubscriberChannel = builder.AddParameter("test-subscriber-app-channel", () => testSubscriberAuthSecret, secret: true);
     var subscriberProofState = builder.AddDaprComponent("subscriber-proof-state", "state.redis",
-        new DaprComponentOptions { LocalPath = ResolveDaprConfigPath("statestore-subscriber-proof.yaml") });
+        new DaprComponentOptions { LocalPath = daprResources.SubscriberProofStatePath! });
     IResourceBuilder<ProjectResource> testSubscriber = builder.AddProject<Projects.Hexalith_EventStore_TestSubscriber>("eventstore-test-subscriber")
         .WithDaprSidecar(sidecar => sidecar
             .WithOptions(new DaprSidecarOptions {
                 AppId = "eventstore-test-subscriber",
                 PlacementHostAddress = daprPlacementHostAddress,
                 SchedulerHostAddress = daprSchedulerHostAddress,
+                ResourcesPaths = ImmutableHashSet.Create(StringComparer.Ordinal, daprResources.ResiliencyResourcesPath!),
             })
             .WithReference(eventStoreResources.PubSub)
             .WithReference(subscriberProofState))
@@ -466,23 +548,6 @@ if (testSubscriberEnabled && builder.Environment.IsDevelopment()) {
 
 await builder.Build().RunAsync().ConfigureAwait(false);
 daprResources.Dispose();
-
-static string ResolveDaprConfigPath(string fileName) {
-    string configPath = Path.Combine(Directory.GetCurrentDirectory(), "DaprComponents", fileName);
-    if (!File.Exists(configPath)) {
-        configPath = Path.GetFullPath(
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "DaprComponents", fileName));
-    }
-
-    if (!File.Exists(configPath)) {
-        throw new FileNotFoundException(
-            "DAPR access control configuration not found. "
-            + $"Ensure {fileName} exists in the DaprComponents directory (D4, FR34).",
-            configPath);
-    }
-
-    return configPath;
-}
 
 // Aspire requires exactly one compute environment per resource at publish time.
 // Set PUBLISH_TARGET to select the target publisher:

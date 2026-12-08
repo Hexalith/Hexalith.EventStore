@@ -90,13 +90,19 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
     # --- Complete manifest inventory & baseline evaluation ---
 
     def test_live_repo_passes_against_v6_baselines(self) -> None:
-        report = psc.evaluate_compatibility(ROOT, "6.1.0")
+        report = psc.evaluate_compatibility(ROOT, "7.0.0")
         self.assertEqual(report["status"], "pass", report["errors"])
         self.assertEqual(report["baselineTag"], "v6.0.0")
         self.assertEqual(report["baselineCommit"], psc.BASELINE_COMMIT)
         self.assertEqual(report["breakingChanges"], [])
         self.assertEqual(report["ac4"]["status"], "classified-blocked-unresolved")
+        self.assertEqual(report["ac4"]["surfaces"]["ac4-admin-actor-lookup"], "migrated-approved")
         self.assertEqual(report["obsoleteSymbolCount"], 9)
+
+        # Minor release 6.1.0 must fail closed because ac4-admin-actor-lookup is migrated-approved for v7 (BCP-2026-0506)
+        minor_report = psc.evaluate_compatibility(ROOT, "6.1.0")
+        self.assertEqual(minor_report["status"], "fail")
+        self.assertTrue(any("ac4-admin-actor-lookup" in e for e in minor_report["errors"]), minor_report["errors"])
 
     def test_inventory_omitted_package_and_surface_fail_closed(self) -> None:
         candidate = psc.extract_all_non_assembly_surfaces(ROOT)
@@ -310,9 +316,9 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
                     entries=tuple(entries),
                 )
                 _make_nupkg(
-                    cand_dir / f"{pkg.package_id}.6.1.0.nupkg",
+                    cand_dir / f"{pkg.package_id}.7.0.0.nupkg",
                     pkg.package_id,
-                    "6.1.0",
+                    "7.0.0",
                     tfm=tfm,
                     package_types=tuple(base_surf["package_types"]),
                     deps=deps,
@@ -321,14 +327,14 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
 
             # 1. With baseline_package_directory: identical full .nuspec closures produce ZERO additive/breaking diffs
             rep_same = psc.evaluate_compatibility(
-                ROOT, "6.1.0", package_directory=cand_dir, baseline_package_directory=base_dir
+                ROOT, "7.0.0", package_directory=cand_dir, baseline_package_directory=base_dir
             )
             self.assertEqual(rep_same["status"], "pass", rep_same["errors"])
             self.assertEqual(rep_same["additiveChanges"], [])
             self.assertEqual(rep_same["breakingChanges"], [])
 
             # 2. Without baseline_package_directory: CPM transitive pins are NOT emitted as spurious additive noise
-            rep_no_base = psc.evaluate_compatibility(ROOT, "6.1.0", package_directory=cand_dir)
+            rep_no_base = psc.evaluate_compatibility(ROOT, "7.0.0", package_directory=cand_dir)
             self.assertEqual(rep_no_base["status"], "pass", rep_no_base["errors"])
             self.assertEqual(
                 [c for c in rep_no_base["additiveChanges"] if c["surfaceId"].startswith("nuget:")],
@@ -337,9 +343,9 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
 
             # 3. With baseline_package_directory: removing a transitive-pinned dep (ByteAether.Ulid) is caught as breaking
             _make_nupkg(
-                cand_dir / "Hexalith.EventStore.Contracts.6.1.0.nupkg",
+                cand_dir / "Hexalith.EventStore.Contracts.7.0.0.nupkg",
                 "Hexalith.EventStore.Contracts",
-                "6.1.0",
+                "7.0.0",
                 tfm="net11.0",
                 deps=("Hexalith.Commons.UniqueIds",),
                 entries=(
@@ -348,7 +354,7 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
                 ),
             )
             rep_removed_pin = psc.evaluate_compatibility(
-                ROOT, "6.1.0", package_directory=cand_dir, baseline_package_directory=base_dir
+                ROOT, "7.0.0", package_directory=cand_dir, baseline_package_directory=base_dir
             )
             self.assertEqual(rep_removed_pin["status"], "fail")
             self.assertTrue(
@@ -623,7 +629,11 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
 
         migrated_admin_ac4 = copy.deepcopy(self.ac4)
         migrated_admin_ac4["surfaces"]["ac4-admin-actor-lookup"]["status"] = "migrated-approved"
-        res_admin_legacy = psc.validate_ac4_classification(ROOT, migrated_admin_ac4, approved_ac4_reg, "7.0.0")
+        live_with_legacy_admin = copy.deepcopy(psc.extract_ac4_live_state(ROOT))
+        live_with_legacy_admin["ac4-admin-actor-lookup"]["has_private_actor_key_fallback"] = True
+        res_admin_legacy = psc.validate_ac4_classification(
+            ROOT, migrated_admin_ac4, approved_ac4_reg, "7.0.0", live_state=live_with_legacy_admin
+        )
         self.assertEqual(res_admin_legacy["status"], "fail")
         self.assertTrue(
             any("has_private_actor_key_fallback is still True" in e for e in res_admin_legacy["errors"]),
