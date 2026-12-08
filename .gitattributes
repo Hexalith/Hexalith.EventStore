@@ -24,8 +24,5 @@ deploy/dapr/qualification/public-identities/** -text
 .github/workflows/dapr-broker-qualification.yml text eol=lf
 # Explicit byte contract for the OQ8 governing-design workflow.
 .github/workflows/oq8-governing-design.yml text eol=lf
-commitlint.config.mjs text eol=lf
-# Husky hooks execute through /bin/sh and must not acquire CRLF line endings.
-.husky/* text eol=lf
 *.nupkg binary
 global.json text eol=crlf

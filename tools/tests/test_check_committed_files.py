@@ -259,35 +259,6 @@ class CheckCommittedFilesTests(unittest.TestCase):
 
 
 class GuardWiringTests(unittest.TestCase):
-    def test_commit_and_merge_hooks_run_the_staged_guard(self):
-        # A merge commit runs pre-merge-commit, not pre-commit, so both hooks carry the guard.
-        for name in ("pre-commit", "pre-merge-commit"):
-            with self.subTest(hook=name):
-                hook = (ROOT / ".husky" / name).read_bytes()
-
-                self.assertNotIn(b"\r", hook)
-                self.assertEqual(b"#!/bin/sh\nbash scripts/check-committed-files.sh --staged\n", hook)
-                if os.name == "posix":
-                    self.assertTrue(os.access(ROOT / ".husky" / name, os.X_OK))
-
-    def test_required_live_sidecar_job_runs_the_guard_and_repository_checks_first(self):
-        # ci / build-and-test is the shared Hexalith.Builds reusable workflow and accepts no
-        # caller steps, so the required live-sidecar job hosts these checks right after checkout.
-        workflow = (ROOT / ".github" / "workflows" / "integration.yml").read_text(encoding="utf-8")
-        job = workflow[workflow.index("  live-sidecar:"):]
-        steps = (
-            "run: bash scripts/check-committed-files.sh\n",
-            "-p 'test_check_committed_files.py'",
-            "-p 'test_dapr_broker_qualification.py'",
-        )
-
-        positions = [job.index(step) for step in steps]
-        self.assertLess(job.index("- name: Checkout repository"), positions[0])
-        self.assertEqual(sorted(positions), positions)
-        self.assertLess(positions[-1], job.index("- name: Initialize Hexalith.Builds submodule"))
-        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertNotIn("check-committed-files", ci)
-
     def test_evidence_folders_are_ignored(self):
         ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
 

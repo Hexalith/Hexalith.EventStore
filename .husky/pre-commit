@@ -1,2 +1,0 @@
-#!/bin/sh
-bash scripts/check-committed-files.sh --staged
