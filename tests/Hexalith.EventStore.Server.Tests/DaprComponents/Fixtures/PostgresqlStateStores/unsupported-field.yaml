@@ -1,0 +1,39 @@
+schema: hexalith.eventstore.postgresql-state-stores.v1
+stores:
+  - name: statestore
+    UNTRUSTED_FIELD: UNTRUSTED_VALUE
+    type: state.postgresql
+    version: v1
+    actorStateStore: true
+    keyPrefix: none
+    componentPathKey: EventStore:StateStoreComponentPath
+    scopes: [eventstore]
+    bindings: []
+  - name: operational-statestore
+    type: state.postgresql
+    version: v1
+    actorStateStore: false
+    keyPrefix: none
+    componentPathKey: EventStore:OperationalStateStoreComponentPath
+    scopes: [eventstore, eventstore-admin]
+    bindings:
+      - { appId: eventstore, configurationKey: EventStore:CommandStatus:StateStoreName }
+      - { appId: eventstore, configurationKey: EventStore:Projections:CheckpointStateStoreName }
+      - { appId: eventstore, configurationKey: EventStore:Projections:ReadModelStateStoreName }
+      - { appId: eventstore-admin, configurationKey: AdminServer:StateStoreName }
+  - name: tenants-statestore
+    type: state.postgresql
+    version: v1
+    actorStateStore: false
+    keyPrefix: none
+    componentPathKey: Tenants:StateStoreComponentPath
+    scopes: [tenants]
+    bindings:
+      - { appId: tenants, configurationKey: EventStore:Projections:ReadModelStateStoreName }
+      - { appId: tenants, configurationKey: EventStore:DataProtection:StateStoreName }
+resiliency:
+  configurationKey: EventStore:ResiliencyConfigPath
+  targets:
+    - { store: statestore, retry: defaultRetry, timeout: daprSidecar, circuitBreaker: defaultBreaker }
+    - { store: operational-statestore, retry: defaultRetry, timeout: daprSidecar, circuitBreaker: defaultBreaker }
+    - { store: tenants-statestore, retry: defaultRetry, timeout: daprSidecar, circuitBreaker: defaultBreaker }

@@ -15,6 +15,17 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PostgresqlStateStoreAppHostInput Include="../../src/Hexalith.EventStore.AppHost/DaprComponents/statestore.yaml;
+                                              ../../src/Hexalith.EventStore.AppHost/DaprComponents/operational-statestore.yaml;
+                                              ../../src/Hexalith.EventStore.AppHost/DaprComponents/statestore-tenants.yaml;
+                                              ../../src/Hexalith.EventStore.AppHost/DaprComponents/resiliency.yaml" />
+    <None Include="@(PostgresqlStateStoreAppHostInput)" Link="DaprComponents/PostgresqlStateStoreInputs/AppHost/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../module/hexalith.module-manifest.v2.json" Link="DaprComponents/PostgresqlStateStoreInputs/hexalith.module-manifest.v2.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/architecture/candidates/eventstore-postgresql-state-stores.yaml" Link="DaprComponents/PostgresqlStateStoreInputs/eventstore-postgresql-state-stores.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="DaprComponents/Fixtures/PostgresqlStateStores/*.yaml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
