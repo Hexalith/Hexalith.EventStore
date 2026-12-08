@@ -1,4 +1,8 @@
 
+using System.Globalization;
+
+using YamlDotNet.Core;
+using YamlDotNet.RepresentationModel;
 using YamlDotNet.Serialization;
 
 namespace Hexalith.EventStore.Server.Tests.DaprComponents;
@@ -13,6 +17,33 @@ internal static class DaprYamlTestHelper {
     internal static Dictionary<string, object> LoadYaml(string path) {
         string content = File.ReadAllText(path);
         return YamlParser.Deserialize<Dictionary<string, object>>(content);
+    }
+
+    /// <summary>
+    /// Loads one YAML document without allowing duplicate mapping keys or returning parser text.
+    /// </summary>
+    /// <param name="path">Path to the test input.</param>
+    /// <param name="resource">A test-owned diagnostic name for the input.</param>
+    /// <returns>The root node with its original scalar styles.</returns>
+    internal static YamlNode LoadStrictYaml(string path, string resource)
+    {
+        using StreamReader reader = File.OpenText(path);
+        YamlStream stream = new();
+        try
+        {
+            // The representation model rejects duplicate mappings before exposing their children.
+            stream.Load(reader);
+        }
+        catch (YamlException exception)
+        {
+            throw new InvalidDataException(string.Create(
+                CultureInfo.InvariantCulture,
+                $"{resource}.yaml: invalid YAML at line {exception.Start.Line}, column {exception.Start.Column}."));
+        }
+
+        return stream.Documents.Count == 1
+            ? stream.Documents[0].RootNode
+            : throw new InvalidDataException($"{resource}.yaml: expected exactly one document.");
     }
 
     internal static object? Nav(object root, params string[] path) {
