@@ -1,6 +1,8 @@
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 
+using CommunityToolkit.Aspire.Hosting.Dapr;
+
 namespace Hexalith.EventStore.Aspire;
 
 /// <summary>
@@ -95,6 +97,90 @@ public static class HexalithEventStoreDomainModuleExtensions {
             PlacementHostAddress = daprPlacementHostAddress,
             SchedulerHostAddress = daprSchedulerHostAddress,
             AppPort = appPort,
+            }).Project;
+    }
+
+    /// <summary>
+    /// Attaches a DAPR sidecar to a domain-module project with an isolated per-module non-actor state store
+    /// component (for example <c>tenants-statestore</c>), ensuring the module receives neither EventStore's
+    /// actor <c>statestore</c> nor <c>pubsub</c>.
+    /// </summary>
+    /// <param name="domainModule">The domain-module project resource builder.</param>
+    /// <param name="eventStore">The EventStore topology resources.</param>
+    /// <param name="appId">The DAPR application id for the module's sidecar.</param>
+    /// <param name="daprConfigPath">Optional path to the module's DAPR access-control YAML.</param>
+    /// <param name="dedicatedStateStore">The isolated per-module state-store component resource builder.</param>
+    /// <param name="resiliencyResourcesPath">Optional isolated directory containing <c>resiliency.yaml</c>.</param>
+    /// <param name="daprPlacementHostAddress">Optional validated DAPR placement host address.</param>
+    /// <param name="daprSchedulerHostAddress">Optional validated DAPR scheduler host address.</param>
+    /// <param name="appPort">Optional DAPR application port.</param>
+    /// <returns>The same domain-module resource builder for chaining.</returns>
+    public static IResourceBuilder<ProjectResource> AddEventStoreDomainModule(
+        this IResourceBuilder<ProjectResource> domainModule,
+        HexalithEventStoreResources eventStore,
+        string appId,
+        string? daprConfigPath,
+        IResourceBuilder<IDaprComponentResource> dedicatedStateStore,
+        string? resiliencyResourcesPath = null,
+        string? daprPlacementHostAddress = null,
+        string? daprSchedulerHostAddress = null,
+        int? appPort = null) {
+        ArgumentNullException.ThrowIfNull(domainModule);
+        ArgumentNullException.ThrowIfNull(eventStore);
+        ArgumentException.ThrowIfNullOrWhiteSpace(appId);
+        ArgumentNullException.ThrowIfNull(dedicatedStateStore);
+        if (appPort is < 1 or > 65535) {
+            throw new ArgumentOutOfRangeException(nameof(appPort), appPort, "The DAPR application port must be between 1 and 65535.");
+        }
+
+        if (string.Equals(dedicatedStateStore.Resource.Name, eventStore.StateStore.Resource.Name, StringComparison.Ordinal)) {
+            throw new InvalidDataException(
+                $"Resource '{appId}' option '{nameof(dedicatedStateStore)}' must not reference EventStore's actor state store '{eventStore.StateStore.Resource.Name}'.");
+        }
+
+        if (eventStore.OperationalStateStore is not null
+            && string.Equals(dedicatedStateStore.Resource.Name, eventStore.OperationalStateStore.Resource.Name, StringComparison.Ordinal)) {
+            throw new InvalidDataException(
+                $"Resource '{appId}' option '{nameof(dedicatedStateStore)}' must not reference EventStore's operational state store '{eventStore.OperationalStateStore.Resource.Name}'.");
+        }
+
+        if (string.Equals(dedicatedStateStore.Resource.Name, eventStore.PubSub.Resource.Name, StringComparison.Ordinal)) {
+            throw new InvalidDataException(
+                $"Resource '{appId}' option '{nameof(dedicatedStateStore)}' must not reference pub/sub component '{eventStore.PubSub.Resource.Name}'.");
+        }
+
+        string? resolvedDaprConfigPath = HexalithEventStoreExtensions.ValidateOptionalReadableFile(
+            daprConfigPath,
+            appId,
+            nameof(daprConfigPath));
+        string? resolvedResiliencyResourcesPath = HexalithEventStoreExtensions.ValidateOptionalResiliencyDirectory(
+            resiliencyResourcesPath,
+            appId,
+            nameof(resiliencyResourcesPath));
+
+        string[] resourcesPaths = resolvedResiliencyResourcesPath is null
+            ? []
+            : [resolvedResiliencyResourcesPath];
+        string stateStoreName = dedicatedStateStore.Resource.Name;
+
+        return domainModule
+            .WithEnvironment("EventStore__DomainService__AppId", appId)
+            .WithEnvironment("EventStore__DomainService__ServiceVersion", "v1")
+            .WithEnvironment("EventStore__Projections__ReadModelStateStoreName", stateStoreName)
+            .WithEnvironment("EventStore__DataProtection__StateStoreName", stateStoreName)
+            .AddAspireDaprDomainModule(new AspireDaprDomainModuleOptions(
+                appId,
+                AspireDaprInfrastructureMode.Isolated) {
+                Config = resolvedDaprConfigPath,
+                ResourcesPaths = resourcesPaths,
+                ComponentReferences = [dedicatedStateStore],
+                References = [eventStore.EventStore],
+                WaitFor = [eventStore.EventStore],
+                EnableAppHealthCheck = true,
+                AppHealthCheckPath = DaprAppHealthCheckPath,
+                PlacementHostAddress = daprPlacementHostAddress,
+                SchedulerHostAddress = daprSchedulerHostAddress,
+                AppPort = appPort,
             }).Project;
     }
 }

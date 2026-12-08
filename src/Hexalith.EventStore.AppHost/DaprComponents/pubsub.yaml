@@ -95,10 +95,14 @@ spec:
   type: pubsub.redis
   version: v1
   metadata:
+    # Local development host. DAPR does NOT support the `{env:VAR|default}` template
+    # form (only {uuid}/{podName}/{namespace}/{appID} are interpolated), so literal
+    # `dapr init` Redis coordinates are pinned here. Production deployments use
+    # secret-backed broker templates under deploy/dapr/ instead of this file.
     - name: redisHost
-      value: "{env:REDIS_HOST|127.0.0.1:6379}"
+      value: "localhost:6379"
     - name: redisPassword
-      value: "{env:REDIS_PASSWORD}"
+      value: ""
     # Subscriber failures stay on the live topic. Dapr inbound retries are unbounded
     # (resiliency.yaml) and the EventStore subscriber acknowledges a delivery only after
     # handling, a cataloged skip, or a confirmed Operations poison capture. No component

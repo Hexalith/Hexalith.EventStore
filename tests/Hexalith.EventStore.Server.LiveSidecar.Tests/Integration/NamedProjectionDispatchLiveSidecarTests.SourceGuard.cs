@@ -265,9 +265,17 @@ public sealed partial class NamedProjectionDispatchLiveSidecarTests
     [InlineData(1, 256, 256)]
     [InlineData(1, 257, 256)]
     [InlineData(1, 771, 256)]
+    public Task SourceGuard_RealActorHandlerAndStores_ProveTailThenReadOnlyCurrent(int completed, int delta, int pageSize)
+        => VerifySourceGuardRealActorHandlerAndStoresAsync(completed, delta, pageSize);
+
+    [Theory(Explicit = true)]
+    [Trait("Lane", "LiveScale")]
     [InlineData(9000, 771, 256)]
     [InlineData(9999, 1, 256)]
-    public async Task SourceGuard_RealActorHandlerAndStores_ProveTailThenReadOnlyCurrent(int completed, int delta, int pageSize)
+    public Task SourceGuard_RealActorHandlerAndStores_ProveTailThenReadOnlyCurrent_AtScale(int completed, int delta, int pageSize)
+        => VerifySourceGuardRealActorHandlerAndStoresAsync(completed, delta, pageSize);
+
+    private async Task VerifySourceGuardRealActorHandlerAndStoresAsync(int completed, int delta, int pageSize)
     {
         fixture.ThrowIfHostStopped();
         fixture.ResetTestState();

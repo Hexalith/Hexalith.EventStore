@@ -8,7 +8,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 /// <summary>Executes only as an explicitly selected exited-installer or replacement-recovery worker.</summary>
 public sealed class ProjectionRetiredInstallerProcessWorkerTests
 {
-    [Fact]
+    [Fact(Explicit = true)]
     public async Task InstallOrRecoverExactRetiredParticipant()
     {
         string? input = Environment.GetEnvironmentVariable("REVIEW4_INSTALLER_INPUT");

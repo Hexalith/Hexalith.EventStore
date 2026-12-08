@@ -77,10 +77,11 @@ public sealed class DaprInfrastructureBoundaryTests
     }
 
     /// <summary>
-    /// Verifies that a Hexalith.Builds gitlink change fails the inventory guard until requalified (AD-34).
+    /// Verifies that a bound catalog version change in Hexalith.Builds fails the inventory guard until requalified (AD-34),
+    /// while an unrelated central Builds gitlink bump with unchanged bound versions passes.
     /// </summary>
     [Fact]
-    public void StaleBuildsGitlinkFailsInventoryValidation()
+    public void DriftedBoundVersionFailsInventoryValidation()
     {
         string root = _repositoryRoot.Value;
         string registerPath = Path.Combine(root, "docs", "architecture", "dapr-infrastructure-exceptions.yaml");
@@ -92,18 +93,33 @@ public sealed class DaprInfrastructureBoundaryTests
             allowSyntheticIds: false,
             out IReadOnlyList<DaprBoundaryExceptionEntry> exceptions);
 
-        DaprBoundaryCatalogSnapshot bumpedCatalog = _liveCatalog.Value with
+        DaprBoundaryCatalogSnapshot bumpedPinSameCatalog = _liveCatalog.Value with
         {
             BuildsGitlink = "0000000000000000000000000000000000000000",
         };
 
-        DaprBoundaryEvaluationReport report = DaprInfrastructureBoundaryEvaluator.ValidateLiveInventory(
+        DaprBoundaryEvaluationReport unchangedReport = DaprInfrastructureBoundaryEvaluator.ValidateLiveInventory(
             root,
-            bumpedCatalog,
+            bumpedPinSameCatalog,
+            exceptions);
+        unchangedReport.Violations.ShouldBeEmpty(FormatViolations(unchangedReport.Violations));
+
+        Dictionary<string, string> driftedProperties = new(_liveCatalog.Value.Properties, StringComparer.OrdinalIgnoreCase)
+        {
+            ["HexalithDaprRuntimeVersion"] = "1.99.0",
+        };
+        DaprBoundaryCatalogSnapshot driftedCatalog = _liveCatalog.Value with
+        {
+            Properties = driftedProperties,
+        };
+
+        DaprBoundaryEvaluationReport driftedReport = DaprInfrastructureBoundaryEvaluator.ValidateLiveInventory(
+            root,
+            driftedCatalog,
             exceptions);
 
-        report.IsValid.ShouldBeFalse();
-        report.Violations.ShouldContain(v => v.ReasonCode == "INVENTORY_STALE_BUILDS_GITLINK");
+        driftedReport.IsValid.ShouldBeFalse();
+        driftedReport.Violations.ShouldContain(v => v.ReasonCode == "INVENTORY_BOUND_VERSION_DRIFT");
     }
 
     /// <summary>

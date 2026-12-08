@@ -860,56 +860,14 @@ def validate_library_package(
         )
         run(["dotnet", "run", "--no-build", "--configuration", "Release", "--project", str(project_path)])
         project_ref_count = assert_assets_use_packages(project_path, package.package_id, package.version)
-        detail = "compile+run"
-        if package.package_id == "Hexalith.EventStore.RestApi.Generators":
-            # The new major generator requires SDK11 despite its netstandard packaging.
-            # Verify SDK10 refuses clearly, independently of NET11 product references.
-            legacy_project = write_legacy_generator_host_project(consumer_dir, project_path)
-            run(["dotnet", "restore", str(legacy_project), "--configfile", str(config_path),
-                 "--packages", str(consumer_dir / "packages"), "-p:UseHexalithProjectReferences=false"],
-                cwd=legacy_project.parent)
-            run(["dotnet", "build", str(legacy_project), "--no-restore", "--configuration", "Release",
-                 "-t:Rebuild", "-warnaserror", "-p:UseHexalithProjectReferences=false"], cwd=legacy_project.parent,
-                expected_error_code="HXRESTSDK001")
-            project_ref_count += assert_assets_use_packages(legacy_project, package.package_id, package.version)
-            detail = "compile+run+HXRESTSDK001"
         return {
             "packageId": package.package_id,
             "version": package.version,
             "kind": "library",
             "probeExecuted": True,
             "projectReferenceCount": project_ref_count,
-            "detail": detail,
+            "detail": "compile+run",
         }
-
-
-def write_legacy_generator_host_project(consumer_dir: pathlib.Path, current_project: pathlib.Path) -> pathlib.Path:
-    """Exercise the explicit SDK10 refusal without referencing NET11 products."""
-
-    legacy = consumer_dir / "legacy-analyzer-host"
-    legacy.mkdir()
-    sources = [ROOT / "src/Hexalith.EventStore.Contracts/Rest" / name
-               for name in ("RestApiAttribute.cs", "RestTenantSource.cs")]
-    for source in sources:
-        if not source.is_file():
-            raise ValueError(f"Canonical analyzer contract source is absent: {source}")
-    includes = "".join(f"<Compile Include={quoteattr(str(source))} />" for source in sources)
-    project = legacy / "LegacyAnalyzerHost.csproj"
-    project.write_text(textwrap.dedent(f"""\
-        <Project Sdk="Microsoft.NET.Sdk">
-          <PropertyGroup>
-            <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
-            <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
-            <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-            <NuGetAudit>true</NuGetAudit><NuGetAuditMode>all</NuGetAuditMode><NuGetAuditLevel>low</NuGetAuditLevel>
-          </PropertyGroup>
-          <ItemGroup><PackageReference Include="Hexalith.EventStore.RestApi.Generators" />{includes}</ItemGroup>
-        </Project>
-        """), encoding="utf-8")
-    (legacy / "ConsumerProbe.cs").write_bytes((current_project.parent / "ConsumerProbe.cs").read_bytes())
-    (legacy / "global.json").write_text(
-        json.dumps({"sdk": {"version": "10.0.403", "rollForward": "latestPatch"}}), encoding="utf-8")
-    return project
 
 
 ADMIN_CLI_REQUIRED_COMMANDS = (

@@ -52,6 +52,14 @@ public class AccessControlPolicyTests {
         Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
             "src", "Hexalith.EventStore.AppHost", "DaprComponents", "statestore.yaml"));
 
+    private static readonly string LocalOperationalStateStorePath = Path.GetFullPath(
+        Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Hexalith.EventStore.AppHost", "DaprComponents", "operational-statestore.yaml"));
+
+    private static readonly string LocalTenantsStateStorePath = Path.GetFullPath(
+        Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Hexalith.EventStore.AppHost", "DaprComponents", "statestore-tenants.yaml"));
+
     private static readonly string ProductionStateStorePostgresPath = Path.GetFullPath(
         Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
             "deploy", "dapr", "statestore-postgresql.yaml"));
@@ -366,12 +374,12 @@ public class AccessControlPolicyTests {
             LoadYaml(ProductionPubSubKafkaPath),
             "production Kafka pub/sub");
 
-        // State store scopes: the local self-hosted profile additionally scopes the tenants domain module,
-        // which shares EventStore's state store (A4 shared-infrastructure module). Production configs remain
-        // restricted to eventstore and eventstore-admin. NOTE: whether tenants should ALSO share the production
-        // state store is an open topology decision — the deploy/dapr/statestore-*.yaml files were not updated to
-        // add tenants, so this guard intentionally encodes the current local/production divergence.
-        VerifyLocalStateStoreScopes(LoadYaml(LocalStateStorePath), "local state store");
+        // State store scopes (AD-5, Story 5.6): the local self-hosted profile isolates EventStore's actor
+        // statestore exclusively to eventstore, scopes operational-statestore to eventstore and eventstore-admin,
+        // and scopes tenants-statestore exclusively to tenants. Production deploy configs remain owned by Story 5.7.
+        VerifyLocalStateStoreScopes(LoadYaml(LocalStateStorePath), "local actor state store");
+        VerifyStateStoreScopes(LoadYaml(LocalOperationalStateStorePath), "local operational state store");
+        VerifyTenantsStateStoreScopes(LoadYaml(LocalTenantsStateStorePath), "local tenants state store");
         VerifyStateStoreScopes(LoadYaml(ProductionStateStorePostgresPath), "production PostgreSQL state store");
         VerifyStateStoreScopes(LoadYaml(ProductionStateStoreCosmosPath), "production Cosmos DB state store");
     }
@@ -652,18 +660,27 @@ public class AccessControlPolicyTests {
     }
 
     /// <summary>
-    /// Verifies that the local self-hosted state-store scopes contain eventstore, eventstore-admin, and the
-    /// tenants domain module (which shares EventStore's state store in the local profile, A4). Distinct from
-    /// <see cref="VerifyStateStoreScopes"/>, which enforces the stricter eventstore/eventstore-admin-only set
-    /// used for the production deploy configs.
+    /// Verifies that the local actor state store scopes contain ONLY <c>eventstore</c> (AD-5, Story 5.6).
     /// </summary>
     private static void VerifyLocalStateStoreScopes(Dictionary<string, object> doc, string componentName) {
         List<object>? scopes = doc.TryGetValue("scopes", out object? scopesObj) ? scopesObj as List<object> : null;
         _ = scopes.ShouldNotBeNull($"{componentName} must have a scopes section");
         scopes.ShouldNotBeEmpty($"{componentName} scopes section must have at least one entry");
 
-        scopes.Select(scope => scope?.ToString()).ShouldBe(["eventstore", "eventstore-admin", "tenants"], ignoreOrder: true,
-            customMessage: $"{componentName} scopes must contain eventstore, eventstore-admin, and the tenants domain module");
+        scopes.Select(scope => scope?.ToString()).ShouldBe(["eventstore"], ignoreOrder: true,
+            customMessage: $"{componentName} scopes must contain ONLY eventstore");
+    }
+
+    /// <summary>
+    /// Verifies that the local Tenants state store scopes contain ONLY <c>tenants</c> (AD-5, Story 5.6).
+    /// </summary>
+    private static void VerifyTenantsStateStoreScopes(Dictionary<string, object> doc, string componentName) {
+        List<object>? scopes = doc.TryGetValue("scopes", out object? scopesObj) ? scopesObj as List<object> : null;
+        _ = scopes.ShouldNotBeNull($"{componentName} must have a scopes section");
+        scopes.ShouldNotBeEmpty($"{componentName} scopes section must have at least one entry");
+
+        scopes.Select(scope => scope?.ToString()).ShouldBe(["tenants"], ignoreOrder: true,
+            customMessage: $"{componentName} scopes must contain ONLY tenants");
     }
 
     /// <summary>

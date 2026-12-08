@@ -70,3 +70,8 @@ spec:
         retry: defaultRetry
         timeout: daprSidecar
         circuitBreaker: defaultBreaker
+      # Non-actor operational/read-model/Admin state store resiliency (AD-5, Story 5.6).
+      operational-statestore:
+        retry: defaultRetry
+        timeout: daprSidecar
+        circuitBreaker: defaultBreaker

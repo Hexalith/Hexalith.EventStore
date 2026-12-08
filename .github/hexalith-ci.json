@@ -1,0 +1,69 @@
+{
+  "additionalSdkVersion": "10.0.404",
+  "aspire": true,
+  "browsers": true,
+  "buildProjects": [],
+  "buildsTag": "v6.17.0",
+  "ciTimeoutMinutes": 180,
+  "codeql": [
+    "csharp",
+    "python",
+    "javascript-typescript"
+  ],
+  "dapr": true,
+  "docs": "warn",
+  "dotnetTools": false,
+  "hooks": [
+    "after-unit-tests",
+    "after-integration-tests",
+    "nightly"
+  ],
+  "jobs": {
+    "payload-azure": {
+      "environment": "payload-protection-azure-conformance",
+      "preparation": "build-only",
+      "runner": {
+        "group": "payload-protection-azure-private-ephemeral",
+        "labels": [
+          "self-hosted",
+          "linux",
+          "x64"
+        ]
+      },
+      "secrets": [
+        "PAYLOAD_AZURE_AUTHORITY_JSON",
+        "PAYLOAD_AZURE_CUSTODY_JSON"
+      ],
+      "timeoutMinutes": 45,
+      "trigger": "manual"
+    }
+  },
+  "moduleManifest": null,
+  "nativeBuildReuse": false,
+  "nightlyTimeoutMinutes": 120,
+  "npmWorkspaces": [],
+  "publishedBuilds": null,
+  "registry": false,
+  "releaseTimeoutMinutes": 60,
+  "schema": "hexalith.ci.v1",
+  "solution": "Hexalith.EventStore.CI.slnx",
+  "submodules": [
+    "references/Hexalith.Tenants",
+    "references/Hexalith.Platform",
+    "references/Hexalith.FrontComposer"
+  ],
+  "tests": {
+    "exclude": {
+      "tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj": "after-integration-tests",
+      "tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests.csproj": "payload-azure",
+      "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.csproj": "after-integration-tests",
+      "tests/Hexalith.EventStore.PayloadProtection.Tests/Hexalith.EventStore.PayloadProtection.Tests.csproj": "after-unit-tests",
+      "tests/Hexalith.EventStore.PublishedCompatibility.Tests/Hexalith.EventStore.PublishedCompatibility.Tests.csproj": "after-integration-tests",
+      "tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Hexalith.EventStore.Server.LiveSidecar.Tests.csproj": "after-integration-tests"
+    },
+    "failSkips": false,
+    "integration": [],
+    "minimumExpectedTests": {}
+  },
+  "windowsCheckout": null
+}

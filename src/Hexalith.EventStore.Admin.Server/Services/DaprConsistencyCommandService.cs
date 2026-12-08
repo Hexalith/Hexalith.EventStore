@@ -1,7 +1,6 @@
 using Hexalith.EventStore.Contracts.Routing;
 using System.Collections.Concurrent;
 using System.Net;
-using System.Text.Json;
 
 using Dapr.Client;
 
@@ -414,7 +413,7 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
             try {
                 switch (checkType) {
                     case ConsistencyCheckType.SnapshotIntegrity:
-                        await CheckSnapshotIntegrityAsync(stream, anomalies, ct).ConfigureAwait(false);
+                        CheckSnapshotIntegrity(stream, anomalies);
                         break;
                     case ConsistencyCheckType.MetadataConsistency:
                         CheckMetadataConsistency(stream, anomalies, streamReadCompleted);
@@ -769,7 +768,12 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
             projection.LastProcessedPosition,
             projection.LastProcessedUtc);
 
-    private async Task CheckSnapshotIntegrityAsync(StreamSummary stream, List<ConsistencyAnomaly> anomalies, CancellationToken ct) {
+    /// <summary>
+    /// Snapshot integrity uses <see cref="StreamSummary"/> evidence without probing raw
+    /// <c>{tenant}:{domain}:{aggregateId}:snapshot</c> keys in the generic DAPR state store
+    /// (AD-5 / Story 5.6: actor-owned snapshot keys belong exclusively to <c>eventstore</c>).
+    /// </summary>
+    private static void CheckSnapshotIntegrity(StreamSummary stream, List<ConsistencyAnomaly> anomalies) {
         // Check: no snapshot for aggregate with > 100 events
         if (!stream.HasSnapshot && stream.EventCount > 100) {
             anomalies.Add(new ConsistencyAnomaly(
@@ -783,37 +787,6 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
                 null,
                 ExpectedSequence: null,
                 ActualSequence: null));
-        }
-
-        if (!stream.HasSnapshot) {
-            return;
-        }
-
-        string snapshotKey = $"{stream.TenantId}:{stream.Domain}:{stream.AggregateId}:snapshot";
-        try {
-            object? snapshot = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
-                .GetStateAsync<object>(_options.StateStoreName, snapshotKey, cancellationToken: ct), ct)
-                .ConfigureAwait(false);
-            if (TryExtractLong(snapshot, "sequenceNumber", "SequenceNumber", "sequence", "Sequence", "lastSequence", "LastSequence", "position", "Position") is long snapshotSequence
-                && snapshotSequence > stream.LastEventSequence) {
-                anomalies.Add(new ConsistencyAnomaly(
-                    UniqueIdHelper.GenerateSortableUniqueStringId(),
-                    ConsistencyCheckType.SnapshotIntegrity,
-                    AnomalySeverity.Error,
-                    stream.TenantId,
-                    stream.Domain,
-                    stream.AggregateId,
-                    "Snapshot sequence is ahead of latest event sequence.",
-                    null,
-                    stream.LastEventSequence,
-                    snapshotSequence));
-            }
-        }
-        catch (OperationCanceledException) {
-            throw;
-        }
-        catch (Exception) {
-            _logger.LogDebug("Snapshot consistency read unavailable: FailureClass=SnapshotReadUnavailable");
         }
     }
 
@@ -857,55 +830,6 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
                 ExpectedSequence: stream.LastEventSequence,
                 ActualSequence: stream.EventCount));
         }
-    }
-
-    private static long? TryExtractLong(object? source, params string[] candidateNames) {
-        if (source is null) {
-            return null;
-        }
-
-        if (source is JsonElement json) {
-            foreach (string name in candidateNames) {
-                if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty(name, out JsonElement property)) {
-                    if (property.ValueKind == JsonValueKind.Number && property.TryGetInt64(out long number)) {
-                        return number;
-                    }
-
-                    if (property.ValueKind == JsonValueKind.String && long.TryParse(property.GetString(), out long parsed)) {
-                        return parsed;
-                    }
-                }
-            }
-
-            return null;
-        }
-
-        Type type = source.GetType();
-        foreach (string name in candidateNames) {
-            System.Reflection.PropertyInfo? property = type.GetProperty(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
-            if (property is null) {
-                continue;
-            }
-
-            object? value = property.GetValue(source);
-            if (value is null) {
-                continue;
-            }
-
-            if (value is long longValue) {
-                return longValue;
-            }
-
-            if (value is int intValue) {
-                return intValue;
-            }
-
-            if (long.TryParse(value.ToString(), out long parsedValue)) {
-                return parsedValue;
-            }
-        }
-
-        return null;
     }
 
     private async Task FailCheckAsync(string key, ConsistencyCheckResult current, string errorMessage) {

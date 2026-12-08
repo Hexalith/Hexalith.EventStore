@@ -17,6 +17,7 @@ import re
 import secrets
 import hmac
 import atexit
+import selectors
 import shlex
 import shutil
 import subprocess
@@ -35,6 +36,7 @@ TRUST_FIELDS = set('issuer audience tenantId keyFamily keyVersion publicAnchorId
 MAX_EXACT_INTEGER = 9007199254740991
 MAX_NATIVE_LONG = 9223372036854775807
 MAX_OBSERVATION_BYTES = 16 * 1024 * 1024
+MAX_STDERR_BYTES = 64 * 1024
 OBSERVATION_VERIFICATION_SECONDS = 30
 COMMITMENT_FIELDS = frozenset({
     'Owner', 'Repository', 'RequiredArtifact', 'TargetVersionOrCommit', 'TargetIntegrationDate',
@@ -53,6 +55,116 @@ class ValidatedRoleConfigurations(dict):
 
 class Failed(Exception):
     """An authenticated observation contradicts the required contract."""
+
+
+class SubprocessOutputExceeded(Exception):
+    """Child process exceeded bounded stdout or stderr limits before completing."""
+
+
+def bounded_subprocess_run(command, *, input=None, env=None, cwd=None, timeout=60,
+                           max_stdout=MAX_OBSERVATION_BYTES, max_stderr=MAX_STDERR_BYTES):
+    """Stream child pipes with incremental stdout/stderr caps and a monotonic timeout."""
+    stdin_bytes = b'' if input is None else input
+    stdin_mode = subprocess.PIPE if input is not None else subprocess.DEVNULL
+    process = subprocess.Popen(command, stdin=stdin_mode, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=env, cwd=cwd)
+    selector = selectors.DefaultSelector()
+    stdout_chunks, stderr_chunks = [], []
+    stdout_bytes, stderr_bytes = 0, 0
+    stdin_view = memoryview(stdin_bytes)
+    stdin_offset = 0
+    deadline = time.monotonic() + max(0.0, float(timeout))
+
+    def close_stream(stream):
+        if stream is None:
+            return
+        try:
+            selector.unregister(stream)
+        except (KeyError, ValueError):
+            pass
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+    def terminate():
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+    try:
+        for stream in (process.stdout, process.stderr):
+            os.set_blocking(stream.fileno(), False)
+            selector.register(stream, selectors.EVENT_READ)
+        if process.stdin is not None:
+            if len(stdin_view) == 0:
+                process.stdin.close()
+            else:
+                os.set_blocking(process.stdin.fileno(), False)
+                selector.register(process.stdin, selectors.EVENT_WRITE)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                terminate()
+                raise subprocess.TimeoutExpired(command, timeout)
+            events = selector.select(timeout=remaining)
+            if not events:
+                terminate()
+                raise subprocess.TimeoutExpired(command, timeout)
+            for key, _ in events:
+                stream = key.fileobj
+                if stream is process.stdin:
+                    try:
+                        written = os.write(stream.fileno(), stdin_view[stdin_offset:])
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        close_stream(stream)
+                        continue
+                    if written == 0:
+                        close_stream(stream)
+                    else:
+                        stdin_offset += written
+                        if stdin_offset >= len(stdin_view):
+                            close_stream(stream)
+                else:
+                    is_stdout = stream is process.stdout
+                    limit = max_stdout if is_stdout else max_stderr
+                    current = stdout_bytes if is_stdout else stderr_bytes
+                    try:
+                        chunk = os.read(stream.fileno(), min(65536, max(1, limit - current + 1)))
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        close_stream(stream)
+                        continue
+                    if not chunk:
+                        close_stream(stream)
+                        continue
+                    if is_stdout:
+                        stdout_bytes += len(chunk)
+                        if stdout_bytes > max_stdout:
+                            terminate()
+                            raise SubprocessOutputExceeded('stdout')
+                        stdout_chunks.append(chunk)
+                    else:
+                        stderr_bytes += len(chunk)
+                        if stderr_bytes > max_stderr:
+                            terminate()
+                            raise SubprocessOutputExceeded('stderr')
+                        stderr_chunks.append(chunk)
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            returncode = process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            terminate()
+            raise
+        return subprocess.CompletedProcess(command, returncode, b''.join(stdout_chunks), b''.join(stderr_chunks))
+    finally:
+        for stream in (process.stdin, process.stdout, process.stderr):
+            close_stream(stream)
+        selector.close()
+        terminate()
 
 
 def canonical(value):
@@ -206,12 +318,18 @@ def pinned_file(path, expected):
 
 
 def anchor_identity(path):
-    result = subprocess.run(['openssl', 'pkey', '-pubin', '-in', str(path), '-text', '-noout'],
-                            capture_output=True, timeout=10)
-    if result.returncode or b'prime256v1' not in result.stdout:
+    try:
+        result = bounded_subprocess_run(['openssl', 'pkey', '-pubin', '-in', str(path), '-text', '-noout'],
+                                        timeout=10, max_stdout=65536)
+        if result.returncode or b'prime256v1' not in result.stdout:
+            raise Blocked('P256_PUBLIC_ANCHOR_REQUIRED')
+        der = bounded_subprocess_run(['openssl', 'pkey', '-pubin', '-in', str(path), '-outform', 'DER'],
+                                     timeout=10, max_stdout=16384)
+    except SubprocessOutputExceeded:
+        raise Blocked('P256_PUBLIC_ANCHOR_REQUIRED') from None
+    if der.returncode:
         raise Blocked('P256_PUBLIC_ANCHOR_REQUIRED')
-    der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', str(path), '-outform', 'DER'], stderr=subprocess.DEVNULL, timeout=10)
-    return digest(der)
+    return digest(der.stdout)
 
 
 def role_credential_name(reference):
@@ -301,13 +419,20 @@ def resolved_application_assets(entry, host, template):
         project = directory / 'RuntimeClosure.csproj'
         shutil.copyfile(source / 'RuntimeClosure.csproj', project)
         shutil.copyfile(source / 'Program.cs', directory / 'Program.cs')
-        build = subprocess.run([str(build_host), 'build', str(project), '-c', 'Debug', '-nodeReuse:false', '--nologo', '-o', str(directory / 'out')],
-                               cwd=directory, capture_output=True, timeout=120, env={'PATH': os.defpath, 'LANG': 'C.UTF-8', 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'})
+        try:
+            build = bounded_subprocess_run([str(build_host), 'build', str(project), '-c', 'Debug', '-nodeReuse:false', '--nologo', '-o', str(directory / 'out')],
+                                           cwd=directory, timeout=120, max_stderr=1024 * 1024,
+                                           env={'PATH': os.defpath, 'LANG': 'C.UTF-8', 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'})
+        except SubprocessOutputExceeded:
+            raise Blocked('TRUSTED_RUNTIME_RESOLVER_UNAVAILABLE') from None
         if build.returncode:
             raise Blocked('TRUSTED_RUNTIME_RESOLVER_UNAVAILABLE')
         _RUNTIME_RESOLVER = directory / 'out/RuntimeClosure.dll'
-    result = subprocess.run([str(host), str(_RUNTIME_RESOLVER), str(entry), str(template)], capture_output=True, timeout=15,
-                            env={'PATH': os.defpath, 'LANG': 'C.UTF-8', 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'})
+    try:
+        result = bounded_subprocess_run([str(host), str(_RUNTIME_RESOLVER), str(entry), str(template)], timeout=15,
+                                        env={'PATH': os.defpath, 'LANG': 'C.UTF-8', 'DOTNET_CLI_TELEMETRY_OPTOUT': '1'})
+    except SubprocessOutputExceeded:
+        raise Blocked('APPLICATION_DEPENDENCY_RESOLUTION_FAILED') from None
     if result.returncode or len(result.stdout) > MAX_OBSERVATION_BYTES:
         raise Blocked('APPLICATION_DEPENDENCY_RESOLUTION_FAILED')
     return strict_json(result.stdout)
@@ -445,10 +570,12 @@ class CapabilityTrustSnapshot:
                 raw = public_pin_bytes(path, expected, budget)
                 # Normalize point encoding before comparing actual keys across PEM encodings.
                 try:
-                    result = subprocess.run(['openssl', 'ec', '-pubin', '-conv_form', 'uncompressed', '-outform', 'DER'],
-                                            input=raw, capture_output=True, timeout=budget.remaining())
+                    result = bounded_subprocess_run(['openssl', 'ec', '-pubin', '-conv_form', 'uncompressed', '-outform', 'DER'],
+                                                    input=raw, timeout=budget.remaining(), max_stdout=16384)
                 except subprocess.TimeoutExpired:
                     raise Blocked('OBSERVATION_VERIFICATION_DEADLINE') from None
+                except SubprocessOutputExceeded:
+                    raise Blocked('P256_PUBLIC_ANCHOR_REQUIRED') from None
                 prefix = bytes.fromhex('3059301306072A8648CE3D020106082A8648CE3D03010703420004')
                 if result.returncode or len(result.stdout) != 91 or not result.stdout.startswith(prefix):
                     raise Blocked('P256_PUBLIC_ANCHOR_REQUIRED')
@@ -607,10 +734,12 @@ def validate_capability_signature(payload, jws, trust, roles, snapshot=None):
             signature_path.write_bytes(p1363_der(raw))
             public_path.write_bytes(public_bytes)
             try:
-                result = subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(public_path), '-signature', str(signature_path)],
-                                        input=(encoded + '.' + base64url(payload_bytes)).encode('ascii'), capture_output=True, timeout=snapshot.budget.remaining())
+                result = bounded_subprocess_run(['openssl', 'dgst', '-sha256', '-verify', str(public_path), '-signature', str(signature_path)],
+                                                input=(encoded + '.' + base64url(payload_bytes)).encode('ascii'), timeout=snapshot.budget.remaining(), max_stdout=16384)
             except subprocess.TimeoutExpired:
                 raise Blocked('OBSERVATION_VERIFICATION_DEADLINE') from None
+            except SubprocessOutputExceeded:
+                raise Failed('CAPABILITY_SIGNATURE_INVALID') from None
         require(result.returncode == 0, 'CAPABILITY_SIGNATURE_INVALID')
         snapshot.verified.add(cache_key)
     snapshot.budget.remaining()
@@ -1041,8 +1170,11 @@ def verify_statement(statement, signature, anchor, directory):
     durable_bytes = p1363_der(raw)
     with signature_path.open('xb') as stream:
         stream.write(durable_bytes)
-    result = subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(anchor), '-signature', str(signature_path)],
-                            input=canonical(statement), capture_output=True, timeout=10)
+    try:
+        result = bounded_subprocess_run(['openssl', 'dgst', '-sha256', '-verify', str(anchor), '-signature', str(signature_path)],
+                                        input=canonical(statement), timeout=10, max_stdout=16384)
+    except SubprocessOutputExceeded:
+        raise Blocked('SIGNED_ROLE_PROOF_INVALID') from None
     if result.returncode:
         raise Blocked('SIGNED_ROLE_PROOF_INVALID')
 
@@ -1113,10 +1245,13 @@ class Role:
         pinned_file(self.config['publicAnchorFile'], self.config['publicAnchorSha256'])
         inventory = revalidate_installation(self.config, self.engine)
         self.trust_snapshot.recheck_pins(VerificationBudget())
-        result = subprocess.run([self.config['executable']], input=canonical(request), capture_output=True, timeout=60,
-                                env=isolated_environment(self.config['credentialReference'], Path(read_json(self.config['installationManifest'])['dotnetHost']).parent,
-                                                         accepted_role_configuration(self.config, self.name, inventory)))
-        if result.returncode or len(result.stdout) > 16 * 1024 * 1024:
+        try:
+            result = bounded_subprocess_run([self.config['executable']], input=canonical(request), timeout=60,
+                                            env=isolated_environment(self.config['credentialReference'], Path(read_json(self.config['installationManifest'])['dotnetHost']).parent,
+                                                                     accepted_role_configuration(self.config, self.name, inventory)))
+        except SubprocessOutputExceeded:
+            raise Blocked('ROLE_RESULT_UNCERTAIN') from None
+        if result.returncode or len(result.stdout) > MAX_OBSERVATION_BYTES:
             raise Blocked('ROLE_RESULT_UNCERTAIN')
         try:
             envelope = strict_json(result.stdout)

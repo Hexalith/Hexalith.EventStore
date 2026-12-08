@@ -732,14 +732,13 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
 
         recorded_runs: list[tuple[str, ...]] = []
 
-        def fake_run(*arguments: str, environment: dict | None = None) -> None:
-            recorded_runs.append(arguments)
+        def fake_run(arguments: list[str] | tuple[str, ...], **_kwargs: object) -> None:
+            recorded_runs.append(tuple(str(arg) for arg in arguments))
 
         with tempfile.TemporaryDirectory(prefix="ci-offline-mock-") as tmp:
             with (
-                mock.patch.object(module, "test", return_value=None),
-                mock.patch.object(module, "run", side_effect=fake_run),
-                mock.patch.object(module, "commitlint_fixture_environment", return_value={}),
+                mock.patch.object(module, "run_dotnet_test", return_value=None),
+                mock.patch.object(module.subprocess, "run", side_effect=fake_run),
             ):
                 module.offline(Path(tmp))
 
@@ -784,8 +783,9 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
         locked_inputs = v2_lock["inputs"]
         self.assertEqual(61, len(locked_inputs))
 
+        from dapr_runtime_qualification import source_input
         for relpath, expected_sha256 in locked_inputs.items():
-            file_path = ROOT / relpath
+            file_path = source_input(v2_lock, ROOT, relpath, expected_sha256)
             self.assertTrue(file_path.is_file(), f"Missing v2 locked file: {relpath}")
             actual_sha256 = hashlib.sha256(file_path.read_bytes()).hexdigest()
             self.assertEqual(expected_sha256, actual_sha256, f"Locked Phase A file drifted: {relpath}")

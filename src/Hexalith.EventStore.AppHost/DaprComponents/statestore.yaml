@@ -1,23 +1,12 @@
-# DAPR State Store Component -- Local Development (D1, NFR13)
-# =============================================================
-# Redis-backed state store for actor state, snapshots, and command status tracking.
-# Composite key pattern: {tenant}||{domain}||{aggregateId} (D1)
+# DAPR Actor State Store Component -- Local Development (D1, AD-5, NFR13)
+# =========================================================================
+# Redis-backed actor state store scoped EXCLUSIVELY to the eventstore app-id (Redis DB 0).
+# Non-actor operational/read-model/Admin state lives in operational-statestore (Redis DB 1).
+# Tenants read-model state lives in tenants-statestore (Redis DB 2).
 #
-# Command Status TTL (D2):
-#   The 24-hour default TTL for command status entries is set at the APPLICATION level
-#   via DaprClient.SaveStateAsync metadata (ttlInSeconds: 86400), NOT at the component level.
-#   Redis supports per-key TTL natively. PostgreSQL state store uses a cleanup routine.
-#   This design keeps the component config backend-agnostic (NFR27, NFR29).
-#
-# Component Scoping (AC #2, AC #4, AC #13):
-#   eventstore accesses actor state, snapshots, and command status.
-#   eventstore-admin reads admin indexes and performs direct health/state probes.
-#   Domain services (sample) have zero state store access -- no read, no write.
-#
-# Adding New Domain Services:
-#   DO NOT add new domain services to scopes. Domain services have zero state store
-#   access (D4). If a domain service needs configuration data, use a separate scoped
-#   component (not the actor state store).
+# Component Scoping (AD-5, Story 5.6):
+#   ONLY eventstore may mount or access this actor state store.
+#   eventstore-admin, tenants, sample, UI hosts, and API hosts have ZERO access to statestore.
 apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
@@ -36,18 +25,12 @@ spec:
       value: "localhost:6379"
     - name: redisPassword
       value: ""
+    - name: redisDB
+      value: "0"
     - name: actorStateStore
       value: "true"
     - name: keyPrefix
-      # Required so eventstore-admin reads the same EventStore state keys as the
-      # eventstore app-id in local Aspire and copied Docker Compose deployments.
       value: "none"
-# Component-level scoping: eventstore, eventstore-admin, and tenants can access this state store.
-# Actors run in-process under the eventstore app-id. Admin.Server performs read-only
-# admin queries and health probes. Tenants shares EventStore infrastructure for its
-# aggregate/projection state. Other domain services (sample) have zero state store
-# access -- no read, no write. This enforces the zero-trust posture (D4).
+# Strict single-app scoping (AD-5): only eventstore hosts AggregateActor and its actor state.
 scopes:
   - eventstore
-  - eventstore-admin
-  - tenants

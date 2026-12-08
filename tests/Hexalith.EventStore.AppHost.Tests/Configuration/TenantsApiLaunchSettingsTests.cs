@@ -149,7 +149,7 @@ public class TenantsApiLaunchSettingsTests
             tenantsSidecarOptions.AppId.ShouldBe("tenants");
             tenantsSidecarOptions.EnableAppHealthCheck.ShouldBe(true);
             tenantsSidecarOptions.AppHealthCheckPath.ShouldBe("/alive");
-            GetReferencedComponentNames(tenantsSidecar).ShouldBe(["pubsub", "statestore"]);
+            GetReferencedComponentNames(tenantsSidecar).ShouldBe(["tenants-statestore"]);
             GetReferencedResourceNames(tenants).ShouldContain("eventstore");
             GetWaitedResourceNames(tenants).ShouldContain("eventstore");
 
@@ -157,6 +157,8 @@ public class TenantsApiLaunchSettingsTests
             DaprSidecarOptions tenantsApiSidecarOptions = GetOptions(tenantsApiSidecar);
             tenantsApiSidecarOptions.AppId.ShouldBe("tenants-api");
             GetReferencedComponentNames(tenantsApiSidecar).ShouldBeEmpty();
+            string tenantsApiEmptyDir = tenantsApiSidecarOptions.ResourcesPaths.ShouldNotBeNull().ShouldHaveSingleItem();
+            Directory.GetFileSystemEntries(tenantsApiEmptyDir).ShouldBeEmpty();
             GetReferencedResourceNames(tenantsApi).ShouldContain("eventstore");
             GetWaitedResourceNames(tenantsApi).ShouldContain("eventstore");
         }

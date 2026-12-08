@@ -924,4 +924,50 @@ public class DaprConsistencyCommandServiceTests {
         (await timelineCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5))).ShouldBeTrue();
         scanToken.IsCancellationRequested.ShouldBeTrue();
     }
+
+    [Fact]
+    public async Task CheckStream_SnapshotIntegrity_WhenHasSnapshotTrue_DoesNotProbeRawSnapshotStateKey() {
+        // Story 5.6 (R9 / AD-5): consistency snapshot checks must NOT call generic GetStateAsync
+        // on {tenant}:{domain}:{id}:snapshot; they rely on supported StreamSummary evidence only.
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        IStreamQueryService streamQuery = Substitute.For<IStreamQueryService>();
+        ConfigureDefaultDaprNoise(daprClient);
+
+        StreamSummary stream = CreateStream(eventCount: 250, lastSeq: 250, hasSnapshot: true);
+        DaprConsistencyCommandService service = CreateService(daprClient, streamQuery);
+
+        ConsistencyStreamCheckOutcome outcome = await service.CheckStreamAsync(
+            stream,
+            [ConsistencyCheckType.SnapshotIntegrity],
+            CancellationToken.None);
+
+        outcome.Anomalies.ShouldBeEmpty();
+        _ = await daprClient.DidNotReceive().GetStateAsync<object>(
+            Arg.Any<string>(),
+            Arg.Is<string>(key => key.EndsWith(":snapshot", StringComparison.Ordinal)),
+            cancellationToken: Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CheckStream_SnapshotIntegrity_WhenNoSnapshotAndLargeStream_ReportsWarningWithoutStateProbe() {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        IStreamQueryService streamQuery = Substitute.For<IStreamQueryService>();
+        ConfigureDefaultDaprNoise(daprClient);
+
+        StreamSummary stream = CreateStream(eventCount: 150, lastSeq: 150, hasSnapshot: false);
+        DaprConsistencyCommandService service = CreateService(daprClient, streamQuery);
+
+        ConsistencyStreamCheckOutcome outcome = await service.CheckStreamAsync(
+            stream,
+            [ConsistencyCheckType.SnapshotIntegrity],
+            CancellationToken.None);
+
+        ConsistencyAnomaly anomaly = outcome.Anomalies.ShouldHaveSingleItem();
+        anomaly.CheckType.ShouldBe(ConsistencyCheckType.SnapshotIntegrity);
+        anomaly.Severity.ShouldBe(AnomalySeverity.Warning);
+        _ = await daprClient.DidNotReceive().GetStateAsync<object>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+    }
 }

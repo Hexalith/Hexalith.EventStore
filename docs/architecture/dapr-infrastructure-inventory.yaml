@@ -2,17 +2,17 @@
 # Owned by Story 3.17 (Dapr Boundary Inventory and Enforcement).
 # Bound to references/Hexalith.Builds gitlink and verified by DaprInfrastructureBoundaryTests.
 schema_version: 1
-updated: '2026-12-06'
+updated: '2026-12-07'
 conformance_status: partial-unresolved
 status: partial-unresolved
 policy: _bmad-output/planning-artifacts/prd.md#84-dapr-infrastructure-boundary
 owner_story: 3-17-dapr-boundary-inventory-and-enforcement
 exception_register: docs/architecture/dapr-infrastructure-exceptions.yaml
 boundary_guide: docs/concepts/dapr-infrastructure-boundary.md
-builds_gitlink: e4c75d97deb0a22ea277dcffe4712f65ba62aad0
+builds_gitlink: 2a7c80630e4fe2a13b322fd4c1d9410adf64fa9a
 
 bound_versions:
-  dapr_runtime: '1.19.2'
+  dapr_runtime: '1.19.3'
   dapr_sdk: '1.19.1'
   dapr_cli: '1.19.1'
   aspire_apphost_sdk: '17.0.1'
@@ -28,7 +28,10 @@ profiles:
   - id: development-apphost
     status: active-development-fixture
     description: >-
-      Local Aspire AppHost composition using Redis statestore (keyPrefix: none) and local sidecars.
+      Local Aspire AppHost composition using isolated Redis components: statestore (actorStateStore=true,
+      Redis DB 0, eventstore-only), operational-statestore (actorStateStore=false, keyPrefix=none, Redis DB 1,
+      eventstore + eventstore-admin), tenants-statestore (actorStateStore=false, keyPrefix=none, Redis DB 2,
+      tenants-only), tracked pubsub.yaml, and resiliency.yaml mounted via isolated staging directories.
       Test fixture only; never substitutes for Platform composition or AD-26 production qualification.
   - id: production-postgresql-kafka-v1
     status: target-unqualified
@@ -419,8 +422,8 @@ operations:
       production-postgresql-kafka-v1: unqualified
     disposition: unqualified
     owner: Platform state and EventStore owners
-    owner_story: 5-6-apphost-and-local-module-binding-parity
-    qualification_evidence: Static call sites mapped; per-component ETag, TTL, transaction scope, and separation from actor statestore pending Stories 5.6/5.7.
+    owner_story: 5-7-production-dapr-component-acl-and-role-isolation
+    qualification_evidence: Story 5.6 separated AppHost non-actor operational/read-model/Admin state onto operational-statestore (Redis DB 1) and tenants onto tenants-statestore (Redis DB 2); production state component split and DB role isolation remain Story 5.7.
     review_removal_trigger: Re-qualify when state component split, migration, or backend component version changes.
 
   - row_id: rt-dapr-pubsub-domain-events
@@ -632,6 +635,8 @@ operations:
       - src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj
       - src/Hexalith.EventStore.AppHost/Program.cs
       - src/Hexalith.EventStore.AppHost/DaprComponents/
+      - src/Hexalith.EventStore.AppHost/DaprComponents/operational-statestore.yaml
+      - src/Hexalith.EventStore.AppHost/DaprComponents/statestore-tenants.yaml
       - src/Hexalith.EventStore.AppHost/DaprComponents/statestore-subscriber-proof.yaml
       - deploy/dapr/
       - samples/dapr-components/
@@ -647,11 +652,12 @@ operations:
       deferred-cosmos-servicebus-rabbitmq: deferred
     disposition: unqualified
     owner: Platform deployment owner
-    owner_story: 5-6-apphost-and-local-module-binding-parity
+    owner_story: 5-7-production-dapr-component-acl-and-role-isolation
     qualification_evidence: >-
-      AppHost/deploy discrepancies documented in actor_state_matrix (pubsub.yaml/resiliency.yaml not loaded by AppHost,
-      statestore-subscriber-proof.yaml dev-only subscriber-proof-state component scoped to eventstore-test-subscriber with keyPrefix=appid,
-      {env:...} placeholders vs OpenBao secretKeyRef, keyPrefix drift, missing eventstore-operations/tenants scopes).
+      Story 5.6 resolved AppHost component loading, isolated per-component/resiliency/empty staging directories,
+      literal Redis coordinates in pubsub.yaml, and AD-5 local store separation (statestore DB 0, operational-statestore DB 1,
+      tenants-statestore DB 2, isolated subscriber-proof-state). Production deploy/dapr/ templates ({env:...} placeholders vs
+      OpenBao secretKeyRef, keyPrefix drift, DB roles, eventstore-operations/tenants scopes) remain Story 5.7.
     review_removal_trigger: Re-verify whenever AppHost resources, DaprComponents, or deploy/dapr/ manifests change.
 
   - row_id: prov-aspire-shared-resources
@@ -853,17 +859,17 @@ operations:
       - src/Hexalith.EventStore.Admin.Server/Services/DaprHealthHistoryCollector.cs
     provenance: direct-source
     guarantees:
-      - UNRESOLVED GAP (2026-11-09 ownership audit + AD-5/5.6 handoff): Admin.Server composes Dapr private actor keys ({appId}||{actorType}||{actorId}||{stateKey}) via generic GetStateAsync, calls raw HTTP v1.0/actors/.../state, probes snapshot keys via generic GetStateAsync, and writes admin state into shared statestore
-      - Conflicts with AD-1/AD-3/AD-5 per-app actorStateStore isolation and eventstore-admin read-only PostgreSQL role
-    dapr_api_or_component: Generic DaprClient GetStateAsync/SaveStateAsync on shared statestore + raw HTTP v1.0/actors/.../state (UNRESOLVED)
+      - Story 5.6 (BCP-2026-0506) retired ComposeActorStateKey generic GetStateAsync private actor-key reads and generic :snapshot GetStateAsync probes, and moved local AppHost Admin state onto operational-statestore (Redis DB 1)
+      - Remaining gap: raw owner-sidecar HTTP GET v1.0/actors/.../state (when EventStoreDaprHttpEndpoint is configured) and production PostgreSQL read-only DB role isolation remain owned by Stories 5.7 and 7.19
+    dapr_api_or_component: Raw HTTP v1.0/actors/.../state (owner-sidecar dev/configured binding) + Admin operational state on operational-statestore (production DB role isolation pending Story 5.7/7.19)
     profiles:
-      development-apphost: unresolved
+      development-apphost: bounded-tooling
       production-postgresql-kafka-v1: unresolved
     disposition: unresolved
     owner: Admin Server and Platform state owners
-    owner_story: 5-6-apphost-and-local-module-binding-parity
-    qualification_evidence: Known unresolved boundary gap; blocks AD-34 conformance and AD-5/G-APPEND writer isolation until repaired in Stories 5.6, 5.7, 3.18, and 7.19.
-    review_removal_trigger: Remove unresolved status only after Stories 5.6/5.7 move Admin state off actor statestore, retire private actor-key/raw-HTTP fallbacks, and enforce read-only DB role isolation.
+    owner_story: 5-7-production-dapr-component-acl-and-role-isolation
+    qualification_evidence: Story 5.6 closed ComposeActorStateKey and raw :snapshot generic state probes under BCP-2026-0506 (ac4-admin-actor-lookup=migrated-approved) and moved AppHost Admin state to operational-statestore; production PostgreSQL role separation and raw owner-sidecar HTTP retirement remain Stories 5.7 and 7.19.
+    review_removal_trigger: Remove unresolved status only after Stories 5.7 and 7.19 enforce production read-only DB role isolation and replace raw owner-sidecar HTTP actor-state reads with owning-actor inspection APIs.
 
 actor_state_matrix:
   - entry_id: actor-host-eventstore-core
@@ -915,12 +921,10 @@ actor_state_matrix:
       - src/Hexalith.EventStore.Server/Events/DaprProductionLogicalEventReader.cs
       - src/Hexalith.EventStore.Server/Events/SnapshotManager.cs
     aliases_and_discrepancies:
-      - 'AppHost statestore.yaml scopes statestore to [eventstore, eventstore-admin, tenants] with keyPrefix: none, whereas deploy/dapr/statestore-postgresql.yaml scopes to [eventstore, eventstore-admin] with omitted keyPrefix and non-Dapr {env:POSTGRES_CONNECTION_STRING} placeholder instead of OpenBao secretKeyRef.'
-      - 'AppHost Program.cs loads only statestore.yaml via DaprResourceDirectory.Create; AppHost DaprComponents/pubsub.yaml and resiliency.yaml are NOT loaded as sidecar resources (resiliency.yaml path is passed only to Admin.Server for UI rendering).'
-      - 'AppHost DaprComponents/statestore-subscriber-proof.yaml defines a dev-only state.redis/v1 component named subscriber-proof-state scoped to eventstore-test-subscriber with keyPrefix: appid (absent from deploy/dapr/; must stay stripped from production overlays).'
-      - 'Admin.Server (AdminServerOptions.StateStoreName=statestore) writes backup, consistency, and health-history keys into shared statestore, conflicting with AD-5 single-app actorStateStore isolation and eventstore-admin read-only DB role.'
+      - 'Story 5.6 resolved AppHost statestore.yaml scoping strictly to [eventstore] (redisDB=0), moved non-actor operational/read-model/Admin state to operational-statestore (redisDB=1, [eventstore, eventstore-admin]), moved tenants to tenants-statestore (redisDB=2, [tenants]), and mounted tracked pubsub.yaml and resiliency.yaml in isolated staging directories.'
+      - 'deploy/dapr/statestore-postgresql.yaml still scopes to [eventstore, eventstore-admin] with {env:POSTGRES_CONNECTION_STRING} placeholder instead of OpenBao secretKeyRef (production closure owned by Story 5.7).'
+      - 'AppHost DaprComponents/statestore-subscriber-proof.yaml defines a dev-only state.redis/v1 component named subscriber-proof-state scoped to eventstore-test-subscriber with keyPrefix: appid staged in an isolated directory (absent from deploy/dapr/; must stay stripped from production overlays).'
       - 'DaprRateLimitConfigSync defaults to component configstore, which is absent in both AppHost and deploy/dapr/.'
-      - 'EventStore non-actor state stores (command status, archive, correlation index, checkpoints, read models) currently alias the same statestore component name.'
     disposition: unqualified
     handoff_consumers: ['4.16', '5.6', '5.7']
 
@@ -988,8 +992,8 @@ actor_state_matrix:
     actor_types:
       - ReminderActor
     registration_mode: opt-in-via-AddEventStoreReminders
-    component: 'dev: statestore (tenants scoped in AppHost statestore.yaml); prod-target: dedicated per-app actorStateStore component per AD-5'
-    physical_target: 'dev: shared localhost:6379; prod-target: isolated per-app physical target (never shared with eventstore statestore)'
+    component: 'dev: tenants-statestore (isolated non-actor store in AppHost statestore-tenants.yaml, Redis DB 2); prod-target: dedicated per-app {appId}-statestore component per AD-5'
+    physical_target: 'dev: localhost:6379 redisDB=2 (isolated from eventstore statestore DB 0); prod-target: isolated per-app physical target (never shared with eventstore statestore)'
     principal_ref: 'dev: unauthenticated local Redis; prod-target: per-app OpenBao secretKeyRef (value-free)'
     key_prefix: 'dev: none; prod: per-app isolated'
     access_mode: Dapr Actor Reminders (RegisterReminderAsync / UnregisterReminderAsync)
@@ -1000,7 +1004,7 @@ actor_state_matrix:
       - src/Hexalith.EventStore.DomainService/EventStoreReminderServiceCollectionExtensions.cs
       - src/Hexalith.EventStore.DomainService/EventStoreReminderEndpointExtensions.cs
     aliases_and_discrepancies:
-      - 'AppHost scopes tenants onto eventstore statestore; deploy/dapr/statestore-postgresql.yaml omits tenants entirely and deploy/dapr/ omits accesscontrol.tenants.yaml (present only in AppHost/DaprComponents/).'
+      - 'Story 5.6 isolated tenants in AppHost onto tenants-statestore (Redis DB 2, zero statestore/pubsub access); production deploy/dapr/ per-app component and accesscontrol.tenants.yaml parity remain Story 5.7.'
     disposition: unqualified
     handoff_consumers: ['4.16', '5.6', '5.7']
 
@@ -1008,19 +1012,19 @@ actor_state_matrix:
     app_id: eventstore-admin
     namespace_env: 'default (development-apphost) / production-postgresql-kafka-v1'
     actor_types:
-      - 'AggregateActor and inspected EventStore actors (out-of-band composite key)'
-    registration_mode: out-of-band-reader
-    component: statestore
-    physical_target: 'Reads shared eventstore statestore'
-    principal_ref: 'eventstore-admin (currently shares statestore component)'
-    key_prefix: 'Relies on keyPrefix=none in AppHost to match Dapr internal actor key {appId}||{actorType}||{actorId}||{stateKey}'
-    access_mode: Generic DaprClient.GetStateAsync composite actor key read (ComposeActorStateKey)
+      - 'AggregateActor and inspected EventStore actors (retired in Story 5.6)'
+    registration_mode: retired-in-story-5-6
+    component: operational-statestore (zero access to actor statestore)
+    physical_target: 'Retired — absent owner binding returns LookupUnavailable with zero generic GetStateAsync calls'
+    principal_ref: 'eventstore-admin (operational-statestore only)'
+    key_prefix: 'N/A (ComposeActorStateKey removed under BCP-2026-0506)'
+    access_mode: Retired (previously generic DaprClient.GetStateAsync composite actor key read)
     delete_ttl_erasure_paths: []
     paths:
       - src/Hexalith.EventStore.Admin.Server/Services/DaprInfrastructureQueryService.cs
     aliases_and_discrepancies:
-      - 'UNRESOLVED audit gap (lines 601-615): reads private Dapr actor key format directly via generic state API; breaks under AD-5 per-app actorStateStore isolation.'
-    disposition: unresolved
+      - 'RETIRED in Story 5.6 (BCP-2026-0506): ComposeActorStateKey generic GetStateAsync fallback removed; absent EventStoreDaprHttpEndpoint yields LookupUnavailable.'
+    disposition: retired-in-story-5-6
     handoff_consumers: ['4.16', '5.6', '5.7']
 
   - entry_id: oob-admin-raw-http-actor-state-reader
@@ -1046,23 +1050,23 @@ actor_state_matrix:
     app_id: eventstore-admin
     namespace_env: 'default (development-apphost) / production-postgresql-kafka-v1'
     actor_types:
-      - 'AggregateActor snapshot state (out-of-band generic state key probe)'
-    registration_mode: out-of-band-reader
-    component: statestore
-    physical_target: 'Reads shared eventstore statestore'
-    principal_ref: 'eventstore-admin (currently shares statestore component)'
-    key_prefix: 'Probes {tenant}:{domain}:{aggregateId}:snapshot on shared statestore'
-    access_mode: Generic DaprClient.GetStateAsync snapshot probe (+ Admin writes to statestore in DaprConsistencyCommandService, DaprBackupCommandService, DaprHealthHistoryCollector)
+      - 'AggregateActor snapshot state (generic probe retired in Story 5.6)'
+    registration_mode: retired-probe-operational-writer
+    component: operational-statestore (dev AppHost) / production split pending Story 5.7
+    physical_target: 'Admin operational state moved to operational-statestore (Redis DB 1) in AppHost; production read-only role isolation pending Story 5.7'
+    principal_ref: 'eventstore-admin (operational-statestore only in AppHost)'
+    key_prefix: 'Generic :snapshot key probe retired in Story 5.6; consistency check uses StreamSummary evidence only'
+    access_mode: Operational state read/write on operational-statestore (zero actor/snapshot state probes)
     delete_ttl_erasure_paths:
-      - 'src/Hexalith.EventStore.Admin.Server/Services/DaprHealthHistoryCollector.cs (retention cleanup DeleteStateAsync on shared statestore)'
-      - 'src/Hexalith.EventStore.Admin.Server/Services/DaprConsistencyCommandService.cs (line 922 non-actor per-key ttlInSeconds on shared statestore)'
+      - 'src/Hexalith.EventStore.Admin.Server/Services/DaprHealthHistoryCollector.cs (retention cleanup DeleteStateAsync on operational-statestore)'
+      - 'src/Hexalith.EventStore.Admin.Server/Services/DaprConsistencyCommandService.cs (non-actor per-key ttlInSeconds on operational-statestore)'
     paths:
       - src/Hexalith.EventStore.Admin.Server/Services/DaprConsistencyCommandService.cs
       - src/Hexalith.EventStore.Admin.Server/Services/DaprBackupCommandService.cs
       - src/Hexalith.EventStore.Admin.Server/Services/DaprHealthHistoryCollector.cs
     aliases_and_discrepancies:
-      - 'UNRESOLVED audit gap (DaprConsistencyCommandService.cs lines 792-796) plus Admin statestore writes that violate AD-5 single-app actorStateStore isolation and eventstore-admin read-only DB role.'
-    disposition: unresolved
+      - 'Story 5.6 retired generic DaprClient.GetStateAsync :snapshot probing in DaprConsistencyCommandService and moved AppHost Admin state to operational-statestore; production PostgreSQL role separation remains Story 5.7.'
+    disposition: unqualified
     handoff_consumers: ['4.16', '5.6', '5.7']
 
   - entry_id: oob-testing-integration-benchmark-raw-http-writer
@@ -1108,7 +1112,7 @@ evidence_boundaries:
     - Closed 74-project (64 slnx, 14 release packages) Debug/source and Release/package MSBuild evaluation graph
     - Linked Compile source inputs (Gateway 146 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
     - RestApi.Generators emitted-controller transport surface (IEventStoreGatewayClient only)
-    - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink e4c75d97deb0a22ea277dcffe4712f65ba62aad0
+    - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink 2a7c80630e4fe2a13b322fd4c1d9410adf64fa9a
     - Complete 20-actor-type and 5-out-of-band actor-state reader/writer handoff matrix plus AppHost-vs-deploy/dapr/ discrepancies
     - Deterministic Contracts packaging guard (DaprInfrastructureBoundaryTests) with isolated negative and positive AC4 fixtures
   requires_platform_qualification:

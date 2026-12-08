@@ -319,7 +319,15 @@ public sealed class SharedProjectionEpochLiveSidecarTests(DaprTestContainerFixtu
     }
 
     [Fact]
-    public async Task TenThousandCapturedStagedAndDeliveredMembersRemainExactInRedis()
+    public Task CapturedStagedAndDeliveredMembersAcrossMultipleBatchesRemainExactInRedis()
+        => VerifyCapturedStagedAndDeliveredMembersRemainExactInRedisAsync(capturedMemberCount: 1_024, deliveredMemberCount: 200);
+
+    [Fact(Explicit = true)]
+    [Trait("Lane", "LiveScale")]
+    public Task TenThousandCapturedStagedAndDeliveredMembersRemainExactInRedis()
+        => VerifyCapturedStagedAndDeliveredMembersRemainExactInRedisAsync(capturedMemberCount: 10_000, deliveredMemberCount: 10_000);
+
+    private async Task VerifyCapturedStagedAndDeliveredMembersRemainExactInRedisAsync(int capturedMemberCount, int deliveredMemberCount)
     {
         fixture.ThrowIfHostStopped();
         string tenant = "r4-" + Guid.NewGuid().ToString("N");
@@ -328,10 +336,10 @@ public sealed class SharedProjectionEpochLiveSidecarTests(DaprTestContainerFixtu
         var store = new DaprReadModelStore(client, Options.Create(new ReadModelBatchOptions()));
         var coordinator = new SharedProjectionEpochCoordinator(store, store);
         _ = await coordinator.RegisterWriterAsync(scope, "ordinary-dispatch");
-        Dictionary<string, long> capture = Enumerable.Range(0, 10_000).ToDictionary(
+        Dictionary<string, long> capture = Enumerable.Range(0, capturedMemberCount).ToDictionary(
             index => "stream-" + index.ToString("D5"), _ => 0L, StringComparer.Ordinal);
-        _ = await coordinator.BeginAsync(scope, "large-rebuild", "inventory-10000", capture);
-        ReadModelBatchOperation[] manifest = [.. Enumerable.Range(0, 10_000).Select(index =>
+        _ = await coordinator.BeginAsync(scope, "large-rebuild", $"inventory-{capturedMemberCount}", capture);
+        ReadModelBatchOperation[] manifest = [.. Enumerable.Range(0, capturedMemberCount).Select(index =>
             ReadModelBatchOperation.Write(
                 "item-" + index.ToString("D5"),
                 new SharedProjectionLiveCounter(index),
@@ -343,14 +351,14 @@ public sealed class SharedProjectionEpochLiveSidecarTests(DaprTestContainerFixtu
             scope.StoreName, scope.StateKey)).Value!;
         byte[] capturedBytes = await new SharedProjectionChunkStore(store).ReadAsync(
             scope, epoch.CaptureChunks!, CancellationToken.None);
-        JsonSerializer.Deserialize<Dictionary<string, long>>(capturedBytes)!.Count.ShouldBe(10_000);
+        JsonSerializer.Deserialize<Dictionary<string, long>>(capturedBytes)!.Count.ShouldBe(capturedMemberCount);
         (await coordinator.ReadAsync<SharedProjectionLiveCounter>(scope, "item-00000")).Value!.Value.ShouldBe(0);
-        (await coordinator.ReadAsync<SharedProjectionLiveCounter>(scope, "item-09999")).Value!.Value.ShouldBe(9999);
+        (await coordinator.ReadAsync<SharedProjectionLiveCounter>(scope, "item-" + (capturedMemberCount - 1).ToString("D5"))).Value!.Value.ShouldBe(capturedMemberCount - 1);
 
         SharedProjectionLease lease = await coordinator.RefreshLeaseAsync(scope, "ordinary-dispatch");
-        for (int start = 1; start <= 10_000; start += 64)
+        for (int start = 1; start <= deliveredMemberCount; start += 64)
         {
-            int end = Math.Min(10_000, start + 63);
+            int end = Math.Min(deliveredMemberCount, start + 63);
             for (int position = start; position <= end; position++)
             {
                 var delivery = new SharedProjectionDelivery("delivery-stream", position, [1], BitConverter.GetBytes(position));
@@ -361,7 +369,7 @@ public sealed class SharedProjectionEpochLiveSidecarTests(DaprTestContainerFixtu
                 Task.FromResult<IReadOnlyList<ReadModelBatchOperation>>([]))).ShouldBe(end - start + 1);
         }
 
-        (await coordinator.GetCheckpointAsync(scope, "delivery-stream"))!.Position.ShouldBe(10_000);
+        (await coordinator.GetCheckpointAsync(scope, "delivery-stream"))!.Position.ShouldBe(deliveredMemberCount);
         await using ConnectionMultiplexer redis = await ConnectionMultiplexer.ConnectAsync(
             $"{DaprTestContainerFixture.RedisEndpoint},abortConnect=false,allowAdmin=true");
         IDatabase database = redis.GetDatabase();
@@ -370,8 +378,8 @@ public sealed class SharedProjectionEpochLiveSidecarTests(DaprTestContainerFixtu
             "KEYS", prefix + "shared-generation:" + scope.ComputeHash() + ":1:*"))!;
         RedisResult[] receiptKeys = (RedisResult[])(await database.ExecuteAsync(
             "KEYS", prefix + "shared-receipt:" + scope.ComputeHash() + ":1:*"))!;
-        physicalKeys.Length.ShouldBe(10_000);
-        receiptKeys.Length.ShouldBe(10_000);
+        physicalKeys.Length.ShouldBe(capturedMemberCount);
+        receiptKeys.Length.ShouldBe(deliveredMemberCount);
     }
 
     private static SharedProjectionDelivery Delivery(long position)

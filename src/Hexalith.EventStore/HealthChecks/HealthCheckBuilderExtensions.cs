@@ -1,7 +1,10 @@
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Server.Commands;
+
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.HealthChecks;
 /// <summary>
@@ -42,8 +45,18 @@ public static class HealthCheckBuilderExtensions {
                 timeout: healthCheckTimeout))
             .Add(new HealthCheckRegistration(
                 "dapr-statestore",
-                sp => new DaprStateStoreHealthCheck(
-                    sp.GetRequiredService<DaprClient>(), stateStoreName),
+                sp => {
+                    string effectiveStateStoreName = stateStoreName;
+                    if (string.Equals(stateStoreName, "statestore", StringComparison.Ordinal)) {
+                        string? configuredStateStoreName = sp.GetService<IOptions<CommandStatusOptions>>()?.Value.StateStoreName;
+                        if (!string.IsNullOrWhiteSpace(configuredStateStoreName)) {
+                            effectiveStateStoreName = configuredStateStoreName;
+                        }
+                    }
+
+                    return new DaprStateStoreHealthCheck(
+                        sp.GetRequiredService<DaprClient>(), effectiveStateStoreName);
+                },
                 failureStatus: HealthStatus.Unhealthy,
                 tags: ["ready"],
                 timeout: healthCheckTimeout))

@@ -81,7 +81,7 @@ public sealed partial class ProjectionExpiryAndScratchRecoveryLiveTests
         {
             var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (string argument in new[] { typeof(ProjectionRetiredInstallerProcessWorkerTests).Assembly.Location, "-class",
-                typeof(ProjectionRetiredInstallerProcessWorkerTests).FullName!, "-showliveoutput", "-result-xml", input + "." + phase + ".xml" }) start.ArgumentList.Add(argument);
+                typeof(ProjectionRetiredInstallerProcessWorkerTests).FullName!, "-explicit", "only", "-showliveoutput", "-result-xml", input + "." + phase + ".xml" }) start.ArgumentList.Add(argument);
             start.Environment["REVIEW4_INSTALLER_INPUT"] = input;
             start.Environment["REVIEW4_INSTALLER_ENDPOINT"] = fixture.DaprGrpcEndpoint;
             start.Environment["REVIEW4_INSTALLER_TENANT"] = tenant;

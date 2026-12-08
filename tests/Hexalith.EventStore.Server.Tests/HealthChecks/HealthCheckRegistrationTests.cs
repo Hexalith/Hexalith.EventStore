@@ -2,6 +2,7 @@
 using Dapr.Client;
 
 using Hexalith.EventStore.HealthChecks;
+using Hexalith.EventStore.Server.Commands;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -123,5 +124,31 @@ public class HealthCheckRegistrationTests {
         HealthCheckRegistration? selfCheck = options.Registrations.FirstOrDefault(r => r.Name == "self");
         _ = selfCheck.ShouldNotBeNull();
         selfCheck.Tags.ShouldContain("live");
+    }
+
+    [Fact]
+    public async Task AddEventStoreDaprHealthChecks_HonorsConfiguredCommandStatusOperationalStateStore() {
+        var services = new ServiceCollection();
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        _ = services.AddSingleton(daprClient);
+        _ = services.AddSingleton(Options.Create(new CommandStatusOptions { StateStoreName = "operational-statestore" }));
+        _ = services.AddHealthChecks().AddEventStoreDaprHealthChecks();
+
+        await using ServiceProvider sp = services.BuildServiceProvider();
+        HealthCheckServiceOptions options = sp.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value;
+        HealthCheckRegistration registration = options.Registrations.Single(r => r.Name == "dapr-statestore");
+        IHealthCheck healthCheck = registration.Factory(sp);
+
+        HealthCheckResult result = await healthCheck.CheckHealthAsync(new HealthCheckContext { Registration = registration });
+
+        result.Status.ShouldBe(HealthStatus.Healthy);
+        _ = await daprClient.Received(1).GetStateAsync<string>(
+            "operational-statestore",
+            "__health_check__",
+            cancellationToken: Arg.Any<CancellationToken>());
+        _ = await daprClient.DidNotReceive().GetStateAsync<string>(
+            "statestore",
+            Arg.Any<string>(),
+            cancellationToken: Arg.Any<CancellationToken>());
     }
 }

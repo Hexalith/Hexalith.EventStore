@@ -503,6 +503,25 @@ public sealed class DaprInfrastructureQueryService : IDaprInfrastructureQuerySer
             return null;
         }
 
+        ct.ThrowIfCancellationRequested();
+
+        if (string.IsNullOrWhiteSpace(_options.EventStoreDaprHttpEndpoint)) {
+            DaprActorStateEntry[] unavailableEntries = descriptor.StateKeys
+                .Select(static stateKey => new DaprActorStateEntry(stateKey, null, 0, false))
+                .ToArray();
+            return new DaprActorInstanceState(
+                actorType,
+                actorId,
+                unavailableEntries,
+                0,
+                DateTimeOffset.UtcNow,
+                DaprActorLookupStatus.LookupUnavailable,
+                _options.EventStoreAppId,
+                _options.StateStoreName,
+                "RemoteOwnerSidecarActorStateApi",
+                "Actor lookup unavailable: EventStoreDaprHttpEndpoint is not configured; private actor-state store key reads are retired.");
+        }
+
         // Create a linked CTS with 5-second timeout BEFORE launching tasks
         // so all tasks observe the timeout token.
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -520,7 +539,7 @@ public sealed class DaprInfrastructureQueryService : IDaprInfrastructureQuerySer
                 continue;
             }
 
-            tasks.Add(ReadActorStateKeyAsync(actorType, actorId, stateKey, resolvedKey, timeoutCts.Token));
+            tasks.Add(ReadActorStateKeyFromOwnerSidecarAsync(actorType, actorId, stateKey, resolvedKey, timeoutCts.Token));
         }
 
         ActorStateReadResult[] readResults;
@@ -531,7 +550,7 @@ public sealed class DaprInfrastructureQueryService : IDaprInfrastructureQuerySer
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
             lookupUnavailable = true;
-            unavailableMessage = "Actor lookup unavailable: state store reads timed out before the owner app id/key convention could be verified.";
+            unavailableMessage = "Actor lookup unavailable: owner sidecar state reads timed out after 5 seconds.";
             _logger.LogWarning("Actor state reads timed out after 5 seconds for {ActorType}/{ActorId}.", actorType, actorId);
             readResults = tasks
                 .Select(t => t.IsCompletedSuccessfully
@@ -556,9 +575,9 @@ public sealed class DaprInfrastructureQueryService : IDaprInfrastructureQuerySer
                 ? DaprActorLookupStatus.Available
                 : DaprActorLookupStatus.NotFound;
         string message = lookupStatus switch {
-            DaprActorLookupStatus.Available => "Actor state lookup completed using the configured EventStore owner app id.",
-            DaprActorLookupStatus.NotFound => "Actor instance not found. The lookup path completed, but no known state key exists for this actor id.",
-            _ => unavailableMessage ?? "Actor lookup unavailable: state store read failed or returned inconclusive evidence.",
+            DaprActorLookupStatus.Available => "Actor state lookup completed using the configured EventStore owner sidecar.",
+            DaprActorLookupStatus.NotFound => "Actor instance not found. The owner sidecar lookup completed, but no known state key exists for this actor id.",
+            _ => unavailableMessage ?? "Actor lookup unavailable: owner sidecar read failed or returned inconclusive evidence.",
         };
 
         return new DaprActorInstanceState(
@@ -570,9 +589,7 @@ public sealed class DaprInfrastructureQueryService : IDaprInfrastructureQuerySer
             lookupStatus,
             _options.EventStoreAppId,
             _options.StateStoreName,
-            string.IsNullOrWhiteSpace(_options.EventStoreDaprHttpEndpoint)
-                ? "DaprStateStoreActorKeys"
-                : "RemoteOwnerSidecarActorStateApi",
+            "RemoteOwnerSidecarActorStateApi",
             message);
     }
 
@@ -595,51 +612,6 @@ public sealed class DaprInfrastructureQueryService : IDaprInfrastructureQuerySer
             remote.Subscriptions ?? [],
             remote.Status,
             remote.Endpoint);
-    }
-
-    // DAPR internal actor state key convention — verify after SDK upgrades
-    private static string ComposeActorStateKey(string appId, string actorType, string actorId, string stateKey)
-        => $"{appId}||{actorType}||{actorId}||{stateKey}";
-
-    private async Task<ActorStateReadResult> ReadActorStateKeyAsync(
-        string actorType, string actorId, string displayKey, string resolvedKey, CancellationToken ct) {
-        if (!string.IsNullOrWhiteSpace(_options.EventStoreDaprHttpEndpoint)) {
-            return await ReadActorStateKeyFromOwnerSidecarAsync(actorType, actorId, displayKey, resolvedKey, ct)
-                .ConfigureAwait(false);
-        }
-
-        string composedKey = ComposeActorStateKey(_options.EventStoreAppId, actorType, actorId, resolvedKey);
-        try {
-            JsonElement? value = await _daprClient
-                .GetStateAsync<JsonElement?>(_options.StateStoreName, composedKey, cancellationToken: ct)
-                .ConfigureAwait(false);
-
-            if (value is null) {
-                return new ActorStateReadResult(new DaprActorStateEntry(displayKey, null, 0, false), false, null);
-            }
-
-            bool snapshot = IsSnapshotKey(resolvedKey);
-            string jsonValue = snapshot ? RedactSnapshotValue(value.Value) : FormatStateValue(value.Value);
-            long size = snapshot ? 0 : Encoding.UTF8.GetByteCount(jsonValue);
-            return new ActorStateReadResult(new DaprActorStateEntry(displayKey, jsonValue, size, true), false, null);
-        }
-        catch (OperationCanceledException) {
-            throw;
-        }
-        catch (Exception ex) {
-            if (IsSnapshotKey(resolvedKey))
-            {
-                _logger.LogWarning("Snapshot actor state read unavailable: FailureClass=SnapshotReadUnavailable");
-            }
-            else
-            {
-                _logger.LogWarning(ex, "Failed to read actor state key '{StateKey}' for {ActorType}/{ActorId}.", displayKey, actorType, actorId);
-            }
-            return new ActorStateReadResult(
-                new DaprActorStateEntry(displayKey, null, 0, false),
-                true,
-                $"Actor lookup unavailable: failed to read state key '{displayKey}' from state store '{_options.StateStoreName}'.");
-        }
     }
 
     private async Task<ActorStateReadResult> ReadActorStateKeyFromOwnerSidecarAsync(

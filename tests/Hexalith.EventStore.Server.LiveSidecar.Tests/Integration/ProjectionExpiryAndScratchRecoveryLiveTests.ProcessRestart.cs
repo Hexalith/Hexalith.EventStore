@@ -75,7 +75,7 @@ public sealed partial class ProjectionExpiryAndScratchRecoveryLiveTests
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
         };
         foreach (string argument in new[] { typeof(ProjectionScratchProcessWorkerTests).Assembly.Location,
-            "-class", typeof(ProjectionScratchProcessWorkerTests).FullName!, "-showliveoutput", "-result-xml", prefix + ".xml" })
+            "-class", typeof(ProjectionScratchProcessWorkerTests).FullName!, "-explicit", "only", "-showliveoutput", "-result-xml", prefix + ".xml" })
             start.ArgumentList.Add(argument);
         var environment = new Dictionary<string, string>
         {
