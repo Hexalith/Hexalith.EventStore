@@ -19,7 +19,7 @@ risk: high
 
 ## Description
 
-EventStore accepts production Dapr parity only when the approved declarations, Platform's rendered manifests, and the loaded sidecars agree on one bound Path C1 profile. Platform and Lifecycle must agree on Path C1 enforcement before Platform operators rehearse it. EventStore verifies the application and persisted outcomes.
+EventStore accepts production Dapr parity only when the approved declarations, Platform's rendered manifests, and the loaded sidecars agree on one bound Path C1 profile. The Path C1 design is approved for qualification. Platform rehearses the bound profile under separate execution authority, and EventStore verifies the application and persisted outcomes.
 
 ## Accepted baseline
 
@@ -30,7 +30,7 @@ EventStore accepts production Dapr parity only when the approved declarations, P
 
 | Owner | Required delivery before production acceptance |
 | --- | --- |
-| Platform + Lifecycle | Joint Dapr-compliant design for December 5 AC3 atomic append/revision and AC7 independently authorized erasure. Settle proof transport, scope, replay, expiry/renewal, custody and restore. Platform owns DBA safeguards, verifier, grants and execution. Lifecycle retains issuance. No verifier or profile was approved on December 5. Reconcile AD-5/24/26/34, the exception register, the 3.17 inventory and the frozen 4.16 contract only after agreement. |
+| Platform + Lifecycle | Bind the approved Path C1 design to the exact SDK/runtime/component, proof encoding and validity window, verifier build, issuer custody, and restore semantics. Platform owns DBA safeguards, verifier, grants and execution. Lifecycle retains issuance. Reconcile AD-5/24/26/34, the exception register, the 3.17 inventory and the frozen 4.16 contract before qualification. The approval selects the design only. |
 | Platform composition + workload owners | Adopt the 5.6 operational-store, resiliency, empty-resource and Tenants bindings in the shared model. The checked-out Platform binding and EventStore declaration do not show the split-store adoption. Supply the complete rendered workload inventory with app ID, receiver, trust domain, namespace, environment, component use, caller/operation, topic/route/DLQ, health and named owner. Explicitly include or exclude Admin UI, domain services, adapters, operators/subscribers and local-only resources with rationale. An unresolved Admin UI grant stays denied. |
 | Platform infrastructure + Security | Supply resolved PostgreSQL actor targets and value-free role/grant evidence, Kafka and declaration-derived subscriptions, mTLS and sidecar token posture, placements and scheduler bindings. Supply the approved provider-neutral AD-36 OIDC issuer and bootstrap binding, plus 7.6 OpenBao references and signing versus verification grants as applicable. Never supply credential values in the receipt. |
 | Platform qualification + EventStore | Supply Platform 4.17's passing Phase B Kubernetes receipt, run-owned endpoints, rendered digests and loaded identities on the exact owner-selected 3.21 runtime and broker binding. The checked-in Platform attempt manifest is blocked, not a result. Phase A Kafka success and the 5.6 local Dapr 1.19.3 run do not establish this binding. Consume accepted 3.17 inventory rows, 3.18 package-only compatibility and the 5.16/5.17 candidate contracts. |
@@ -95,13 +95,12 @@ Verify: Accept only a single traceable receipt with the source and rendered dige
 - architecture — [AD-26 production profile](../../../architecture-eventstore/architecture-eventstore.md#ad-26---production-runs-only-on-a-proven-fail-closed-profile-adopted)
 - qualification — [3.21 runtime and broker handoff](../../epic-maintainers-can-release-reproducible-verifiable-artifacts/tickets/story-production-dapr-runtime-pin-and-durable-broker-qualification-plan.md), [Phase B receipt contract](../../../../../deploy/dapr/qualification/README.md), [Platform Phase B draft](../../../../../references/Hexalith.Platform/docs/implementation/story-4-17-phase-b-attempt-manifest.draft.json)
 - decision — [December 5 Path C1 amendment](../../../sprint-change-proposal-2026-12-02-story-4-16-path-c1-enforcement.md#evidence-and-adoption)
+- approved design — [December 8 Path C1 design for qualification](../../../solution-design-story-5-7-path-c1.md#executive-summary)
 - deferred proof — [Story 4.16 Platform proof](../../../deferred-work.md#story-416--deferred-platform-proof)
 
 ## Notes
 
-- Unknown: Which supported Dapr design do Platform and Lifecycle jointly accept for storage-enforced append coupling and independently authorized erasure?
-- Decision: 2026-12-08 — The user confirmed they own both Platform and Lifecycle and agree. The selected Dapr design or decision record was not supplied, so this records joint owner agreement without selecting a verifier, proof transport, or profile.
-- To clear the design blocker, record a dated Platform and Lifecycle decision with the approving owners and the supported Dapr path. Platform must confirm how AC3 rejects an uncoupled append at commit. Lifecycle must confirm how AC7 proves authority independently of actor-writable state. Record the verifier boundary, proof transport and scope, replay/expiry/renewal, custody, and restore semantics. If the supported Dapr path cannot meet either guarantee, record it as unsupported and keep the blocker. Design agreement does not close the candidate, rehearsal, or production evidence gates.
+- Decision: 2026-12-08 — The owner acting for Platform and Lifecycle approved the Path C1 design for qualification. AC3 uses a deferred PostgreSQL commit check. AC7 uses one-use Lifecycle-signed proofs carried in the same actor transaction with a verify-only database guard. This clears design selection only. If the bound implementation cannot meet either guarantee, protected writes remain unsupported.
 - High risk because a wrong binding can grant cross-tenant access or leave existing history unprotected.
 - High-risk cross-check: Independently compare the immutable identities in the 5.7 receipt with those in the 4.16, 3.19 and 5.8 handoffs. A matching component name alone proves nothing about physical isolation.
 - `G-APPEND` remains `FAIL/BLOCKED`. Do not claim production promotion or authorize migration or traffic from this ticket.

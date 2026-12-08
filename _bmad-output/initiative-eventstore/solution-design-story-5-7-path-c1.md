@@ -4,6 +4,8 @@ template: solution-design
 version: 1.0.0
 status: draft
 created: '2026-12-08'
+decision_status: approved-for-qualification
+approved_on: '2026-12-08'
 sources:
   - _bmad-output/initiative-eventstore/sprint-change-proposal-2026-12-02-story-4-16-path-c1-enforcement.md
   - _bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-accept-production-dapr-parity-on-the-bound-path-c1-profile.md
@@ -27,9 +29,9 @@ sources:
 
 ## Executive summary
 
-**Recommend one Dapr actor transaction with two PostgreSQL commit checks.** First, a DBA-owned deferred constraint checks that every new event belongs to the exact head advance and one-step revision advance committed in that transaction. Second, every erasure step carries a one-use, Lifecycle-signed proof in the same actor-state save as its effects. PostgreSQL verifies with a public key and commits consumption with the effects. The proof never becomes readable committed actor state.
+**Use one Dapr actor transaction with two PostgreSQL commit checks.** First, a DBA-owned deferred constraint checks that every new event belongs to the exact head advance and one-step revision advance committed in that transaction. Second, every erasure step carries a one-use, Lifecycle-signed proof in the same actor-state save as its effects. PostgreSQL verifies with a public key and commits consumption with the effects. The proof never becomes readable committed actor state.
 
-The requested decision is approval of this **design for qualification** by the owner acting for both Platform and Lifecycle. That approval would settle the design question in [Story 5.7 — Production Dapr parity](tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-accept-production-dapr-parity-on-the-bound-path-c1-profile.md). It would not select deployment pins, establish Dapr conformance, authorize deployment or migration, or turn `G-APPEND` green.
+**Approved for qualification on 2026-12-08** by the owner acting for both Platform and Lifecycle. This settles the design question in [Story 5.7 — Production Dapr parity](tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-accept-production-dapr-parity-on-the-bound-path-c1-profile.md). It does not select deployment pins, establish Dapr conformance, authorize qualification execution, deployment or migration, or turn `G-APPEND` green.
 
 ## Problem and constraints
 
@@ -41,7 +43,7 @@ Respect AD-5 (owning actor), AD-12 (persisted evidence), AD-24 (custody), AD-26 
 
 | Option | Strength | Cost or limitation | Disposition |
 | --- | --- | --- | --- |
-| Same-transaction signed proof and deferred PostgreSQL checks | One actor save, independent issuer, no signing key or network request in the database | Adds a bounded verify-only database extension. Dapr carrier, issuer isolation and error propagation need qualification. | **Recommend for review.** |
+| Same-transaction signed proof and deferred PostgreSQL checks | One actor save, independent issuer, no signing key or network request in the database | Adds a bounded verify-only database extension. Dapr carrier, issuer isolation and error propagation need qualification. | **Selected for qualification.** |
 | Pre-issued grant in a protected PostgreSQL ledger | Avoids an in-database signature verifier. The effect transaction could consume a prior grant locally. | Needs an independently scoped existing Lifecycle writer and a second ingestion path. The current Lifecycle and aggregate actors share host registration. An app-scoped state component on that host is not an issuer boundary. | Do not select without a proven isolated issuance path and a separate architecture decision. |
 | Retain revision checks and the pending/progress guard | No new runtime or custody work | Leaves both December 5 gaps open. Pending progress is not proof of issuance. | Keep the profile unsupported for protected writes if the proposed path cannot qualify. |
 
@@ -56,7 +58,7 @@ Respect AD-5 (owning actor), AD-12 (persisted evidence), AD-24 (custody), AD-26 
 
 **AC3 — Atomic append and revision.** Group actual row changes by the resolved physical actor target and stream, not by an application batch label. Serialize validation for the stream against the durable predecessor, including the absent-head case. A first protected metadata save commits revision `1`. Each later protected save advances the predecessor by exactly one revision. For append, the set of newly inserted event sequences exactly equals the contiguous interval from the prior head to the new head. For a metadata-only save, the head does not advance. Event replacement, event TTL, missing or extra inserts, and unrelated or multiple metadata replacements do not qualify. Collect facts across statements, then validate at the deferred constraint, regardless of component operation order. A failure rolls back events, metadata, witnesses and coupled state. [Dapr actor transactions](https://docs.dapr.io/reference/api/actors_api/#actor-state-transactions) · [PostgreSQL constraint-trigger timing](https://www.postgresql.org/docs/18/sql-createtrigger.html)
 
-**AC7 — Independent erasure authority.** Use a dedicated proposed Ed25519 signing key for the Lifecycle storage proof. Platform packages a narrow PostgreSQL verify-only function using OpenSSL's Ed25519 verification primitive. The function takes bounded canonical bytes, a signature and the pinned public key. It performs no signing, external calls or policy lookup. Do not treat stock `pgcrypto` as a detached-signature verifier. PostgreSQL obtains approved public keys and revocation state from a DBA-managed catalog. Dapr and the actor-store role receive no signing access. [OpenSSL Ed25519](https://docs.openssl.org/3.5/man7/EVP_SIGNATURE-ED25519/) · [PostgreSQL `pgcrypto` capabilities](https://www.postgresql.org/docs/18/pgcrypto.html)
+**AC7 — Independent erasure authority.** Use a dedicated Ed25519 signing key for the Lifecycle storage proof. Platform packages a narrow PostgreSQL verify-only function using OpenSSL's Ed25519 verification primitive. The function takes bounded canonical bytes, a signature and the pinned public key. It performs no signing, external calls or policy lookup. Do not treat stock `pgcrypto` as a detached-signature verifier. PostgreSQL obtains approved public keys and revocation state from a DBA-managed catalog. Dapr and the actor-store role receive no signing access. [OpenSSL Ed25519](https://docs.openssl.org/3.5/man7/EVP_SIGNATURE-ED25519/) · [PostgreSQL `pgcrypto` capabilities](https://www.postgresql.org/docs/18/pgcrypto.html)
 
 ## Integration and data flows
 
@@ -89,7 +91,7 @@ sequenceDiagram
 
 ## Rollout and risks
 
-No rollout is authorized by this draft. After design approval and separately authorized qualification, first bind the platform image, schema/guard/extension digests, roles, keys and selected Dapr identities. Rehearse on the owner-selected profile before Story 5.7 acceptance. Reconcile AD-5/24/26/34, the exception register, the 3.17 inventory and the frozen 4.16 contract only after design selection, with no claim of qualification until proof passes.
+This decision authorizes no rollout or qualification run. Before qualification, reconcile AD-5/24/26/34, the exception register, the 3.17 inventory and the frozen 4.16 contract with the selected design. Then bind the platform image, schema/guard/extension digests, roles, keys and selected Dapr identities. Rehearse on the owner-selected profile before Story 5.7 acceptance. Claim qualification only when the evidence passes.
 
 | Check | Evidence required |
 | --- | --- |
@@ -98,7 +100,7 @@ No rollout is authorized by this draft. After design approval and separately aut
 | AC10 — Independent barriers | In a separately authorized disposable rehearsal, existing falsification obligations and both new barrier checks independently distinguish protected outcomes from the corresponding missing barrier. Lawful controls still pass. |
 | 5.7/7.22 — Bound production evidence | Check DML-only and read-only grants, guarded initialization on existing history, migration and restore order, key generation changes and fresh multi-host `oq8-postgresql-v1`. Verify logical state through owning actors, not only provider logs or HTTP status. |
 
-Design sign-off is pending with the user acting for Platform and Lifecycle. Platform and Security must then attest to the bound verifier and custody. EventStore owns application assertions and the final handoff to 4.16. Stories 5.16 and 5.17 and the Phase B rehearsal remain separate gates.
+The design decision is approved. Platform and Security still must attest to the bound verifier and custody. EventStore owns application assertions and the final handoff to 4.16. Stories 5.16 and 5.17 and the Phase B rehearsal remain separate gates.
 
 ## Cost and effort
 
@@ -106,6 +108,5 @@ The principal cost is owning a verify-only PostgreSQL extension across image upg
 
 ## Open questions
 
-- **Owner approval:** Approve this design for qualification, or reject it and leave protected writes unsupported on the current profile.
 - **Platform + Security, before candidate admission:** Select and attest the actual PostgreSQL/OpenSSL build, supported extension packaging, exact Dapr/component tuple and Lifecycle-only signing identity. A failure to bind any of these is a failed candidate, not an alternate authority path.
 - **Lifecycle + EventStore, before implementation freeze:** Confirm canonical encoding and interoperable test vectors, proof window and rotation overlap, and which progress fields carry the proof-free receipt without breaking package-only readers.
