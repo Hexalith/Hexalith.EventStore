@@ -209,15 +209,20 @@ class ManagedStageBoundaryTests(unittest.TestCase):
         self.assertEqual("scripts/pack-release-packages.py", command[1])
         self.assertNotIn("--no-build", command)
 
-    def test_offline_runs_dapr_qualification_locks_and_source_trust_fixture(self):
+    def test_offline_runs_latest_product_checks_without_legacy_compatibility_suites(self):
         with mock.patch.object(product, "run_dotnet_test"), mock.patch.object(product.subprocess, "run") as invoke:
             product.offline(Path("unused"))
         commands = [call.args[0] for call in invoke.call_args_list]
         self.assertTrue(any("test_ext_protection_1*.py" in cmd for cmd in commands))
-        self.assertTrue(any("test_dapr_qualification_locks.py" in cmd for cmd in commands))
+        self.assertTrue(any("test_install_dapr_1193_tools.py" in cmd for cmd in commands))
         self.assertFalse(any("test_builds_pin_alignment.py" in cmd for cmd in commands))
+        self.assertFalse(any("test_dapr_qualification_locks.py" in cmd for cmd in commands))
+        self.assertFalse(any("test_public_surface_compatibility.py" in cmd for cmd in commands))
+        self.assertFalse(any("test_release_api_compatibility.py" in cmd for cmd in commands))
+        self.assertFalse(any("Microsoft.DotNet.ApiCompat.Tool" in cmd for cmd in commands))
+        self.assertFalse(any("tools/folded-snapshot-compatibility/run.py" in cmd for cmd in commands))
 
-    def test_folded_standalone_builds_and_managed_caller_explicitly_reuses_outputs(self):
+    def test_folded_standalone_builds_and_managed_offline_skips_legacy_folded_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             tool = scratch / "dotnet"
@@ -246,10 +251,52 @@ class ManagedStageBoundaryTests(unittest.TestCase):
         with mock.patch.object(product, "run_dotnet_test"), mock.patch.object(product.subprocess, "run") as invoke:
             product.offline(Path("unused"))
         folded = [call for call in invoke.call_args_list if call.args[0][1:3] == ["-B", "tools/folded-snapshot-compatibility/run.py"]]
-        self.assertEqual(1, len(folded))
-        self.assertEqual("true", folded[0].kwargs["env"]["FOLDED_SNAPSHOT_REUSE_OUTPUTS"])
+        self.assertEqual(0, len(folded))
 
-    def test_integration_excludes_published_compatibility_and_keeps_core_live_suites(self):
+    def test_prepare_latest_dapr_1193_reuses_verified_host_binaries_or_installs_fallback(self):
+        lock = json.loads((ROOT / product.LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
+        expected_daprd = lock["runtime"]["binarySha256"]
+        expected_cli = lock["runtime"]["cliSha256"]
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            fake_home = scratch / "home"
+            host_daprd = fake_home / ".dapr/bin/daprd"
+            host_cli = scratch / "bin/dapr"
+            host_daprd.parent.mkdir(parents=True)
+            host_cli.parent.mkdir(parents=True)
+            host_daprd.write_bytes(b"host-daprd")
+            host_cli.write_bytes(b"host-cli")
+
+            def matching_hash(path):
+                if path == host_daprd:
+                    return expected_daprd
+                if path == host_cli:
+                    return expected_cli
+                return None
+
+            with mock.patch.object(product.Path, "home", return_value=fake_home), \
+                    mock.patch.object(product.shutil, "which", return_value=str(host_cli)), \
+                    mock.patch.object(product, "_file_sha256", side_effect=matching_hash), \
+                    mock.patch.object(product.subprocess, "run") as invoke:
+                daprd, cli, profile = product._prepare_latest_dapr_1193(scratch)
+            self.assertEqual(str(host_daprd), daprd)
+            self.assertEqual(str(host_cli), cli)
+            self.assertEqual("1.19.3", profile["runtime"]["version"])
+            invoke.assert_not_called()
+
+            with mock.patch.object(product.Path, "home", return_value=fake_home), \
+                    mock.patch.object(product.shutil, "which", return_value=str(host_cli)), \
+                    mock.patch.object(product, "_file_sha256", return_value="0" * 64), \
+                    mock.patch.object(product.subprocess, "run") as invoke:
+                daprd, cli, profile = product._prepare_latest_dapr_1193(scratch)
+            self.assertEqual(str(scratch / "dapr-1.19.3-tools/runtime/daprd"), daprd)
+            self.assertEqual(str(scratch / "dapr-1.19.3-tools/cli/dapr"), cli)
+            self.assertEqual("1.19.3", profile["runtime"]["version"])
+            self.assertEqual(1, invoke.call_count)
+            self.assertEqual("tools/dapr_1193_installer.py", invoke.call_args.args[0][2])
+
+    def test_integration_runs_latest_dapr_1193_core_live_suites_only(self):
+        lock = json.loads((ROOT / product.LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             output = scratch / "out"
@@ -264,12 +311,11 @@ class ManagedStageBoundaryTests(unittest.TestCase):
                 dotnet_calls.append((project, out, minimum, extra_options, environment))
 
             with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
-                    mock.patch.object(product, "legacy_sidecar_runtime") as runtime_ctx, \
+                    mock.patch.object(product, "_prepare_latest_dapr_1193", return_value=("/opt/dapr/daprd", "/opt/dapr/dapr", lock)), \
                     mock.patch.object(product, "run_dotnet_test", side_effect=record_dotnet), \
                     mock.patch.object(product.subprocess, "run") as invoke, \
                     mock.patch.object(product.subprocess, "check_output", return_value=""), \
                     mock.patch.object(product.hashlib, "sha256", return_value=fake_hash):
-                runtime_ctx.return_value.__enter__.return_value = {"EVENTSTORE_TEST_REDIS_PORT": "16379"}
                 product.integration(output, scratch)
 
             projects = [call[0] for call in dotnet_calls]
@@ -283,21 +329,34 @@ class ManagedStageBoundaryTests(unittest.TestCase):
                 projects,
             )
             self.assertNotIn("Hexalith.EventStore.PublishedCompatibility.Tests", projects)
+            self.assertFalse(hasattr(product, "legacy_sidecar_runtime"))
             self.assertEqual((), dotnet_calls[0][3])
+            self.assertEqual("1.19.3", dotnet_calls[0][4]["EVENTSTORE_DAPR_RUNTIME_PROFILE"])
+            self.assertEqual("/opt/dapr/daprd", dotnet_calls[0][4]["EVENTSTORE_TEST_DAPRD_PATH"])
+            self.assertEqual("/opt/dapr/daprd", dotnet_calls[0][4]["EVENTSTORE_ROUTE_CATALOG_DAPRD"])
+            self.assertEqual("/opt/dapr/dapr", dotnet_calls[0][4]["EVENTSTORE_ROUTE_CATALOG_DAPR_CLI"])
+            self.assertEqual("1.19.3", dotnet_calls[2][4]["DAPR_RUNTIME_VERSION"])
+            self.assertEqual("/opt/dapr/daprd", dotnet_calls[2][4]["EVENTSTORE_PAYLOAD_DAPRD"])
             self.assertEqual(("--filter-trait", "Lane=KubernetesCrypto", "--explicit", "only"), dotnet_calls[3][3])
+            self.assertEqual("/opt/dapr/daprd", dotnet_calls[3][4]["QUALIFICATION_DAPRD"])
             commands = [call.args[0] for call in invoke.call_args_list]
+            self.assertIn(["docker", "pull", product.POSTGRES], commands)
+            self.assertIn(["docker", "pull", product.REDIS], commands)
+            self.assertIn(["docker", "pull", product.KIND_IMAGE], commands)
+            for name in ("sentry", "placement", "scheduler"):
+                self.assertIn(["docker", "pull", lock["images"][name]["reference"]], commands)
             self.assertFalse(any("tools/published_runtime_archives.py" in cmd for cmd in commands))
-            self.assertFalse(any(cmd == ["docker", "pull", product.REDIS] for cmd in commands))
+            self.assertFalse(any("tools/prepare-route-catalog-tools.py" in cmd for cmd in commands))
 
-    def test_live_scale_stage_runs_only_explicit_live_scale_lane(self):
+    def test_live_scale_stage_runs_only_explicit_live_scale_lane_on_latest_dapr_1193(self):
+        lock = json.loads((ROOT / product.LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             output = scratch / "out"
             with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
-                    mock.patch.object(product, "legacy_sidecar_runtime") as runtime_ctx, \
+                    mock.patch.object(product, "_prepare_latest_dapr_1193", return_value=("/opt/dapr/daprd", "/opt/dapr/dapr", lock)), \
                     mock.patch.object(product, "run_dotnet_test") as dotnet_test, \
                     mock.patch.object(product.subprocess, "run") as invoke:
-                runtime_ctx.return_value.__enter__.return_value = {"EVENTSTORE_TEST_REDIS_PORT": "16379"}
                 product.live_scale(output, scratch)
 
             self.assertEqual(1, dotnet_test.call_count)
@@ -306,30 +365,40 @@ class ManagedStageBoundaryTests(unittest.TestCase):
             self.assertEqual(output / "live-scale", args[1])
             self.assertEqual(11, args[2])
             self.assertEqual(("--filter-trait", "Lane=LiveScale", "--explicit", "only"), args[3])
-            self.assertEqual("16379", kwargs["environment"]["EVENTSTORE_TEST_REDIS_PORT"])
+            self.assertEqual("1.19.3", kwargs["environment"]["EVENTSTORE_DAPR_RUNTIME_PROFILE"])
+            self.assertEqual("/opt/dapr/daprd", kwargs["environment"]["EVENTSTORE_TEST_DAPRD_PATH"])
             commands = [call.args[0] for call in invoke.call_args_list]
-            self.assertTrue(any("tools/prepare-route-catalog-tools.py" in cmd for cmd in commands))
+            self.assertIn(["docker", "pull", product.REDIS], commands)
+            for name in ("sentry", "placement", "scheduler"):
+                self.assertIn(["docker", "pull", lock["images"][name]["reference"]], commands)
+            self.assertFalse(any("tools/prepare-route-catalog-tools.py" in cmd for cmd in commands))
 
-    def test_published_compatibility_stage_prepares_archives_and_runs_suite(self):
+    def test_brokers_stage_runs_only_latest_broker_lock(self):
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             output = scratch / "out"
-            with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
-                    mock.patch.object(product, "run_dotnet_test") as dotnet_test, \
-                    mock.patch.object(product.subprocess, "run") as invoke:
-                product.published_compatibility(output, scratch)
+
+            def fake_run(arguments, **kwargs):
+                if "--require-production-authority" in arguments:
+                    return mock.Mock(returncode=1)
+                return mock.Mock(returncode=0)
+
+            env = {
+                "RUNNER_ENVIRONMENT": "github-hosted",
+                "GITHUB_RUN_ID": "10",
+                "GITHUB_JOB": "nightly",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "PATH": os.environ["PATH"],
+            }
+            with mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(product.subprocess, "check_output", return_value="daemon-1"), \
+                    mock.patch.object(product.subprocess, "run", side_effect=fake_run) as invoke:
+                product.brokers(output, scratch)
 
             commands = [call.args[0] for call in invoke.call_args_list]
-            self.assertTrue(any("tools/prepare-route-catalog-tools.py" in cmd for cmd in commands))
-            self.assertTrue(any("tools/published_runtime_archives.py" in cmd for cmd in commands))
-            self.assertIn(["docker", "pull", product.REDIS], commands)
-            self.assertEqual(1, dotnet_test.call_count)
-            args, kwargs = dotnet_test.call_args
-            self.assertEqual("Hexalith.EventStore.PublishedCompatibility.Tests", args[0])
-            self.assertEqual(output / "published", args[1])
-            self.assertEqual(1, args[2])
-            self.assertEqual(str(scratch / "published-runtime"), kwargs["environment"]["P1R_DAPR_RUNTIME_ARCHIVE_CACHE"])
-            self.assertEqual(str(output / "published"), kwargs["environment"]["P1R_QUALIFICATION_OUTPUT_ROOT"])
+            self.assertEqual(4, len(commands))
+            self.assertTrue(any("deploy/dapr/qualification/runtime-lock-1.19.1.json" in cmd for cmd in commands))
+            self.assertFalse(any("deploy/dapr/qualification/runtime-lock.json" in cmd for cmd in commands))
 
     def test_nightly_stage_runs_brokers_and_live_scale(self):
         with tempfile.TemporaryDirectory() as folder:
