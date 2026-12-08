@@ -255,6 +255,38 @@ public sealed class OwnershipRegressionTests
         else Should.Throw<InvalidOperationException>(() => ConsumerMaterializer.ValidateSdkPolicy(policy, selected, taggedSource));
     }
 
+    /// <summary>Child processes scrub inherited outer MSBuild and SDK-resolver variables while preserving unrelated DOTNET paths.</summary>
+    [Fact]
+    public async Task ChildProcessesScrubInheritedMsBuildSdkOverridesAsync()
+    {
+        var sample = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["MSBuildSDKsPath"] = "/poison/sdk/11.0.100/Sdks",
+            ["MSBUILD_EXE_PATH"] = "/poison/sdk/11.0.100/MSBuild.dll",
+            ["MSBuildExtensionsPath"] = "/poison/sdk/11.0.100",
+            ["MSBuildUserExtensionsPath"] = "/poison/user",
+            ["_MSBUILDTLENABLED"] = "0",
+            ["DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR"] = "/poison/sdk/11.0.100/Sdks",
+            ["DOTNET_MSBUILD_SDK_RESOLVER_SDKS_VER"] = "11.0.100",
+            ["DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR"] = "/poison/dotnet",
+            ["DOTNET_ROOT"] = "/keep/dotnet",
+            ["NUGET_PACKAGES"] = "/keep/packages",
+        };
+        QualificationRuntime.ScrubInheritedMsBuildEnvironment(sample);
+        sample.Keys.Order(StringComparer.Ordinal).ShouldBe(["DOTNET_ROOT", "NUGET_PACKAGES"]);
+
+        await using var runtime = new QualificationRuntime();
+        CommandObservation observed = await runtime.RunAsync(new("python3", [
+            "-c",
+            "import json, os; print(json.dumps(sorted(k for k in os.environ if k.upper().startswith(('MSBUILD', '_MSBUILD', 'DOTNET_MSBUILD_')))))"
+        ], runtime.Root, TimeSpan.FromSeconds(15)));
+        observed.ExitCode.ShouldBe(0);
+        string[] childKeys = JsonSerializer.Deserialize<string[]>(observed.StandardOutput.Trim()).ShouldNotBeNull();
+        childKeys.ShouldBe(["MSBUILDDISABLENODEREUSE"]);
+        await runtime.CleanupAsync();
+        runtime.CleanupFailures.ShouldBeEmpty();
+    }
+
     /// <summary>Foreign container environment and command values are absent from every retained inventory response.</summary>
     [Fact]
     public async Task ForeignContainerDiagnosticsContainOnlyIdentityStateAndOwnerAsync()
