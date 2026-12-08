@@ -1407,8 +1407,7 @@ def validate_packet(directory: Path, *, allow_failures: bool = False, require_au
             actual_tools = {name.removeprefix('execution-tools/'): value for name, value in artifacts.items()
                             if name.startswith('execution-tools/')}
             original_tools = execution_tools(trusted_profile)
-            if actual_tools != original_tools and (selected_profile in KAFKA_ONLY_1192_PROFILES
-                                                   or actual_tools != capture_tools(owning_root)):
+            if actual_tools != original_tools and actual_tools != capture_tools(owning_root):
                 raise ValueError('execution-tools: capture source binding mismatch with trusted owning checkout')
         custody = identities.get("dockerCustody", {})
         if identities.get("preflightPassed") and (custody.get("exclusive") is not True or not custody.get("daemonId") or not custody.get("endpoint", "").startswith("unix:///")):

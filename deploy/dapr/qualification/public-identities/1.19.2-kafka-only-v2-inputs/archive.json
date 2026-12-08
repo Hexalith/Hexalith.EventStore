@@ -1,0 +1,6 @@
+{
+  "sourceRevision": "f3cb5e51f5385054677629607cda17437672c650",
+  "profile": "deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json",
+  "profileSha256": "36c4c5b157e7931cba494ad2bf9b36b4b5a2ef2210d495aa58c1a435959c4265",
+  "purpose": "Retain the exact Story 3.21 Kafka-only v2 qualification tool bytes displaced when source_input fell back to historical archives for legacy workflows removed by governed CI adoption."
+}

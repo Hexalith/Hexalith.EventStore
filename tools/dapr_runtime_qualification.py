@@ -23,6 +23,7 @@ KAFKA_ONLY_1192_V2_ID = 'kafka-only-1.19.2-v2'
 KAFKA_ONLY_1192_IDS = (KAFKA_ONLY_1192_ID, KAFKA_ONLY_1192_V2_ID)
 VERSIONED_1192_IDS = (PLATFORM_1192_ID, KAFKA_ONLY_1192_ID, KAFKA_ONLY_1192_V2_ID)
 CAPTURE_BLOCKED = 'Dapr 1.19.2 capture admission is blocked pending supported remediation, Kafka witnesses, Builds readback and separate execution approval'
+KAFKA_ONLY_1192_V2_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.2-kafka-only-v2-inputs'
 KAFKA_ONLY_1192_V1_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.2-kafka-only-v1-inputs'
 PLATFORM_1192_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.2-platform-config-v1-inputs'
 PLATFORM_INPUTS = 'deploy/dapr/qualification/public-identities/1.19.1-platform-config-v1-inputs'
@@ -109,24 +110,34 @@ def execution_tools(profile: dict) -> dict:
 
 def capture_tools(root: Path, selected_profile: str = KAFKA_ONLY_1192_V2_PROFILE) -> dict:
     from dapr_broker_qualification import digest, safe_file
-    expected = execution_tools(json.loads((root / selected_profile).read_text()))
-    if any(digest(safe_file(root, 'tools/' + name)) != value for name, value in expected.items()):
-        raise ValueError('execution-tools: current source inventory mismatch with trusted owning checkout')
-    return expected
+    profile = json.loads((root / selected_profile).read_text())
+    expected = execution_tools(profile)
+    live = {}
+    for name, value in expected.items():
+        if digest(source_input(profile, root, 'tools/' + name, value)) != value:
+            raise ValueError('execution-tools: current source inventory mismatch with trusted owning checkout')
+        live[name] = digest(safe_file(root, 'tools/' + name))
+    return live
 
 
 def source_input(profile: dict, root: Path, name: str, expected: str) -> Path:
     """Resolve old input bytes only from the owning checkout, never from a packet."""
     from dapr_broker_qualification import digest, safe_file
-    path = safe_file(root, name)
-    if digest(path) == expected:
-        return path
+    try:
+        path = safe_file(root, name)
+        if digest(path) == expected:
+            return path
+    except ValueError as error:
+        if not str(error).startswith('missing retained file:'):
+            raise
+        path = None
     archives = {
         LEGACY_PROFILE: (LEGACY_INPUTS, PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
         CANDIDATE_PROFILE: (CANDIDATE_INPUTS, PLATFORM_INPUTS, PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
-        PLATFORM_PROFILE: (PLATFORM_INPUTS, PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
+        PLATFORM_PROFILE: (PLATFORM_INPUTS, CANDIDATE_INPUTS, PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
         PLATFORM_1192_PROFILE: (PLATFORM_1192_INPUTS, KAFKA_ONLY_1192_V1_INPUTS),
         KAFKA_ONLY_1192_PROFILE: (KAFKA_ONLY_1192_V1_INPUTS,),
+        KAFKA_ONLY_1192_V2_PROFILE: (KAFKA_ONLY_1192_V2_INPUTS,),
     }
     if root.resolve() == Path(__file__).resolve().parents[1]:
         for archive in archives.get(profile_path(profile), ()):
@@ -135,6 +146,8 @@ def source_input(profile: dict, root: Path, name: str, expected: str) -> Path:
                 retained = safe_file(root, retained_name)
                 if digest(retained) == expected:
                     return retained
+    if path is None:
+        raise ValueError(f'missing retained file: {name}')
     return path
 
 

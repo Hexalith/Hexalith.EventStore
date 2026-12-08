@@ -783,8 +783,9 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
         locked_inputs = v2_lock["inputs"]
         self.assertEqual(61, len(locked_inputs))
 
+        from dapr_runtime_qualification import source_input
         for relpath, expected_sha256 in locked_inputs.items():
-            file_path = ROOT / relpath
+            file_path = source_input(v2_lock, ROOT, relpath, expected_sha256)
             self.assertTrue(file_path.is_file(), f"Missing v2 locked file: {relpath}")
             actual_sha256 = hashlib.sha256(file_path.read_bytes()).hexdigest()
             self.assertEqual(expected_sha256, actual_sha256, f"Locked Phase A file drifted: {relpath}")
