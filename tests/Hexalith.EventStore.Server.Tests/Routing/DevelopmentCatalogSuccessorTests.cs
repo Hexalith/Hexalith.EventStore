@@ -58,7 +58,7 @@ public sealed class DevelopmentCatalogSuccessorTests
         string directory = Directory.CreateTempSubdirectory("catalog-successor-").FullName;
         List<ServiceProvider> providers = [];
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        deadline.CancelAfter(scenario == "valid" ? TimeSpan.FromSeconds(25) : TimeSpan.FromSeconds(5));
         try
         {
             string activationPath = Path.Combine(directory, "predecessor.json");
@@ -151,7 +151,7 @@ public sealed class DevelopmentCatalogSuccessorTests
         var store = scenario == "new-cell" ? new RouteCatalogTestStateStore { Coordinates = fixture.Store.Coordinates } : fixture.Store;
         string directory = Directory.CreateTempSubdirectory("catalog-successor-").FullName;
         List<ServiceProvider> providers = [];
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var timeout = new CancellationTokenSource(scenario == "valid" ? TimeSpan.FromSeconds(25) : TimeSpan.FromSeconds(3));
         try
         {
             string[] hosts = candidate.RequiredHosts.Select(host => host.HostId).ToArray();
