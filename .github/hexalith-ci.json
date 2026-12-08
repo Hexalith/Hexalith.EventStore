@@ -46,7 +46,7 @@
   "registry": false,
   "releaseTimeoutMinutes": 60,
   "schema": "hexalith.ci.v1",
-  "solution": "Hexalith.EventStore.slnx",
+  "solution": "Hexalith.EventStore.CI.slnx",
   "submodules": [
     "references/Hexalith.Tenants",
     "references/Hexalith.Platform",
@@ -54,6 +54,7 @@
   ],
   "tests": {
     "exclude": {
+      "tests/Hexalith.EventStore.IntegrationTests/Hexalith.EventStore.IntegrationTests.csproj": "after-integration-tests",
       "tests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests/Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests.csproj": "payload-azure",
       "tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests/Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests.csproj": "after-integration-tests",
       "tests/Hexalith.EventStore.PayloadProtection.Tests/Hexalith.EventStore.PayloadProtection.Tests.csproj": "after-unit-tests",
