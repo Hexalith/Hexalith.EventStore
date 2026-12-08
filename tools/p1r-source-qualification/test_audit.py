@@ -53,6 +53,51 @@ class CaseMapTests(unittest.TestCase):
 
 
 class ProvenanceTests(unittest.TestCase):
+    def test_source_receipt_binds_the_frozen_successor(self):
+        fixture = audit.HERE / "fixture.patch"
+        receipt = {
+            "projectsRevision": "86e6c0f48c80ea1ec7e85860a69b2365a131aacc",
+            "eventStoreRevision": "a08ca16db0cd6dd8c372084019c69d2e997f6301", "dependencyMode": "source",
+            "rootGitlinks": {
+                "references/Hexalith.AI.Tools": "592c4e12b91e014676a06290f3c426a29196a743",
+                "references/Hexalith.Builds": "d7dac1562a8c637b8ec7cb48666c4b2bf4f0a785",
+                "references/Hexalith.CiCd": "e48c9e9337389de4e0c1be5215b2d90353adf443",
+                "references/Hexalith.Commons": "69948bfd6b1efbd2a1a06d797cd03c9ea80a98dd",
+                "references/Hexalith.Conversations": "43faacab14e05a4bd73a948a50e4e53d1210e4c4",
+                "references/Hexalith.EventStore": "a08ca16db0cd6dd8c372084019c69d2e997f6301",
+                "references/Hexalith.EventStore.PackageMode": "a08ca16db0cd6dd8c372084019c69d2e997f6301",
+                "references/Hexalith.Folders": "74b74eb7d49ce0d82a447ab751fda3da72afdd8e",
+                "references/Hexalith.FrontComposer": "6bcd004a65a90f51f23a99f73fc32264030f6777",
+                "references/Hexalith.McpCli": "14fd904c82d65a9730447525d7bac12bc7a0b983",
+                "references/Hexalith.Memories": "91c34b00488070067e7a0564e40f795248161408",
+                "references/Hexalith.Parties": "cc8a91e896a680cc1df8e24a8658277adbca8153",
+                "references/Hexalith.Platform": "21de2beb1fc2980813f5781ac5d3a0e530300ba3",
+                "references/Hexalith.Tenants": "c6c774f0a50bc096f496bd71a54f79cdb7476c97",
+            },
+            "projectsBuilds": audit.PROJECTS_CATALOG,
+            "platformBuilds": {"revision": "b8ef4c255318e08d0d18515541ce93885983cb74",
+                               "sha256": "4448f2fdf4c5eb926f526749ee21d47269a721d04dadebdcf261579e65750379"},
+            "eventStoreNestedBuilds": audit.NESTED_BUILDS, "caseMapSha256": DIGEST,
+            "fixturePatchSha256": audit.digest(fixture), "predecessorPatchSha256": audit.PREDECESSOR_PATCH,
+        }
+        roots = (f"references/Hexalith.{name}" for name in ("EventStore", "Commons", "Tenants", "Builds"))
+        receipt["materializedRoots"] = {key: receipt["rootGitlinks"][key] for key in roots}
+        audit.check_source(receipt, DIGEST, fixture)
+        for field, key in (("rootGitlinks", "references/Hexalith.EventStore.PackageMode"),
+                           ("rootGitlinks", "references/Hexalith.Platform"),
+                           ("rootGitlinks", "references/Hexalith.FrontComposer"),
+                           ("platformBuilds", "revision"), ("platformBuilds", "sha256")):
+            with self.subTest(field=field, key=key):
+                wrong = copy.deepcopy(receipt)
+                wrong[field][key] = "0" * len(wrong[field][key])
+                with self.assertRaises(audit.InvalidEvidence):
+                    audit.check_source(wrong, DIGEST, fixture)
+        with self.assertRaisesRegex(audit.InvalidEvidence, "Wrong Projects checkout"):
+            audit.check_source(dict(receipt, projectsRevision="d826a810763d9f31040605681a64887596254863"), DIGEST, fixture)
+        del receipt["rootGitlinks"]["references/Hexalith.Conversations"]
+        with self.assertRaisesRegex(audit.InvalidEvidence, "Projects root gitlinks differ"):
+            audit.check_source(receipt, DIGEST, fixture)
+
     @staticmethod
     def graph(cohort, role):
         edges = {"Hexalith.EventStore." + name for name in audit.SDK_LIBRARIES}

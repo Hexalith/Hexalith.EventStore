@@ -23,7 +23,7 @@ NATIVE_TYPE = "Hexalith.EventStore.PublishedCompatibility.Tests.PublishedScenari
 NATIVE_METHOD = "ProjectsPinnedSourceOnlyAsync"
 SDK_LIBRARIES = {"Client", "Contracts", "DomainService", "Server", "ServiceDefaults"}
 HISTORICAL_RECEIPT_SHA256 = "50f69010b8d84bf52b7d7abd31350ba5b3380bc1cd10d6f752500f2271b379e3"
-PROJECTS = "d826a810763d9f31040605681a64887596254863"
+PROJECTS = "86e6c0f48c80ea1ec7e85860a69b2365a131aacc"
 EVENTSTORE = "a08ca16db0cd6dd8c372084019c69d2e997f6301"
 BUILDS = "d7dac1562a8c637b8ec7cb48666c4b2bf4f0a785"
 RUNTIME = "1.19.3"
@@ -37,15 +37,15 @@ ROOT_GITLINKS = {
     "references/Hexalith.EventStore": "a08ca16db0cd6dd8c372084019c69d2e997f6301",
     "references/Hexalith.EventStore.PackageMode": "a08ca16db0cd6dd8c372084019c69d2e997f6301",
     "references/Hexalith.Folders": "74b74eb7d49ce0d82a447ab751fda3da72afdd8e",
-    "references/Hexalith.FrontComposer": "90bd0f62c12412184299abade0dd91f18d8301fb",
+    "references/Hexalith.FrontComposer": "6bcd004a65a90f51f23a99f73fc32264030f6777",
     "references/Hexalith.McpCli": "14fd904c82d65a9730447525d7bac12bc7a0b983",
     "references/Hexalith.Memories": "91c34b00488070067e7a0564e40f795248161408",
     "references/Hexalith.Parties": "cc8a91e896a680cc1df8e24a8658277adbca8153",
-    "references/Hexalith.Platform": "806982badcf4d380480084246d9e895baf817695",
+    "references/Hexalith.Platform": "21de2beb1fc2980813f5781ac5d3a0e530300ba3",
     "references/Hexalith.Tenants": "c6c774f0a50bc096f496bd71a54f79cdb7476c97"
 }
 PROJECTS_CATALOG = {"revision": BUILDS, "sha256": "ebce1bacdd15f43ccaef6210f2acf2875670ee1e328c005ebe8de69856f375d4", "runtime": "1.19.2"}
-PLATFORM_CATALOG = {"revision": "3c33e746a6e95a5d6a8624679aa0ed2c137781fd", "sha256": "07ad303a2b12ab731633039b175e4c16424dcb59329b310ff842c907ee74bf99"}
+PLATFORM_CATALOG = {"revision": "b8ef4c255318e08d0d18515541ce93885983cb74", "sha256": "4448f2fdf4c5eb926f526749ee21d47269a721d04dadebdcf261579e65750379"}
 NESTED_BUILDS = "0ac0eaa59ac82b3dc823741419bc22c7f9dc4bf7"
 PREDECESSOR_PATCH = "94a8b6089d4bde5675edfbe87f1eb83620d2ad581151032e515c5a96d49defff"
 DAPRD_SHA256 = "eecfb131d22f815492a2e485bc07a2e90031d24dc73c99072d78686618c9ca85"
@@ -328,7 +328,7 @@ def check_runtime(runtime: dict) -> None:
 def check_source(source: dict, map_digest: str, fixture: Path) -> None:
     require((source["projectsRevision"], source["eventStoreRevision"], source["dependencyMode"]) == (PROJECTS, EVENTSTORE, "source"),
             "Wrong Projects checkout, EventStore checkout, or dependency mode")
-    require(source["rootGitlinks"] == ROOT_GITLINKS, "Projects root gitlinks differ from preflight")
+    require(source["rootGitlinks"] == ROOT_GITLINKS, "Projects root gitlinks differ from the frozen successor map")
     materialized = source["materializedRoots"]
     required_roots = {"references/Hexalith." + entry for entry in ("EventStore", "Commons", "Tenants", "Builds")}
     require(required_roots == materialized.keys() and all(ROOT_GITLINKS.get(key) == value for key, value in materialized.items()),

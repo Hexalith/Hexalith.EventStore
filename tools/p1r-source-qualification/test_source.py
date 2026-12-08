@@ -1,11 +1,42 @@
 """Fresh restore graph boundary checks without a package feed or Docker."""
 
 import copy
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import source
+
+
+class FrozenProjectsTreeTests(unittest.TestCase):
+    def test_only_the_two_successor_gitlinks_may_differ(self):
+        prior = dict.fromkeys(source.ROOTS + tuple(source.SUCCESSOR_GITLINKS) + (
+            "references/Hexalith.Conversations", "references/Hexalith.EventStore.PackageMode",
+        ), "a" * 40)
+        preflight = {"projectsRevision": "d826a810763d9f31040605681a64887596254863", "rootGitlinks": prior}
+        projects = Path("projects-object-source")
+        successor = prior | source.SUCCESSOR_GITLINKS
+        with patch.object(source, "git", return_value=json.dumps({"candidate": preflight})) as git, \
+                patch.object(source, "tree", return_value=successor) as tree:
+            self.assertEqual(source.frozen_projects_tree(projects), successor)
+            git.assert_called_once_with(projects, "show", f"{source.PREFLIGHT}:{source.PREFLIGHT_PATH}")
+            tree.assert_called_once_with(projects, "86e6c0f48c80ea1ec7e85860a69b2365a131aacc")
+            for path in successor:
+                with self.subTest(path=path):
+                    tree.return_value = successor | {path: "b" * 40}
+                    with self.assertRaisesRegex(ValueError, "frozen Projects root gitlinks"):
+                        source.frozen_projects_tree(projects)
+            for drift in (successor | {"references/Hexalith.Other": "b" * 40},
+                          {key: value for key, value in successor.items() if not key.endswith(".PackageMode")}):
+                tree.return_value = drift
+                with self.assertRaisesRegex(ValueError, "frozen Projects root gitlinks"):
+                    source.frozen_projects_tree(projects)
+            preflight["projectsRevision"] = source.PROJECTS
+            git.return_value = json.dumps({"candidate": preflight})
+            with self.assertRaisesRegex(ValueError, "historical Projects preflight anchor"):
+                source.frozen_projects_tree(projects)
 
 
 class RestoreGraphTests(unittest.TestCase):

@@ -10,13 +10,18 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 
-PROJECTS = "d826a810763d9f31040605681a64887596254863"
+PROJECTS = "86e6c0f48c80ea1ec7e85860a69b2365a131aacc"
 EVENTSTORE = "a08ca16db0cd6dd8c372084019c69d2e997f6301"
 PREFLIGHT = "0d568a82ae42177a16d536fe015c73aef835d02c"
+PREFLIGHT_PROJECTS = "d826a810763d9f31040605681a64887596254863"
 PREFLIGHT_PATH = "_bmad-output/implementation-artifacts/evidence/epic7/7.1-main-source-only-preflight-d826a810.json"
+SUCCESSOR_GITLINKS = {
+    "references/Hexalith.FrontComposer": "6bcd004a65a90f51f23a99f73fc32264030f6777",
+    "references/Hexalith.Platform": "21de2beb1fc2980813f5781ac5d3a0e530300ba3",
+}
 PROJECTS_CATALOG = "ebce1bacdd15f43ccaef6210f2acf2875670ee1e328c005ebe8de69856f375d4"
-PLATFORM_CATALOG = "07ad303a2b12ab731633039b175e4c16424dcb59329b310ff842c907ee74bf99"
-PLATFORM_BUILDS = "3c33e746a6e95a5d6a8624679aa0ed2c137781fd"
+PLATFORM_CATALOG = "4448f2fdf4c5eb926f526749ee21d47269a721d04dadebdcf261579e65750379"
+PLATFORM_BUILDS = "b8ef4c255318e08d0d18515541ce93885983cb74"
 NESTED_BUILDS = "0ac0eaa59ac82b3dc823741419bc22c7f9dc4bf7"
 PREDECESSOR = "94a8b6089d4bde5675edfbe87f1eb83620d2ad581151032e515c5a96d49defff"
 FIXTURE_PATH = Path("tests/Hexalith.EventStore.PublishedCompatibility.Tests")
@@ -107,11 +112,18 @@ def verify_patch(source, patch):
     git(source, "apply", "--check", patch)
 
 
-def prepare(projects, evidence, work):
+def frozen_projects_tree(projects):
     preflight = json.loads(git(projects, "show", f"{PREFLIGHT}:{PREFLIGHT_PATH}"))["candidate"]
+    if preflight["projectsRevision"] != PREFLIGHT_PROJECTS:
+        raise ValueError("historical Projects preflight anchor differs")
     root_map = tree(projects, PROJECTS)
-    if (preflight["projectsRevision"], preflight["rootGitlinks"]) != (PROJECTS, root_map):
-        raise ValueError("historical root gitlink map or Projects source does not match")
+    if root_map != preflight["rootGitlinks"] | SUCCESSOR_GITLINKS:
+        raise ValueError("frozen Projects root gitlinks differ from the approved successor map")
+    return root_map
+
+
+def prepare(projects, evidence, work):
+    root_map = frozen_projects_tree(projects)
     for key in ("references/Hexalith.EventStore", "references/Hexalith.EventStore.PackageMode"):
         if root_map[key] != EVENTSTORE or git(projects / key, "rev-parse", EVENTSTORE + "^{commit}").decode().strip() != EVENTSTORE:
             raise ValueError(f"invalid pinned EventStore root: {key}")
