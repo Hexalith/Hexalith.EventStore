@@ -108,6 +108,7 @@ public static class EventStoreServiceCollectionExtensions {
                 })
             .AddJwtBearer()
             .AddJwtBearer(ForwardedOwnerQueryCaller.Scheme, static _ => { })
+            .AddJwtBearer(TenantHistoryBearer.Scheme, static _ => { })
             .AddEventStoreWorkloadScheme(
                 DaprInternalAuthenticationOptions.SchemeName,
                 "Authentication:DaprInternal",
@@ -117,6 +118,7 @@ public static class EventStoreServiceCollectionExtensions {
                     }
                 })
             .AddEventStoreSidecarChannelScheme();
+        _ = services.AddOptions<JwtBearerOptions>(TenantHistoryBearer.Scheme).ValidateOnStart();
         _ = services.AddEventStoreWorkloadPolicies(
             DaprInternalAuthenticationOptions.SchemeName,
             [EventStoreWorkloadOperations.TrustedEffect,
