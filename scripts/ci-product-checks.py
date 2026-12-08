@@ -159,6 +159,12 @@ def integration(output: Path, job_tmp: Path | None = None) -> None:
         )
         sidecar_env.update(selected)
         run_dotnet_test("Hexalith.EventStore.Server.LiveSidecar.Tests", output / "live-sidecar", 1, environment=sidecar_env)
+    run_dotnet_test(
+        "Hexalith.EventStore.IntegrationTests",
+        output / "integration-parallelization",
+        1,
+        ("--filter-class", "Hexalith.EventStore.IntegrationTests.AssemblyParallelizationTests"),
+    )
 
     cache = scratch / "published-runtime"
     subprocess.run(
