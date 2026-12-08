@@ -3,14 +3,14 @@ title: 'Verify candidate invocation and delivery policies'
 type: feature
 ticket: 17
 created: '2026-12-08'
-status: in-progress
+status: built
 baseline_revision: '0d0706f6328f504be1109eb79a16627e92975a70'
 route: full
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context:
   - deploy/dapr/accesscontrol.yaml
@@ -63,10 +63,10 @@ context:
 
 **Execution:**
 
-- [ ] `docs/architecture/candidates/eventstore-invocation-delivery-policies.yaml` — declare the scoped receiver policies, channel separation, Kafka producer role and explicit empty unresolved grants, workload health and invocation/broker-only resiliency. Use review-only identity values, never deployment credentials or environment interpolation.
-- [ ] `tests/Hexalith.EventStore.Server.Tests/DaprComponents/CandidateInvocationDeliveryPolicyTests.cs` and focused test helpers/fixtures — validate the positive candidate against independently sourced expectations and exercise isolated invalid cases from the matrix. Use a separate, test-only complete Kafka vector for publisher, subscriber, callback and separate dead-letter authorization.
-- [ ] `tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj` — copy only the 5.17 declaration and trusted comparison inputs for the focused test class. Leave the 5.16 entries unchanged.
-- [ ] `docs/architecture/candidates/README.md` — document each evidence source, excluded identities, remaining owner inputs and the handoff to 5.8 and 5.7.
+- [x] `docs/architecture/candidates/eventstore-invocation-delivery-policies.yaml` — declare the scoped receiver policies, channel separation, Kafka producer role and explicit empty unresolved grants, workload health and invocation/broker-only resiliency. Use review-only identity values, never deployment credentials or environment interpolation.
+- [x] `tests/Hexalith.EventStore.Server.Tests/DaprComponents/CandidateInvocationDeliveryPolicyTests.cs` and focused test helpers/fixtures — validate the positive candidate against independently sourced expectations and exercise isolated invalid cases from the matrix. Use a separate, test-only complete Kafka vector for publisher, subscriber, callback and separate dead-letter authorization.
+- [x] `tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj` — copy only the 5.17 declaration and trusted comparison inputs for the focused test class. Leave the 5.16 entries unchanged.
+- [x] `docs/architecture/candidates/README.md` — document each evidence source, excluded identities, remaining owner inputs and the handoff to 5.8 and 5.7.
 
 **Acceptance Criteria:**
 
@@ -76,9 +76,26 @@ context:
 
 ## Implementation Notes
 
+- The candidate uses a closed shape and review-only identity coordinates. EventStore's Kafka producer role has no topic grant. A separately parsed synthetic fixture is the only positive delivery vector. App health does not add an anonymous route, and the invocation matcher grants only transport eligibility.
+- For the local review, commit `1da67bf4b02a8247264abceff9168beffe32e40f` landed externally after the captured baseline. Its three 5.7 design and planning changes and the pre-existing Builds checkout difference are not Story 5.17 work. The working change set relative to that commit is scoped to the four tasks above and this plan.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+### Quick local review
+
+Verdicts: 0 high, 3 medium, 2 low, 0 false, 0 maybe-false.
+
+| Finding | Verdict | Route | Evidence |
+|---|---|---|---|
+| Tenants API gateway readiness tuple missing | medium | patch | The default Tenants API health client uses Dapr and calls `GET /ready`. The current AppHost supplies no direct endpoint override, and the legacy deploy ACL lists the exact operation. |
+| Tenants bootstrap self-readiness tuple missing | medium | patch | Both bootstrap branches wait for `TenantBootstrapAppReadiness` to complete the exact `GET /alive` self-invocation before submitting. That call is not the receiving sidecar's app-health check. |
+| Health source drift needs the existing AppHost model test | low | patch | The Server test validates the declared binding and recognized probe, but cannot observe AppHost options. Record the emitted-args class as the other half of the focused verification and run it without adding source-text coupling. |
+| AppHost policy names can be present without definitions | medium | patch | The comparison was reading the names only. A null retry or timeout leaves the target reference present but provides no policy definition. |
+| Internal constants lack XML documentation | low | patch | Five constants are internal and newly declared, so the baseline requires XML documentation. |
+
+All five findings are resolved. The candidate now includes only the two corroborated probe tuples in addition to the prior exact grants. Tests vary the probe caller, path and verb independently and reject missing or malformed source policy definitions. The README distinguishes declared health from modeled AppHost health. No findings were deferred.
 
 ## Design Notes
 
@@ -87,4 +104,23 @@ The `tenants-api` POST command/query rules are exact in both the manifest and th
 ## Verification
 
 - `run-with-temp bash -ec 'dotnet build tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj -c Debug -m:1 -p:UseHexalithProjectReferences=true --artifacts-path "$TMPDIR/artifacts" && dotnet "$TMPDIR/artifacts/bin/Hexalith.EventStore.Server.Tests/debug/Hexalith.EventStore.Server.Tests.dll" -class Hexalith.EventStore.Server.Tests.DaprComponents.CandidateInvocationDeliveryPolicyTests -class Hexalith.EventStore.Server.Tests.DaprComponents.PostgresqlStateStoreTopologyTests'` — focused Debug tests and unchanged state-store regression pass.
+- The layout-corrected `run-with-temp` AppHost command below — focused Debug model class corroborates enabled `/alive` and the existing sidecar bindings independently.
 - `git diff --check` and scoped local review including untracked files — no whitespace defects and no changes to 5.16, deployable configuration or deferred stories. Record exact observed commands and results.
+
+Before the local review fixes, the focused command above exited 0 on the implementation and independent rerun. Debug build succeeded with 0 warnings and 0 errors. xUnit v3 ran 121 tests (88 Story 5.17 and 33 unchanged Story 5.16), with 0 errors, failures, skips or not run. The matrix audit mapped rows to `InvocationMatchesOnlyTheExactTuple`, `ChannelRoutesCannotBecomeInvocationOperations`, `SyntheticDeliveryBindsLiveAndDeadLetterRolesSeparately` and its negative tests, `CandidateFailsClosedOnPolicyDrift`, `ResiliencyMustBindOnlyTheExactInvocationAndBrokerPolicies`, and the bounded-diagnostic tests. All ran in the focused class.
+
+The supplemental 5.6 AppHost model class initially failed only the optional subscriber case (2 passed, 1 failed, 0 skipped, exit 1), because the test looks for a repository source tree five levels above its assembly. The default topology method passed independently (1 passed, 0 failed or skipped, exit 0).
+
+```bash
+run-with-temp bash -ec 'dotnet build tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj -c Debug -m:1 -p:UseHexalithProjectReferences=true --artifacts-path "$TMPDIR/artifacts" && dotnet "$TMPDIR/artifacts/bin/Hexalith.EventStore.AppHost.Tests/debug/Hexalith.EventStore.AppHost.Tests.dll" -class Hexalith.EventStore.AppHost.Tests.Configuration.AppHostSidecarArgumentParityTests'
+run-with-temp bash -ec 'dotnet build tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj -c Debug -m:1 -p:UseHexalithProjectReferences=true --artifacts-path "$TMPDIR/artifacts" && dotnet "$TMPDIR/artifacts/bin/Hexalith.EventStore.AppHost.Tests/debug/Hexalith.EventStore.AppHost.Tests.dll" -method Hexalith.EventStore.AppHost.Tests.Configuration.AppHostSidecarArgumentParityTests.RunMode_DefaultTopology_EmitsExactSidecarCliArgumentsAndIsolatedDirectories'
+```
+
+With the expected layout supplied inside the disposable workspace, the whole class passed (3 passed, 0 errors, failures, skips or not run, exit 0). All three supplemental Debug builds had 0 warnings and 0 errors. These are model tests, not live sidecar, broker or production observations.
+
+```bash
+run-with-temp bash -ec 'ln -s "$PWD/src" "$TMPDIR/src"
+ dotnet build tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj -c Debug -m:1 -p:UseHexalithProjectReferences=true --artifacts-path "$TMPDIR/workspace/artifacts" && dotnet "$TMPDIR/workspace/artifacts/bin/Hexalith.EventStore.AppHost.Tests/debug/Hexalith.EventStore.AppHost.Tests.dll" -class Hexalith.EventStore.AppHost.Tests.Configuration.AppHostSidecarArgumentParityTests'
+```
+
+Final post-review rerun used the Server command and the layout-corrected AppHost command above, in that order. Both Debug builds succeeded with 0 warnings and 0 errors. Server had 132 passed (99 Story 5.17 plus 33 unchanged Story 5.16), and AppHost had 3 passed. Both runs had 0 errors, failures, skips or not run, and the combined command exited 0. `git diff --check`, the untracked-file whitespace check, and the scoped comparison to HEAD passed. No Story 5.16 contract, source, deployable configuration, manifest, or Story 5.7 files were edited by this implementation. No commit, push or PR was created. This is local structural and model evidence only.
