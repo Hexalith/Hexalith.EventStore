@@ -724,19 +724,19 @@ class CapabilityOriginalEvidenceTests(unittest.TestCase):
     def test_observation_trust_index_and_signature_cache_bound_openssl_work(self):
         self.trust.extend({**self.trust[0], 'keyVersion': 'retained-' + str(index)} for index in range(100))
         observed = self.cohort([[target] for target in self.targets])
-        with patch.object(v.subprocess, 'run', wraps=subprocess.run) as run:
+        with patch.object(v, 'bounded_subprocess_run', wraps=v.bounded_subprocess_run) as run:
             self.evaluate(observed)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(4, sum(command[:2] == ['openssl', 'ec'] for command in commands))
         self.assertEqual(2, sum(command[:2] == ['openssl', 'dgst'] for command in commands))
 
     def test_observation_deadline_and_end_pin_drift_block(self):
-        with patch.object(v, 'OBSERVATION_VERIFICATION_SECONDS', 0), patch.object(v.subprocess, 'run') as run:
+        with patch.object(v, 'OBSERVATION_VERIFICATION_SECONDS', 0), patch.object(v, 'bounded_subprocess_run') as run:
             with self.assertRaisesRegex(v.Blocked, 'OBSERVATION_VERIFICATION_DEADLINE'):
                 self.evaluate()
             run.assert_not_called()
         original_public = self.public.read_bytes()
-        actual_run = subprocess.run
+        actual_run = v.bounded_subprocess_run
         def drifting_run(command, **kwargs):
             if command[:2] == ['openssl', 'dgst']:
                 verification_path = Path(command[command.index('-verify') + 1])
@@ -744,7 +744,7 @@ class CapabilityOriginalEvidenceTests(unittest.TestCase):
                 self.assertEqual(original_public, verification_path.read_bytes())
                 self.public.write_bytes(original_public + b'\nchanged-after-capture')
             return actual_run(command, **kwargs)
-        with patch.object(v.subprocess, 'run', side_effect=drifting_run):
+        with patch.object(v, 'bounded_subprocess_run', side_effect=drifting_run):
             with self.assertRaisesRegex(v.Blocked, 'INSTALLED_FILE_MISSING_OR_CHANGED'):
                 self.evaluate()
 
@@ -1015,21 +1015,21 @@ class CapabilityOriginalEvidenceTests(unittest.TestCase):
 
     def test_signing_chain_reuses_one_verification_budget_cache_and_rechecks_all_pins(self):
         observed = self.signing_chain()
-        with patch.object(v.subprocess, 'run', wraps=subprocess.run) as run:
+        with patch.object(v, 'bounded_subprocess_run', wraps=v.bounded_subprocess_run) as run:
             self.evaluate_signing(observed)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(3, sum(command[:2] == ['openssl', 'dgst'] for command in commands))
-        with patch.object(v, 'OBSERVATION_VERIFICATION_SECONDS', 0), patch.object(v.subprocess, 'run') as run:
+        with patch.object(v, 'OBSERVATION_VERIFICATION_SECONDS', 0), patch.object(v, 'bounded_subprocess_run') as run:
             with self.assertRaisesRegex(v.Blocked, 'OBSERVATION_VERIFICATION_DEADLINE'):
                 self.evaluate_signing(observed)
             run.assert_not_called()
-        actual_run = subprocess.run
+        actual_run = v.bounded_subprocess_run
         def drift_after_stale_signature(command, **kwargs):
             result = actual_run(command, **kwargs)
             if command[:2] == ['openssl', 'dgst']:
                 self.public.write_bytes(self.public.read_bytes() + b'\nchanged')
             return result
-        with patch.object(v.subprocess, 'run', side_effect=drift_after_stale_signature):
+        with patch.object(v, 'bounded_subprocess_run', side_effect=drift_after_stale_signature):
             with self.assertRaisesRegex(v.Blocked, 'INSTALLED_FILE_MISSING_OR_CHANGED'):
                 self.evaluate_signing(observed)
 

@@ -1,9 +1,13 @@
 """Loop 8 verifier boundaries. These do not execute a role or a native container."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location('ext_protection_1_loop8', Path(__file__).parents[1] / 'ext_protection_1.py')
 v = importlib.util.module_from_spec(SPEC)
@@ -42,6 +46,43 @@ class Loop8VerifierTests(unittest.TestCase):
             (sibling / 'Hexalith.Platform.Protection.Qualification.Executor.csproj').unlink()
             with self.assertRaisesRegex(v.Blocked, 'QUALIFICATION_PLATFORM_CHECKOUT_MISSING'):
                 v.qualification_platform_root(root)
+
+    def test_bounded_subprocess_rejects_oversized_stdout_and_stderr_before_completion(self):
+        exact = v.bounded_subprocess_run(
+            [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(b"a" * 16); sys.stderr.buffer.write(b"b" * 16)'],
+            timeout=5, max_stdout=16, max_stderr=16,
+        )
+        self.assertEqual(b'a' * 16, exact.stdout)
+        self.assertEqual(b'b' * 16, exact.stderr)
+
+        for stream, code in (
+            ('stdout', 'import sys; sys.stdout.buffer.write(b"a" * 1024)'),
+            ('stderr', 'import sys; sys.stderr.buffer.write(b"b" * 1024)'),
+        ):
+            with self.subTest(stream=stream), self.assertRaisesRegex(v.SubprocessOutputExceeded, stream):
+                v.bounded_subprocess_run([sys.executable, '-c', code], timeout=5, max_stdout=64, max_stderr=64)
+
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            executable = temp / 'role'
+            executable.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            anchor = temp / 'anchor.pem'
+            anchor.write_text('anchor', encoding='utf-8')
+            manifest = temp / 'manifest.json'
+            manifest.write_bytes(v.canonical({'dotnetHost': '/usr/bin/dotnet'}))
+            config = {
+                'executable': str(executable), 'executableSha256': v.digest(executable.read_bytes()),
+                'publicAnchorFile': str(anchor), 'publicAnchorSha256': v.digest(anchor.read_bytes()),
+                'credentialReference': 'env:EXT_PROTECTION_ROLE_TEST', 'identity': 'role-id',
+                'installationManifest': str(manifest), 'installationManifestSha256': v.digest(manifest.read_bytes()),
+            }
+            role = v.Role('executor', config, 'binding', temp, {'path': str(executable), 'sha256': config['executableSha256']}, [], {}, trust_snapshot=type('Trust', (), {'recheck_pins': lambda self, budget: None})())
+            with patch.dict(os.environ, {'EXT_PROTECTION_ROLE_TEST': 'secret-value'}), \
+                 patch.object(v, 'pinned_file', return_value=executable), \
+                 patch.object(v, 'revalidate_installation', return_value={str(temp / 'protection-role.executor.json'): '0' * 64}), \
+                 patch.object(v, 'bounded_subprocess_run', side_effect=v.SubprocessOutputExceeded('stderr')), \
+                 self.assertRaisesRegex(v.Blocked, 'ROLE_RESULT_UNCERTAIN'):
+                role.request({'operationId': 'op-1'})
 
 
 if __name__ == '__main__':

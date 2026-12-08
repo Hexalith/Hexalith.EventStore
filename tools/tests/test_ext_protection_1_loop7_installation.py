@@ -40,7 +40,7 @@ class TrustedRuntimeResolverSdkTests(unittest.TestCase):
             sdk.mkdir(parents=True)
             (sdk / 'Microsoft.NET.HostModel.dll').touch()
             with patch.object(v, '_RUNTIME_RESOLVER', None), patch.object(v.shutil, 'which', return_value=str(root / 'dotnet')), \
-                    patch.object(v.subprocess, 'run', side_effect=AssertionError('No SDK10 fallback may run')), \
+                    patch.object(v, 'bounded_subprocess_run', side_effect=AssertionError('No SDK10 fallback may run')), \
                     self.assertRaisesRegex(v.Blocked, 'TRUSTED_RUNTIME_RESOLVER_UNAVAILABLE'):
                 v.resolved_application_assets(root / 'Role.dll', root / 'dotnet', root / 'apphost')
 
@@ -164,7 +164,7 @@ class ShippedRoleClosureTests(unittest.TestCase):
                         for mutation in ('change', 'remove'):
                             if mutation == 'change': path.write_bytes(original + b'changed')
                             else: path.unlink()
-                            with self.subTest(role=role, asset=path.name, mutation=mutation), patch.object(v.subprocess, 'run', side_effect=AssertionError('No process may run after pin drift')), self.assertRaises(v.Blocked):
+                            with self.subTest(role=role, asset=path.name, mutation=mutation), patch.object(v, 'bounded_subprocess_run', side_effect=AssertionError('No process may run after pin drift')), self.assertRaises(v.Blocked):
                                 role_client.request({'operationId': 'must-not-run'})
                             path.write_bytes(original); path.chmod(mode)
                     finally: path.write_bytes(original); path.chmod(mode)
@@ -194,7 +194,7 @@ class ShippedRoleClosureTests(unittest.TestCase):
             config = {**self.roles['executor'], 'credentialReference': 'env:' + variable}
             profile = copy.deepcopy(self.profile); profile['roles']['executor'] = config
             with self.environment(), patch.dict(os.environ, {variable: 'synthetic-test-value'}):
-                with self.subTest(variable=variable), patch.object(v.subprocess, 'run', side_effect=AssertionError('No process may run for a reserved credential name')):
+                with self.subTest(variable=variable), patch.object(v, 'bounded_subprocess_run', side_effect=AssertionError('No process may run for a reserved credential name')):
                     with self.assertRaisesRegex(v.Blocked, 'INERT_ROLE_CREDENTIAL_NAMESPACE_REQUIRED'): self.validate(profile)
                     with self.assertRaisesRegex(v.Blocked, 'INERT_ROLE_CREDENTIAL_NAMESPACE_REQUIRED'): v.isolated_environment(config['credentialReference'])
                     client = v.Role('executor', config, 'binding', self.directory, self.profile['engineBinary'], self.profile['capabilityTrust'], self.roles,
@@ -207,7 +207,7 @@ class ShippedRoleClosureTests(unittest.TestCase):
         captured = []
         def capture(*args, **kwargs):
             captured.append(kwargs['env']); return subprocess.CompletedProcess(args[0], 1, b'', b'')
-        with self.environment(), patch.dict(os.environ, {'DOTNET_STARTUP_HOOKS': 'unlisted-assembly', 'LD_PRELOAD': 'unlisted-native-library', 'DOTNET_ROOT': '/unaccepted/runtime'}), patch.object(v.subprocess, 'run', side_effect=capture):
+        with self.environment(), patch.dict(os.environ, {'DOTNET_STARTUP_HOOKS': 'unlisted-assembly', 'LD_PRELOAD': 'unlisted-native-library', 'DOTNET_ROOT': '/unaccepted/runtime'}), patch.object(v, 'bounded_subprocess_run', side_effect=capture):
             # Closure resolution is already independently covered; isolate only the last credential-bearing handoff.
             with patch.object(v, 'revalidate_installation'):
                 with self.assertRaisesRegex(v.Blocked, 'ROLE_RESULT_UNCERTAIN'): client.request({'operationId': 'handoff'})
