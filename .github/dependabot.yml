@@ -1,27 +1,13 @@
-# Dependabot keeps local npm and GitHub Actions dependencies patched. NuGet catalog
-# updates are owned centrally by Hexalith.Builds and intentionally excluded here.
 version: 2
 updates:
-  - package-ecosystem: npm
-    directory: "/"
+  - package-ecosystem: nuget
+    directory: /
+    exclude-paths: ["references/**"]
     schedule:
       interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
     open-pull-requests-limit: 5
     commit-message:
       prefix: "build(deps)"
-    groups:
-      semantic-release:
-        patterns:
-          - "semantic-release"
-          - "@semantic-release/*"
-      commitlint:
-        patterns:
-          - "@commitlint/*"
-
-  - package-ecosystem: github-actions
-    directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: "ci(deps)"

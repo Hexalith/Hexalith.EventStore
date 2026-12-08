@@ -25,6 +25,12 @@
       "Bash(git -C /d/Hexalith.EventStore checkout -b docs/exclude-changelog-from-markdownlint)",
       "Bash(git -C /d/Hexalith.EventStore add .markdownlint-cli2.jsonc .markdownlintignore)",
       "Bash(git -C:*)"
+    ],
+    "deny": [
+      "Edit(/.github/workflows/**)",
+      "Edit(/.github/hexalith-ci.json)",
+      "Edit(/.github/dependabot.yml)",
+      "Edit(/references/Hexalith.Builds/**)"
     ]
   },
   "hooks": {

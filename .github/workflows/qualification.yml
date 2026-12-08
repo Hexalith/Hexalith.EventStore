@@ -1,0 +1,68 @@
+name: Product qualification
+on:
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Nightly lanes or one explicitly authorized manual qualification
+        type: choice
+        options: ["nightly", "payload-azure"]
+        default: nightly
+      parameters:
+        description: Product qualification parameters as JSON; never credentials
+        type: string
+        default: '{}'
+      authority-sha256:
+        description: Exact owner-approved private qualification authority digest
+        type: string
+        required: false
+        default: ''
+permissions: {}
+concurrency:
+  group: qualification-${{ inputs.job || 'nightly' }}
+  cancel-in-progress: false
+jobs:
+  "custom-payload-azure":
+    environment: payload-protection-azure-conformance
+    if: ${{ github.ref == 'refs/heads/main' && needs.qualification-ci.result == 'success' && (github.event_name == 'workflow_dispatch' && contains(fromJSON('["payload-azure"]'), inputs.job)) }}
+    needs:
+    - qualification-ci
+    permissions:
+      contents: read
+    runs-on:
+      group: payload-protection-azure-private-ephemeral
+      labels:
+      - self-hosted
+      - linux
+      - x64
+    steps:
+    - uses: Hexalith/Hexalith.Builds/Github/prepare@v6.17.0
+      with:
+        additional-sdk-version: 10.0.404
+        authority-sha256: ${{ inputs.authority-sha256 }}
+        environment: preserve
+        source-sha: ${{ needs.qualification-ci.outputs.source-sha }}
+    - env:
+        HEXALITH_AUTHORITY_SHA256: ${{ inputs.authority-sha256 }}
+        HEXALITH_JOB_NAME: payload-azure
+        HEXALITH_JOB_NEEDS: ${{ toJSON(needs) }}
+        HEXALITH_JOB_PARAMETERS: '{}'
+        HEXALITH_QUALIFICATION_PARAMETERS: ${{ inputs.parameters || '{}' }}
+        HEXALITH_SOURCE_SHA: ${{ needs.qualification-ci.outputs.source-sha }}
+        PAYLOAD_AZURE_AUTHORITY_JSON: ${{ secrets.PAYLOAD_AZURE_AUTHORITY_JSON }}
+        PAYLOAD_AZURE_CUSTODY_JSON: ${{ secrets.PAYLOAD_AZURE_CUSTODY_JSON }}
+      uses: ./.github/actions/payload-azure
+    timeout-minutes: 45
+  "qualification-ci":
+    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["payload-azure"]'), inputs.job))) }}
+    permissions:
+      actions: write
+      contents: write
+    secrets:
+      registry-pull-password: ${{ secrets.HEXALITH_REGISTRY_PULL_PASSWORD }}
+      registry-pull-username: ${{ secrets.HEXALITH_REGISTRY_PULL_USERNAME }}
+    uses: Hexalith/Hexalith.Builds/.github/workflows/ci.yml@v6.17.0
+    with:
+      additional-sdk-version: 10.0.404
+      job-timeout-minutes: 180
