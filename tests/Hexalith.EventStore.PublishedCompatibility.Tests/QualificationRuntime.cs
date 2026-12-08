@@ -185,6 +185,22 @@ internal sealed class QualificationRuntime : IAsyncDisposable
     /// <summary>Computes a stable lowercase SHA-256 identity.</summary>
     internal static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    /// <summary>Removes inherited outer MSBuild and SDK-resolver overrides so isolated child builds follow their own global.json SDK.</summary>
+    internal static void ScrubInheritedMsBuildEnvironment(IDictionary<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        string[] inheritedKeys = environment.Keys
+            .Where(static key =>
+                key.StartsWith("MSBUILD", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("_MSBUILD", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("DOTNET_MSBUILD_", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        foreach (string key in inheritedKeys)
+        {
+            _ = environment.Remove(key);
+        }
+    }
+
     /// <summary>Records shared container IDs, image IDs, start times and running state before owned launches.</summary>
     internal Task CaptureSharedContainersAsync()
     {
@@ -224,6 +240,7 @@ internal sealed class QualificationRuntime : IAsyncDisposable
                 UseShellExecute = false,
             };
             foreach (string argument in command.Arguments) start.ArgumentList.Add(argument);
+            ScrubInheritedMsBuildEnvironment(start.Environment);
             string marker = Guid.NewGuid().ToString("N");
             start.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
             start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
