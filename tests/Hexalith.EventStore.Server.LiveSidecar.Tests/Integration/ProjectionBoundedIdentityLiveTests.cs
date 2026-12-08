@@ -14,7 +14,7 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprTestContainerFixture 
     [InlineData(false)]
     [InlineData(true)]
     public Task FocusedProcessReplacementExercisesPartialStageAndOwnerHandoff(bool bufferedOwner)
-        => ProductionDispatcherResumesStagingAndPromotedHandoffAcrossDistinctProcesses(129, bufferedOwner);
+        => RunProcessReplacementAsync(129, bufferedOwner, inheritOwner: false);
 
     [Theory]
     [InlineData(false)]
@@ -22,11 +22,13 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprTestContainerFixture 
     public Task FocusedInheritedOwnerReplayAfterProcessReplacement(bool bufferedOwner)
         => RunProcessReplacementAsync(129, bufferedOwner, inheritOwner: true);
 
-    [Fact]
+    [Fact(Explicit = true)]
+    [Trait("Lane", "LiveScale")]
     public Task OmittedOriginalOwnerReplaysAfterProcessReplacementWithTenThousandEvents()
         => RunProcessReplacementAsync(10_001, bufferedOwner: true, inheritOwner: true);
 
-    [Theory]
+    [Theory(Explicit = true)]
+    [Trait("Lane", "LiveScale")]
     [InlineData(10_001, false)]
     [InlineData(32_769, false)]
     [InlineData(10_001, true)]

@@ -86,9 +86,17 @@ public sealed partial class NamedProjectionDispatchLiveSidecarTests
     [InlineData(1)]
     [InlineData(256)]
     [InlineData(257)]
+    public Task SourceGuard_CurrentMatrixUsesExactlyElevenMetadataReadsAndPreservesEveryOwningSurface(int head)
+        => VerifySourceGuardCurrentMatrixAsync(head);
+
+    [Theory(Explicit = true)]
+    [Trait("Lane", "LiveScale")]
     [InlineData(9999)]
     [InlineData(10000)]
-    public async Task SourceGuard_CurrentMatrixUsesExactlyElevenMetadataReadsAndPreservesEveryOwningSurface(int head)
+    public Task SourceGuard_CurrentMatrixUsesExactlyElevenMetadataReadsAndPreservesEveryOwningSurface_AtScale(int head)
+        => VerifySourceGuardCurrentMatrixAsync(head);
+
+    private async Task VerifySourceGuardCurrentMatrixAsync(int head)
     {
         fixture.ThrowIfHostStopped();
         fixture.ResetTestState();

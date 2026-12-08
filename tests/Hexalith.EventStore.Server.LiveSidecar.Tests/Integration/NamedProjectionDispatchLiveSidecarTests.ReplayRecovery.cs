@@ -28,8 +28,16 @@ public sealed partial class NamedProjectionDispatchLiveSidecarTests
     [InlineData(256)]
     [InlineData(257)]
     [InlineData(771)]
+    public Task ReplayRecovery_GenericHandlerReusesOneOriginalManifestAcrossThreeLostDurableResponses(int head)
+        => VerifyReplayRecoveryGenericHandlerReusesOneOriginalManifestAsync(head);
+
+    [Theory(Explicit = true)]
+    [Trait("Lane", "LiveScale")]
     [InlineData(10000)]
-    public async Task ReplayRecovery_GenericHandlerReusesOneOriginalManifestAcrossThreeLostDurableResponses(int head)
+    public Task ReplayRecovery_GenericHandlerReusesOneOriginalManifestAcrossThreeLostDurableResponses_AtScale(int head)
+        => VerifyReplayRecoveryGenericHandlerReusesOneOriginalManifestAsync(head);
+
+    private async Task VerifyReplayRecoveryGenericHandlerReusesOneOriginalManifestAsync(int head)
     {
         fixture.ThrowIfHostStopped();
         fixture.ResetTestState();

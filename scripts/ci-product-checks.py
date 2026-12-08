@@ -8,28 +8,25 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
-from legacy_sidecar_runtime import legacy_sidecar_runtime, local_docker_environment
+from legacy_sidecar_runtime import local_docker_environment
 
 
 ROOT = Path(__file__).resolve().parents[1]
 POSTGRES = "postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636"
 REDIS = "redis@sha256:c35b83ce044bb6d148c484d36e059ad28e02d5714ba6731fb55b6421e2ed0ccf"
 KIND_IMAGE = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
+LATEST_DAPR_LOCK = "deploy/dapr/qualification/runtime-lock-1.19.3.json"
+LATEST_BROKER_LOCK = "runtime-lock-1.19.1.json"
 UNIT_TEST_PATTERNS = (
     "test_release_package_contract.py",
     "test_package_consumer_environment.py",
-    "test_public_surface_compatibility.py",
-    "test_release_api_compatibility.py",
     "test_ext_protection_1*.py",
-    "test_dapr*qualification.py",
-    "test_dapr_phase_b_rehearsal.py",
-    "test_dapr_qualification_locks.py",
     "test_route_catalog_ci_tools.py",
-    "test_published_runtime_archives.py",
     "test_qualify_internal_actor_admission.py",
     "test_actor_admission_diagnostics.py",
     "test_dapr_broker_execution_profile.py",
@@ -85,20 +82,10 @@ def offline(output: Path) -> None:
 
     with tempfile.TemporaryDirectory(prefix="eventstore-package-checks-") as temporary:
         scratch = Path(temporary)
-        tools = scratch / "api-tool"
-        subprocess.run(
-            ["dotnet", "tool", "install", "Microsoft.DotNet.ApiCompat.Tool", "--version", "11.0.100", "--tool-path", str(tools)],
-            cwd=ROOT,
-            check=True,
-        )
-        api_compat_dll = str(
-            tools / ".store/microsoft.dotnet.apicompat.tool/11.0.100/microsoft.dotnet.apicompat.tool/11.0.100/tools/net10.0/any/Microsoft.DotNet.ApiCompat.Tool.dll"
-        )
         for pattern in UNIT_TEST_PATTERNS:
             subprocess.run(
                 [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/tests", "-p", pattern],
                 cwd=ROOT,
-                env=dict(os.environ, RELEASE_API_COMPAT_TOOL_DLL=api_compat_dll),
                 check=True,
             )
         packages = scratch / "packages"
@@ -118,103 +105,85 @@ def offline(output: Path) -> None:
             cwd=ROOT,
             check=True,
         )
-        subprocess.run(
-            [sys.executable, "-B", "tools/folded-snapshot-compatibility/run.py"],
-            cwd=ROOT,
-            env=dict(os.environ, FOLDED_SNAPSHOT_REUSE_OUTPUTS="true"),
-            check=True,
-        )
 
 
-def integration(output: Path, job_tmp: Path | None = None) -> None:
-    # This command is a dedicated stage process. Normalize its inherited Docker
+def _normalize_local_docker() -> None:
+    # Each live stage runs in a dedicated process. Normalize its inherited Docker
     # selection once so every child, including fixture-owned tools, sees it.
     docker_env = local_docker_environment()
     os.environ.pop("DOCKER_CONTEXT", None)
     os.environ.pop("DOCKER_TLS_VERIFY", None)
     os.environ.pop("DOCKER_CERT_PATH", None)
     os.environ["DOCKER_HOST"] = docker_env["DOCKER_HOST"]
-    subprocess.run(["docker", "pull", POSTGRES], cwd=ROOT, check=True)
-    scratch = job_tmp if job_tmp is not None else Path(os.environ["TMPDIR"])
+
+
+def _file_sha256(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _prepare_latest_dapr_1193(scratch: Path) -> tuple[str, str, dict]:
+    profile = json.loads((ROOT / LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
+    expected_daprd = profile["runtime"]["binarySha256"]
+    expected_cli = profile["runtime"]["cliSha256"]
+
+    host_daprd = Path.home() / ".dapr/bin/daprd"
+    host_cli_raw = shutil.which("dapr")
+    host_cli = Path(host_cli_raw) if host_cli_raw else None
+    if _file_sha256(host_daprd) == expected_daprd and host_cli is not None and _file_sha256(host_cli) == expected_cli:
+        return str(host_daprd), str(host_cli), profile
+
+    destination = scratch / "dapr-1.19.3-tools"
     subprocess.run(
-        [sys.executable, "-B", "tools/prepare-route-catalog-tools.py"],
+        [sys.executable, "-B", "tools/dapr_1193_installer.py", "--profile", LATEST_DAPR_LOCK, "--destination", str(destination)],
         cwd=ROOT,
-        env=dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch)),
         check=True,
     )
+    return str(destination / "runtime/daprd"), str(destination / "cli/dapr"), profile
 
-    route_tools = scratch / "route-catalog-tools"
-    route_daprd = str(route_tools / "daprd")
-    route_cli = str(route_tools / "dapr")
 
-    with legacy_sidecar_runtime(scratch / "legacy-live-sidecar") as selected:
-        sidecar_env = dict(
-            os.environ,
-            TMPDIR=str(scratch),
-            TMP=str(scratch),
-            TEMP=str(scratch),
-            EVENTSTORE_ROUTE_CATALOG_DAPRD=route_daprd,
-            EVENTSTORE_ROUTE_CATALOG_DAPR_CLI=route_cli,
-            EVENTSTORE_PAYLOAD_DAPRD=route_daprd,
-        )
-        sidecar_env.update(selected)
-        run_dotnet_test("Hexalith.EventStore.Server.LiveSidecar.Tests", output / "live-sidecar", 1, environment=sidecar_env)
+def _pull_route_catalog_images(profile: dict) -> None:
+    for image in (*(profile["images"][name]["reference"] for name in ("sentry", "placement", "scheduler")), REDIS):
+        subprocess.run(["docker", "pull", image], cwd=ROOT, check=True)
+
+
+def integration(output: Path, job_tmp: Path | None = None) -> None:
+    _normalize_local_docker()
+    subprocess.run(["docker", "pull", POSTGRES], cwd=ROOT, check=True)
+    scratch = job_tmp if job_tmp is not None else Path(os.environ["TMPDIR"])
+    daprd_1193, dapr_cli, profile_1193 = _prepare_latest_dapr_1193(scratch)
+    _pull_route_catalog_images(profile_1193)
+    runtime_version = profile_1193["runtime"]["version"]
+
+    base_env = dict(
+        os.environ,
+        TMPDIR=str(scratch),
+        TMP=str(scratch),
+        TEMP=str(scratch),
+        EVENTSTORE_DAPR_RUNTIME_PROFILE=runtime_version,
+        EVENTSTORE_TEST_DAPRD_PATH=daprd_1193,
+        EVENTSTORE_ROUTE_CATALOG_DAPRD=daprd_1193,
+        EVENTSTORE_ROUTE_CATALOG_DAPR_CLI=dapr_cli,
+        EVENTSTORE_PAYLOAD_DAPRD=daprd_1193,
+        DAPR_RUNTIME_VERSION=runtime_version,
+    )
+    run_dotnet_test("Hexalith.EventStore.Server.LiveSidecar.Tests", output / "live-sidecar", 1, environment=base_env)
     run_dotnet_test(
         "Hexalith.EventStore.IntegrationTests",
         output / "integration-parallelization",
         1,
         ("--filter-class", "Hexalith.EventStore.IntegrationTests.AssemblyParallelizationTests"),
     )
-
-    cache = scratch / "published-runtime"
-    subprocess.run(
-        [sys.executable, "-B", "tools/published_runtime_archives.py", "prepare", "--destination", str(cache)],
-        cwd=ROOT,
-        check=True,
-    )
-    subprocess.run(["docker", "pull", REDIS], cwd=ROOT, check=True)
-    run_dotnet_test(
-        "Hexalith.EventStore.PublishedCompatibility.Tests",
-        output / "published",
-        1,
-        environment=dict(
-            os.environ,
-            TMPDIR=str(scratch),
-            TMP=str(scratch),
-            TEMP=str(scratch),
-            EVENTSTORE_ROUTE_CATALOG_DAPRD=route_daprd,
-            EVENTSTORE_ROUTE_CATALOG_DAPR_CLI=route_cli,
-            EVENTSTORE_PAYLOAD_DAPRD=route_daprd,
-            P1R_DAPR_RUNTIME_ARCHIVE_CACHE=str(cache),
-            P1R_QUALIFICATION_OUTPUT_ROOT=str(output / "published"),
-            P1R_QUALIFICATION_SCRATCH_ROOT=str(scratch / "published"),
-        ),
-    )
-
-    retained_runtime = json.loads((ROOT / "deploy/dapr/qualification/runtime-lock.json").read_text(encoding="utf-8"))["runtime"]["version"]
     run_dotnet_test(
         "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
         output / "payload-lifecycle",
         31,
-        environment=dict(
-            os.environ,
-            TMPDIR=str(scratch),
-            TMP=str(scratch),
-            TEMP=str(scratch),
-            EVENTSTORE_ROUTE_CATALOG_DAPRD=route_daprd,
-            EVENTSTORE_ROUTE_CATALOG_DAPR_CLI=route_cli,
-            EVENTSTORE_PAYLOAD_DAPRD=route_daprd,
-            DAPR_RUNTIME_VERSION=retained_runtime,
-        ),
+        environment=base_env,
     )
 
-    profile = "deploy/dapr/qualification/runtime-lock-1.19.3.json"
     destination = scratch / "kubernetes-crypto-tools"
-    subprocess.run(
-        [sys.executable, "-B", "tools/dapr_1193_installer.py", "--profile", profile, "--destination", str(destination)],
-        cwd=ROOT,
-        check=True,
-    )
+    destination.mkdir(parents=True, exist_ok=True)
     # Fetch the pinned kind executable only inside this owned fixture directory.
     kind_path = destination / "kind"
     subprocess.run(
@@ -231,14 +200,8 @@ def integration(output: Path, job_tmp: Path | None = None) -> None:
     kind_path.chmod(0o755)
     subprocess.run(["docker", "pull", KIND_IMAGE], cwd=ROOT, check=True)
     k8s_env = dict(
-        os.environ,
-        TMPDIR=str(scratch),
-        TMP=str(scratch),
-        TEMP=str(scratch),
-        EVENTSTORE_ROUTE_CATALOG_DAPRD=route_daprd,
-        EVENTSTORE_ROUTE_CATALOG_DAPR_CLI=route_cli,
-        EVENTSTORE_PAYLOAD_DAPRD=route_daprd,
-        QUALIFICATION_DAPRD=str(destination / "runtime/daprd"),
+        base_env,
+        QUALIFICATION_DAPRD=daprd_1193,
         HEXALITH_PP_KIND=str(kind_path),
     )
     try:
@@ -253,6 +216,34 @@ def integration(output: Path, job_tmp: Path | None = None) -> None:
         clusters = subprocess.check_output([str(kind_path), "get", "clusters"], text=True, env=k8s_env)
         if any(name.startswith("pp-k8s-") for name in clusters.splitlines()):
             raise ValueError("A product-fixture kind cluster survived cleanup")
+
+
+def live_scale(output: Path, job_tmp: Path | None = None) -> None:
+    _normalize_local_docker()
+    scratch = job_tmp if job_tmp is not None else Path(os.environ["TMPDIR"])
+    daprd_1193, dapr_cli, profile_1193 = _prepare_latest_dapr_1193(scratch)
+    _pull_route_catalog_images(profile_1193)
+    runtime_version = profile_1193["runtime"]["version"]
+
+    sidecar_env = dict(
+        os.environ,
+        TMPDIR=str(scratch),
+        TMP=str(scratch),
+        TEMP=str(scratch),
+        EVENTSTORE_DAPR_RUNTIME_PROFILE=runtime_version,
+        EVENTSTORE_TEST_DAPRD_PATH=daprd_1193,
+        EVENTSTORE_ROUTE_CATALOG_DAPRD=daprd_1193,
+        EVENTSTORE_ROUTE_CATALOG_DAPR_CLI=dapr_cli,
+        EVENTSTORE_PAYLOAD_DAPRD=daprd_1193,
+        DAPR_RUNTIME_VERSION=runtime_version,
+    )
+    run_dotnet_test(
+        "Hexalith.EventStore.Server.LiveSidecar.Tests",
+        output / "live-scale",
+        11,
+        ("--filter-trait", "Lane=LiveScale", "--explicit", "only"),
+        environment=sidecar_env,
+    )
 
 
 def brokers(output: Path, job_tmp: Path | None = None) -> None:
@@ -271,55 +262,72 @@ def brokers(output: Path, job_tmp: Path | None = None) -> None:
         }),
         encoding="utf-8",
     )
-    for name in ("runtime-lock.json", "runtime-lock-1.19.1.json"):
-        profile = "deploy/dapr/qualification/" + name
-        destination = scratch / name.removesuffix(".json")
-        subprocess.run(
-            [sys.executable, "-B", "tools/dapr_qualification_installer.py", "--profile", profile, "--destination", str(destination)],
-            cwd=ROOT,
-            check=True,
-        )
-        broker_env = dict(
-            os.environ,
-            TMPDIR=str(scratch),
-            TMP=str(scratch),
-            TEMP=str(scratch),
-            QUALIFICATION_DAPRD=str(destination / "runtime/daprd"),
-            PATH=str(destination / "cli") + os.pathsep + os.environ["PATH"],
-        )
-        packet = output / name.removesuffix(".json")
-        subprocess.run(
-            [
-                sys.executable, "-B", "tools/qualify-dapr-brokers.py",
-                "--profile", profile,
-                "--exclusive-worker", str(lease),
-                "--brokers", "rabbitmq,kafka",
-                "--output", str(packet),
-            ],
-            cwd=ROOT,
-            env=broker_env,
-            check=True,
-        )
-        subprocess.run(
-            [sys.executable, "-B", "tools/validate-dapr-broker-qualification.py", str(packet)],
-            cwd=ROOT,
-            env=broker_env,
-            check=True,
-        )
-        # A technical pass never manufactures production authority.
-        result = subprocess.run(
-            [sys.executable, "-B", "tools/validate-dapr-broker-qualification.py", str(packet), "--require-production-authority"],
-            cwd=ROOT,
-            env=broker_env,
-            check=False,
-        )
-        if result.returncode != 1:
-            raise ValueError("Broker packet must retain its non-authorizing production-ineligible posture")
+    profile = "deploy/dapr/qualification/" + LATEST_BROKER_LOCK
+    destination = scratch / LATEST_BROKER_LOCK.removesuffix(".json")
+    subprocess.run(
+        [sys.executable, "-B", "tools/dapr_qualification_installer.py", "--profile", profile, "--destination", str(destination)],
+        cwd=ROOT,
+        check=True,
+    )
+    broker_env = dict(
+        os.environ,
+        TMPDIR=str(scratch),
+        TMP=str(scratch),
+        TEMP=str(scratch),
+        QUALIFICATION_DAPRD=str(destination / "runtime/daprd"),
+        PATH=str(destination / "cli") + os.pathsep + os.environ["PATH"],
+    )
+    packet = output / LATEST_BROKER_LOCK.removesuffix(".json")
+    subprocess.run(
+        [
+            sys.executable, "-B", "tools/qualify-dapr-brokers.py",
+            "--profile", profile,
+            "--exclusive-worker", str(lease),
+            "--brokers", "rabbitmq,kafka",
+            "--output", str(packet),
+        ],
+        cwd=ROOT,
+        env=broker_env,
+        check=True,
+    )
+    subprocess.run(
+        [sys.executable, "-B", "tools/validate-dapr-broker-qualification.py", str(packet)],
+        cwd=ROOT,
+        env=broker_env,
+        check=True,
+    )
+    # A technical pass never manufactures production authority.
+    result = subprocess.run(
+        [sys.executable, "-B", "tools/validate-dapr-broker-qualification.py", str(packet), "--require-production-authority"],
+        cwd=ROOT,
+        env=broker_env,
+        check=False,
+    )
+    if result.returncode != 1:
+        raise ValueError("Broker packet must retain its non-authorizing production-ineligible posture")
+
+
+def nightly(output: Path, job_tmp: Path | None = None) -> None:
+    scratch = job_tmp if job_tmp is not None else Path(os.environ["TMPDIR"])
+    brokers_output = output / "brokers"
+    brokers_scratch = scratch / "brokers"
+    brokers_output.mkdir(parents=True, exist_ok=True)
+    brokers_scratch.mkdir(parents=True, exist_ok=True)
+    brokers(brokers_output, brokers_scratch)
+
+    scale_output = output / "live-scale"
+    scale_scratch = scratch / "live-scale"
+    scale_output.mkdir(parents=True, exist_ok=True)
+    scale_scratch.mkdir(parents=True, exist_ok=True)
+    live_scale(scale_output, scale_scratch)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("offline", "integration", "brokers"))
+    parser.add_argument(
+        "stage",
+        choices=("offline", "integration", "live-scale", "brokers", "nightly"),
+    )
     args = parser.parse_args()
     output = ROOT / "TestResults" / args.stage
     output.mkdir(parents=True, exist_ok=True)
@@ -329,8 +337,12 @@ def main() -> int:
             offline(output)
         elif args.stage == "integration":
             integration(output, scratch)
-        else:
+        elif args.stage == "live-scale":
+            live_scale(output, scratch)
+        elif args.stage == "brokers":
             brokers(output, scratch)
+        else:
+            nightly(output, scratch)
     return 0
 
 

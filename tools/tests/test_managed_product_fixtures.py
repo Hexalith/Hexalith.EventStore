@@ -249,6 +249,105 @@ class ManagedStageBoundaryTests(unittest.TestCase):
         self.assertEqual(1, len(folded))
         self.assertEqual("true", folded[0].kwargs["env"]["FOLDED_SNAPSHOT_REUSE_OUTPUTS"])
 
+    def test_integration_excludes_published_compatibility_and_keeps_core_live_suites(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output = scratch / "out"
+            k8s_tools = scratch / "kubernetes-crypto-tools"
+            k8s_tools.mkdir(parents=True)
+            kind_path = k8s_tools / "kind"
+            kind_path.write_bytes(b"kind-stub")
+            fake_hash = mock.Mock(hexdigest=lambda: "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa")
+            dotnet_calls = []
+
+            def record_dotnet(project, out, minimum, extra_options=(), environment=None):
+                dotnet_calls.append((project, out, minimum, extra_options, environment))
+
+            with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
+                    mock.patch.object(product, "legacy_sidecar_runtime") as runtime_ctx, \
+                    mock.patch.object(product, "run_dotnet_test", side_effect=record_dotnet), \
+                    mock.patch.object(product.subprocess, "run") as invoke, \
+                    mock.patch.object(product.subprocess, "check_output", return_value=""), \
+                    mock.patch.object(product.hashlib, "sha256", return_value=fake_hash):
+                runtime_ctx.return_value.__enter__.return_value = {"EVENTSTORE_TEST_REDIS_PORT": "16379"}
+                product.integration(output, scratch)
+
+            projects = [call[0] for call in dotnet_calls]
+            self.assertEqual(
+                [
+                    "Hexalith.EventStore.Server.LiveSidecar.Tests",
+                    "Hexalith.EventStore.IntegrationTests",
+                    "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
+                    "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
+                ],
+                projects,
+            )
+            self.assertNotIn("Hexalith.EventStore.PublishedCompatibility.Tests", projects)
+            self.assertEqual((), dotnet_calls[0][3])
+            self.assertEqual(("--filter-trait", "Lane=KubernetesCrypto", "--explicit", "only"), dotnet_calls[3][3])
+            commands = [call.args[0] for call in invoke.call_args_list]
+            self.assertFalse(any("tools/published_runtime_archives.py" in cmd for cmd in commands))
+            self.assertFalse(any(cmd == ["docker", "pull", product.REDIS] for cmd in commands))
+
+    def test_live_scale_stage_runs_only_explicit_live_scale_lane(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output = scratch / "out"
+            with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
+                    mock.patch.object(product, "legacy_sidecar_runtime") as runtime_ctx, \
+                    mock.patch.object(product, "run_dotnet_test") as dotnet_test, \
+                    mock.patch.object(product.subprocess, "run") as invoke:
+                runtime_ctx.return_value.__enter__.return_value = {"EVENTSTORE_TEST_REDIS_PORT": "16379"}
+                product.live_scale(output, scratch)
+
+            self.assertEqual(1, dotnet_test.call_count)
+            args, kwargs = dotnet_test.call_args
+            self.assertEqual("Hexalith.EventStore.Server.LiveSidecar.Tests", args[0])
+            self.assertEqual(output / "live-scale", args[1])
+            self.assertEqual(11, args[2])
+            self.assertEqual(("--filter-trait", "Lane=LiveScale", "--explicit", "only"), args[3])
+            self.assertEqual("16379", kwargs["environment"]["EVENTSTORE_TEST_REDIS_PORT"])
+            commands = [call.args[0] for call in invoke.call_args_list]
+            self.assertTrue(any("tools/prepare-route-catalog-tools.py" in cmd for cmd in commands))
+
+    def test_published_compatibility_stage_prepares_archives_and_runs_suite(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output = scratch / "out"
+            with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
+                    mock.patch.object(product, "run_dotnet_test") as dotnet_test, \
+                    mock.patch.object(product.subprocess, "run") as invoke:
+                product.published_compatibility(output, scratch)
+
+            commands = [call.args[0] for call in invoke.call_args_list]
+            self.assertTrue(any("tools/prepare-route-catalog-tools.py" in cmd for cmd in commands))
+            self.assertTrue(any("tools/published_runtime_archives.py" in cmd for cmd in commands))
+            self.assertIn(["docker", "pull", product.REDIS], commands)
+            self.assertEqual(1, dotnet_test.call_count)
+            args, kwargs = dotnet_test.call_args
+            self.assertEqual("Hexalith.EventStore.PublishedCompatibility.Tests", args[0])
+            self.assertEqual(output / "published", args[1])
+            self.assertEqual(1, args[2])
+            self.assertEqual(str(scratch / "published-runtime"), kwargs["environment"]["P1R_DAPR_RUNTIME_ARCHIVE_CACHE"])
+            self.assertEqual(str(output / "published"), kwargs["environment"]["P1R_QUALIFICATION_OUTPUT_ROOT"])
+
+    def test_nightly_stage_runs_brokers_and_live_scale(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output = scratch / "nightly"
+            order = []
+            with mock.patch.object(product, "brokers", side_effect=lambda o, s: order.append(("brokers", o, s))), \
+                    mock.patch.object(product, "live_scale", side_effect=lambda o, s: order.append(("live-scale", o, s))):
+                product.nightly(output, scratch)
+
+            self.assertEqual(
+                [
+                    ("brokers", output / "brokers", scratch / "brokers"),
+                    ("live-scale", output / "live-scale", scratch / "live-scale"),
+                ],
+                order,
+            )
+
 
 class AzureRequestTests(unittest.TestCase):
     def environment(self, **changes):
