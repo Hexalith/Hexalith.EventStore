@@ -594,13 +594,16 @@ public sealed class QueryResponseProvenancePersistenceTests(
         factory.FakeTenantActor.ConfiguredResult = new ActorValidationResponse(true);
         factory.FakeRbacActor.ConfiguredResult = new ActorValidationResponse(true);
         WebApplicationFactory<EventStoreProgram> configuredFactory = factory.WithWebHostBuilder(builder =>
-            builder.ConfigureTestServices(services =>
+        {
+            _ = builder.UseUrls("http://127.0.0.1:0");
+            _ = builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<IQueryRouter>();
                 services.RemoveAll<IETagService>();
                 services.AddSingleton(router);
                 services.AddSingleton(eTagService);
-            }));
+            });
+        });
         configuredFactory.UseKestrel(0);
         return configuredFactory;
     }
