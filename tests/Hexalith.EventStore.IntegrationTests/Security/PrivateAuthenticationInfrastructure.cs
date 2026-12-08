@@ -74,10 +74,33 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
         _transportCustody = CreateTransportCustodyPath(Environment.GetEnvironmentVariable("HEXALITH_PRIVATE_AUTH_TEMP") ?? Path.GetTempPath());
         int redisPort = OwnedAuthenticationContainer.CandidatePort();
         await _redis.StartAsync("redis:7.4-alpine", null, redisPort, ["redis-server", "--port", redisPort.ToString(System.Globalization.CultureInfo.InvariantCulture)], cancellationToken).ConfigureAwait(false);
-        string runtime = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dapr/bin/daprd");
+        string runtime = Environment.GetEnvironmentVariable("EVENTSTORE_TEST_DAPRD_PATH") is { Length: > 0 } configuredRuntime
+            ? configuredRuntime
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dapr/bin/daprd");
+        DevelopmentRouteCatalogRuntimeProfile profile = SelectRuntimeProfile(runtime);
         _transport = await DevelopmentRouteCatalogTransport.StartAsync(
-            new DevelopmentRouteCatalogTransportOptions(_transportCustody, runtime) { RuntimeProfile = DevelopmentRouteCatalogRuntimeProfile.Dapr1191 },
+            new DevelopmentRouteCatalogTransportOptions(_transportCustody, runtime) { RuntimeProfile = profile },
             "Development", cancellationToken).ConfigureAwait(false);
+    }
+
+    private static DevelopmentRouteCatalogRuntimeProfile SelectRuntimeProfile(string runtimePath)
+    {
+        string? selected = Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_RUNTIME_PROFILE");
+        if (!string.IsNullOrWhiteSpace(selected))
+        {
+            return DevelopmentRouteCatalogRuntimeProfile.Select(selected);
+        }
+
+        if (File.Exists(runtimePath))
+        {
+            string sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(runtimePath)));
+            if (string.Equals(sha256, DevelopmentRouteCatalogRuntimeProfile.Dapr1193.RuntimeSha256, StringComparison.Ordinal))
+            {
+                return DevelopmentRouteCatalogRuntimeProfile.Dapr1193;
+            }
+        }
+
+        return DevelopmentRouteCatalogRuntimeProfile.Dapr1191;
     }
 
     /// <summary>Selects new custody beneath private temporary space, outside every enclosing checkout.</summary>

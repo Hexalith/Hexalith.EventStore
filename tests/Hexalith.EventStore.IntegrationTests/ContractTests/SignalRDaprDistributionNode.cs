@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -89,10 +90,12 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
         string componentsPath,
         CancellationToken cancellationToken)
     {
-        string assembly = Path.Combine(repositoryRoot, "src", "Hexalith.EventStore", "bin", "Debug", "net11.0", "Hexalith.EventStore.dll");
+        string configuration = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Debug";
+        string assembly = Path.Combine(repositoryRoot, "src", "Hexalith.EventStore", "bin", configuration, "net11.0", "Hexalith.EventStore.dll");
         if (!File.Exists(assembly))
         {
-            throw new FileNotFoundException("Build the IntegrationTests project in Debug before running this proof.", assembly);
+            throw new FileNotFoundException($"Build the IntegrationTests project in {configuration} before running this proof.", assembly);
         }
 
         var application = new ProcessStartInfo("dotnet")

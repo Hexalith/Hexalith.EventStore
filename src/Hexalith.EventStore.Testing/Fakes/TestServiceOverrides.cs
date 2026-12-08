@@ -43,6 +43,10 @@ public static class TestServiceOverrides {
                     || string.Equals(
                         r.Name,
                         "projection-delivery-unresolved-conflict",
+                        StringComparison.Ordinal)
+                    || string.Equals(
+                        r.Name,
+                        "route-catalog",
                         StringComparison.Ordinal))
                 .ToList();
             foreach (HealthCheckRegistration check in daprChecks) {

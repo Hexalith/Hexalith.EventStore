@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -157,15 +158,17 @@ public sealed class SignalRDaprDistributionFixture : IAsyncDisposable
             "_bmad-output/planning-artifacts/architecture.md",
             "references/Hexalith.Builds/Props/Directory.Packages.props",
         ];
+        string configuration = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Debug";
         string[] binaries = [
-            "src/Hexalith.EventStore/bin/Debug/net11.0/Hexalith.EventStore.dll",
-            "src/Hexalith.EventStore/bin/Debug/net11.0/Hexalith.EventStore.Gateway.dll",
-            "src/Hexalith.EventStore/bin/Debug/net11.0/Hexalith.EventStore.Server.dll",
-            "src/Hexalith.EventStore/bin/Debug/net11.0/Dapr.Actors.dll",
-            "src/Hexalith.EventStore/bin/Debug/net11.0/Dapr.Actors.AspNetCore.dll",
-            "src/Hexalith.EventStore/bin/Debug/net11.0/Dapr.Client.dll",
-            "src/Hexalith.EventStore/bin/Debug/net11.0/Hexalith.EventStore.deps.json",
-            "tests/Hexalith.EventStore.IntegrationTests/bin/Debug/net11.0/Hexalith.EventStore.IntegrationTests.dll",
+            $"src/Hexalith.EventStore/bin/{configuration}/net11.0/Hexalith.EventStore.dll",
+            $"src/Hexalith.EventStore/bin/{configuration}/net11.0/Hexalith.EventStore.Gateway.dll",
+            $"src/Hexalith.EventStore/bin/{configuration}/net11.0/Hexalith.EventStore.Server.dll",
+            $"src/Hexalith.EventStore/bin/{configuration}/net11.0/Dapr.Actors.dll",
+            $"src/Hexalith.EventStore/bin/{configuration}/net11.0/Dapr.Actors.AspNetCore.dll",
+            $"src/Hexalith.EventStore/bin/{configuration}/net11.0/Dapr.Client.dll",
+            $"src/Hexalith.EventStore/bin/{configuration}/net11.0/Hexalith.EventStore.deps.json",
+            $"tests/Hexalith.EventStore.IntegrationTests/bin/{configuration}/net11.0/Hexalith.EventStore.IntegrationTests.dll",
         ];
         Dictionary<string, string> retainedSourcePaths = sources.ToDictionary(
             path => path,

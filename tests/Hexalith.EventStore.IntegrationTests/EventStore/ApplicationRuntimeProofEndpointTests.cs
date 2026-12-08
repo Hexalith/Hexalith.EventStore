@@ -1,6 +1,8 @@
 extern alias eventstore;
 
 using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
 
 using Hexalith.EventStore.IntegrationTests.Helpers;
 
@@ -34,6 +36,7 @@ public sealed class ApplicationRuntimeProofEndpointTests {
     public async Task ShutdownEndpointWithWrongTokenIsConcealedAsync() {
         using WebApplicationFactory<EventStoreProgram> factory = CreateFactory(Environments.Development);
         using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestJwtTokenGenerator.GenerateToken());
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
         request.Headers.Add(Header, Guid.NewGuid().ToString("N"));
 
@@ -69,6 +72,8 @@ public sealed class ApplicationRuntimeProofEndpointTests {
                 settings["Authentication:JwtBearer:AllowedAlgorithms:0"] = "RS256";
                 settings["Authentication:JwtBearer:RequireHttpsMetadata"] = "true";
                 settings["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "false";
+                settings["Authentication:WorkloadIssuer:ClientId"] = "eventstore";
+                settings["Authentication:WorkloadIssuer:ClientSecret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
             }
 
             _ = builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(settings));
