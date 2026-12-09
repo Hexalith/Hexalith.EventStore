@@ -46,7 +46,7 @@ public sealed class EventStoreWorkloadRateLimitTests
         callback.Request.RouteValues["actorTypeName"] = "IdempotencyAdmissionActor";
         callback.Request.RouteValues["actorId"] = "copied-subject-actor";
         callback.SetEndpoint(new Endpoint(null, new EndpointMetadataCollection(EventStoreActorCallbackEndpointMetadata.Instance), "mapped-actor"));
-        string actorKey = EventStoreRateLimitPartition.TrustedActorKey(callback).ShouldNotBeNull();
+        string actorKey = EventStoreRateLimitPartition.TrustedActorPartition(callback).ShouldNotBeNull();
 
         // The raw override lookup must still apply to both identities, independently of their cache keys.
         RateLimitingOptions options = provider.GetRequiredService<IOptionsMonitor<RateLimitingOptions>>().CurrentValue;

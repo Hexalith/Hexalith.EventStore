@@ -38,7 +38,7 @@ public sealed class ActorCallbackRateLimitPartitionTests
         if (scenario == "missing-type") context.Request.RouteValues.Remove("actorTypeName");
         if (scenario == "missing-id") context.Request.RouteValues.Remove("actorId");
 
-        EventStoreRateLimitPartition.TrustedActorKey(context).ShouldBeNull();
+        EventStoreRateLimitPartition.TrustedActorPartition(context).ShouldBeNull();
     }
 
     [Fact]
@@ -47,19 +47,19 @@ public sealed class ActorCallbackRateLimitPartitionTests
         using ServiceProvider provider = Services(ChannelToken);
         DefaultHttpContext first = Context(provider, "ab", "c");
         first.Request.Headers.Append(DaprAppChannelToken.HeaderName, ChannelToken);
-        string firstKey = EventStoreRateLimitPartition.TrustedActorKey(first).ShouldNotBeNull();
+        string firstKey = EventStoreRateLimitPartition.TrustedActorPartition(first).ShouldNotBeNull();
         firstKey.ShouldStartWith("sidecar:actor:");
         firstKey.Length.ShouldBe("sidecar:actor:".Length + 64);
 
         first.Request.RouteValues["methodName"] = "MarkRecoveryAsync";
         first.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "human"), new Claim("eventstore:tenant", "tenant")], "Bearer"));
-        EventStoreRateLimitPartition.TrustedActorKey(first).ShouldBe(firstKey);
+        EventStoreRateLimitPartition.TrustedActorPartition(first).ShouldBe(firstKey);
 
         foreach ((string type, string id) in new[] { ("a", "bc"), ("ab", "other"), ("OtherType", "c") })
         {
             DefaultHttpContext other = Context(provider, type, id);
             other.Request.Headers.Append(DaprAppChannelToken.HeaderName, ChannelToken);
-            EventStoreRateLimitPartition.TrustedActorKey(other).ShouldNotBe(firstKey);
+            EventStoreRateLimitPartition.TrustedActorPartition(other).ShouldNotBe(firstKey);
         }
     }
 

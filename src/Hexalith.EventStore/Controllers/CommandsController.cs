@@ -192,12 +192,6 @@ public class CommandsController(
             return Forbid();
         }
 
-        string messageId = request.MessageId ?? string.Empty;
-        if (messageId.StartsWith("wrk-", StringComparison.Ordinal)
-            || (request.IdempotencyKey?.StartsWith("wrk-", StringComparison.Ordinal) ?? false)) {
-            return BadRequest("The trusted effect identifier namespace is reserved.");
-        }
-
         string correlationId = HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString()
             ?? UniqueIdHelper.GenerateSortableUniqueStringId();
 
@@ -216,6 +210,12 @@ public class CommandsController(
                 correlationId);
 
             return Unauthorized();
+        }
+
+        string messageId = request.MessageId ?? string.Empty;
+        if (messageId.StartsWith("wrk-", StringComparison.Ordinal)
+            || (request.IdempotencyKey?.StartsWith("wrk-", StringComparison.Ordinal) ?? false)) {
+            return BadRequest("The trusted effect identifier namespace is reserved.");
         }
 
         // SEC-4: Extension metadata sanitization at API gateway

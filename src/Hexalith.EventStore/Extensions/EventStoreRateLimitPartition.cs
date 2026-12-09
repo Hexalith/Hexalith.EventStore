@@ -34,7 +34,7 @@ internal static class EventStoreRateLimitPartition {
     /// <summary>Gets a bounded callback quota key only for a mapped actor and a configured, verified channel token.</summary>
     /// <param name="context">The routed request, before authorization middleware runs.</param>
     /// <returns>A non-reversible actor identity key, or <see langword="null"/> for ordinary traffic.</returns>
-    internal static string? TrustedActorKey(HttpContext context)
+    internal static string? TrustedActorPartition(HttpContext context)
     {
         if (!IsActorEndpoint(context.GetEndpoint())
             || context.Request.RouteValues["actorTypeName"] is not string actorType
@@ -86,7 +86,7 @@ internal static class EventStoreRateLimitPartition {
         return verb is not null && methods is { Count: 1 } && string.Equals(methods[0], verb, StringComparison.Ordinal);
     }
 
-    public static string? TrustedInternalKey(ClaimsPrincipal? principal) {
+    public static string? TrustedInternalPartition(ClaimsPrincipal? principal) {
         if (principal is null) {
             return null;
         }
@@ -114,7 +114,7 @@ internal static class EventStoreRateLimitPartition {
         return null;
     }
 
-    public static string? TrustedTenantKey(ClaimsPrincipal? principal) {
+    public static string? TrustedTenantPartition(ClaimsPrincipal? principal) {
         if (principal is null) {
             return null;
         }
