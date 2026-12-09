@@ -252,12 +252,12 @@ public static class EventStoreServiceCollectionExtensions {
                 }
 
                 // Use eventstore:tenant claim set by EventStoreClaimsTransformation (H1), then verified internal identity.
-                string? actorKey = EventStoreRateLimitPartition.TrustedActorKey(context);
-                string tenantId = actorKey
+                string? actorPartition = EventStoreRateLimitPartition.TrustedActorPartition(context);
+                string tenantId = actorPartition
                     ?? context.GetEndpoint()?.Metadata.GetMetadata<WorkloadAuthorityEndpointMetadata>()?.Partition
                     ?? context.User?.FindFirst("eventstore:tenant")?.Value
-                    ?? EventStoreRateLimitPartition.TrustedTenantKey(context.User)
-                    ?? EventStoreRateLimitPartition.TrustedInternalKey(context.User)
+                    ?? EventStoreRateLimitPartition.TrustedTenantPartition(context.User)
+                    ?? EventStoreRateLimitPartition.TrustedInternalPartition(context.User)
                     ?? "anonymous";
 
                 IOptionsMonitor<RateLimitingOptions> optionsMonitor = context.RequestServices.GetRequiredService<IOptionsMonitor<RateLimitingOptions>>();
@@ -273,7 +273,7 @@ public static class EventStoreServiceCollectionExtensions {
                     : rateLimitOptions.PermitLimit;
 
                 // Keep raw configuration lookup identities, but never let public claims alias an actor's cache key.
-                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorKey is not null, Identity: tenantId), _ =>
+                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorPartition is not null, Identity: tenantId), _ =>
                     new SlidingWindowRateLimiterOptions {
                         PermitLimit = permitLimit,
                         Window = TimeSpan.FromSeconds(rateLimitOptions.WindowSeconds),
@@ -302,12 +302,12 @@ public static class EventStoreServiceCollectionExtensions {
                 // Human consumer identity comes from JWT "sub"; verified internal identities have their own
                 // bounded buckets. All other traffic shares one anonymous consumer bucket.
                 string? rawConsumerId = context.User?.FindFirst("sub")?.Value;
-                string? actorKey = EventStoreRateLimitPartition.TrustedActorKey(context);
-                string consumerId = actorKey
+                string? actorPartition = EventStoreRateLimitPartition.TrustedActorPartition(context);
+                string consumerId = actorPartition
                     ?? context.GetEndpoint()?.Metadata.GetMetadata<WorkloadAuthorityEndpointMetadata>()?.Partition
                     ?? (!string.IsNullOrWhiteSpace(rawConsumerId)
                         ? rawConsumerId
-                        : EventStoreRateLimitPartition.TrustedInternalKey(context.User) ?? "anonymous");
+                        : EventStoreRateLimitPartition.TrustedInternalPartition(context.User) ?? "anonymous");
 
                 IOptionsMonitor<RateLimitingOptions> optionsMonitor = context.RequestServices.GetRequiredService<IOptionsMonitor<RateLimitingOptions>>();
                 RateLimitingOptions rateLimitOptions = optionsMonitor.CurrentValue;
@@ -317,7 +317,7 @@ public static class EventStoreServiceCollectionExtensions {
                     ? consumerLimit
                     : rateLimitOptions.ConsumerPermitLimit;
 
-                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorKey is not null, Identity: consumerId), _ =>
+                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorPartition is not null, Identity: consumerId), _ =>
                     new SlidingWindowRateLimiterOptions {
                         PermitLimit = permitLimit,
                         Window = TimeSpan.FromSeconds(rateLimitOptions.ConsumerWindowSeconds),
@@ -341,16 +341,16 @@ public static class EventStoreServiceCollectionExtensions {
                     ILogger logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Hexalith.EventStore.RateLimiting");
 
                     string correlationId = context.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString() ?? string.Empty;
-                    string? actorKey = EventStoreRateLimitPartition.TrustedActorKey(context.HttpContext);
-                    string tenantId = actorKey
+                    string? actorPartition = EventStoreRateLimitPartition.TrustedActorPartition(context.HttpContext);
+                    string tenantId = actorPartition
                         ?? context.HttpContext.User?.FindFirst("eventstore:tenant")?.Value
-                        ?? EventStoreRateLimitPartition.TrustedTenantKey(context.HttpContext.User)
+                        ?? EventStoreRateLimitPartition.TrustedTenantPartition(context.HttpContext.User)
                         ?? context.HttpContext.Items["RequestTenantId"]?.ToString()
-                        ?? EventStoreRateLimitPartition.TrustedInternalKey(context.HttpContext.User)
+                        ?? EventStoreRateLimitPartition.TrustedInternalPartition(context.HttpContext.User)
                         ?? "unknown";
                     string? rawConsumerId = context.HttpContext.User?.FindFirst("sub")?.Value;
-                    string consumerId = actorKey ?? (string.IsNullOrWhiteSpace(rawConsumerId)
-                        ? EventStoreRateLimitPartition.TrustedInternalKey(context.HttpContext.User) ?? "anonymous"
+                    string consumerId = actorPartition ?? (string.IsNullOrWhiteSpace(rawConsumerId)
+                        ? EventStoreRateLimitPartition.TrustedInternalPartition(context.HttpContext.User) ?? "anonymous"
                         : rawConsumerId);
                     string? sourceIp = context.HttpContext.Connection.RemoteIpAddress?.ToString();
 

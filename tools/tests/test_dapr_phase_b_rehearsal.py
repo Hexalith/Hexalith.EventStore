@@ -674,43 +674,43 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="phase-b-secrets-") as tmp:
             tmp_path = Path(tmp)
-            for label, secret_canary, mutator in cases:
+            for label, canary, mutator in cases:
                 payload = _make_valid_receipt()
-                mutator(payload, secret_canary)
+                mutator(payload, canary)
                 receipt_path = _write_receipt(tmp_path, payload, f"{label}.json")
 
                 for flags in ((), ("--allow-failures",), ("--require-production-authority",)):
                     proc = _run_cli(str(receipt_path), *flags)
                     self.assertEqual(2, proc.returncode, f"{label} {flags}: {proc.stdout}")
                     self.assertEqual("", proc.stderr)
-                    self.assertNotIn(secret_canary, proc.stdout)
-                    self.assertNotIn(secret_canary, proc.stderr)
+                    self.assertNotIn(canary, proc.stdout)
+                    self.assertNotIn(canary, proc.stderr)
                     self.assertNotIn('"PASS"', proc.stdout)
                     data = json.loads(proc.stdout)
                     self.assertEqual("FAIL", data["integrity"])
                     self.assertEqual("UNEVALUATED", data["technicalQualification"])
 
             # Secret-bearing duplicate key must redact key name with zero echo.
-            dup_secret_canary = "hvs.CANARY_DUP_KEY_8826"
-            dup_secret_path = tmp_path / "dup-secret-key.json"
-            dup_secret_path.write_text(f'{{"{dup_secret_canary}": 1, "{dup_secret_canary}": 2}}\n', encoding="utf-8")
-            dup_proc = _run_cli(str(dup_secret_path))
+            dup_canary = "hvs.CANARY_DUP_KEY_8826"
+            dup_path = tmp_path / "dup-secret-key.json"
+            dup_path.write_text(f'{{"{dup_canary}": 1, "{dup_canary}": 2}}\n', encoding="utf-8")
+            dup_proc = _run_cli(str(dup_path))
             self.assertEqual(2, dup_proc.returncode)
             self.assertEqual("", dup_proc.stderr)
-            self.assertNotIn(dup_secret_canary, dup_proc.stdout)
-            self.assertNotIn(dup_secret_canary, dup_proc.stderr)
+            self.assertNotIn(dup_canary, dup_proc.stdout)
+            self.assertNotIn(dup_canary, dup_proc.stderr)
 
             # Secret-bearing key in depth > 32 payload must redact key name with zero echo.
-            deep_secret_canary = "hvs.CANARY_DEEP_KEY_8827"
+            deep_canary = "hvs.CANARY_DEEP_KEY_8827"
             deep_node: dict = {"leaf": 1}
             for _ in range(34):
-                deep_node = {deep_secret_canary: deep_node}
-            deep_secret_path = _write_receipt(tmp_path, deep_node, "deep-secret-key.json")
-            deep_proc = _run_cli(str(deep_secret_path))
+                deep_node = {deep_canary: deep_node}
+            deep_path = _write_receipt(tmp_path, deep_node, "deep-secret-key.json")
+            deep_proc = _run_cli(str(deep_path))
             self.assertEqual(2, deep_proc.returncode)
             self.assertEqual("", deep_proc.stderr)
-            self.assertNotIn(deep_secret_canary, deep_proc.stdout)
-            self.assertNotIn(deep_secret_canary, deep_proc.stderr)
+            self.assertNotIn(deep_canary, deep_proc.stdout)
+            self.assertNotIn(deep_canary, deep_proc.stderr)
 
     def test_ci_product_checks_offline_executes_phase_b_unittest_pattern(self) -> None:
         spec = importlib.util.spec_from_file_location(

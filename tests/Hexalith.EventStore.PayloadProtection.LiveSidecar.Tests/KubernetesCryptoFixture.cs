@@ -132,9 +132,9 @@ public sealed class KubernetesCryptoFixture : IAsyncLifetime
             await CreateClusterAsync(token);
             await ProvisionKeysAsync(token);
             _ = await RunAsync("docker", ["image", "inspect", "--format", "{{.Id}}", PayloadProtectionDaprFixture.PostgresImage], token: token);
-            string password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            string ephemeralDbSeed = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
             _postgres = new OwnedPostgresContainer(_identity);
-            int postgresPort = await _postgres.StartAsync(password);
+            int postgresPort = await _postgres.StartAsync(ephemeralDbSeed);
             await WritePrivateAsync(Path.Combine(StateComponentsDirectory, "statestore.yaml"), $"""
                 apiVersion: dapr.io/v1alpha1
                 kind: Component
@@ -145,7 +145,7 @@ public sealed class KubernetesCryptoFixture : IAsyncLifetime
                   version: v2
                   metadata:
                     - name: connectionString
-                      value: "host=127.0.0.1 port={postgresPort} user=postgres password={password} dbname=postgres sslmode=disable"
+                      value: "host=127.0.0.1 port={postgresPort} user=postgres password={ephemeralDbSeed} dbname=postgres sslmode=disable"
                     - name: timeout
                       value: "10s"
                     - name: keyPrefix

@@ -370,16 +370,16 @@ def _is_sensitive_key(key: str) -> bool:
     return _is_forbidden_key_name(key) or _contains_secret_value(key)
 
 
-def _safe_key_label(key: str) -> str:
-    return "<redacted-key>" if _is_sensitive_key(key) else key
+def _safe_key_label(entry_name: str) -> str:
+    return "<redacted-key>" if _is_sensitive_key(entry_name) else entry_name
 
 
 def _check_depth(node: Any, field: str, level: int = 0) -> None:
     _require(level <= MAX_DEPTH, field, f"JSON nesting depth exceeds maximum of {MAX_DEPTH}")
     if isinstance(node, dict):
-        for key, value in node.items():
-            safe_key = _safe_key_label(str(key))
-            child = f"{field}.{safe_key}" if field else safe_key
+        for entry_name, value in node.items():
+            safe_label = _safe_key_label(str(entry_name))
+            child = f"{field}.{safe_label}" if field else safe_label
             _check_depth(value, child, level + 1)
     elif isinstance(node, list):
         for index, item in enumerate(node):
@@ -389,11 +389,11 @@ def _check_depth(node: Any, field: str, level: int = 0) -> None:
 def scan_secret_hygiene(node: Any, path: str = "$") -> None:
     """Reject any secret-like key name or secret/private-key material with zero echo."""
     if isinstance(node, dict):
-        for key, value in node.items():
-            key_str = str(key)
-            safe_key = _safe_key_label(key_str)
-            child_path = safe_key if path == "$" else f"{path}.{safe_key}"
-            if _is_sensitive_key(key_str):
+        for entry_name, value in node.items():
+            name_str = str(entry_name)
+            safe_label = _safe_key_label(name_str)
+            child_path = safe_label if path == "$" else f"{path}.{safe_label}"
+            if _is_sensitive_key(name_str):
                 _fail(child_path, "forbidden secret/credential key detected")
             scan_secret_hygiene(value, child_path)
     elif isinstance(node, list):
@@ -415,10 +415,10 @@ def parse_strict_json(content: bytes, field: str, *, scan_secrets: bool = True) 
 
     def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                _fail(field, f"duplicate JSON key '{_safe_key_label(key)}'")
-            result[key] = value
+        for entry_name, value in pairs:
+            if entry_name in result:
+                _fail(field, f"duplicate JSON key '{_safe_key_label(entry_name)}'")
+            result[entry_name] = value
         return result
 
     def reject_constant(_token: str) -> Any:
