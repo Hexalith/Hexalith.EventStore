@@ -192,3 +192,15 @@ hitl = false
 risk = "low"
 v6_key = "5-15-isolate-tenant-and-global-admin-storage-indexes"
 notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 5.15."]
+
+[[entry]]
+id = 16
+type = "story"
+title = "Declare and verify the Dapr state-store split"
+description = "EventStore supplies a value-free candidate contract for actor and non-actor state-store bindings. Structural tests verify exact scopes without a rendered production profile."
+verify = "Parse the candidate declaration and reject incorrect component identities, actor flags, scopes, key-prefix bindings and state-store resiliency targets."
+covers = ["R6", "R9", "R15"]
+after = [5, 6]
+hitl = false
+risk = "medium"
+refine = true
