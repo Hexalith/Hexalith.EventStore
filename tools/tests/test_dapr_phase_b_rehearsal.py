@@ -27,7 +27,7 @@ import dapr_phase_b_rehearsal as verifier  # noqa: E402
 
 
 def _make_valid_receipt(repo_root: Path = ROOT) -> dict:
-    pins = verifier.load_trusted_pins(repo_root=repo_root)
+    baseline = verifier.load_trusted_baseline(repo_root=repo_root)
     return {
         "schema": verifier.SCHEMA,
         "schemaVersion": 1,
@@ -51,9 +51,9 @@ def _make_valid_receipt(repo_root: Path = ROOT) -> dict:
             },
         },
         "phaseA": {
-            "profileId": pins["profileId"],
-            "profilePath": pins["profilePath"],
-            "profileSha256": pins["profileSha256"],
+            "profileId": baseline["profileId"],
+            "profilePath": baseline["profilePath"],
+            "profileSha256": baseline["profileSha256"],
             "runId": verifier.ATTEMPT_2_RUN_ID,
             "jobId": verifier.ATTEMPT_2_JOB_ID,
             "tag": verifier.ATTEMPT_2_TAG,
@@ -69,16 +69,16 @@ def _make_valid_receipt(repo_root: Path = ROOT) -> dict:
             "totalVectors": verifier.ATTEMPT_2_TOTAL_VECTORS,
         },
         "runtime": {
-            "version": pins["runtimeVersion"],
-            "minimum": pins["minimumRuntimeVersion"],
-            "componentsVersion": pins["componentsVersion"],
-            "cliVersion": pins["cliVersion"],
-            "sdkVersion": pins["sdkVersion"],
-            "kafkaVersion": pins["kafkaVersion"],
-            "chart": copy.deepcopy(pins["chart"]),
-            "images": copy.deepcopy(pins["images"]),
+            "version": baseline["runtimeVersion"],
+            "minimum": baseline["minimumRuntimeVersion"],
+            "componentsVersion": baseline["componentsVersion"],
+            "cliVersion": baseline["cliVersion"],
+            "sdkVersion": baseline["sdkVersion"],
+            "kafkaVersion": baseline["kafkaVersion"],
+            "chart": copy.deepcopy(baseline["chart"]),
+            "images": copy.deepcopy(baseline["images"]),
         },
-        "builds": copy.deepcopy(pins["builds"]),
+        "builds": copy.deepcopy(baseline["builds"]),
         "story45": {
             "helmLockPath": verifier.STORY_4_5_HELM_LOCK_PATH,
             "helmLockSha256": verifier.STORY_4_5_HELM_LOCK_SHA256,
@@ -89,8 +89,8 @@ def _make_valid_receipt(repo_root: Path = ROOT) -> dict:
             "exceptionId": verifier.STORY_4_16_EXCEPTION_ID,
             "actorStateType": verifier.STORY_4_16_ACTOR_STATE_TYPE,
             "actorStateVersion": verifier.STORY_4_16_ACTOR_STATE_VERSION,
-            "runtimeVersion": pins["runtimeVersion"],
-            "sdkVersion": pins["sdkVersion"],
+            "runtimeVersion": baseline["runtimeVersion"],
+            "sdkVersion": baseline["sdkVersion"],
             "appendProtectionStatus": "pending-separate-proof",
             "triggerDigest": None,
         },
@@ -363,7 +363,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
         phase_a_bao_index = v2_lock["openbao"]["reference"]
         phase_a_bao_amd64 = "quay.io/openbao/openbao@" + v2_lock["openbao"]["children"]["amd64"]["digest"]
         phase_a_bao_arm64 = "quay.io/openbao/openbao@" + v2_lock["openbao"]["children"]["arm64"]["digest"]
-        pinned_daprd_ref = v2_lock["images"]["daprd"]["reference"]
+        locked_daprd_ref = v2_lock["images"]["daprd"]["reference"]
 
         def _set_416_verified(p: dict, trigger: object) -> None:
             p["story416"]["appendProtectionStatus"] = "verified"
@@ -395,7 +395,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             ("openbao-reuses-phase-a-index", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", phase_a_bao_index)),
             ("openbao-reuses-phase-a-amd64", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", phase_a_bao_amd64)),
             ("openbao-reuses-phase-a-arm64", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", phase_a_bao_arm64)),
-            ("openbao-reuses-daprd-digest", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", pinned_daprd_ref)),
+            ("openbao-reuses-daprd-digest", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", locked_daprd_ref)),
             ("openbao-reuses-workload-digest", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", "quay.io/openbao/openbao@sha256:" + "3" * 64)),
             ("dapr-below-floor", "runtime.version", lambda p: p["runtime"].__setitem__("version", "1.18.2")),
             ("dapr-wrong-pin", "runtime.version", lambda p: p["runtime"].__setitem__("version", "1.19.1")),
@@ -586,14 +586,14 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             self.assertEqual(2, proc.returncode)
 
     def test_secret_and_private_key_hygiene_rejects_with_zero_echo(self) -> None:
-        jwt_canary = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJDQU5BUllfSldUXzg4MjAifQ.CANARY_JWT_SIG_8820"
-        private_key_kind = "PRIVATE KEY"
+        three_part_b64_canary = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJDQU5BUllfSldUXzg4MjAifQ.CANARY_JWT_SIG_8820"
+        pem_block_label = "PRIVATE KEY"
         cases = [
             (
                 "private-key-pem",
                 "CANARY_PRIVATE_KEY_BODY_8811",
                 lambda p, s: p["rehearsal"].__setitem__(
-                    "clusterId", f"-----BEGIN {private_key_kind}-----\n{s}\n-----END {private_key_kind}-----"
+                    "clusterId", f"-----BEGIN {pem_block_label}-----\n{s}\n-----END {pem_block_label}-----"
                 ),
             ),
             (
@@ -652,7 +652,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             ),
             (
                 "jwt-value-only",
-                jwt_canary,
+                three_part_b64_canary,
                 lambda p, s: p["rehearsal"].__setitem__("clusterId", s),
             ),
             (
@@ -738,6 +738,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ci-offline-mock-") as tmp:
             with (
                 mock.patch.object(module, "run_dotnet_test", return_value=None),
+                mock.patch.object(module, "_build_ext_protection_component_assembly", return_value={}),
                 mock.patch.object(module.subprocess, "run", side_effect=fake_run),
             ):
                 module.offline(Path(tmp))

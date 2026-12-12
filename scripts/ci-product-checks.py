@@ -21,11 +21,13 @@ POSTGRES = "postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00b
 REDIS = "redis@sha256:c35b83ce044bb6d148c484d36e059ad28e02d5714ba6731fb55b6421e2ed0ccf"
 KIND_IMAGE = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
 LATEST_DAPR_LOCK = "deploy/dapr/qualification/runtime-lock-1.19.3.json"
-LATEST_BROKER_LOCK = "runtime-lock-1.19.1.json"
+LATEST_BROKER_LOCK = "runtime-lock-1.19.2-kafka-only-v2.json"
+LATEST_BROKER_PLATFORM_CONFIG = "docs/implementation/story-4-17-kafka-phase-a.json"
 UNIT_TEST_PATTERNS = (
     "test_release_package_contract.py",
     "test_package_consumer_environment.py",
     "test_ext_protection_1*.py",
+    "test_dapr_phase_b_rehearsal.py",
     "test_route_catalog_ci_tools.py",
     "test_qualify_internal_actor_admission.py",
     "test_run_actor_admission_runtime.py",
@@ -312,6 +314,11 @@ def brokers(output: Path, job_tmp: Path | None = None) -> None:
         encoding="utf-8",
     )
     profile = "deploy/dapr/qualification/" + LATEST_BROKER_LOCK
+    platform_config = ROOT / "references/Hexalith.Platform" / LATEST_BROKER_PLATFORM_CONFIG
+    if not platform_config.is_file():
+        platform_config = ROOT.parent / "platform" / LATEST_BROKER_PLATFORM_CONFIG
+    if not platform_config.is_file():
+        raise ValueError(f"Expected Platform broker configuration at {platform_config}")
     destination = scratch / LATEST_BROKER_LOCK.removesuffix(".json")
     subprocess.run(
         [sys.executable, "-B", "tools/dapr_qualification_installer.py", "--profile", profile, "--destination", str(destination)],
@@ -332,7 +339,8 @@ def brokers(output: Path, job_tmp: Path | None = None) -> None:
             sys.executable, "-B", "tools/qualify-dapr-brokers.py",
             "--profile", profile,
             "--exclusive-worker", str(lease),
-            "--brokers", "rabbitmq,kafka",
+            "--brokers", "kafka",
+            "--platform-config", str(platform_config),
             "--output", str(packet),
         ],
         cwd=ROOT,
@@ -340,14 +348,23 @@ def brokers(output: Path, job_tmp: Path | None = None) -> None:
         check=True,
     )
     subprocess.run(
-        [sys.executable, "-B", "tools/validate-dapr-broker-qualification.py", str(packet)],
+        [
+            sys.executable, "-B", "tools/validate-dapr-broker-qualification.py",
+            str(packet),
+            "--platform-config", str(platform_config),
+        ],
         cwd=ROOT,
         env=broker_env,
         check=True,
     )
     # A technical pass never manufactures production authority.
     result = subprocess.run(
-        [sys.executable, "-B", "tools/validate-dapr-broker-qualification.py", str(packet), "--require-production-authority"],
+        [
+            sys.executable, "-B", "tools/validate-dapr-broker-qualification.py",
+            str(packet),
+            "--platform-config", str(platform_config),
+            "--require-production-authority",
+        ],
         cwd=ROOT,
         env=broker_env,
         check=False,
