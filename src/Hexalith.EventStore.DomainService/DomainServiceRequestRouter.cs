@@ -30,6 +30,83 @@ public static class DomainServiceRequestRouter {
         CancellationToken cancellationToken = default)
         => await ProcessAdmittedSourceAsync(serviceProvider, request, AdmitCompleteSource(serviceProvider, request), cancellationToken).ConfigureAwait(false);
 
+    /// <summary>
+    /// Evaluates pre-processor domain authorization and admission stages for a command request without
+    /// invoking any domain processor, mutating state, or emitting events.
+    /// </summary>
+    /// <param name="serviceProvider">The scoped request service provider.</param>
+    /// <param name="request">The domain service request to authorize.</param>
+    /// <param name="cancellationToken">The request cancellation token.</param>
+    /// <returns>The admission decision produced by the registered admission stages.</returns>
+    public static async Task<DomainServiceAdmissionResult> AuthorizeAsync(
+        IServiceProvider serviceProvider,
+        DomainServiceRequest request,
+        CancellationToken cancellationToken = default)
+        => await AuthorizeAdmittedSourceAsync(serviceProvider, request, AdmitCompleteSource(serviceProvider, request), cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Evaluates registered admission stages for a previously admitted command source without executing any processor.</summary>
+    internal static async Task<DomainServiceAdmissionResult> AuthorizeAdmittedSourceAsync(
+        IServiceProvider serviceProvider,
+        DomainServiceRequest request,
+        CompleteCommandSource? completeSource,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(serviceProvider);
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        using Hexalith.EventStore.Client.Effects.TrustedEffectOriginScope originScope =
+            Hexalith.EventStore.Client.Effects.TrustedEffectOriginScope.Enter(
+                await DomainServiceTrustedEffectOrigin.ValidateAsync(serviceProvider, request, cancellationToken).ConfigureAwait(false));
+        if (request.WriterMode is not null || request.RegistryFingerprint is not null
+            || request.CommandStateProof is not null || request.VerifiedEffectiveEvents is not null)
+        {
+            throw new InvalidOperationException(
+                "CapabilityMismatch: this domain route has no authenticated versioned command-state intake.");
+        }
+
+        CompleteCommandSource? previousSource = CompleteCommandSourceContext.Set(completeSource);
+        try
+        {
+            IDomainServiceAdmissionStage[] stages = serviceProvider.GetServices<IDomainServiceAdmissionStage>().ToArray();
+            DomainServiceAdmissionContext? admissionContext = null;
+            EventStoreDomainDiagnostics? diagnostics = null;
+            bool diagnosticsResolved = false;
+
+            foreach (IDomainServiceAdmissionStage stage in stages)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                admissionContext ??= new DomainServiceAdmissionContext(request);
+                if (!diagnosticsResolved)
+                {
+                    diagnostics = ResolveDiagnostics(serviceProvider, request.Command.Domain);
+                    diagnosticsResolved = true;
+                }
+
+                DomainServiceAdmissionResult admissionResult = await EvaluateAdmissionStageAsync(
+                    stage,
+                    admissionContext,
+                    diagnostics,
+                    cancellationToken).ConfigureAwait(false);
+                if (admissionResult.IsRejected)
+                {
+                    return admissionResult;
+                }
+            }
+
+            return DomainServiceAdmissionResult.Accepted();
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException
+            or System.Reflection.TargetInvocationException { InnerException: UnauthorizedAccessException })
+        {
+            await DomainServiceTrustedEffectOrigin.RecordAdapterDenialAsync(serviceProvider, request, cancellationToken).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            CompleteCommandSourceContext.Set(previousSource);
+        }
+    }
+
     /// <summary>Authenticates the original request before trusted administrator normalization.</summary>
     internal static CompleteCommandSource? AdmitCompleteSource(IServiceProvider serviceProvider, DomainServiceRequest request)
     {

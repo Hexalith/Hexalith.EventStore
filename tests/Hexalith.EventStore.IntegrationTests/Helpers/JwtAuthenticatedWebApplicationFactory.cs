@@ -110,7 +110,8 @@ public class JwtAuthenticatedWebApplicationFactory : WebApplicationFactory<Event
                 provider.GetService<IProjectionActivationOutbox>(),
                 provider.GetService<IIdempotencyAdmissionCoordinator>(),
                 provider.GetService<IConfiguration>(),
-                projectionActivationWorker: provider.GetService<ProjectionActivationWorkerCapability>())));
+                projectionActivationWorker: provider.GetService<ProjectionActivationWorkerCapability>(),
+                commandPreAdmissionAuthorizer: provider.GetService<ICommandPreAdmissionAuthorizer>())));
 
             // Remove Dapr health checks that require a running sidecar
             TestServiceOverrides.RemoveDaprHealthChecks(services);

@@ -433,6 +433,8 @@ public static class EventStoreDomainServiceExtensions {
             })
             .RequireEventStoreDomainServicePolicy("/process");
 
+        _ = app.MapEventStoreDomainCommandAuthorization();
+
         _ = app.MapPost(
             "/replay-state",
             async (AggregateReconstructionRequest request, IServiceProvider serviceProvider, CancellationToken cancellationToken)
@@ -457,6 +459,100 @@ public static class EventStoreDomainServiceExtensions {
 
         _ = app.MapEventStoreDomainProjectionEndpoints();
         _ = app.MapEventStoreDomainProjectionMetadataEndpoint();
+
+        return app;
+    }
+
+    /// <summary>
+    /// Maps the canonical pre-admission command authorization route (<c>POST /process/authorize</c>) when not
+    /// already mapped by the host. Evaluates admission stages only without executing any domain processor.
+    /// </summary>
+    /// <param name="app">The domain host application.</param>
+    /// <returns>The application for chaining.</returns>
+    public static WebApplication MapEventStoreDomainCommandAuthorization(this WebApplication app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        app.Services.GetService<EventStoreDomainServiceEndpointSource>()?.Capture(app);
+        app.UseEventStoreDomainServiceEndpointSecurity();
+        if (IsRouteMapped(app, CommandPreAdmissionAuthorizationContract.Route, HttpMethods.Post))
+        {
+            return app;
+        }
+
+        _ = app.MapPost(
+            CommandPreAdmissionAuthorizationContract.Route,
+            async (DomainServiceRequest request, HttpContext httpContext, IServiceProvider serviceProvider, CancellationToken cancellationToken) =>
+            {
+                DomainServiceRequest verified;
+                CompleteCommandSource? completeSource;
+                string admissionBoundary = "domain-complete-source";
+                try
+                {
+                    completeSource = DomainServiceRequestRouter.AdmitCompleteSource(serviceProvider, request);
+                    admissionBoundary = "domain-administrator-normalization";
+                    verified = await DomainServiceAdministratorAssertions
+                        .RebuildAsync(serviceProvider, request, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (DomainServiceAdministratorVerificationException)
+                {
+                    httpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DenialHeaderName] =
+                        CommandPreAdmissionAuthorizationContract.DenialHeaderValue;
+                    return DomainServiceAdministratorAssertions.VerifierUnavailable(httpContext);
+                }
+                catch (UnauthorizedAccessException exception)
+                {
+                    Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogRefusalDiagnostics.Report(
+                        serviceProvider.GetService<ILoggerFactory>()?.CreateLogger("Hexalith.EventStore.DomainService.Receiver"),
+                        admissionBoundary,
+                        exception);
+                    httpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DenialHeaderName] =
+                        CommandPreAdmissionAuthorizationContract.DenialHeaderValue;
+                    httpContext.Response.ContentLength = 0;
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
+                DomainServiceAdmissionResult result;
+                try
+                {
+                    result = await DomainServiceRequestRouter
+                        .AuthorizeAdmittedSourceAsync(serviceProvider, verified, completeSource, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (DomainServiceTrustedEffectAuditUnavailableException)
+                {
+                    httpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DenialHeaderName] =
+                        CommandPreAdmissionAuthorizationContract.DenialHeaderValue;
+                    httpContext.Response.Headers.RetryAfter = "1";
+                    httpContext.Response.ContentLength = 0;
+                    return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+                }
+                catch (Exception exception) when (exception is UnauthorizedAccessException
+                    or System.Reflection.TargetInvocationException { InnerException: UnauthorizedAccessException })
+                {
+                    Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogRefusalDiagnostics.Report(
+                        serviceProvider.GetService<ILoggerFactory>()?.CreateLogger("Hexalith.EventStore.DomainService.Receiver"),
+                        "domain-command-authorization",
+                        exception);
+                    httpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DenialHeaderName] =
+                        CommandPreAdmissionAuthorizationContract.DenialHeaderValue;
+                    httpContext.Response.ContentLength = 0;
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
+                if (result.IsRejected)
+                {
+                    httpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DenialHeaderName] =
+                        CommandPreAdmissionAuthorizationContract.DenialHeaderValue;
+                    httpContext.Response.ContentLength = 0;
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
+                httpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DecisionHeaderName] =
+                    CommandPreAdmissionAuthorizationContract.AllowedDecisionValue;
+                return Results.NoContent();
+            })
+            .RequireEventStoreDomainServicePolicy(CommandPreAdmissionAuthorizationContract.Route);
 
         return app;
     }

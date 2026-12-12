@@ -198,7 +198,8 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
             }
             else if (_authority is RouteCatalogAuthority concreteProcess
                 && request.Method == HttpMethod.Post
-                && string.Equals(method, "process", StringComparison.Ordinal))
+                && (string.Equals(method, "process", StringComparison.Ordinal)
+                    || string.Equals(method, Hexalith.EventStore.Contracts.Commands.CommandPreAdmissionAuthorizationContract.MethodName, StringComparison.Ordinal)))
             {
                 lease = await concreteProcess.AcquireActiveGenerationAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -229,7 +230,10 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
             if (lease.Snapshot.TechnicalHttpReceivers.Count > 0 && (!OwnedEndpoint(lease.Snapshot, request.RequestUri!)
                 || !DevelopmentTechnicalHttpTransport.CanonicalPath(rawMethod)))
                 throw new RouteCatalogUnavailableException("The v2 invocation uses a different Dapr runtime endpoint.", RouteCatalogRefusalReason.Configuration);
-            if (!lease.Snapshot.Envelope.Routes.Any(r => r.AppId == appId && r.Method == method)
+            if (!lease.Snapshot.Envelope.Routes.Any(r => r.AppId == appId
+                    && (r.Method == method
+                        || (string.Equals(method, Hexalith.EventStore.Contracts.Commands.CommandPreAdmissionAuthorizationContract.MethodName, StringComparison.Ordinal)
+                            && string.Equals(r.Method, "process", StringComparison.Ordinal))))
                 && !lease.Snapshot.AuxiliaryOperations.Any(auxiliary => auxiliary.NativeActor is null && auxiliary.DaprCallback is null && auxiliary.Sidecar is null && auxiliary.Http is null
                     && auxiliary.AppId == appId && auxiliary.Method == method)
                 && !(lease.Snapshot.TechnicalHttpReceivers.All(receiver => receiver.AppId != appId)

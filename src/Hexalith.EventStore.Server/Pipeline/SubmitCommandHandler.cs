@@ -37,6 +37,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
     private IIdempotencyAdmissionCoordinator? idempotencyAdmissionCoordinator { get; }
     private IConfiguration? humanAuthorityConfiguration { get; }
     private Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority { get; }
+    private ICommandPreAdmissionAuthorizer? commandPreAdmissionAuthorizer { get; }
 
     /// <summary>Creates a catalog-enforced runtime entry point.</summary>
     public SubmitCommandHandler(
@@ -71,10 +72,12 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
         IIdempotencyAdmissionCoordinator? idempotencyAdmissionCoordinator = null,
         IConfiguration? humanAuthorityConfiguration = null,
         Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority = null,
-        ProjectionActivationWorkerCapability? projectionActivationWorker = null, GovernedCommandDomains? governedDomains = null)
+        ProjectionActivationWorkerCapability? projectionActivationWorker = null, GovernedCommandDomains? governedDomains = null,
+        ICommandPreAdmissionAuthorizer? commandPreAdmissionAuthorizer = null)
     {
         this.projectionActivationWorker = projectionActivationWorker;
         this.governedDomains = governedDomains;
+        this.commandPreAdmissionAuthorizer = commandPreAdmissionAuthorizer;
         this.statusStore = statusStore;
         this.archiveStore = archiveStore;
         this.commandRouter = commandRouter;
@@ -136,6 +139,13 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
 
             string diagnosticCausationId = request.IdempotencyKey is null ? request.MessageId : "protected";
             Log.CommandReceived(logger, request.CorrelationId, diagnosticCausationId, request.CommandType, request.Tenant, request.Domain, request.AggregateId);
+
+            if (commandPreAdmissionAuthorizer is not null)
+            {
+                await commandPreAdmissionAuthorizer
+                    .AuthorizeAsync(request, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             string executionMessageId = request.MessageId;
             string executionCorrelationId = request.CorrelationId;
@@ -461,6 +471,20 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                 }
                 throw AdmissionFailure(request.CorrelationId, DomainServices.DomainServiceAdmissionDeferredException.Reason,
                     "service_unavailable", true, "retry_later", 503, "The owner could not establish current command authority.");
+            }
+
+            if (processingResult is { Accepted: false, EventCount: 0, RejectionEventType: null }
+                && Hexalith.EventStore.Server.DomainServices.DomainServiceSafeDenialException.TryParse(
+                    processingResult.ErrorMessage,
+                    out Hexalith.EventStore.Server.DomainServices.DomainServiceSafeDenialException? postAdmissionDenial))
+            {
+                if (admissionSession is not null && idempotencyAdmissionCoordinator is not null)
+                {
+                    await idempotencyAdmissionCoordinator.ValidateExecutionAsync(admissionSession, executionRequest, CancellationToken.None).ConfigureAwait(false);
+                    await idempotencyAdmissionCoordinator.MarkRecoveryAsync(admissionSession, IdempotencyAdmissionState.Recoverable,
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+                throw postAdmissionDenial!;
             }
 
             if (!processingResult.Accepted

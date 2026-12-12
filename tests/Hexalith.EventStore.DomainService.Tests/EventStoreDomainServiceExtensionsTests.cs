@@ -1296,6 +1296,7 @@ public sealed class EventStoreDomainServiceExtensionsTests {
             "/",
             "/admin/operational-index-metadata",
             "/process",
+            "/process/authorize",
             "/project",
             "/project/rebuild/abort/v1",
             "/project/rebuild/commit/v1",

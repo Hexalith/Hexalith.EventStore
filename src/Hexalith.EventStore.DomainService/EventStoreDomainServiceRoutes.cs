@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 namespace Hexalith.EventStore.DomainService;
@@ -18,6 +19,7 @@ public static class EventStoreDomainServiceRoutes
     public static IReadOnlyList<EventStoreDomainServiceRoute> Operational { get; } =
     [
         new("/process", EventStoreWorkloadOperations.DomainServiceProcess, EventStoreDomainServicePolicies.Process),
+        new(CommandPreAdmissionAuthorizationContract.Route, EventStoreWorkloadOperations.DomainServiceProcess, EventStoreDomainServicePolicies.Process),
         new("/replay-state", EventStoreWorkloadOperations.DomainServiceReplayState, EventStoreDomainServicePolicies.ReplayState),
         new("/query", EventStoreWorkloadOperations.DomainServiceQuery, EventStoreDomainServicePolicies.Query),
         new("/project", EventStoreWorkloadOperations.DomainServiceProject, EventStoreDomainServicePolicies.Project),
