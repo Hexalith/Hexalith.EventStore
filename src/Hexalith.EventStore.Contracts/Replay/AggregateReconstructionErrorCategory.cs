@@ -37,4 +37,7 @@ public enum AggregateReconstructionErrorCategory {
 
     /// <summary>Immutable evidence or an admitted replay scalar disagrees.</summary>
     Conflict = 10,
+
+    /// <summary>An event type name in the stream matched multiple Apply overloads on the aggregate state type.</summary>
+    AmbiguousEventType = 11,
 }

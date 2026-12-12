@@ -5,6 +5,7 @@ using Hexalith.EventStore.Client.Aggregates;
 using Hexalith.EventStore.Client.Events;
 using Hexalith.EventStore.Client.Handlers;
 using Hexalith.EventStore.Client.TestContracts;
+using Hexalith.EventStore.Client.Tests.Aggregates.ApplyResolverFixtures;
 using Hexalith.EventStore.Client.Tests.Events;
 using Hexalith.EventStore.Contracts.Aggregates;
 using Hexalith.EventStore.Contracts.Commands;
@@ -425,6 +426,29 @@ public class AggregateReplayerTests {
         result.FailedSequenceNumber.ShouldBe(2);
         result.FailedEventType.ShouldBe("TotallyUnregisteredEvent");
         result.LastAppliedSequenceNumber.ShouldBe(0);
+    }
+
+    /// <summary>Verifies colliding Apply overloads report <see cref="AggregateReconstructionErrorCategory.AmbiguousEventType"/> instead of <see cref="AggregateReconstructionErrorCategory.UnknownEventType"/>.</summary>
+    [Fact]
+    public void Replay_AmbiguousEventType_FailsWithAmbiguousEventType()
+    {
+        ReplayEventEnvelope[] events = [
+            BuildEnvelope(1, typeof(global::EsFixA.ItemAdded).FullName!, "{\"Name\":\"first\"}"),
+            BuildEnvelope(2, "ItemAdded", "{\"Name\":\"ambiguous\"}"),
+        ];
+
+        AggregateReconstructionResult result = AggregateReplayer.Replay<AmbiguousShortState>(BuildRequest(events, 2));
+
+        result.Status.ShouldBe(AggregateReconstructionStatus.Failed);
+        result.ErrorCategory.ShouldBe(AggregateReconstructionErrorCategory.AmbiguousEventType);
+        result.ErrorCategory.ShouldNotBe(AggregateReconstructionErrorCategory.UnknownEventType);
+        result.FailedSequenceNumber.ShouldBe(2);
+        result.FailedEventType.ShouldBe("ItemAdded");
+        result.LastAppliedSequenceNumber.ShouldBe(0);
+        result.StateJson.ShouldBeNull();
+        _ = result.Message.ShouldNotBeNull();
+        result.Message.ShouldContain(typeof(global::EsFixA.ItemAdded).FullName!);
+        result.Message.ShouldContain(typeof(global::EsFixB.ItemAdded).FullName!);
     }
 
     [Fact]

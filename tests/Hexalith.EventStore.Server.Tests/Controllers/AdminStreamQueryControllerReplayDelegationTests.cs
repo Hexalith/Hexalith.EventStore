@@ -457,6 +457,7 @@ public class AdminStreamQueryControllerReplayDelegationTests {
     [Theory]
     [InlineData(AggregateReconstructionErrorCategory.UnknownAggregateType, StatusCodes.Status404NotFound, "unknown-aggregate-type")]
     [InlineData(AggregateReconstructionErrorCategory.UnknownEventType, StatusCodes.Status422UnprocessableEntity, "unknown-event-type")]
+    [InlineData(AggregateReconstructionErrorCategory.AmbiguousEventType, StatusCodes.Status422UnprocessableEntity, "ambiguous-event-type")]
     [InlineData(AggregateReconstructionErrorCategory.DeserializationFailed, StatusCodes.Status422UnprocessableEntity, "deserialization-failed")]
     [InlineData(AggregateReconstructionErrorCategory.ApplyHandlerMissing, StatusCodes.Status422UnprocessableEntity, "apply-handler-missing")]
     [InlineData(AggregateReconstructionErrorCategory.UnsupportedVersion, StatusCodes.Status422UnprocessableEntity, "unsupported-version")]
@@ -481,6 +482,46 @@ public class AdminStreamQueryControllerReplayDelegationTests {
         problem.Extensions["errorCategory"]!.ToString().ShouldBe(category.ToString());
         problem.Extensions["failedSequenceNumber"].ShouldBe(1L);
         problem.Extensions["failedEventType"]!.ToString().ShouldBe("BogusEvent");
+    }
+
+    /// <summary>Verifies RFC 7807 ProblemDetails distinguishes <see cref="AggregateReconstructionErrorCategory.AmbiguousEventType"/> from <see cref="AggregateReconstructionErrorCategory.UnknownEventType"/>.</summary>
+    [Fact]
+    public async Task GetAggregateStateAsync_AmbiguousEventType_ReturnsDistinctProblemDetailsFromUnknownEventType()
+    {
+        IAggregateActor actor = Substitute.For<IAggregateActor>();
+        _ = actor.GetEventsAsync(0).Returns([BuildEnvelope(1)]);
+        AdminStreamQueryController ambiguousController = CreateController(
+            actor,
+            BuildReconstructor(AggregateReconstructionResult.Failed(
+                AggregateReconstructionErrorCategory.AmbiguousEventType,
+                "Event type 'ItemAdded' matches 2 Apply methods.",
+                failedSequenceNumber: 1,
+                failedEventType: "ItemAdded")));
+        AdminStreamQueryController unknownController = CreateController(
+            actor,
+            BuildReconstructor(AggregateReconstructionResult.Failed(
+                AggregateReconstructionErrorCategory.UnknownEventType,
+                "Event type 'ItemAdded' is not recognized.",
+                failedSequenceNumber: 1,
+                failedEventType: "ItemAdded")));
+
+        ObjectResult ambiguousObj = (await ambiguousController.GetAggregateStateAsync(_tenantId, _domain, _aggregateId, 1, CancellationToken.None))
+            .ShouldBeOfType<ObjectResult>();
+        ObjectResult unknownObj = (await unknownController.GetAggregateStateAsync(_tenantId, _domain, _aggregateId, 1, CancellationToken.None))
+            .ShouldBeOfType<ObjectResult>();
+
+        ambiguousObj.StatusCode.ShouldBe(StatusCodes.Status422UnprocessableEntity);
+        ProblemDetails ambiguousProblem = ambiguousObj.Value.ShouldBeOfType<ProblemDetails>();
+        ProblemDetails unknownProblem = unknownObj.Value.ShouldBeOfType<ProblemDetails>();
+
+        ambiguousProblem.Type.ShouldBe("urn:hexalith:eventstore:replay:ambiguous-event-type");
+        ambiguousProblem.Type.ShouldNotBe(unknownProblem.Type);
+        ambiguousProblem.Title.ShouldBe("Ambiguous event type");
+        ambiguousProblem.Title.ShouldNotBe(unknownProblem.Title);
+        ambiguousProblem.Detail.ShouldBe("Ambiguous event type at sequence 1.");
+        ambiguousProblem.Extensions["errorCategory"]!.ToString().ShouldBe(nameof(AggregateReconstructionErrorCategory.AmbiguousEventType));
+        ambiguousProblem.Extensions["errorCategory"]!.ToString().ShouldNotBe(unknownProblem.Extensions["errorCategory"]!.ToString());
+        ambiguousProblem.Extensions.ContainsKey("reasonCode").ShouldBeFalse();
     }
 
     [Fact]

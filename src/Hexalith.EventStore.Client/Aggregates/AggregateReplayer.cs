@@ -210,7 +210,7 @@ public static class AggregateReplayer {
                 // are kept because they are the whole diagnostic — colliding candidates share a short name
                 // by definition, so short-name candidates would say nothing.
                 return AggregateReconstructionResult.Failed(
-                    AggregateReconstructionErrorCategory.UnknownEventType,
+                    AggregateReconstructionErrorCategory.AmbiguousEventType,
                     string.Format(
                         CultureInfo.InvariantCulture,
                         "Event type '{0}' at sequence {1} matches {2} Apply methods on aggregate state '{3}': {4}. Reconstruction cannot disambiguate them.",

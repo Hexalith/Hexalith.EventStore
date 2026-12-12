@@ -145,5 +145,30 @@ public class AggregateReconstructionRoundTripTests {
         ((int)AggregateReconstructionErrorCategory.ApplyFailed).ShouldBe(5);
         ((int)AggregateReconstructionErrorCategory.UnsupportedVersion).ShouldBe(6);
         ((int)AggregateReconstructionErrorCategory.Unexpected).ShouldBe(7);
+        ((int)AggregateReconstructionErrorCategory.Hold).ShouldBe(8);
+        ((int)AggregateReconstructionErrorCategory.Limit).ShouldBe(9);
+        ((int)AggregateReconstructionErrorCategory.Conflict).ShouldBe(10);
+        ((int)AggregateReconstructionErrorCategory.AmbiguousEventType).ShouldBe(11);
+    }
+
+    /// <summary>Verifies <see cref="AggregateReconstructionErrorCategory.AmbiguousEventType"/> survives JSON round-tripping.</summary>
+    [Fact]
+    public void Result_Failed_AmbiguousEventType_RoundTrips()
+    {
+        var original = AggregateReconstructionResult.Failed(
+            errorCategory: AggregateReconstructionErrorCategory.AmbiguousEventType,
+            message: "Event type 'ItemAdded' matches 2 Apply methods.",
+            failedSequenceNumber: 2,
+            failedEventType: "ItemAdded");
+
+        string json = JsonSerializer.Serialize(original, WebOptions);
+        AggregateReconstructionResult? decoded = JsonSerializer.Deserialize<AggregateReconstructionResult>(json, WebOptions);
+
+        _ = decoded.ShouldNotBeNull();
+        decoded!.Status.ShouldBe(AggregateReconstructionStatus.Failed);
+        decoded.ErrorCategory.ShouldBe(AggregateReconstructionErrorCategory.AmbiguousEventType);
+        decoded.FailedSequenceNumber.ShouldBe(2);
+        decoded.FailedEventType.ShouldBe("ItemAdded");
+        decoded.StateJson.ShouldBeNull();
     }
 }

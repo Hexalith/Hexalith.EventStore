@@ -1850,6 +1850,7 @@ public class AdminStreamQueryController(
         (int statusCode, string typeSlug, string title) = replay.ErrorCategory switch {
             AggregateReconstructionErrorCategory.UnknownAggregateType => (StatusCodes.Status404NotFound, "unknown-aggregate-type", "Unknown aggregate type"),
             AggregateReconstructionErrorCategory.UnknownEventType => (StatusCodes.Status422UnprocessableEntity, "unknown-event-type", "Unknown event type"),
+            AggregateReconstructionErrorCategory.AmbiguousEventType => (StatusCodes.Status422UnprocessableEntity, "ambiguous-event-type", "Ambiguous event type"),
             AggregateReconstructionErrorCategory.DeserializationFailed => (StatusCodes.Status422UnprocessableEntity, "deserialization-failed", "Replay deserialization failed"),
             AggregateReconstructionErrorCategory.ApplyHandlerMissing => (StatusCodes.Status422UnprocessableEntity, "apply-handler-missing", "Apply handler missing"),
             AggregateReconstructionErrorCategory.ApplyFailed => (StatusCodes.Status409Conflict, "apply-failed", "Replay partially applied"),

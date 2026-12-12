@@ -1569,7 +1569,8 @@ status: open
 origin: migrated from legacy ledger ("Deferred from: code review of story-4.3 loop 2 (2026-08-07)"), 2026-08-30
 location: AggregateReconstructionErrorCategory
 reason: source_spec: `_bmad-output/implementation-artifacts/spec-4-3-deterministic-replay-dispatch-and-serialization.md` summary: [MEDIUM] `AggregateReconstructionErrorCategory` has no member for apply-method ambiguity, so replay reports it as `UnknownEventType`. evidence: `AggregateReplayer` maps `AmbiguousApplyMethodException` onto `AggregateReconstructionErrorCategory.UnknownEventType`, but the type is not unknown — it is known twice, and the two failures have completely different operator remediations ("this stream references a type I have never heard of" versus "your state type has colliding Apply overloads"). Admin and RFC 7807 consumers cannot distinguish them. Adding an `AmbiguousEventType` member changes a public enum in `Hexalith.EventStore.Contracts`, which is a package contract change and was outside Story 4.3's stated scope.
-status: open
+status: done 2026-12-12
+resolution: Added `AggregateReconstructionErrorCategory.AmbiguousEventType = 11`, mapped `AmbiguousApplyMethodException` in `AggregateReplayer` to `AmbiguousEventType`, mapped it in `AdminStreamQueryController` to HTTP 422 (`urn:hexalith:eventstore:replay:ambiguous-event-type`, title "Ambiguous event type"), and updated/added Contracts, Client, and Server unit tests.
 
 ### DW-229: [LOW] Private `JsonSerializerDefaults.Web` options copies survive outside the four Client reader paths that Story 4.3 unified.
 

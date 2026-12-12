@@ -564,7 +564,7 @@ public sealed class ApplyMethodResolverTests {
             ReplayRequest("ItemAdded", """{"Name":"x"}"""));
 
         result.Status.ShouldBe(AggregateReconstructionStatus.Failed);
-        result.ErrorCategory.ShouldBe(AggregateReconstructionErrorCategory.UnknownEventType);
+        result.ErrorCategory.ShouldBe(AggregateReconstructionErrorCategory.AmbiguousEventType);
         result.FailedSequenceNumber.ShouldBe(1);
         result.FailedEventType.ShouldBe("ItemAdded");
         result.Message.ShouldNotBeNull();
