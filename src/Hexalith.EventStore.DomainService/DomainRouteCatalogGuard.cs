@@ -61,6 +61,19 @@ internal sealed class DomainRouteCatalogGuard(IRouteCatalogAuthority authority, 
                 or ProjectionOwnerProofRequest or ProjectionAppliedReceiptRequest or AdminOperationalIndexMetadata.Request))
             {
                 case DomainServiceRequest request:
+                    if (!DomainCommandActorBinding.TryValidateSuppliedBindings(context.HttpContext.User, request, out string? commandBindingDenial))
+                    {
+                        DomainCommandActorBinding.RecordDenial(context.HttpContext, commandBindingDenial!, StatusCodes.Status403Forbidden);
+                        if (string.Equals(method, CommandPreAdmissionAuthorizationContract.MethodName, StringComparison.Ordinal))
+                        {
+                            context.HttpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DenialHeaderName] =
+                                CommandPreAdmissionAuthorizationContract.DenialHeaderValue;
+                            context.HttpContext.Response.ContentLength = 0;
+                        }
+
+                        throw new DomainRouteCatalogForbiddenAuxiliaryRequestException();
+                    }
+
                     bool known = snapshot.Envelope.Declarations.Any(declaration => declaration.Kind == "command"
                         && declaration.Domain == request.Command.Domain
                         && (CommandDiscriminatorCompatibility.Matches(declaration, request.Command.CommandType)

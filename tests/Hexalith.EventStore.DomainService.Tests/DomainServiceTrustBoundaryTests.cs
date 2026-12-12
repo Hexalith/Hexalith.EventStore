@@ -269,7 +269,12 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
                 }
             });
         using HttpRequestMessage request = ProcessRequest(
-            Assertion([EventStoreWorkloadOperations.DomainServiceProcess]),
+            Assertion(
+                [EventStoreWorkloadOperations.DomainServiceProcess],
+                extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType] = "acting-user",
+                }),
             adminFlag: true,
             adminFlagKey: "Actor:GlobalAdmin",
             correlationId: invalidCorrelation ? new string('x', 129) : "corr-1");
@@ -333,7 +338,14 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
                     }));
             });
         HttpClient client = app.GetTestClient();
-        using HttpRequestMessage command = ProcessRequest(Assertion([EventStoreWorkloadOperations.DomainServiceProcess]), adminFlag: true);
+        using HttpRequestMessage command = ProcessRequest(
+            Assertion(
+                [EventStoreWorkloadOperations.DomainServiceProcess],
+                extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType] = "acting-user",
+                }),
+            adminFlag: true);
         var query = new QueryEnvelope("tenant-a", "widget", "widget-1", "probe-administrator-hint", [], "corr-q", "acting-user", isGlobalAdmin: true);
         using var queryRequest = new HttpRequestMessage(HttpMethod.Post, "/query")
         {
@@ -406,7 +418,14 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
                     _ = services.AddSingleton<IDomainServiceAdministratorVerifier>(new DelegateVerifier(_ => verdict == "allow"));
                 }
             });
-        using HttpRequestMessage request = ProcessRequest(Assertion([EventStoreWorkloadOperations.DomainServiceProcess]), adminFlag: true);
+        using HttpRequestMessage request = ProcessRequest(
+            Assertion(
+                [EventStoreWorkloadOperations.DomainServiceProcess],
+                extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType] = "acting-user",
+                }),
+            adminFlag: true);
 
         using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
 

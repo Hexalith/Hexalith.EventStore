@@ -386,8 +386,15 @@ public static class EventStoreDomainServiceExtensions {
         _ = app.MapPost(
             "/process",
             async (DomainServiceRequest request, HttpContext httpContext, IServiceProvider serviceProvider, CancellationToken cancellationToken) => {
-                // Wire administrator flags are untrusted: rebuild them from the domain's current authorization. An
-                // unavailable verifier is a bounded 503 before any domain work, never a raw server error.
+                if (!DomainCommandActorBinding.TryValidateSuppliedBindings(httpContext.User, request, out string? actorBindingDenial))
+                {
+                    DomainCommandActorBinding.RecordDenial(httpContext, actorBindingDenial!, StatusCodes.Status403Forbidden);
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
+                // Wire administrator flags are untrusted: rebuild them from the domain's current authorization only
+                // after authenticating the acting user's binding to this request. An unavailable verifier is a
+                // bounded 503 before any domain work, never a raw server error.
                 DomainServiceRequest verified;
                 CompleteCommandSource? completeSource;
                 string admissionBoundary = "domain-complete-source";
@@ -396,7 +403,7 @@ public static class EventStoreDomainServiceExtensions {
                     completeSource = DomainServiceRequestRouter.AdmitCompleteSource(serviceProvider, request);
                     admissionBoundary = "domain-administrator-normalization";
                     verified = await DomainServiceAdministratorAssertions
-                        .RebuildAsync(serviceProvider, request, cancellationToken)
+                        .RebuildAsync(serviceProvider, request, completeSource, httpContext, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (DomainServiceAdministratorVerificationException) {
@@ -491,6 +498,15 @@ public static class EventStoreDomainServiceExtensions {
             CommandPreAdmissionAuthorizationContract.Route,
             async (DomainServiceRequest request, HttpContext httpContext, IServiceProvider serviceProvider, CancellationToken cancellationToken) =>
             {
+                if (!DomainCommandActorBinding.TryValidateSuppliedBindings(httpContext.User, request, out string? actorBindingDenial))
+                {
+                    DomainCommandActorBinding.RecordDenial(httpContext, actorBindingDenial!, StatusCodes.Status403Forbidden);
+                    httpContext.Response.Headers[CommandPreAdmissionAuthorizationContract.DenialHeaderName] =
+                        CommandPreAdmissionAuthorizationContract.DenialHeaderValue;
+                    httpContext.Response.ContentLength = 0;
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
                 DomainServiceRequest verified;
                 CompleteCommandSource? completeSource;
                 string admissionBoundary = "domain-complete-source";
@@ -499,7 +515,7 @@ public static class EventStoreDomainServiceExtensions {
                     completeSource = DomainServiceRequestRouter.AdmitCompleteSource(serviceProvider, request);
                     admissionBoundary = "domain-administrator-normalization";
                     verified = await DomainServiceAdministratorAssertions
-                        .RebuildAsync(serviceProvider, request, cancellationToken)
+                        .RebuildAsync(serviceProvider, request, completeSource, httpContext, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch (DomainServiceAdministratorVerificationException)

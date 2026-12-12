@@ -164,6 +164,13 @@ public sealed partial class DaprCommandPreAdmissionAuthorizer : ICommandPreAdmis
                 appId,
                 CommandPreAdmissionAuthorizationContract.MethodName,
                 authorizationRequest);
+            if (CommandActorAuthorityBinding.HasGlobalAdminAssertion(envelope)
+                && !string.IsNullOrWhiteSpace(envelope.UserId))
+            {
+                httpRequest.Options.Set(
+                    CommandActorAuthorityBinding.RequestBindings,
+                    CommandActorAuthorityBinding.Bind(envelope));
+            }
             HttpClient httpClient = _httpClientFactory.CreateClient(DaprDomainServiceInvoker.HttpClientName);
             using HttpResponseMessage httpResponse = await httpClient
                 .SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, invocationCancellation.Token)

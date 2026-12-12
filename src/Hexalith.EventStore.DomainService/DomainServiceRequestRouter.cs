@@ -54,6 +54,7 @@ public static class DomainServiceRequestRouter {
         ArgumentNullException.ThrowIfNull(serviceProvider);
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
+        EnsureSuppliedCommandBindings(serviceProvider, request);
         using Hexalith.EventStore.Client.Effects.TrustedEffectOriginScope originScope =
             Hexalith.EventStore.Client.Effects.TrustedEffectOriginScope.Enter(
                 await DomainServiceTrustedEffectOrigin.ValidateAsync(serviceProvider, request, cancellationToken).ConfigureAwait(false));
@@ -127,6 +128,7 @@ public static class DomainServiceRequestRouter {
         ArgumentNullException.ThrowIfNull(serviceProvider);
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
+        EnsureSuppliedCommandBindings(serviceProvider, request);
         using Hexalith.EventStore.Client.Effects.TrustedEffectOriginScope originScope =
             Hexalith.EventStore.Client.Effects.TrustedEffectOriginScope.Enter(
                 await DomainServiceTrustedEffectOrigin.ValidateAsync(serviceProvider, request, cancellationToken).ConfigureAwait(false));
@@ -529,6 +531,16 @@ public static class DomainServiceRequestRouter {
         AggregateReconstructionResult legacyResult = ReplayLegacyAdmitted(serviceProvider, request, input, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return legacyResult;
+    }
+
+    private static void EnsureSuppliedCommandBindings(IServiceProvider serviceProvider, DomainServiceRequest request)
+    {
+        System.Security.Claims.ClaimsPrincipal? principal = serviceProvider
+            .GetService<Microsoft.AspNetCore.Http.IHttpContextAccessor>()?.HttpContext?.User;
+        if (!DomainCommandActorBinding.TryValidateSuppliedBindings(principal, request, out _))
+        {
+            throw new UnauthorizedAccessException("CommandActorBindingDenied");
+        }
     }
 
     private static void EnsureReplayTenantBinding(IServiceProvider serviceProvider, AggregateReconstructionRequest request)

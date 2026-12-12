@@ -178,8 +178,17 @@ public partial class DaprDomainServiceInvoker : IDomainServiceInvoker {
                 registration.MethodName,
                 request);
             if (completeSource is not null)
+            {
                 httpRequest.Options.Set(Hexalith.EventStore.ServiceDefaults.Authentication.CommandSourceAuthorityBinding.RequestBindings,
                     Hexalith.EventStore.ServiceDefaults.Authentication.CommandSourceAuthorityBinding.Bind(request));
+            }
+            else if (Hexalith.EventStore.ServiceDefaults.Authentication.CommandActorAuthorityBinding.HasGlobalAdminAssertion(command)
+                && !string.IsNullOrWhiteSpace(command.UserId))
+            {
+                httpRequest.Options.Set(
+                    Hexalith.EventStore.ServiceDefaults.Authentication.CommandActorAuthorityBinding.RequestBindings,
+                    Hexalith.EventStore.ServiceDefaults.Authentication.CommandActorAuthorityBinding.Bind(command));
+            }
             HttpClient httpClient = httpClientFactory.CreateClient(HttpClientName);
             using HttpResponseMessage httpResponse = await httpClient
                 .SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, invocationCancellation.Token)

@@ -213,6 +213,45 @@ public partial class DaprDomainServiceInvokerTests {
         sent.Command.Payload.ShouldBe(command.Payload);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvokeAsync_AttachesCommandActorBindingsOnlyWhenGlobalAdminAssertionIsPresent(bool assertGlobalAdmin)
+    {
+        using DaprClient daprClient = new DaprClientBuilder().Build();
+        _ = _resolver.ResolveAsync("test-tenant", "test-domain", Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(TestRegistration);
+        using var handler = new StaticResponseHandler(JsonSerializer.Serialize(
+            new DomainServiceWireResult(false, []), JsonSerializerOptions.Web));
+        using var httpClient = new HttpClient(handler);
+        IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
+        _ = factory.CreateClient(DaprDomainServiceInvoker.HttpClientName).Returns(httpClient);
+        var invoker = new DaprDomainServiceInvoker(daprClient, factory, _resolver, _options, TimeProvider.System, _logger);
+        CommandEnvelope command = CreateTestEnvelope() with
+        {
+            Extensions = assertGlobalAdmin
+                ? new Dictionary<string, string>(StringComparer.Ordinal) { ["actor:globalAdmin"] = "true" }
+                : null,
+        };
+
+        _ = await invoker.InvokeAsync(command, null);
+
+        if (assertGlobalAdmin)
+        {
+            handler.ActorBindings.ShouldNotBeNull();
+            handler.ActorBindings[Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType]
+                .ShouldBe(command.TenantId);
+            handler.ActorBindings[Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType]
+                .ShouldBe(command.Domain);
+            handler.ActorBindings[Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType]
+                .ShouldBe(command.UserId);
+        }
+        else
+        {
+            handler.ActorBindings.ShouldBeNull();
+        }
+    }
+
     [Fact]
     public async Task InvokeAsync_UnsolicitedV2_RejectsBeforeReturningAnAdmittedResult() {
         using DaprClient daprClient = new DaprClientBuilder().Build();
@@ -847,10 +886,17 @@ public partial class DaprDomainServiceInvokerTests {
     private sealed class StaticResponseHandler(string responseBody) : HttpMessageHandler {
         public string? RequestBody { get; private set; }
 
+        public IReadOnlyDictionary<string, string>? ActorBindings { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken) {
             cancellationToken.ThrowIfCancellationRequested();
+            ActorBindings = request.Options.TryGetValue(
+                Hexalith.EventStore.ServiceDefaults.Authentication.CommandActorAuthorityBinding.RequestBindings,
+                out IReadOnlyDictionary<string, string>? bindings)
+                ? bindings
+                : null;
             RequestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK) {
                 Content = new StringContent(responseBody, Encoding.UTF8, "application/json"),

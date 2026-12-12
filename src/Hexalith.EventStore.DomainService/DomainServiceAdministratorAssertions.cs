@@ -29,9 +29,32 @@ public static partial class DomainServiceAdministratorAssertions
     /// <param name="request">The inbound request.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>The request carrying only verified administrator context.</returns>
-    public static async Task<DomainServiceRequest> RebuildAsync(
+    public static Task<DomainServiceRequest> RebuildAsync(
         IServiceProvider serviceProvider,
         DomainServiceRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(serviceProvider);
+        ArgumentNullException.ThrowIfNull(request);
+        HttpContext? httpContext = serviceProvider.GetService<IHttpContextAccessor>()?.HttpContext;
+        return RebuildAsync(serviceProvider, request, verifiedCompleteSource: null, httpContext, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the request with its administrator assertion removed or replaced by verified context after
+    /// verifying authenticated actor binding before any administrator membership lookup runs.
+    /// </summary>
+    /// <param name="serviceProvider">The request service provider.</param>
+    /// <param name="request">The inbound request.</param>
+    /// <param name="verifiedCompleteSource">The previously admitted complete command source, if any.</param>
+    /// <param name="httpContext">The current HTTP context carrying the authenticated workload principal, if any.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>The request carrying only verified administrator context.</returns>
+    internal static async Task<DomainServiceRequest> RebuildAsync(
+        IServiceProvider serviceProvider,
+        DomainServiceRequest request,
+        CompleteCommandSource? verifiedCompleteSource,
+        HttpContext? httpContext,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(serviceProvider);
@@ -55,19 +78,34 @@ public static partial class DomainServiceAdministratorAssertions
             }
         }
 
-        (bool verified, bool hasVerifier) = asserted
-            ? await VerifyAsync(
-                serviceProvider,
-                new DomainServiceAdministratorClaim(command.TenantId, command.Domain, command.UserId, command.CorrelationId),
-                cancellationToken).ConfigureAwait(false)
-            : (false, false);
+        bool verified = false;
+        bool hasVerifier = false;
+        if (asserted)
+        {
+            IDomainServiceAdministratorVerifier[] verifiers = [.. serviceProvider.GetServices<IDomainServiceAdministratorVerifier>()];
+            hasVerifier = verifiers.Length > 0;
+            if (hasVerifier
+                && DomainCommandActorBinding.TryVerifyAdministratorActor(
+                    serviceProvider,
+                    httpContext?.User,
+                    request,
+                    verifiedCompleteSource,
+                    out _))
+            {
+                verified = await VerifyWithVerifiersAsync(
+                    verifiers,
+                    new DomainServiceAdministratorClaim(command.TenantId, command.Domain, command.UserId, command.CorrelationId),
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         if (verified)
         {
             rebuilt[GlobalAdminExtensionKey] = "true";
         }
         else if (asserted)
         {
-            RecordAssertionRemoved(serviceProvider, hasVerifier, command.CorrelationId);
+            RecordAssertionRemoved(serviceProvider, hasVerifier, command.CorrelationId, httpContext);
         }
 
         return request with { Command = command with { Extensions = rebuilt.Count > 0 ? rebuilt : null } };
@@ -116,6 +154,20 @@ public static partial class DomainServiceAdministratorAssertions
             return (false, verifiers.Length > 0);
         }
 
+        bool verified = await VerifyWithVerifiersAsync(verifiers, claim, cancellationToken).ConfigureAwait(false);
+        return (verified, true);
+    }
+
+    private static async Task<bool> VerifyWithVerifiersAsync(
+        IDomainServiceAdministratorVerifier[] verifiers,
+        DomainServiceAdministratorClaim claim,
+        CancellationToken cancellationToken)
+    {
+        if (verifiers.Length == 0 || string.IsNullOrWhiteSpace(claim.UserId))
+        {
+            return false;
+        }
+
         foreach (IDomainServiceAdministratorVerifier verifier in verifiers)
         {
             bool confirmed;
@@ -133,11 +185,11 @@ public static partial class DomainServiceAdministratorAssertions
 
             if (!confirmed)
             {
-                return (false, true);
+                return false;
             }
         }
 
-        return (true, true);
+        return true;
     }
 
     /// <summary>
@@ -161,9 +213,13 @@ public static partial class DomainServiceAdministratorAssertions
         => serviceProvider.GetService<ILoggerFactory>()?.CreateLogger(typeof(DomainServiceAdministratorAssertions))
             ?? NullLogger.Instance;
 
-    private static void RecordAssertionRemoved(IServiceProvider serviceProvider, bool hasVerifier, string correlationId)
+    private static void RecordAssertionRemoved(
+        IServiceProvider serviceProvider,
+        bool hasVerifier,
+        string correlationId,
+        HttpContext? httpContext = null)
     {
-        HttpContext? context = serviceProvider.GetService<IHttpContextAccessor>()?.HttpContext;
+        HttpContext? context = httpContext ?? serviceProvider.GetService<IHttpContextAccessor>()?.HttpContext;
         string safeCorrelation = CorrelationIdGrammar.IsValid(correlationId)
             ? correlationId
             : context is not null ? WorkloadAuthenticationTelemetry.GetCorrelationId(context) : string.Empty;

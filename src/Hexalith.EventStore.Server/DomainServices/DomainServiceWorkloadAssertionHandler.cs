@@ -68,12 +68,23 @@ public sealed partial class DomainServiceWorkloadAssertionHandler(IServiceProvid
 
             // Resolved per request so building an unrelated HTTP client never requires the issuer's configuration.
             IWorkloadAssertionIssuer? issuer = ResolveIssuer();
-            IReadOnlyDictionary<string, string>? bindings = route!.Operation == EventStoreWorkloadOperations.DomainServiceQuery
-                && request.Options.TryGetValue(QueryCallerAuthorityBinding.RequestBindings, out var queryBindings) ? queryBindings
+            IReadOnlyDictionary<string, string>? sourceBindings = null;
+            bool hasCompleteSourceBindings = route!.Operation == EventStoreWorkloadOperations.DomainServiceProcess
+                && request.Options.TryGetValue(CommandSourceAuthorityBinding.RequestBindings, out sourceBindings);
+            IReadOnlyDictionary<string, string>? bindings = route.Operation == EventStoreWorkloadOperations.DomainServiceQuery
+                && request.Options.TryGetValue(QueryCallerAuthorityBinding.RequestBindings, out IReadOnlyDictionary<string, string>? queryBindings)
+                ? queryBindings
+                : hasCompleteSourceBindings
+                ? sourceBindings
                 : route.Operation == EventStoreWorkloadOperations.DomainServiceProcess
-                && request.Options.TryGetValue(CommandSourceAuthorityBinding.RequestBindings, out var sourceBindings) ? sourceBindings : null;
-            if (route.Operation == EventStoreWorkloadOperations.DomainServiceProcess && bindings is not null && issuer?.CanBindResources != true)
+                    && issuer?.CanBindResources == true
+                    && request.Options.TryGetValue(CommandActorAuthorityBinding.RequestBindings, out IReadOnlyDictionary<string, string>? actorBindings)
+                ? actorBindings
+                : null;
+            if (hasCompleteSourceBindings && issuer?.CanBindResources != true)
+            {
                 throw new InvalidOperationException("CompleteCommandSourceUnavailable: the workload issuer cannot bind the exact request.");
+            }
             string? assertion = issuer is null
                 ? null
                 : await issuer
