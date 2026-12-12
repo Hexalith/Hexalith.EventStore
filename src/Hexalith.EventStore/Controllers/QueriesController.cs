@@ -178,9 +178,12 @@ public partial class QueriesController : ControllerBase {
         {
             if (catalogAuthority is null || forwardedScope is null ||
                 string.IsNullOrWhiteSpace(configuration?[ForwardedOwnerQueryCaller.AudienceKey])) return Forbid();
-            ownerAuthority = await ForwardedOwnerQueryCaller.AuthenticateAsync(HttpContext, request, forwardedScope)
+            ForwardedOwnerQueryAuthenticationResult forwarded = await ForwardedOwnerQueryCaller
+                .AuthenticateAsync(HttpContext, request, forwardedScope)
                 .ConfigureAwait(false);
-            if (ownerAuthority is null) return Forbid();
+            if (forwarded.VerifierUnavailable) return StatusCode(StatusCodes.Status503ServiceUnavailable);
+            if (forwarded.Authority is null) return Forbid();
+            ownerAuthority = forwarded.Authority;
         }
 
         string correlationId = HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString()

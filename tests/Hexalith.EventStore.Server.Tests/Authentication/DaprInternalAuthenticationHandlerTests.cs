@@ -151,6 +151,162 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
         mediator.ReceivedCalls().ShouldBeEmpty();
     }
 
+    /// <summary>
+    /// QCL-6: an OIDC/configuration outage on <see cref="ForwardedOwnerQueryCaller.Scheme"/> returns a bounded 503
+    /// instead of 403 without leaking token or exception details, while genuine JWT validation failures preserve 403.
+    /// </summary>
+    /// <param name="scenario">The forwarded-human validation failure or outage scenario.</param>
+    /// <param name="expectedStatus">The expected HTTP status.</param>
+    [Theory]
+    [InlineData("verifier-unavailable", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("invalid-signature", HttpStatusCode.Forbidden)]
+    [InlineData("wrong-audience", HttpStatusCode.Forbidden)]
+    [InlineData("expired", HttpStatusCode.Forbidden)]
+    public async Task BoundOwnerQueryForwardedHumanFailure_ReturnsBoundedStatusWithoutDispatchAsync(
+        string scenario,
+        HttpStatusCode expectedStatus)
+    {
+        const string OwnerDomain = "owners";
+        const string OwnerQuery = "ResolveOwner";
+        const string ForwardedAudience = "owner-query-human";
+        const string Actor = "actor-a";
+        using RSA key = RSA.Create(2048);
+        var logs = new CapturingLoggerProvider();
+        MediatR.IMediator mediator = Substitute.For<MediatR.IMediator>();
+        await using var factory = _factory.WithWebHostBuilder(builder =>
+        {
+            _ = builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [ForwardedOwnerQueryCaller.AudienceKey] = ForwardedAudience,
+                [$"Authentication:BoundOwnerQuery:ForwardedHumanQueries:{AllowedCaller}:{OwnerDomain}:{OwnerQuery}"] = "tenant",
+                [$"Authentication:BoundOwnerQuery:AllowedQueries:{AllowedCaller}"] = OwnerQuery,
+                [$"Authentication:BoundStreamRead:PublicKeys:{AllowedCaller}"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
+            }));
+            _ = builder.ConfigureLogging(logging => logging.AddProvider(logs));
+            _ = builder.ConfigureTestServices(services => services.Replace(ServiceDescriptor.Singleton(mediator)));
+        });
+        using HttpClient client = factory.CreateClient();
+        if (scenario == "verifier-unavailable")
+        {
+            Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerOptions forwardedOptions = factory.Services
+                .GetRequiredService<IOptionsMonitor<Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerOptions>>()
+                .Get(ForwardedOwnerQueryCaller.Scheme);
+            forwardedOptions.ConfigurationManager = new UnavailableOpenIdConnectConfigurationManager();
+        }
+
+        mediator.ClearReceivedCalls();
+        logs.Clear();
+
+        var bound = new BoundOwnerQueryRequest(new SubmitQueryRequest("tenant-a", OwnerDomain, "aggregate-a", OwnerQuery,
+            Payload: JsonSerializer.SerializeToElement(new { selector = "one" })), Actor);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/queries/owner-authority/workload")
+        {
+            Content = JsonContent.Create(bound),
+        };
+        AddInternalHeaders(request, WorkloadAssertionTestTokens.Create(Audience, AllowedCaller,
+            [EventStoreWorkloadOperations.GatewayOwnerAuthorityQuery]), includeChannelToken: true);
+        request.Headers.Add(BoundOwnerQueryProof.HeaderName, BoundOwnerQueryProof.Issue(bound, AllowedCaller,
+            Convert.ToBase64String(key.ExportPkcs8PrivateKey()), DateTimeOffset.UtcNow));
+
+        DateTime now = DateTime.UtcNow;
+        bool invalidSignature = scenario == "invalid-signature";
+        string tokenKey = invalidSignature
+            ? Convert.ToBase64String(RandomNumberGenerator.GetBytes(48))
+            : AuthenticationTestEnvironment.SigningKey;
+        string bearer = new Microsoft.IdentityModel.JsonWebTokens.JsonWebTokenHandler().CreateToken(new Microsoft.IdentityModel.Tokens.SecurityTokenDescriptor
+        {
+            Issuer = WorkloadAssertionTestTokens.Issuer,
+            Audience = scenario == "wrong-audience" ? "hexalith-eventstore" : ForwardedAudience,
+            IssuedAt = now.AddMinutes(-10),
+            NotBefore = now.AddMinutes(-10),
+            Expires = scenario == "expired" ? now.AddMinutes(-5) : now.AddMinutes(5),
+            Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["sub"] = Actor,
+                ["eventstore:surface"] = "ui",
+                ["eventstore:tenant"] = "tenant-a",
+            },
+            SigningCredentials = new Microsoft.IdentityModel.Tokens.SigningCredentials(
+                new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(Encoding.UTF8.GetBytes(tokenKey)),
+                Microsoft.IdentityModel.Tokens.SecurityAlgorithms.HmacSha256),
+        });
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(expectedStatus, scenario);
+        string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        if (expectedStatus == HttpStatusCode.ServiceUnavailable)
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement problem = document.RootElement;
+            problem.GetProperty("status").GetInt32().ShouldBe((int)HttpStatusCode.ServiceUnavailable);
+            problem.GetProperty("title").GetString().ShouldBe("Service Unavailable");
+            problem.TryGetProperty("detail", out _).ShouldBeFalse();
+            body.ShouldNotContain("Simulated OIDC discovery outage");
+            body.ShouldNotContain(bearer);
+        }
+        else
+        {
+            body.ShouldBeEmpty(scenario);
+        }
+
+        mediator.ReceivedCalls().ShouldBeEmpty();
+        logs.Messages.ShouldAllBe(message => !message.Contains(bearer, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// QCL-6: whitespace-only Bearer headers on bound workload routes are rejected at the workload credential-conflict
+    /// gate before reaching the controller.
+    /// </summary>
+    /// <param name="route">The bound ingress route.</param>
+    /// <param name="operation">The workload operation required by the route.</param>
+    /// <param name="scopeHeader">Optional platform scope header for bound platform commands.</param>
+    /// <param name="authorizationHeader">The whitespace-only Authorization header value.</param>
+    /// <param name="emitsRequestLog">Whether the route emits per-request denial logs (false for privacy-protected read endpoints).</param>
+    [Theory]
+    [InlineData("/api/v1/queries/owner-authority/workload", EventStoreWorkloadOperations.GatewayOwnerAuthorityQuery, null, "Bearer   ", false)]
+    [InlineData("/api/v1/queries/owner-authority/workload", EventStoreWorkloadOperations.GatewayOwnerAuthorityQuery, null, "Bearer \t", false)]
+    [InlineData("/api/v1/commands/bound/workload", EventStoreWorkloadOperations.GatewayCommandSubmit, "platform:global-administrators", "Bearer   ", true)]
+    [InlineData("/api/v1/commands/bound/workload", EventStoreWorkloadOperations.GatewayCommandSubmit, "platform:global-administrators", "Bearer \t", true)]
+    public async Task BoundWorkloadRoutes_RejectWhitespaceOnlyBearerAtCredentialConflictGateAsync(
+        string route,
+        string operation,
+        string? scopeHeader,
+        string authorizationHeader,
+        bool emitsRequestLog)
+    {
+        using HttpClient client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, route)
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+        };
+        AddInternalHeaders(request, WorkloadAssertionTestTokens.Create(Audience, AllowedCaller, [operation]),
+            includeChannelToken: true);
+        if (scopeHeader is not null)
+        {
+            request.Headers.Add("X-Hexalith-Scope", scopeHeader);
+        }
+
+        _ = request.Headers.TryAddWithoutValidation("Authorization", authorizationHeader);
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBeEmpty();
+        _factory.CommandRouter.ReceivedCalls().ShouldBeEmpty();
+        if (emitsRequestLog)
+        {
+            string denial = _factory.Logs.Messages
+                .Where(static message => message.Contains("InternalAuthenticationDenied", StringComparison.Ordinal))
+                .ShouldHaveSingleItem();
+            denial.ShouldContain($"Scheme={DaprInternalAuthenticationOptions.SchemeName}", Case.Sensitive);
+            denial.ShouldContain($"Reason={WorkloadAuthenticationReasons.CredentialConflict}", Case.Sensitive);
+            denial.ShouldContain("StatusCode=401", Case.Sensitive);
+            denial.ShouldContain("CorrelationId=story-5-5-correlation", Case.Sensitive);
+        }
+    }
+
     /// <summary>Every workload gateway route admits only its signed operation through the real middleware.</summary>
     [Theory]
     [InlineData("/api/v1/commands/workload", EventStoreWorkloadOperations.GatewayCommandSubmit, true)]
@@ -948,5 +1104,16 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
         public T Get(string? name) => value;
 
         public IDisposable? OnChange(Action<T, string?> listener) => null;
+    }
+
+    private sealed class UnavailableOpenIdConnectConfigurationManager
+        : Microsoft.IdentityModel.Protocols.IConfigurationManager<Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectConfiguration>
+    {
+        public Task<Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectConfiguration> GetConfigurationAsync(CancellationToken cancel)
+            => throw new InvalidOperationException("Simulated OIDC discovery outage.");
+
+        public void RequestRefresh()
+        {
+        }
     }
 }
