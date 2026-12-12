@@ -514,6 +514,65 @@ public sealed class ReminderCoordinatorTests
         harness.Status.Snapshot().Quarantined.ShouldBe(0);
     }
 
+    /// <summary>A failed obsolete audit keeps successive witnesses of one logical submission without quarantining the replacement.</summary>
+    /// <param name="advanceRevision">Whether the reschedule also advances the schedule revision or changes only the due instant.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RescheduleWithSameSourceCoordinatesRecoversAuditFailure(bool advanceRevision)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent stale = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1), revision: 1, sequence: 3);
+        ReminderIntent current = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(8), revision: advanceRevision ? 2 : 1, sequence: 3);
+        string staleName = ReminderTestHarness.Name(stale);
+        string currentName = ReminderTestHarness.Name(current);
+        currentName.ShouldNotBe(staleName);
+        harness.Source.Set(Item, stale);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+        harness.Source.Set(Item, current);
+        harness.CoordinatorStore.FailDispositionWrites = true;
+
+        ReminderConvergenceResult retained = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        retained.Cancelled.ShouldBe(0);
+        retained.Quarantined.ShouldBe(0);
+        retained.Unresolved.ShouldBe(2);
+        ReminderItemState state = harness.ItemState(actorId).ShouldNotBeNull();
+        state.Entries.Count.ShouldBe(2);
+        state.Quarantine.ShouldBeEmpty();
+        ReminderEntry retainedStale = state.Entries.Single(entry => entry.ReminderName == staleName);
+        retainedStale.Status.ShouldBe(ReminderEntryStatus.Retrying);
+        retainedStale.LastReasonCode.ShouldBe("audit-unavailable");
+        ReminderEntry retainedCurrent = state.Entries.Single(entry => entry.ReminderName == currentName);
+        retainedCurrent.Status.ShouldBe(ReminderEntryStatus.Pending);
+        retainedCurrent.LastReasonCode.ShouldBe("audit-unavailable");
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.Armed.Keys.Order().ShouldBe(new[] { staleName, currentName }.Order());
+        harness.Submitter.Calls.ShouldBeEmpty();
+
+        harness.CoordinatorStore.FailDispositionWrites = false;
+        ReminderConvergenceResult recovered = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        recovered.Cancelled.ShouldBe(1);
+        recovered.Quarantined.ShouldBe(0);
+        recovered.Unresolved.ShouldBe(0);
+        ReminderItemState replacement = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry armed = replacement.Entries.ShouldHaveSingleItem();
+        armed.ReminderName.ShouldBe(currentName);
+        armed.Status.ShouldBe(ReminderEntryStatus.Armed);
+        replacement.Quarantine.ShouldBeEmpty();
+        scheduler.Cancelled.ShouldContain(staleName);
+        scheduler.Armed.Keys.ShouldBe([currentName]);
+
+        harness.Time.Advance(TimeSpan.FromHours(8));
+        (await harness.FireAsync(actorId, currentName)).ShouldBe(ReminderDisposition.Submitted);
+        harness.Submitter.Calls.ShouldHaveSingleItem();
+        harness.Submitter.Receipts.ShouldHaveSingleItem();
+        harness.ItemState(actorId).ShouldBeNull();
+        harness.Status.Snapshot().Quarantined.ShouldBe(0);
+    }
+
     /// <summary>A same-source reschedule replays a committed uncertain receipt only when its command semantics match.</summary>
     [Theory]
     [InlineData(false)]
