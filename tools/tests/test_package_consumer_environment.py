@@ -1,6 +1,8 @@
 """Keep isolated package probes independent of their mapped producer environment."""
 
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -120,6 +123,193 @@ class PackageConsumerEnvironmentTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 CONSUMERS.run(["dotnet", "restore"])
         self.assertEqual(failure.exception.returncode, 37)
+
+    def test_nuget_config_adds_warm_fallback_only_when_present_outside_consumer(self):
+        with tempfile.TemporaryDirectory(prefix="consumer-nuget-config-") as scratch:
+            root = Path(scratch)
+            consumer = root / "consumer"
+            consumer.mkdir()
+            feed = root / "local-feed"
+            feed.mkdir()
+            warm_cache = root / "warm-nuget-cache"
+            warm_cache.mkdir()
+
+            with patch.dict(os.environ, {"NUGET_PACKAGES": str(warm_cache)}, clear=False):
+                config_path = CONSUMERS.write_nuget_config(consumer, feed)
+            document = ET.fromstring(config_path.read_text(encoding="utf-8"))
+            fallback = document.find("fallbackPackageFolders")
+            self.assertIsNotNone(fallback)
+            self.assertIsNotNone(fallback.find("clear"))
+            adds = fallback.findall("add")
+            self.assertEqual([str(warm_cache.resolve())], [node.attrib["value"] for node in adds])
+            sources = {node.attrib["key"]: node.attrib["value"] for node in document.findall("./packageSources/add")}
+            self.assertEqual({"local-release-packages": str(feed), "nuget.org": "https://api.nuget.org/v3/index.json"}, sources)
+            mappings = {
+                source.attrib["key"]: [pkg.attrib["pattern"] for pkg in source.findall("package")]
+                for source in document.findall("./packageSourceMapping/packageSource")
+            }
+            self.assertEqual(
+                {
+                    "local-release-packages": ["Hexalith.EventStore", "Hexalith.EventStore.*"],
+                    "nuget.org": ["*"],
+                },
+                mappings,
+            )
+
+            missing_cache = root / "does-not-exist"
+            with patch.dict(os.environ, {"NUGET_PACKAGES": str(missing_cache)}, clear=False):
+                config_path = CONSUMERS.write_nuget_config(consumer, feed)
+            document = ET.fromstring(config_path.read_text(encoding="utf-8"))
+            self.assertIsNone(document.find("fallbackPackageFolders"))
+
+            inside_cache = consumer / "packages"
+            inside_cache.mkdir()
+            with patch.dict(os.environ, {"NUGET_PACKAGES": str(inside_cache)}, clear=False):
+                config_path = CONSUMERS.write_nuget_config(consumer, feed)
+            document = ET.fromstring(config_path.read_text(encoding="utf-8"))
+            self.assertIsNone(document.find("fallbackPackageFolders"))
+
+            fake_home = root / "fake-home"
+            home_cache = fake_home / ".nuget" / "packages"
+            home_cache.mkdir(parents=True)
+            env_without_nuget = {k: v for k, v in os.environ.items() if k != "NUGET_PACKAGES"}
+            with patch.dict(os.environ, env_without_nuget, clear=True), \
+                    patch.object(CONSUMERS.pathlib.Path, "home", return_value=fake_home):
+                config_path = CONSUMERS.write_nuget_config(consumer, feed)
+            document = ET.fromstring(config_path.read_text(encoding="utf-8"))
+            fallback = document.find("fallbackPackageFolders")
+            self.assertIsNotNone(fallback)
+            self.assertEqual([str(home_cache.resolve())], [node.attrib["value"] for node in fallback.findall("add")])
+
+    def test_consumer_worker_bound_defaults_to_four_and_validates_range(self):
+        env_without = {k: v for k, v in os.environ.items() if k != "EVENTSTORE_CONSUMER_VALIDATION_WORKERS"}
+        with patch.dict(os.environ, env_without, clear=True):
+            self.assertEqual(4, CONSUMERS.resolve_consumer_workers(13))
+            self.assertEqual(2, CONSUMERS.resolve_consumer_workers(2))
+        with patch.dict(os.environ, {"EVENTSTORE_CONSUMER_VALIDATION_WORKERS": "2"}, clear=False):
+            self.assertEqual(2, CONSUMERS.resolve_consumer_workers(13))
+        for invalid in ("0", "5", "-1", "abc"):
+            with self.subTest(invalid=invalid), \
+                    patch.dict(os.environ, {"EVENTSTORE_CONSUMER_VALIDATION_WORKERS": invalid}, clear=False):
+                with self.assertRaises(ValueError):
+                    CONSUMERS.resolve_consumer_workers(13)
+
+    def test_main_validates_every_library_package_when_workers_set_to_one(self):
+        with tempfile.TemporaryDirectory(prefix="consumer-single-worker-") as scratch:
+            feed = Path(scratch) / "packages"
+            feed.mkdir()
+            version = "999.0.0-ci-test"
+            fake_packages = [
+                CONSUMERS.PackageMetadata(feed / f"{pkg_id}.{version}.nupkg", pkg_id, version, (), (), frozenset())
+                for pkg_id in (
+                    "Hexalith.EventStore.Contracts",
+                    "Hexalith.EventStore.Client",
+                    "Hexalith.EventStore.Server",
+                    "Hexalith.EventStore.Admin.Cli",
+                )
+            ]
+            validated_libraries: list[str] = []
+            validated_tools: list[str] = []
+
+            def fake_validate_library(package, _package_path):
+                validated_libraries.append(package.package_id)
+                return {
+                    "packageId": package.package_id,
+                    "version": package.version,
+                    "kind": "library",
+                    "probeExecuted": True,
+                    "projectReferenceCount": 0,
+                    "detail": "mock",
+                }
+
+            def fake_validate_tool(package, _package_path):
+                validated_tools.append(package.package_id)
+                return {
+                    "packageId": package.package_id,
+                    "version": package.version,
+                    "kind": "dotnet-tool",
+                    "probeExecuted": True,
+                    "projectReferenceCount": 0,
+                    "detail": "mock",
+                }
+
+            with patch.dict(os.environ, {"EVENTSTORE_CONSUMER_VALIDATION_WORKERS": "1"}, clear=False), \
+                    patch.object(CONSUMERS, "validate_package_directory", return_value=(fake_packages, version)), \
+                    patch.object(CONSUMERS, "validate_library_package", side_effect=fake_validate_library), \
+                    patch.object(CONSUMERS, "validate_dotnet_tool_package", side_effect=fake_validate_tool), \
+                    patch.object(sys, "argv", ["validate-consumer-package-references.py", str(feed)]), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(0, CONSUMERS.main())
+
+            self.assertEqual(
+                [
+                    "Hexalith.EventStore.Contracts",
+                    "Hexalith.EventStore.Client",
+                    "Hexalith.EventStore.Server",
+                ],
+                validated_libraries,
+            )
+            self.assertEqual(["Hexalith.EventStore.Admin.Cli"], validated_tools)
+
+    def test_nuget_config_skips_fallback_when_warm_cache_contains_validated_eventstore_version(self):
+        with tempfile.TemporaryDirectory(prefix="consumer-fallback-shadow-") as scratch:
+            root = Path(scratch)
+            consumer = root / "consumer"
+            consumer.mkdir()
+            feed = root / "local-feed"
+            feed.mkdir()
+            warm_cache = root / "warm-cache"
+            (warm_cache / "hexalith.eventstore.contracts" / "3.0.0").mkdir(parents=True)
+
+            with patch.dict(os.environ, {"NUGET_PACKAGES": str(warm_cache)}, clear=False):
+                safe_config = CONSUMERS.write_nuget_config(consumer, feed, package_version="999.0.0-ci-test")
+            self.assertIsNotNone(ET.fromstring(safe_config.read_text(encoding="utf-8")).find("fallbackPackageFolders"))
+
+            for colliding_id in ("hexalith.eventstore", "hexalith.eventstore.contracts"):
+                with self.subTest(colliding_id=colliding_id):
+                    cache = root / f"cache-{colliding_id}"
+                    (cache / colliding_id / "999.0.0-ci-test").mkdir(parents=True)
+                    with patch.dict(os.environ, {"NUGET_PACKAGES": str(cache)}, clear=False):
+                        config_path = CONSUMERS.write_nuget_config(consumer, feed, package_version="999.0.0-ci-test")
+                    self.assertIsNone(ET.fromstring(config_path.read_text(encoding="utf-8")).find("fallbackPackageFolders"))
+
+    def test_assert_assets_use_packages_rejects_eventstore_package_absent_from_isolated_packages_dir(self):
+        with tempfile.TemporaryDirectory(prefix="consumer-assets-isolation-") as scratch:
+            consumer = Path(scratch)
+            project_path = consumer / "PackageConsumer.csproj"
+            assets_path = consumer / "obj" / "project.assets.json"
+            assets_path.parent.mkdir(parents=True)
+            assets_path.write_text(
+                json.dumps({
+                    "libraries": {
+                        "Hexalith.EventStore.Client/999.0.0-ci-test": {
+                            "type": "package",
+                            "path": "hexalith.eventstore.client/999.0.0-ci-test",
+                        },
+                        "Hexalith.EventStore.Contracts/999.0.0-ci-test": {
+                            "type": "package",
+                            "path": "hexalith.eventstore.contracts/999.0.0-ci-test",
+                        },
+                        "Microsoft.Extensions.Logging.Abstractions/10.0.0": {
+                            "type": "package",
+                            "path": "microsoft.extensions.logging.abstractions/10.0.0",
+                        },
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (consumer / "packages" / "hexalith.eventstore.client" / "999.0.0-ci-test").mkdir(parents=True)
+
+            # Transitive Hexalith.EventStore.Contracts is absent from consumer/packages (e.g., shadowed from fallback).
+            with self.assertRaisesRegex(ValueError, "outside isolated consumer packages folder"):
+                CONSUMERS.assert_assets_use_packages(project_path, "Hexalith.EventStore.Client", "999.0.0-ci-test")
+
+            (consumer / "packages" / "hexalith.eventstore.contracts" / "999.0.0-ci-test").mkdir(parents=True)
+            # Third-party package remains allowed to resolve from fallback outside consumer/packages.
+            self.assertEqual(
+                0,
+                CONSUMERS.assert_assets_use_packages(project_path, "Hexalith.EventStore.Client", "999.0.0-ci-test"),
+            )
 
 
 if __name__ == "__main__":

@@ -3,11 +3,13 @@ using System.Collections.Concurrent;
 namespace Hexalith.EventStore.Contracts.Tests.Packaging;
 
 /// <summary>
-/// Pre-evaluates the 3 missing-input container publish cases and 27 malformed-input MSBuild
-/// target cases in parallel for <see cref="CorrectiveOciProvenanceReleaseTests"/>.
+/// Pre-evaluates the 3 missing-input and 27 malformed-input provenance MSBuild target cases
+/// with bounded MSBuild server reuse for <see cref="CorrectiveOciProvenanceReleaseTests"/>.
 /// </summary>
 public sealed class CorrectiveOciProvenanceFixture : IAsyncLifetime
 {
+    private const int MaxEvaluationParallelism = 4;
+
     private static readonly string[] _missingProperties = ["source", "version", "created"];
 
     private static readonly (string Property, string Value, bool UseEnvironment)[] _malformedCases =
@@ -47,10 +49,18 @@ public sealed class CorrectiveOciProvenanceFixture : IAsyncLifetime
     /// <inheritdoc/>
     public async ValueTask InitializeAsync()
     {
-        using SemaphoreSlim gate = new(PackagingMsBuildEvaluationCache.MaxParallelism);
+        // Warm the MSBuild server once before bounded concurrent evaluations so child
+        // invocations reuse a live server without cold-start pipe races.
+        string firstMissing = _missingProperties[0];
+        _missingResults[firstMissing] = await CorrectiveOciProvenanceReleaseTests
+            .EvaluateMissingProvenanceAsync(firstMissing)
+            .ConfigureAwait(false);
+
+        int maxParallelism = Math.Min(PackagingMsBuildEvaluationCache.MaxParallelism, MaxEvaluationParallelism);
+        using SemaphoreSlim gate = new(maxParallelism);
         List<Task> tasks = [];
 
-        foreach (string missingProperty in _missingProperties)
+        foreach (string missingProperty in _missingProperties.Skip(1))
         {
             tasks.Add(Task.Run(async () =>
             {

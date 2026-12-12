@@ -26,6 +26,8 @@ internal static class RestApiGeneratorTestHarness
     private static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default
         .WithLanguageVersion(LanguageVersion.Preview);
 
+    private static readonly ImmutableArray<MetadataReference> _baseReferences = CreateMetadataReferences();
+
     internal static CSharpCompilation CreateCompilation(params string[] sources)
         => CreateCompilation([], sources);
 
@@ -38,8 +40,9 @@ internal static class RestApiGeneratorTestHarness
             .WithNullableContextOptions(NullableContextOptions.Enable)
             .WithOptimizationLevel(OptimizationLevel.Release);
 
-        IEnumerable<MetadataReference> references = CreateMetadataReferences()
-            .Concat(additionalReferences);
+        IEnumerable<MetadataReference> references = additionalReferences.Count == 0
+            ? _baseReferences
+            : _baseReferences.Concat(additionalReferences);
         return CSharpCompilation.Create(
             "Hexalith.EventStore.RestApi.Generators.Tests.Smoke",
             sources.Select((source, index) => CreateSyntaxTree(source, "Test" + index + ".cs", cancellationToken)),
@@ -143,7 +146,7 @@ internal static class RestApiGeneratorTestHarness
             path,
             cancellationToken: cancellationToken);
 
-    private static IReadOnlyList<MetadataReference> CreateMetadataReferences()
+    private static ImmutableArray<MetadataReference> CreateMetadataReferences()
     {
         var paths = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -189,7 +192,7 @@ internal static class RestApiGeneratorTestHarness
         AddRuntimeAssembly(paths, "System.Text.RegularExpressions.dll");
         AddRuntimeAssembly(paths, "System.Threading.Tasks.dll");
 
-        return paths.Select(static path => MetadataReference.CreateFromFile(path)).ToArray();
+        return paths.Select<string, MetadataReference>(static path => MetadataReference.CreateFromFile(path)).ToImmutableArray();
     }
 
     private static void AddRuntimeAssembly(SortedSet<string> paths, string fileName)

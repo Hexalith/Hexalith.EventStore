@@ -1,8 +1,10 @@
 """Offline failure controls for owned product fixtures; no cloud or daemon access."""
 
+from contextlib import redirect_stderr
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -186,20 +189,34 @@ class ManagedStageBoundaryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     product.integration(Path("unused"))
                 self.assertFalse(any(cmd[:2] == ["docker", "pull"] for cmd in calls))
+                self.assertFalse(any(cmd[0] == "curl" for cmd in calls))
 
     def test_valid_selection_is_sanitized_before_the_first_child(self):
         class Done(Exception):
             pass
+        observed = []
+        observed_lock = threading.Lock()
         def first(arguments, **kwargs):
-            self.assertEqual(["docker", "pull", product.POSTGRES], arguments)
-            self.assertEqual("unix:///local.sock", os.environ["DOCKER_HOST"])
-            self.assertFalse(any(name in os.environ for name in ("DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")))
+            with observed_lock:
+                observed.append((arguments, os.environ.get("DOCKER_HOST"),
+                                 [name for name in ("DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH") if name in os.environ]))
             raise Done()
-        with mock.patch.dict(os.environ, {"DOCKER_CONTEXT": "", "DOCKER_HOST": "unix:///local.sock",
-                                          "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "unused"}), \
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(os.environ, {"DOCKER_CONTEXT": "", "DOCKER_HOST": "unix:///local.sock",
+                                             "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "unused"}), \
                 mock.patch.object(product.subprocess, "run", side_effect=first):
             with self.assertRaises(Done):
-                product.integration(Path("unused"))
+                product.integration(Path("unused"), Path(folder))
+        self.assertTrue(observed)
+        for arguments, docker_host, leaked in observed:
+            self.assertEqual("unix:///local.sock", docker_host, f"Unsanitized DOCKER_HOST on {arguments}")
+            self.assertEqual([], leaked, f"Leaked Docker variables on {arguments}")
+            self.assertTrue(
+                arguments[:2] == ["docker", "pull"]
+                or arguments[0] == "curl"
+                or (len(arguments) > 2 and arguments[2] == "tools/dapr_1193_installer.py"),
+                f"Unexpected prep command: {arguments}",
+            )
 
     def test_standalone_process_proof_keeps_the_packer_build_default(self):
         standalone = load("verify_process", "verify-process-packages.py")
@@ -211,16 +228,56 @@ class ManagedStageBoundaryTests(unittest.TestCase):
 
     def test_offline_runs_latest_product_checks_without_legacy_compatibility_suites(self):
         prebuilt = {"EXT_PROTECTION_SNAPSHOT_COMPONENT_ASSEMBLY": "/tmp/Hexalith.Platform.Protection.Tests.dll"}
-        with mock.patch.object(product, "run_dotnet_test"), \
+        expected_ext_modules = sorted(path.name for path in (ROOT / "tools/tests").glob("test_ext_protection_1*.py"))
+        self.assertTrue(expected_ext_modules)
+        dotnet_calls = []
+        dotnet_lock = threading.Lock()
+
+        def record_dotnet(project, out, minimum, extra_options=(), environment=None):
+            with dotnet_lock:
+                dotnet_calls.append((project, out, minimum, extra_options, environment))
+
+        with mock.patch.object(product, "run_dotnet_test", side_effect=record_dotnet), \
                 mock.patch.object(product, "_build_ext_protection_component_assembly", return_value=prebuilt) as build_component, \
                 mock.patch.object(product.subprocess, "run") as invoke:
             product.offline(Path("unused"))
         build_component.assert_called_once()
+        self.assertEqual(3, len(dotnet_calls))
+        self.assertEqual(
+            [
+                ("Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests", Path("unused/azure-schema"), 15),
+                ("Hexalith.EventStore.PayloadProtection.Tests", Path("unused/payload"), 324),
+                ("Hexalith.EventStore.PayloadProtection.Tests", Path("unused/payload-invariant"), 1),
+            ],
+            [(row[0], row[1], row[2]) for row in dotnet_calls],
+        )
+        self.assertEqual("1", dotnet_calls[2][4]["DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"])
         commands = [call.args[0] for call in invoke.call_args_list]
-        ext_calls = [call for call in invoke.call_args_list if "test_ext_protection_1*.py" in call.args[0]]
-        self.assertEqual(1, len(ext_calls))
-        self.assertEqual(prebuilt, ext_calls[0].kwargs["env"])
+        ext_calls = {
+            call.args[0][-1]: call.kwargs["env"]
+            for call in invoke.call_args_list
+            if len(call.args[0]) >= 2 and call.args[0][-2] == "-p" and call.args[0][-1].startswith("test_ext_protection_1")
+        }
+        self.assertEqual(expected_ext_modules, sorted(ext_calls))
+        for module, env in ext_calls.items():
+            self.assertEqual(prebuilt, env, f"Missing prebuilt component env for {module}")
         self.assertTrue(any("test_install_dapr_1193_tools.py" in cmd for cmd in commands))
+        packaging_scripts = [
+            cmd[2] for cmd in commands
+            if len(cmd) >= 3 and cmd[2] in (
+                "scripts/pack-release-packages.py",
+                "scripts/validate-nuget-packages.py",
+                "scripts/validate-consumer-package-references.py",
+            )
+        ]
+        self.assertEqual(
+            [
+                "scripts/pack-release-packages.py",
+                "scripts/validate-nuget-packages.py",
+                "scripts/validate-consumer-package-references.py",
+            ],
+            packaging_scripts,
+        )
         self.assertFalse(any("test_builds_pin_alignment.py" in cmd for cmd in commands))
         self.assertFalse(any("test_dapr_qualification_locks.py" in cmd for cmd in commands))
         self.assertFalse(any("test_public_surface_compatibility.py" in cmd for cmd in commands))
@@ -236,17 +293,51 @@ class ManagedStageBoundaryTests(unittest.TestCase):
             assembly = output_dir / "Hexalith.Platform.Protection.Tests.dll"
             assembly.write_bytes(b"prebuilt-assembly")
             expected_sha = hashlib.sha256(b"prebuilt-assembly").hexdigest()
-            with mock.patch.dict(os.environ, {"CI": "true"}, clear=False), \
+            clean_env = {
+                k: v for k, v in os.environ.items()
+                if k.lower() != "ci"
+                and k not in ("EXT_PROTECTION_INTEROP_CONFIGURATION", "EXT_PROTECTION_INTEROP_PROJECT_REFERENCES")
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=True), \
                     mock.patch.object(product.subprocess, "run") as invoke:
                 env = product._build_ext_protection_component_assembly(scratch)
             self.assertEqual(1, invoke.call_count)
             args = invoke.call_args.args[0]
             self.assertEqual(["dotnet", "build"], args[:2])
             self.assertIn("Release", args)
+            self.assertIn("-m:2", args)
             self.assertIn("-p:UseHexalithProjectReferences=false", args)
+            self.assertEqual("Release", env["EXT_PROTECTION_INTEROP_CONFIGURATION"])
+            self.assertEqual("false", env["EXT_PROTECTION_INTEROP_PROJECT_REFERENCES"])
             for prefix in ("LOOP7", "SNAPSHOT", "P13", "P34"):
                 self.assertEqual(str(assembly.resolve()), env[f"EXT_PROTECTION_{prefix}_COMPONENT_ASSEMBLY"])
                 self.assertEqual(expected_sha, env[f"EXT_PROTECTION_{prefix}_COMPONENT_SHA256"])
+
+            for overrides in (
+                {"EXT_PROTECTION_INTEROP_CONFIGURATION": "Debug"},
+                {"EXT_PROTECTION_INTEROP_PROJECT_REFERENCES": "true"},
+            ):
+                with self.subTest(overrides=overrides), \
+                        mock.patch.dict(os.environ, {**clean_env, **overrides}, clear=True), \
+                        mock.patch.object(product.subprocess, "run") as rejected_invoke:
+                    with self.assertRaisesRegex(ValueError, "Release assets and package references"):
+                        product._build_ext_protection_component_assembly(scratch)
+                    rejected_invoke.assert_not_called()
+
+    def test_offline_flushes_buffered_worker_output_to_stderr_and_fails_closed(self):
+        def fake_run(arguments, **kwargs):
+            if "test_route_catalog_ci_tools.py" in arguments:
+                raise subprocess.CalledProcessError(1, arguments, output="offline-worker-failure-canary\n")
+            return subprocess.CompletedProcess(arguments, 0, stdout="")
+
+        stderr = io.StringIO()
+        with mock.patch.object(product, "run_dotnet_test"), \
+                mock.patch.object(product, "_build_ext_protection_component_assembly", return_value={}), \
+                mock.patch.object(product.subprocess, "run", side_effect=fake_run), \
+                redirect_stderr(stderr):
+            with self.assertRaises(subprocess.CalledProcessError):
+                product.offline(Path("unused"))
+        self.assertIn("offline-worker-failure-canary", stderr.getvalue())
 
     def test_folded_standalone_builds_and_managed_offline_skips_legacy_folded_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -334,39 +425,65 @@ class ManagedStageBoundaryTests(unittest.TestCase):
             kind_path.write_bytes(b"kind-stub")
             fake_hash = mock.Mock(hexdigest=lambda: "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa")
             dotnet_calls = []
+            dotnet_lock = threading.Lock()
 
             def record_dotnet(project, out, minimum, extra_options=(), environment=None):
-                dotnet_calls.append((project, out, minimum, extra_options, environment))
+                with dotnet_lock:
+                    dotnet_calls.append((project, out, minimum, extra_options, environment))
 
             with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
                     mock.patch.object(product, "_prepare_latest_dapr_1193", return_value=("/opt/dapr/daprd", "/opt/dapr/dapr", lock)), \
                     mock.patch.object(product, "run_dotnet_test", side_effect=record_dotnet), \
                     mock.patch.object(product.subprocess, "run") as invoke, \
-                    mock.patch.object(product.subprocess, "check_output", return_value=""), \
+                    mock.patch.object(product.subprocess, "check_output", return_value="") as check_output, \
                     mock.patch.object(product.hashlib, "sha256", return_value=fake_hash):
                 product.integration(output, scratch)
 
-            projects = [call[0] for call in dotnet_calls]
+            by_out = {call[1].name: call for call in dotnet_calls}
             self.assertEqual(
-                [
-                    "Hexalith.EventStore.Server.LiveSidecar.Tests",
-                    "Hexalith.EventStore.IntegrationTests",
-                    "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
-                    "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
-                ],
-                projects,
+                {"live-sidecar", "integration-parallelization", "payload-lifecycle", "kubernetes-crypto"},
+                set(by_out),
             )
-            self.assertNotIn("Hexalith.EventStore.PublishedCompatibility.Tests", projects)
+            self.assertEqual(4, len(dotnet_calls))
+            order = [call[1].name for call in dotnet_calls]
+            self.assertLess(order.index("live-sidecar"), order.index("integration-parallelization"))
+            self.assertLess(order.index("payload-lifecycle"), order.index("kubernetes-crypto"))
+            self.assertNotIn("Hexalith.EventStore.PublishedCompatibility.Tests", [call[0] for call in dotnet_calls])
             self.assertFalse(hasattr(product, "legacy_sidecar_runtime"))
-            self.assertEqual((), dotnet_calls[0][3])
-            self.assertEqual("1.19.3", dotnet_calls[0][4]["EVENTSTORE_DAPR_RUNTIME_PROFILE"])
-            self.assertEqual("/opt/dapr/daprd", dotnet_calls[0][4]["EVENTSTORE_TEST_DAPRD_PATH"])
-            self.assertEqual("/opt/dapr/daprd", dotnet_calls[0][4]["EVENTSTORE_ROUTE_CATALOG_DAPRD"])
-            self.assertEqual("/opt/dapr/dapr", dotnet_calls[0][4]["EVENTSTORE_ROUTE_CATALOG_DAPR_CLI"])
-            self.assertEqual("1.19.3", dotnet_calls[2][4]["DAPR_RUNTIME_VERSION"])
-            self.assertEqual("/opt/dapr/daprd", dotnet_calls[2][4]["EVENTSTORE_PAYLOAD_DAPRD"])
-            self.assertEqual(("--filter-trait", "Lane=KubernetesCrypto", "--explicit", "only"), dotnet_calls[3][3])
-            self.assertEqual("/opt/dapr/daprd", dotnet_calls[3][4]["QUALIFICATION_DAPRD"])
+
+            live_sidecar = by_out["live-sidecar"]
+            self.assertEqual("Hexalith.EventStore.Server.LiveSidecar.Tests", live_sidecar[0])
+            self.assertEqual(1, live_sidecar[2])
+            self.assertEqual((), live_sidecar[3])
+            self.assertEqual("1.19.3", live_sidecar[4]["EVENTSTORE_DAPR_RUNTIME_PROFILE"])
+            self.assertEqual("/opt/dapr/daprd", live_sidecar[4]["EVENTSTORE_TEST_DAPRD_PATH"])
+            self.assertEqual("/opt/dapr/daprd", live_sidecar[4]["EVENTSTORE_ROUTE_CATALOG_DAPRD"])
+            self.assertEqual("/opt/dapr/dapr", live_sidecar[4]["EVENTSTORE_ROUTE_CATALOG_DAPR_CLI"])
+
+            integration_parallel = by_out["integration-parallelization"]
+            self.assertEqual("Hexalith.EventStore.IntegrationTests", integration_parallel[0])
+            self.assertEqual(1, integration_parallel[2])
+            self.assertEqual(
+                ("--filter-class", "Hexalith.EventStore.IntegrationTests.AssemblyParallelizationTests"),
+                integration_parallel[3],
+            )
+
+            payload_lifecycle = by_out["payload-lifecycle"]
+            self.assertEqual("Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests", payload_lifecycle[0])
+            self.assertEqual(31, payload_lifecycle[2])
+            self.assertEqual("1.19.3", payload_lifecycle[4]["DAPR_RUNTIME_VERSION"])
+            self.assertEqual("/opt/dapr/daprd", payload_lifecycle[4]["EVENTSTORE_PAYLOAD_DAPRD"])
+
+            kubernetes_crypto = by_out["kubernetes-crypto"]
+            self.assertEqual("Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests", kubernetes_crypto[0])
+            self.assertEqual(15, kubernetes_crypto[2])
+            self.assertEqual(("--filter-trait", "Lane=KubernetesCrypto", "--explicit", "only"), kubernetes_crypto[3])
+            self.assertEqual("/opt/dapr/daprd", kubernetes_crypto[4]["QUALIFICATION_DAPRD"])
+            self.assertEqual(str(kind_path), kubernetes_crypto[4]["HEXALITH_PP_KIND"])
+
+            check_output.assert_called_once()
+            self.assertEqual([str(kind_path), "get", "clusters"], check_output.call_args.args[0])
+
             commands = [call.args[0] for call in invoke.call_args_list]
             self.assertIn(["docker", "pull", product.POSTGRES], commands)
             self.assertIn(["docker", "pull", product.REDIS], commands)
@@ -375,6 +492,84 @@ class ManagedStageBoundaryTests(unittest.TestCase):
                 self.assertIn(["docker", "pull", lock["images"][name]["reference"]], commands)
             self.assertFalse(any("tools/published_runtime_archives.py" in cmd for cmd in commands))
             self.assertFalse(any("tools/prepare-route-catalog-tools.py" in cmd for cmd in commands))
+
+    def test_integration_fails_closed_when_kind_cluster_survives_cleanup(self):
+        lock = json.loads((ROOT / product.LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output = scratch / "out"
+            k8s_tools = scratch / "kubernetes-crypto-tools"
+            k8s_tools.mkdir(parents=True)
+            (k8s_tools / "kind").write_bytes(b"kind-stub")
+            fake_hash = mock.Mock(hexdigest=lambda: "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa")
+            with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
+                    mock.patch.object(product, "_prepare_latest_dapr_1193", return_value=("/opt/dapr/daprd", "/opt/dapr/dapr", lock)), \
+                    mock.patch.object(product, "run_dotnet_test"), \
+                    mock.patch.object(product.subprocess, "run"), \
+                    mock.patch.object(product.subprocess, "check_output", return_value="pp-k8s-leaked\n"), \
+                    mock.patch.object(product.hashlib, "sha256", return_value=fake_hash):
+                with self.assertRaisesRegex(ValueError, "kind cluster survived cleanup"):
+                    product.integration(output, scratch)
+
+    def test_integration_flushes_buffered_lane_output_and_checks_kind_cleanup_on_failure(self):
+        lock = json.loads((ROOT / product.LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
+        for clusters_output, expected_exc in (("", subprocess.CalledProcessError), ("pp-k8s-survivor\n", ValueError)):
+            with self.subTest(clusters_output=clusters_output), tempfile.TemporaryDirectory() as folder:
+                scratch = Path(folder)
+                output = scratch / "out"
+                k8s_tools = scratch / "kubernetes-crypto-tools"
+                k8s_tools.mkdir(parents=True)
+                kind_path = k8s_tools / "kind"
+                kind_path.write_bytes(b"kind-stub")
+                fake_hash = mock.Mock(hexdigest=lambda: "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa")
+
+                def fake_run(arguments, **kwargs):
+                    if "Lane=KubernetesCrypto" in arguments:
+                        raise subprocess.CalledProcessError(1, arguments, output="k8s-lane-failure-canary\n")
+                    return subprocess.CompletedProcess(arguments, 0, stdout="")
+
+                stderr = io.StringIO()
+                with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
+                        mock.patch.object(product, "_prepare_latest_dapr_1193", return_value=("/opt/dapr/daprd", "/opt/dapr/dapr", lock)), \
+                        mock.patch.object(product.subprocess, "run", side_effect=fake_run), \
+                        mock.patch.object(product.subprocess, "check_output", return_value=clusters_output) as check_output, \
+                        mock.patch.object(product.hashlib, "sha256", return_value=fake_hash), \
+                        redirect_stderr(stderr):
+                    with self.assertRaises(expected_exc):
+                        product.integration(output, scratch)
+
+                self.assertIn("k8s-lane-failure-canary", stderr.getvalue())
+                check_output.assert_called_once()
+                self.assertEqual([str(kind_path), "get", "clusters"], check_output.call_args.args[0])
+
+    def test_integration_logs_secondary_kind_cleanup_failure_when_lane_zero_fails_first(self):
+        lock = json.loads((ROOT / product.LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output = scratch / "out"
+            k8s_tools = scratch / "kubernetes-crypto-tools"
+            k8s_tools.mkdir(parents=True)
+            (k8s_tools / "kind").write_bytes(b"kind-stub")
+            fake_hash = mock.Mock(hexdigest=lambda: "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa")
+
+            def fake_run(arguments, **kwargs):
+                if any("Server.LiveSidecar.Tests" in str(arg) for arg in arguments):
+                    raise subprocess.CalledProcessError(1, arguments, output="lane-zero-failure-canary\n")
+                return subprocess.CompletedProcess(arguments, 0, stdout="")
+
+            stderr = io.StringIO()
+            with mock.patch.object(product, "local_docker_environment", return_value={"DOCKER_HOST": "unix:///local.sock"}), \
+                    mock.patch.object(product, "_prepare_latest_dapr_1193", return_value=("/opt/dapr/daprd", "/opt/dapr/dapr", lock)), \
+                    mock.patch.object(product.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(product.subprocess, "check_output", return_value="pp-k8s-leaked\n"), \
+                    mock.patch.object(product.hashlib, "sha256", return_value=fake_hash), \
+                    redirect_stderr(stderr):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    product.integration(output, scratch)
+
+            captured_stderr = stderr.getvalue()
+            self.assertIn("lane-zero-failure-canary", captured_stderr)
+            self.assertIn("secondary concurrent failure: ValueError: A product-fixture kind cluster survived cleanup", captured_stderr)
 
     def test_live_scale_stage_runs_only_explicit_live_scale_lane_on_latest_dapr_1193(self):
         lock = json.loads((ROOT / product.LATEST_DAPR_LOCK).read_text(encoding="utf-8"))
