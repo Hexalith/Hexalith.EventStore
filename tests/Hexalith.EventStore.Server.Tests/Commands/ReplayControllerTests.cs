@@ -1,4 +1,5 @@
 
+using System.Diagnostics;
 using System.Security.Claims;
 
 using Hexalith.EventStore.Contracts.Commands;
@@ -87,7 +88,9 @@ public class ReplayControllerTests {
         string tenant,
         string correlationId,
         CommandStatus status,
-        Dictionary<string, string>? extensions = null) {
+        Dictionary<string, string>? extensions = null,
+        bool? retryable = null)
+    {
         var archived = new ArchivedCommand(
             Tenant: tenant,
             Domain: "orders",
@@ -101,7 +104,7 @@ public class ReplayControllerTests {
         await _statusStore.WriteStatusAsync(
             tenant,
             correlationId,
-            new CommandStatusRecord(status, DateTimeOffset.UtcNow, "agg-001", null, null, null, null),
+            new CommandStatusRecord(status, DateTimeOffset.UtcNow, "agg-001", null, null, null, null, Retryable: retryable),
             CancellationToken.None).ConfigureAwait(false);
     }
 
@@ -322,6 +325,102 @@ public class ReplayControllerTests {
         response.IsReplay.ShouldBeTrue();
         response.PreviousStatus.ShouldBe("PublishFailed");
         response.OriginalCorrelationId.ShouldBe(correlationId);
+    }
+
+    [Fact]
+    public async Task Replay_PublishFailedWithRetryableTrue_Returns409AndDoesNotDispatch()
+    {
+        // Arrange
+        string correlationId = Guid.NewGuid().ToString();
+        string requestCorrelationId = $"req-{correlationId}";
+        await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.PublishFailed, retryable: true);
+
+        Activity? capturedActivity = null;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Hexalith.EventStore",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                if (activity.OperationName == Hexalith.EventStore.Telemetry.EventStoreActivitySources.Replay
+                    && string.Equals(
+                        activity.GetTagItem(Hexalith.EventStore.Server.Telemetry.EventStoreActivitySource.TagCorrelationId)?.ToString(),
+                        requestCorrelationId,
+                        StringComparison.Ordinal))
+                {
+                    capturedActivity = activity;
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        ReplayController controller = CreateController();
+        controller.HttpContext.Items["CorrelationId"] = requestCorrelationId;
+
+        // Act
+        IActionResult result = await controller.Replay(correlationId, CancellationToken.None);
+
+        // Assert
+        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
+        objectResult.StatusCode.ShouldBe(StatusCodes.Status409Conflict);
+        ProblemDetails problemDetails = objectResult.Value.ShouldBeOfType<ProblemDetails>();
+        problemDetails.Type.ShouldBe(ProblemTypeUris.ConcurrencyConflict);
+        problemDetails.Extensions["currentStatus"]!.ToString().ShouldBe("PublishFailed");
+        problemDetails.Detail!.ShouldContain("in-flight");
+        problemDetails.Detail!.ShouldContain("retryable");
+        problemDetails.Detail!.ShouldContain("terminal failure");
+        _ = capturedActivity.ShouldNotBeNull();
+        capturedActivity.Status.ShouldBe(ActivityStatusCode.Error);
+        capturedActivity.StatusDescription.ShouldBe("Conflict");
+        _ = await _mediator.DidNotReceive().Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Replay_PublishFailedWithRetryableFalse_Returns202AndDispatches()
+    {
+        // Arrange
+        string correlationId = Guid.NewGuid().ToString();
+        await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.PublishFailed, retryable: false);
+
+        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
+
+        ReplayController controller = CreateController();
+
+        // Act
+        IActionResult result = await controller.Replay(correlationId, CancellationToken.None);
+
+        // Assert
+        AcceptedResult accepted = result.ShouldBeOfType<AcceptedResult>();
+        ReplayCommandResponse response = accepted.Value.ShouldBeOfType<ReplayCommandResponse>();
+        response.IsReplay.ShouldBeTrue();
+        response.PreviousStatus.ShouldBe("PublishFailed");
+        response.OriginalCorrelationId.ShouldBe(correlationId);
+        _ = await _mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Replay_PublishFailedWithRetryableNull_Returns202AndDispatches()
+    {
+        // Arrange — legacy status record written before Retryable existed
+        string correlationId = Guid.NewGuid().ToString();
+        await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.PublishFailed, retryable: null);
+
+        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
+
+        ReplayController controller = CreateController();
+
+        // Act
+        IActionResult result = await controller.Replay(correlationId, CancellationToken.None);
+
+        // Assert
+        AcceptedResult accepted = result.ShouldBeOfType<AcceptedResult>();
+        ReplayCommandResponse response = accepted.Value.ShouldBeOfType<ReplayCommandResponse>();
+        response.IsReplay.ShouldBeTrue();
+        response.PreviousStatus.ShouldBe("PublishFailed");
+        response.OriginalCorrelationId.ShouldBe(correlationId);
+        _ = await _mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

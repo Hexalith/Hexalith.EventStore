@@ -1618,7 +1618,8 @@ archived: 2026-11-23
 origin: migrated from legacy ledger ("Deferred from: code review of 4-4-committed-event-publication-recovery (2026-08-07)"), 2026-08-30
 location: src/Hexalith.EventStore/Controllers/ReplayController.cs:35-40
 reason: source_spec: `_bmad-output/implementation-artifacts/spec-4-4-committed-event-publication-recovery.md` summary: [MEDIUM] `ReplayController` accepts `PublishFailed` unconditionally and never consults the new `Retryable` signal, so replaying a command whose drain reminder is still armed can publish the same committed range twice. evidence: `src/Hexalith.EventStore/Controllers/ReplayController.cs:35-40` includes `PublishFailed` in `_replayableStatuses` and the gate at `:204` does not read `Retryable`. Story 4.4 adds the field that would make this decidable but does not wire it into the replay gate. Pre-existing double-publication risk; the new field makes a fix cheap.
-status: open
+status: done 2026-12-12
+resolution: Reject replay with 409 Conflict and activity error status `Conflict` when `CommandStatusRecord.Status == CommandStatus.PublishFailed` and `Retryable is true`, while preserving replay for terminal (`Retryable == false`) and legacy (`Retryable == null`) `PublishFailed` records plus `Rejected` and `TimedOut`; covered by `ReplayControllerTests`.
 
 ### DW-236: [MEDIUM] No Tier-3 or live-sidecar proof exists for what is fundamentally a crash-window story; `OnActivateAsync` is reached only by reflection.
 

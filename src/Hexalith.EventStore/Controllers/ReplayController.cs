@@ -49,8 +49,11 @@ public class ReplayController(
     /// </summary>
     /// <remarks>
     /// Retrieves the archived command and resubmits it through the full processing pipeline
-    /// with a new correlation ID. Only commands in terminal failure states (Rejected, PublishFailed,
-    /// TimedOut) can be replayed.
+    /// with a new correlation ID. Only commands in terminal failure states (Rejected,
+    /// terminal PublishFailed where <see cref="CommandStatusRecord.Retryable"/> is not <see langword="true"/>,
+    /// TimedOut) can be replayed. Commands in <see cref="CommandStatus.PublishFailed"/> with
+    /// <see cref="CommandStatusRecord.Retryable"/> equal to <see langword="true"/> have an active
+    /// publication recovery drain armed and return 409 Conflict until recovery completes or exhausts.
     /// </remarks>
     /// <response code="202">Replay accepted. Check status at the Location header URL.</response>
     /// <response code="400">Invalid correlation ID format.</response>
@@ -208,10 +211,16 @@ public class ReplayController(
             }
 
             // Check if status is replayable
-            if (!_replayableStatuses.Contains(statusRecord.Status)) {
+            bool isRetryablePublishFailed = statusRecord.Status == CommandStatus.PublishFailed
+                && statusRecord.Retryable is true;
+
+            if (!_replayableStatuses.Contains(statusRecord.Status) || isRetryablePublishFailed)
+            {
                 string detail = statusRecord.Status == CommandStatus.Completed
                     ? $"Command '{correlationId}' has already completed successfully. Replay is not permitted for completed commands. Replay is permitted only for commands with terminal failure status (Rejected, PublishFailed, TimedOut)."
-                    : $"Command '{correlationId}' is currently in-flight (status: {statusRecord.Status}). Wait for processing to complete or time out before replaying. Replay is permitted only for commands with terminal failure status (Rejected, PublishFailed, TimedOut).";
+                    : isRetryablePublishFailed
+                        ? $"Command '{correlationId}' has publication recovery still in-flight and retryable (status: {statusRecord.Status}). Wait for automatic recovery to complete or exhaust before replaying. Replay is permitted only for commands with terminal failure status (Rejected, terminal PublishFailed, TimedOut)."
+                        : $"Command '{correlationId}' is currently in-flight (status: {statusRecord.Status}). Wait for processing to complete or time out before replaying. Replay is permitted only for commands with terminal failure status (Rejected, PublishFailed, TimedOut).";
 
                 _ = (activity?.SetStatus(ActivityStatusCode.Error, "Conflict"));
                 return CreateConflictProblemDetails(
