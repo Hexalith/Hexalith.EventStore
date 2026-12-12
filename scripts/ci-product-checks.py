@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 from legacy_sidecar_runtime import local_docker_environment
 
@@ -20,10 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 POSTGRES = "postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636"
 REDIS = "redis@sha256:c35b83ce044bb6d148c484d36e059ad28e02d5714ba6731fb55b6421e2ed0ccf"
 KIND_IMAGE = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
+KIND_SHA256 = "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa"
 LATEST_DAPR_LOCK = "deploy/dapr/qualification/runtime-lock-1.19.3.json"
 LATEST_BROKER_LOCK = "runtime-lock-1.19.2-kafka-only-v2.json"
 LATEST_BROKER_PLATFORM_CONFIG = "docs/implementation/story-4-17-kafka-phase-a.json"
 LATEST_BROKER_PLATFORM_CONFIG_SHA256 = "f715a06e23a79d43f6819bf65d11a68703a03ea0ca75befcb9b99573d32b7fca"
+OFFLINE_PYTHON_WORKERS = 2
+OFFLINE_CONSUMER_WORKERS = 2
+OFFLINE_PRIORITY_UNIT_TESTS = ("test_dapr_phase_b_rehearsal.py",)
+_OUTPUT_LOCK = threading.Lock()
 UNIT_TEST_PATTERNS = (
     "test_release_package_contract.py",
     "test_package_consumer_environment.py",
@@ -40,6 +47,57 @@ UNIT_TEST_PATTERNS = (
 )
 
 
+def _run_buffered(
+    command: list[str],
+    *,
+    cwd: Path = ROOT,
+    env: dict[str, str] | None = None,
+) -> None:
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=cwd,
+            env=env,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    except subprocess.CalledProcessError as error:
+        output = error.output
+        if isinstance(output, str) and output:
+            with _OUTPUT_LOCK:
+                print(output, end="" if output.endswith("\n") else "\n", file=sys.stderr, flush=True)
+        raise
+    output = getattr(completed, "stdout", None)
+    if isinstance(output, str) and output:
+        with _OUTPUT_LOCK:
+            print(output, end="" if output.endswith("\n") else "\n", flush=True)
+
+
+def _wait_all_raise_first(futures: list[Future[object]]) -> None:
+    wait(futures)
+    first_error: BaseException | None = None
+    secondary_errors: list[BaseException] = []
+    for future in futures:
+        error = future.exception()
+        if error is not None:
+            if first_error is None:
+                first_error = error
+            else:
+                secondary_errors.append(error)
+    if secondary_errors:
+        with _OUTPUT_LOCK:
+            for error in secondary_errors:
+                print(
+                    f"ci-product-checks: secondary concurrent failure: {type(error).__name__}: {error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    if first_error is not None:
+        raise first_error
+
+
 def run_dotnet_test(
     project: str,
     output: Path,
@@ -47,7 +105,7 @@ def run_dotnet_test(
     extra_options: tuple[str, ...] = (),
     environment: dict[str, str] | None = None,
 ) -> None:
-    subprocess.run(
+    _run_buffered(
         [
             "dotnet", "test",
             "--project", f"tests/{project}/{project}.csproj",
@@ -62,18 +120,16 @@ def run_dotnet_test(
         ],
         cwd=ROOT,
         env=environment,
-        check=True,
     )
 
 
 def _build_ext_protection_component_assembly(scratch: Path) -> dict[str, str]:
-    in_ci = any(name.lower() == "ci" and value.strip().lower() == "true" for name, value in os.environ.items())
-    configuration = os.environ.get("EXT_PROTECTION_INTEROP_CONFIGURATION", "Release" if in_ci else "Debug")
-    project_references = os.environ.get("EXT_PROTECTION_INTEROP_PROJECT_REFERENCES", "false" if in_ci else "true")
+    configuration = os.environ.get("EXT_PROTECTION_INTEROP_CONFIGURATION", "Release")
+    project_references = os.environ.get("EXT_PROTECTION_INTEROP_PROJECT_REFERENCES", "false")
     if configuration not in ("Debug", "Release") or project_references not in ("true", "false"):
         raise ValueError("Invalid offline interop build configuration")
-    if in_ci and (configuration != "Release" or project_references != "false"):
-        raise ValueError("Offline interop in CI requires Release assets and package references")
+    if configuration != "Release" or project_references != "false":
+        raise ValueError("Offline product checks require Release assets and package references")
 
     platform = ROOT / "references/Hexalith.Platform"
     project = platform / "tests/Hexalith.Platform.Protection.Tests/Hexalith.Platform.Protection.Tests.csproj"
@@ -85,78 +141,128 @@ def _build_ext_protection_component_assembly(scratch: Path) -> dict[str, str]:
     argv = [
         "dotnet", "build", str(project),
         "-c", configuration,
+        "-m:2",
         "-p:UseHexalithProjectReferences=" + project_references,
         "-p:HexalithEventStoreRoot=" + str(ROOT),
         "-p:OutputPath=" + str(output_dir) + "/",
         "-p:AppendTargetFrameworkToOutputPath=false",
-        *(["-p:CustomAfterMicrosoftCommonProps=" + str(ROOT / "tools/tests/ext_protection_component_runtime.props")]
-          if project_references == "false" else []),
+        "-p:CustomAfterMicrosoftCommonProps=" + str(ROOT / "tools/tests/ext_protection_component_runtime.props"),
         "-p:GeneratePackageOnBuild=false",
         "-p:RunAnalyzers=false",
         "-nodeReuse:false",
     ]
-    subprocess.run(argv, cwd=platform, env=os.environ.copy(), check=True)
+    build_env = os.environ.copy()
+    build_env.setdefault("DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER", "1")
+    build_env.setdefault("MSBUILDDISABLENODEREUSE", "1")
+    _run_buffered(argv, cwd=platform, env=build_env)
     assembly = (output_dir / "Hexalith.Platform.Protection.Tests.dll").resolve()
     digest = _file_sha256(assembly)
     if digest is None:
         raise ValueError(f"Expected prebuilt Platform protection test assembly at {assembly}")
 
     env = os.environ.copy()
+    env["EXT_PROTECTION_INTEROP_CONFIGURATION"] = configuration
+    env["EXT_PROTECTION_INTEROP_PROJECT_REFERENCES"] = project_references
     for prefix in ("LOOP7", "SNAPSHOT", "P13", "P34"):
         env[f"EXT_PROTECTION_{prefix}_COMPONENT_ASSEMBLY"] = str(assembly)
         env[f"EXT_PROTECTION_{prefix}_COMPONENT_SHA256"] = digest
     return env
 
 
+def _expand_unit_test_patterns() -> tuple[list[str], list[str]]:
+    other_patterns: list[str] = []
+    ext_modules: list[str] = []
+    tests_dir = ROOT / "tools/tests"
+    for pattern in UNIT_TEST_PATTERNS:
+        if pattern == "test_ext_protection_1*.py":
+            matched = sorted(path.name for path in tests_dir.glob(pattern))
+            if not matched:
+                raise ValueError(f"Expected at least one test module matching {pattern}")
+            ext_modules.extend(matched)
+        else:
+            other_patterns.append(pattern)
+    priority = [pattern for pattern in OFFLINE_PRIORITY_UNIT_TESTS if pattern in other_patterns]
+    remaining = [pattern for pattern in other_patterns if pattern not in priority]
+    return [*priority, *remaining], ext_modules
+
+
 def offline(output: Path) -> None:
-    # The live project's offline schema class never receives Azure switches or secrets.
-    run_dotnet_test(
-        "Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests",
-        output / "azure-schema",
-        15,
-        ("--filter-class", "Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests.AzureIdentityAuthoritySchemaTests"),
-    )
-    run_dotnet_test("Hexalith.EventStore.PayloadProtection.Tests", output / "payload", 324)
+    other_patterns, ext_modules = _expand_unit_test_patterns()
 
-    run_dotnet_test(
-        "Hexalith.EventStore.PayloadProtection.Tests",
-        output / "payload-invariant",
-        1,
-        ("--filter-method", "Hexalith.EventStore.PayloadProtection.Tests.AadPathTests.V029_InertPlatformNormalizer_FailsClosedThroughCoreWriteSeams"),
-        environment=dict(os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1"),
-    )
+    def _run_dotnet_lane() -> None:
+        # The live project's offline schema class never receives Azure switches or secrets.
+        run_dotnet_test(
+            "Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests",
+            output / "azure-schema",
+            15,
+            ("--filter-class", "Hexalith.EventStore.PayloadProtection.AzureKeyVault.LiveTests.AzureIdentityAuthoritySchemaTests"),
+        )
+        run_dotnet_test("Hexalith.EventStore.PayloadProtection.Tests", output / "payload", 324)
+        run_dotnet_test(
+            "Hexalith.EventStore.PayloadProtection.Tests",
+            output / "payload-invariant",
+            1,
+            ("--filter-method", "Hexalith.EventStore.PayloadProtection.Tests.AadPathTests.V029_InertPlatformNormalizer_FailsClosedThroughCoreWriteSeams"),
+            environment=dict(os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1"),
+        )
 
-    with tempfile.TemporaryDirectory(prefix="eventstore-package-checks-") as temporary:
-        scratch = Path(temporary)
-        ext_protection_env: dict[str, str] | None = None
-        for pattern in UNIT_TEST_PATTERNS:
-            env = None
-            if pattern == "test_ext_protection_1*.py":
-                ext_protection_env = _build_ext_protection_component_assembly(scratch)
-                env = ext_protection_env
-            subprocess.run(
+    def _run_python_lane(scratch: Path) -> None:
+        def _run_unittest(pattern: str, env: dict[str, str] | None) -> None:
+            _run_buffered(
                 [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/tests", "-p", pattern],
                 cwd=ROOT,
                 env=env,
-                check=True,
             )
+
+        with ThreadPoolExecutor(max_workers=OFFLINE_PYTHON_WORKERS) as pool:
+            # Schedule the longest standalone Python suite onto worker 1 immediately while
+            # worker 2 builds the Platform protection assembly and runs remaining modules.
+            priority_futures: list[Future[object]] = []
+            remaining_patterns = other_patterns
+            if other_patterns and other_patterns[0] in OFFLINE_PRIORITY_UNIT_TESTS:
+                priority_futures.append(pool.submit(_run_unittest, other_patterns[0], None))
+                remaining_patterns = other_patterns[1:]
+            build_future = pool.submit(_build_ext_protection_component_assembly, scratch)
+            other_futures: list[Future[object]] = [
+                *priority_futures,
+                *(pool.submit(_run_unittest, pattern, None) for pattern in remaining_patterns),
+            ]
+            wait([build_future])
+            if build_future.exception() is not None:
+                _wait_all_raise_first([build_future, *other_futures])
+            ext_protection_env = build_future.result()
+            ext_futures: list[Future[object]] = [
+                pool.submit(_run_unittest, module, ext_protection_env) for module in ext_modules
+            ]
+            _wait_all_raise_first([*other_futures, *ext_futures])
+
+    def _run_packaging_lane(scratch: Path) -> None:
         packages = scratch / "packages"
-        subprocess.run(
+        _run_buffered(
             [sys.executable, "-B", "scripts/pack-release-packages.py", str(packages), "999.0.0-ci-test", "--no-build"],
             cwd=ROOT,
-            check=True,
         )
-        subprocess.run(
+        _run_buffered(
             [sys.executable, "-B", "scripts/validate-nuget-packages.py", str(packages)],
             cwd=ROOT,
-            check=True,
         )
         # The DomainService consumer executes the hosted checkpointed-process proof.
-        subprocess.run(
+        consumer_env = dict(os.environ, EVENTSTORE_CONSUMER_VALIDATION_WORKERS=str(OFFLINE_CONSUMER_WORKERS))
+        _run_buffered(
             [sys.executable, "-B", "scripts/validate-consumer-package-references.py", str(packages)],
             cwd=ROOT,
-            check=True,
+            env=consumer_env,
         )
+
+    with tempfile.TemporaryDirectory(prefix="eventstore-package-checks-") as temporary:
+        scratch = Path(temporary)
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            futures: list[Future[object]] = [
+                executor.submit(_run_dotnet_lane),
+                executor.submit(_run_python_lane, scratch),
+                executor.submit(_run_packaging_lane, scratch),
+            ]
+            _wait_all_raise_first(futures)
 
 
 def _normalize_local_docker() -> None:
@@ -187,25 +293,65 @@ def _prepare_latest_dapr_1193(scratch: Path) -> tuple[str, str, dict]:
         return str(host_daprd), str(host_cli), profile
 
     destination = scratch / "dapr-1.19.3-tools"
-    subprocess.run(
+    _run_buffered(
         [sys.executable, "-B", "tools/dapr_1193_installer.py", "--profile", LATEST_DAPR_LOCK, "--destination", str(destination)],
         cwd=ROOT,
-        check=True,
     )
     return str(destination / "runtime/daprd"), str(destination / "cli/dapr"), profile
 
 
+def _pull_docker_image(image: str) -> None:
+    _run_buffered(["docker", "pull", image], cwd=ROOT)
+
+
 def _pull_route_catalog_images(profile: dict) -> None:
-    for image in (*(profile["images"][name]["reference"] for name in ("sentry", "placement", "scheduler")), REDIS):
-        subprocess.run(["docker", "pull", image], cwd=ROOT, check=True)
+    images = (*(profile["images"][name]["reference"] for name in ("sentry", "placement", "scheduler")), REDIS)
+    with ThreadPoolExecutor(max_workers=len(images)) as executor:
+        futures: list[Future[object]] = [executor.submit(_pull_docker_image, image) for image in images]
+        _wait_all_raise_first(futures)
+
+
+def _prepare_kind(scratch: Path) -> Path:
+    destination = scratch / "kubernetes-crypto-tools"
+    destination.mkdir(parents=True, exist_ok=True)
+    # Fetch the pinned kind executable only inside this owned fixture directory.
+    kind_path = destination / "kind"
+    _run_buffered(
+        [
+            "curl", "--fail", "--location", "--silent", "--show-error",
+            "--output", str(kind_path),
+            "https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64",
+        ],
+        cwd=ROOT,
+    )
+    if hashlib.sha256(kind_path.read_bytes()).hexdigest() != KIND_SHA256:
+        raise ValueError("kind 0.31.0 checksum mismatch")
+    kind_path.chmod(0o755)
+    return kind_path
 
 
 def integration(output: Path, job_tmp: Path | None = None) -> None:
     _normalize_local_docker()
-    subprocess.run(["docker", "pull", POSTGRES], cwd=ROOT, check=True)
-    scratch = job_tmp if job_tmp is not None else Path(os.environ["TMPDIR"])
-    daprd_1193, dapr_cli, profile_1193 = _prepare_latest_dapr_1193(scratch)
-    _pull_route_catalog_images(profile_1193)
+    scratch = job_tmp if job_tmp is not None else Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+
+    with ThreadPoolExecutor(max_workers=6) as prep_pool:
+        dapr_future = prep_pool.submit(_prepare_latest_dapr_1193, scratch)
+        kind_future = prep_pool.submit(_prepare_kind, scratch)
+        pull_futures: list[Future[object]] = [
+            prep_pool.submit(_pull_docker_image, image)
+            for image in (POSTGRES, REDIS, KIND_IMAGE)
+        ]
+        wait([dapr_future])
+        if dapr_future.exception() is not None:
+            _wait_all_raise_first([dapr_future, kind_future, *pull_futures])
+        daprd_1193, dapr_cli, profile_1193 = dapr_future.result()
+        route_futures: list[Future[object]] = [
+            prep_pool.submit(_pull_docker_image, profile_1193["images"][name]["reference"])
+            for name in ("sentry", "placement", "scheduler")
+        ]
+        _wait_all_raise_first([kind_future, *pull_futures, *route_futures])
+        kind_path = kind_future.result()
+
     runtime_version = profile_1193["runtime"]["version"]
 
     base_env = dict(
@@ -220,54 +366,47 @@ def integration(output: Path, job_tmp: Path | None = None) -> None:
         EVENTSTORE_PAYLOAD_DAPRD=daprd_1193,
         DAPR_RUNTIME_VERSION=runtime_version,
     )
-    run_dotnet_test("Hexalith.EventStore.Server.LiveSidecar.Tests", output / "live-sidecar", 1, environment=base_env)
-    run_dotnet_test(
-        "Hexalith.EventStore.IntegrationTests",
-        output / "integration-parallelization",
-        1,
-        ("--filter-class", "Hexalith.EventStore.IntegrationTests.AssemblyParallelizationTests"),
-    )
-    run_dotnet_test(
-        "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
-        output / "payload-lifecycle",
-        31,
-        environment=base_env,
-    )
-
-    destination = scratch / "kubernetes-crypto-tools"
-    destination.mkdir(parents=True, exist_ok=True)
-    # Fetch the pinned kind executable only inside this owned fixture directory.
-    kind_path = destination / "kind"
-    subprocess.run(
-        [
-            "curl", "--fail", "--location", "--silent", "--show-error",
-            "--output", str(kind_path),
-            "https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64",
-        ],
-        cwd=ROOT,
-        check=True,
-    )
-    if hashlib.sha256(kind_path.read_bytes()).hexdigest() != "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa":
-        raise ValueError("kind 0.31.0 checksum mismatch")
-    kind_path.chmod(0o755)
-    subprocess.run(["docker", "pull", KIND_IMAGE], cwd=ROOT, check=True)
     k8s_env = dict(
         base_env,
         QUALIFICATION_DAPRD=daprd_1193,
         HEXALITH_PP_KIND=str(kind_path),
     )
-    try:
+
+    def _run_server_and_integration_lane() -> None:
+        run_dotnet_test("Hexalith.EventStore.Server.LiveSidecar.Tests", output / "live-sidecar", 1, environment=base_env)
+        run_dotnet_test(
+            "Hexalith.EventStore.IntegrationTests",
+            output / "integration-parallelization",
+            1,
+            ("--filter-class", "Hexalith.EventStore.IntegrationTests.AssemblyParallelizationTests"),
+        )
+
+    def _run_payload_and_k8s_lane() -> None:
         run_dotnet_test(
             "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
-            output / "kubernetes-crypto",
-            15,
-            ("--filter-trait", "Lane=KubernetesCrypto", "--explicit", "only"),
-            environment=k8s_env,
+            output / "payload-lifecycle",
+            31,
+            environment=base_env,
         )
-    finally:
-        clusters = subprocess.check_output([str(kind_path), "get", "clusters"], text=True, env=k8s_env)
-        if any(name.startswith("pp-k8s-") for name in clusters.splitlines()):
-            raise ValueError("A product-fixture kind cluster survived cleanup")
+        try:
+            run_dotnet_test(
+                "Hexalith.EventStore.PayloadProtection.LiveSidecar.Tests",
+                output / "kubernetes-crypto",
+                15,
+                ("--filter-trait", "Lane=KubernetesCrypto", "--explicit", "only"),
+                environment=k8s_env,
+            )
+        finally:
+            clusters = subprocess.check_output([str(kind_path), "get", "clusters"], text=True, env=k8s_env)
+            if any(name.startswith("pp-k8s-") for name in clusters.splitlines()):
+                raise ValueError("A product-fixture kind cluster survived cleanup")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        lane_futures: list[Future[object]] = [
+            executor.submit(_run_server_and_integration_lane),
+            executor.submit(_run_payload_and_k8s_lane),
+        ]
+        _wait_all_raise_first(lane_futures)
 
 
 def live_scale(output: Path, job_tmp: Path | None = None) -> None:

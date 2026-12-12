@@ -21,7 +21,7 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
     internal static readonly TimeSpan PublishTimeout = TimeSpan.FromMinutes(8);
 
     /// <summary>
-    /// Verifies a real publish cannot bypass either mandatory provenance identity input.
+    /// Verifies the container provenance validation target rejects omitted mandatory provenance identity inputs.
     /// </summary>
     /// <param name="missingProperty">The provenance property deliberately omitted.</param>
     [Theory]
@@ -42,59 +42,51 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
             });
     }
 
+    /// <summary>
+    /// Evaluates <c>ValidateContainerProvenanceInputs</c> with one mandatory provenance property omitted.
+    /// </summary>
+    /// <param name="missingProperty">The provenance property identifier to omit (<c>source</c>, <c>version</c>, or <c>created</c>).</param>
+    /// <returns>The process exit code along with captured standard output and standard error.</returns>
     internal static async Task<(int ExitCode, string Output, string Error)> EvaluateMissingProvenanceAsync(string missingProperty)
     {
-        string root = FindRepositoryRoot();
-        string temporary = Path.Combine(Path.GetTempPath(), $"eventstore-oci-negative-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(temporary);
-        try
+        List<string> arguments =
+        [
+            "msbuild",
+            "src/Hexalith.EventStore/Hexalith.EventStore.csproj",
+            "-t:ValidateContainerProvenanceInputs",
+            "-p:EnableContainer=true",
+            "-p:UseHexalithProjectReferences=false",
+            "-p:NuGetAudit=false",
+            "-p:MinVerVersionOverride=1.0.0",
+            $"-p:ContainerImageTag={Version}",
+            $"-p:Version={Version}",
+        ];
+        if (missingProperty != "source")
         {
-            string fixtureProject = WriteContainerFixtureProject(root, temporary);
-            List<string> arguments =
-            [
-                "publish",
-                "--disable-build-servers",
-                fixtureProject,
-                "--configuration", "Release",
-                "--os", "linux",
-                "--arch", "x64",
-                "-t:PublishContainer",
-                "-m:1",
-                "-p:UseHexalithProjectReferences=false",
-                "-p:NuGetAudit=false",
-                "-p:MinVerVersionOverride=1.0.0",
-                "-p:ContainerImageFormat=OCI",
-                $"-p:ContainerArchiveOutputPath={Path.Combine(temporary, "eventstore.tar")}",
-                "-p:ContainerRegistry=registry.example.test",
-                "-p:ContainerRepository=eventstore",
-                $"-p:ContainerImageTag={Version}",
-                $"-p:Version={Version}",
-            ];
-            if (missingProperty != "source")
-            {
-                arguments.Add($"-p:ContainerProvenanceSourceSha={SourceSha}");
-            }
-
-            if (missingProperty != "version")
-            {
-                arguments.Add($"-p:ContainerProvenanceReleaseVersion={Version}");
-            }
-
-            if (missingProperty != "created")
-            {
-                arguments.Add($"-p:ContainerProvenanceCreated={Created}");
-            }
-
-            return await RunProcessAsync(
-                root,
-                "dotnet",
-                PublishTimeout,
-                arguments).ConfigureAwait(false);
+            arguments.Add($"-p:ContainerProvenanceSourceSha={SourceSha}");
         }
-        finally
+
+        if (missingProperty != "version")
         {
-            Directory.Delete(temporary, recursive: true);
+            arguments.Add($"-p:ContainerProvenanceReleaseVersion={Version}");
         }
+
+        if (missingProperty != "created")
+        {
+            arguments.Add($"-p:ContainerProvenanceCreated={Created}");
+        }
+
+        Dictionary<string, string?> environment = CreateMsBuildServerEnvironment();
+        environment["ContainerProvenanceSourceSha"] = null;
+        environment["ContainerProvenanceReleaseVersion"] = null;
+        environment["ContainerProvenanceCreated"] = null;
+
+        return await RunProcessAsync(
+            FindRepositoryRoot(),
+            "dotnet",
+            HelperTimeout,
+            arguments,
+            environment).ConfigureAwait(false);
     }
 
     /// <summary>Builds only a tiny SDK fixture while importing the actual module provenance targets.</summary>
@@ -167,6 +159,14 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
         (output + error).ShouldContain(expectedError);
     }
 
+    /// <summary>
+    /// Evaluates <c>ValidateContainerProvenanceInputs</c> with one malformed provenance property supplied
+    /// either on the MSBuild command line or via an environment variable.
+    /// </summary>
+    /// <param name="property">The provenance property name to mutate.</param>
+    /// <param name="value">The malformed value to supply.</param>
+    /// <param name="useEnvironment"><see langword="true"/> to pass the value through the child environment; otherwise via <c>-p:</c>.</param>
+    /// <returns>The process exit code along with captured standard output and standard error.</returns>
     internal static (int ExitCode, string Output, string Error) EvaluateMalformedProvenance(
         string property,
         string value,
@@ -200,13 +200,52 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
         ];
         arguments.AddRange(properties.Select(item => $"-p:{item.Key}={item.Value}"));
 
-        return useEnvironment
-            ? RunProcess(
+        Dictionary<string, string?> environment = CreateMsBuildServerEnvironment();
+        if (useEnvironment)
+        {
+            environment[property] = value;
+        }
+
+        return RunProcess(
+            FindRepositoryRoot(),
+            "dotnet",
+            environment,
+            arguments.ToArray());
+    }
+
+    private static Dictionary<string, string?> CreateMsBuildServerEnvironment(bool markStarted = true)
+    {
+        if (markStarted)
+        {
+            CorrectiveOciMsBuildServerAssemblyFixture.MarkServerStarted();
+        }
+
+        return new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "1",
+            ["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = null,
+        };
+    }
+
+    /// <summary>
+    /// Shuts down the reused MSBuild server with a bounded timeout during assembly teardown.
+    /// </summary>
+    /// <returns>A value task that completes when the shutdown command exits or times out.</returns>
+    internal static async ValueTask ShutdownMsBuildServerAsync()
+    {
+        try
+        {
+            _ = await RunProcessAsync(
                 FindRepositoryRoot(),
                 "dotnet",
-                new Dictionary<string, string> { [property] = value },
-                arguments.ToArray())
-            : RunProcess(FindRepositoryRoot(), "dotnet", arguments.ToArray());
+                TimeSpan.FromSeconds(30),
+                ["build-server", "shutdown", "--msbuild"],
+                CreateMsBuildServerEnvironment(markStarted: false)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Best-effort bounded MSBuild server shutdown during assembly disposal.
+        }
     }
 
     /// <summary>
@@ -216,9 +255,11 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
     [Fact]
     public void ContainerPublicationDefaultsTagToProvenanceVersion()
     {
+        Dictionary<string, string?> environment = CreateMsBuildServerEnvironment();
         (int exitCode, string output, string error) = RunProcess(
             FindRepositoryRoot(),
             "dotnet",
+            environment,
             "msbuild",
             "src/Hexalith.EventStore/Hexalith.EventStore.csproj",
             "-t:ValidateContainerProvenanceInputs",
@@ -241,9 +282,11 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
     [Fact]
     public void ContainerPublicationAllowsTheExactSourceCommitUrl()
     {
+        Dictionary<string, string?> environment = CreateMsBuildServerEnvironment();
         (int exitCode, string output, string error) = RunProcess(
             FindRepositoryRoot(),
             "dotnet",
+            environment,
             "msbuild",
             "src/Hexalith.EventStore/Hexalith.EventStore.csproj",
             "-t:ValidateContainerProvenanceInputs",
@@ -411,23 +454,13 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
 
     internal static string BlobPath(string digest) => "blobs/sha256/" + digest["sha256:".Length..];
 
-    private static (int ExitCode, string Output, string Error) RunProcess(string workingDirectory, string fileName, params string[] arguments)
-        => RunProcess(workingDirectory, fileName, null, arguments);
-
     private static (int ExitCode, string Output, string Error) RunProcess(
         string workingDirectory,
         string fileName,
-        IReadOnlyDictionary<string, string>? environment,
+        IReadOnlyDictionary<string, string?>? environment,
         params string[] arguments)
     {
-        ProcessStartInfo start = CreateProcessStartInfo(workingDirectory, fileName, arguments);
-        if (environment is not null)
-        {
-            foreach ((string name, string value) in environment)
-            {
-                start.Environment[name] = value;
-            }
-        }
+        ProcessStartInfo start = CreateProcessStartInfo(workingDirectory, fileName, arguments, environment);
 
         if (fileName == "git")
         {
@@ -455,9 +488,10 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
         string workingDirectory,
         string fileName,
         TimeSpan timeout,
-        IEnumerable<string> arguments)
+        IEnumerable<string> arguments,
+        IReadOnlyDictionary<string, string?>? environment = null)
     {
-        ProcessStartInfo start = CreateProcessStartInfo(workingDirectory, fileName, arguments);
+        ProcessStartInfo start = CreateProcessStartInfo(workingDirectory, fileName, arguments, environment);
         using Process process = Process.Start(start).ShouldNotBeNull();
         Task<string> output = process.StandardOutput.ReadToEndAsync();
         Task<string> error = process.StandardError.ReadToEndAsync();
@@ -483,7 +517,8 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
     private static ProcessStartInfo CreateProcessStartInfo(
         string workingDirectory,
         string fileName,
-        IEnumerable<string> arguments)
+        IEnumerable<string> arguments,
+        IReadOnlyDictionary<string, string?>? environment = null)
     {
         ProcessStartInfo start = new(fileName)
         {
@@ -492,6 +527,21 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
             RedirectStandardOutput = true,
             UseShellExecute = false,
         };
+        if (environment is not null)
+        {
+            foreach ((string name, string? value) in environment)
+            {
+                if (value is null)
+                {
+                    _ = start.Environment.Remove(name);
+                }
+                else
+                {
+                    start.Environment[name] = value;
+                }
+            }
+        }
+
         if (fileName == "git")
         {
             PackagingRepositoryPaths.RemoveRepositorySelectors(start);

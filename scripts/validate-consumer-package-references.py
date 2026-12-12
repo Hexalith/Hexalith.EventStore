@@ -36,30 +36,80 @@ from release_package_contract import (  # noqa: E402
 )
 
 
-def write_nuget_config(consumer_dir: pathlib.Path, package_source: pathlib.Path) -> pathlib.Path:
+def _is_eventstore_package_id(package_id: str) -> bool:
+    normalized = package_id.casefold()
+    return normalized == "hexalith.eventstore" or normalized.startswith("hexalith.eventstore.")
+
+
+def _fallback_contains_eventstore_version(fallback_folder: pathlib.Path, package_version: str) -> bool:
+    target_version = package_version.casefold()
+    for entry in fallback_folder.iterdir():
+        if not entry.is_dir() or not _is_eventstore_package_id(entry.name):
+            continue
+        for version_entry in entry.iterdir():
+            if version_entry.name.casefold() == target_version:
+                return True
+    return False
+
+
+def resolve_fallback_package_folder(
+    consumer_dir: pathlib.Path,
+    package_version: str | None = None,
+) -> pathlib.Path | None:
+    """Return the warm global NuGet cache when safe to use outside consumer_dir."""
+
+    configured = os.environ.get("NUGET_PACKAGES", "").strip()
+    candidate = pathlib.Path(configured) if configured else (pathlib.Path.home() / ".nuget" / "packages")
+    if not candidate.is_dir():
+        return None
+    resolved_candidate = candidate.resolve()
+    resolved_consumer = consumer_dir.resolve()
+    try:
+        resolved_candidate.relative_to(resolved_consumer)
+        return None
+    except ValueError:
+        pass
+    if package_version is not None and _fallback_contains_eventstore_version(resolved_candidate, package_version):
+        return None
+    return resolved_candidate
+
+
+def write_nuget_config(
+    consumer_dir: pathlib.Path,
+    package_source: pathlib.Path,
+    package_version: str | None = None,
+) -> pathlib.Path:
     """Write an isolated source list containing only release packages and NuGet.org."""
 
+    fallback_folder = resolve_fallback_package_folder(consumer_dir, package_version=package_version)
+    fallback_section = ""
+    if fallback_folder is not None:
+        fallback_section = (
+            "  <fallbackPackageFolders>\n"
+            "    <clear />\n"
+            f"    <add key=\"warm-global-packages\" value={quoteattr(str(fallback_folder))} />\n"
+            "  </fallbackPackageFolders>\n"
+        )
     config_path = consumer_dir / "nuget.config"
     config_path.write_text(
-        textwrap.dedent(f"""\
-        <?xml version="1.0" encoding="utf-8"?>
-        <configuration>
-          <packageSources>
-            <clear />
-            <add key="local-release-packages" value={quoteattr(str(package_source))} />
-            <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
-          </packageSources>
-          <packageSourceMapping>
-            <packageSource key="local-release-packages">
-              <package pattern="Hexalith.EventStore" />
-              <package pattern="Hexalith.EventStore.*" />
-            </packageSource>
-            <packageSource key="nuget.org">
-              <package pattern="*" />
-            </packageSource>
-          </packageSourceMapping>
-        </configuration>
-        """),
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<configuration>\n"
+        "  <packageSources>\n"
+        "    <clear />\n"
+        f"    <add key=\"local-release-packages\" value={quoteattr(str(package_source))} />\n"
+        "    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />\n"
+        "  </packageSources>\n"
+        f"{fallback_section}"
+        "  <packageSourceMapping>\n"
+        "    <packageSource key=\"local-release-packages\">\n"
+        "      <package pattern=\"Hexalith.EventStore\" />\n"
+        "      <package pattern=\"Hexalith.EventStore.*\" />\n"
+        "    </packageSource>\n"
+        "    <packageSource key=\"nuget.org\">\n"
+        "      <package pattern=\"*\" />\n"
+        "    </packageSource>\n"
+        "  </packageSourceMapping>\n"
+        "</configuration>\n",
         encoding="utf-8",
     )
     return config_path
@@ -778,6 +828,8 @@ def run(
         key: value for key, value in os.environ.items()
         if key.casefold() not in SOURCE_MAPPING_IMPORTS and not key.casefold().startswith("hexalith_source_mapping_")
     }
+    env.setdefault("DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER", "1")
+    env.setdefault("MSBUILDDISABLENODEREUSE", "1")
     if packages_folder is not None:
         env["NUGET_PACKAGES"] = str(packages_folder)
     should_capture = capture or expected_error_code is not None
@@ -823,6 +875,31 @@ def assert_assets_use_packages(project_path: pathlib.Path, package_id: str, vers
     expected_key = f"{package_id}/{version}".casefold()
     if expected_key not in library_keys:
         raise ValueError(f"Consumer restore did not resolve {package_id} at {version}.")
+
+    packages_root = (project_path.parent / "packages").resolve()
+    shadowed_packages: list[str] = []
+    for name, value in libraries.items():
+        if not isinstance(value, dict) or value.get("type") != "package":
+            continue
+        pkg_name, sep, pkg_version = name.partition("/")
+        if not sep or not _is_eventstore_package_id(pkg_name):
+            continue
+        rel_path = value.get("path")
+        if not isinstance(rel_path, str) or not rel_path:
+            rel_path = f"{pkg_name.lower()}/{pkg_version.lower()}"
+        resolved_pkg = (packages_root / rel_path).resolve()
+        try:
+            resolved_pkg.relative_to(packages_root)
+        except ValueError:
+            shadowed_packages.append(name)
+            continue
+        if not resolved_pkg.is_dir():
+            shadowed_packages.append(name)
+    if shadowed_packages:
+        raise ValueError(
+            "Consumer restore resolved EventStore packages outside isolated consumer packages folder: "
+            + ", ".join(sorted(shadowed_packages))
+        )
     return len(project_libraries)
 
 
@@ -835,7 +912,7 @@ def validate_library_package(
     with tempfile.TemporaryDirectory(prefix="eventstore-package-consumer-") as temp_dir_name:
         consumer_dir = pathlib.Path(temp_dir_name)
         project_path = write_consumer_project(consumer_dir, package.package_id, package.version)
-        config_path = write_nuget_config(consumer_dir, package_path)
+        config_path = write_nuget_config(consumer_dir, package_path, package_version=package.version)
         run(
             [
                 "dotnet",
@@ -910,7 +987,7 @@ def validate_dotnet_tool_package(
 
     with tempfile.TemporaryDirectory(prefix="eventstore-package-tool-consumer-") as temp_dir_name:
         consumer_dir = pathlib.Path(temp_dir_name)
-        config_path = write_nuget_config(consumer_dir, package_path)
+        config_path = write_nuget_config(consumer_dir, package_path, package_version=package.version)
         packages_folder = consumer_dir / "packages"
         tool_path = consumer_dir / "tool-bin"
         tool_path.mkdir()
@@ -945,6 +1022,22 @@ def validate_dotnet_tool_package(
             "projectReferenceCount": 0,
             "detail": f"tool-install+version({(version_result.stdout or '').strip()})+help(7-commands)",
         }
+
+
+def resolve_consumer_workers(package_count: int) -> int:
+    """Resolve bounded worker count (1..4) for isolated library package consumers."""
+
+    raw = os.environ.get("EVENTSTORE_CONSUMER_VALIDATION_WORKERS", "").strip()
+    if not raw:
+        configured = 4
+    else:
+        try:
+            configured = int(raw)
+        except ValueError as error:
+            raise ValueError(f"EVENTSTORE_CONSUMER_VALIDATION_WORKERS must be an integer between 1 and 4; got {raw!r}.") from error
+        if configured < 1 or configured > 4:
+            raise ValueError(f"EVENTSTORE_CONSUMER_VALIDATION_WORKERS must be between 1 and 4; got {configured}.")
+    return min(configured, package_count)
 
 
 def main() -> int:
@@ -984,7 +1077,7 @@ def main() -> int:
 
     results: list[dict[str, object]] = []
     if library_packages:
-        max_workers = min(4, len(library_packages))
+        max_workers = resolve_consumer_workers(len(library_packages))
 
         def _validate_one(package: PackageMetadata) -> dict[str, object]:
             print(f"Validating isolated package-only consumer for {package.package_id}...", flush=True)
@@ -994,7 +1087,7 @@ def main() -> int:
                 raise ValueError(f"Package-only consumer failed for {package.package_id}: {error}") from error
 
         if max_workers == 1:
-            results.append(_validate_one(library_packages[0]))
+            results.extend(_validate_one(package) for package in library_packages)
         else:
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 results.extend(executor.map(_validate_one, library_packages))

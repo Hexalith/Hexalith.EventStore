@@ -33,7 +33,6 @@ public sealed class CorrectiveOciMultiRidArchiveTests
                     fixture,
                     "--configuration", "Release",
                     "-t:PublishContainer",
-                    "-m:1",
                     "-p:UseHexalithProjectReferences=false",
                     "-p:NuGetAudit=false",
                     "-p:MinVerVersionOverride=1.0.0",
