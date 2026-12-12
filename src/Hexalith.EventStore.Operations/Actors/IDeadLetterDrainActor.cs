@@ -17,6 +17,9 @@ public interface IDeadLetterDrainActor : IActor
     /// <summary>Reads or updates evidence for a validated live subscription.</summary>
     Task<EventStoreSubscriberPoisonOutcome> ObserveSubscriberDeliveryAsync(SubscriberDeliveryObservation observation);
 
+    /// <summary>Returns the open backlog count and oldest failure timestamp for an optional tenant scope.</summary>
+    Task<DeadLetterCountResult> CountAsync(DeadLetterCountRequest request);
+
     /// <summary>Returns a redacted tenant-scoped page.</summary>
     Task<DeadLetterListResult> ListAsync(DeadLetterListRequest request);
 

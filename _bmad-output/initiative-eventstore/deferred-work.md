@@ -6940,7 +6940,8 @@ source_spec: `spec-7-1-delivery-contract-and-poison-handling.md`
 owner: Story 7.1 follow-up / AD-31 production enablement
 severity: medium (unverified)
 reason: Each list or count call clears the actor cache and reads every indexed record. The count endpoint is now open to the ReadOnly role and is likely to be polled by dashboards. Settle by measuring count latency for a large retained index, and by checking whether count previously read the cached backlog observation instead of scanning.
-status: open
+status: done 2026-12-12
+resolution: Persisted lightweight per-item `DeadLetterIndexEntry` metadata on `DeadLetterIndex` (updated atomically in the same `SaveStateAsync` batch on capture, retry, skip, archive, activation normalization, and replay transitions) and added `IDeadLetterDrainActor.CountAsync` backed by O(1) index reads (`0` `DeadLetterRecord` reads) for both `/internal/dead-letters/count` and `DeadLetterBacklogReconciler`. Bounded `DeadLetterDrainActor.ListAsync` to read at most the requested page of `DeadLetterRecord` items while preserving fail-closed corruption detection and transparent scan fallback/upgrade for legacy indexes without `Entries`; verified with `DeadLetterBoundedScanTests` across a 160-item multi-tenant index.
 
 ---
 

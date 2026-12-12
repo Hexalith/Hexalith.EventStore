@@ -16,8 +16,8 @@ namespace Hexalith.EventStore.Operations.Actors;
 /// The gauges are refreshed from the actor, and the actor is only activated by a capture, an operator call, or a
 /// replay reminder. A host that restarts holding a captured-but-never-retried backlog has none of those: no
 /// reminder is armed for a purely pending item, and nothing else touches the actor. Without this reconciliation
-/// the backlog-count and oldest-age alerts would read zero for exactly the backlog nobody is watching. Reading a
-/// single-item page is enough -- activation itself is what publishes the observation.
+/// the backlog-count and oldest-age alerts would read zero for exactly the backlog nobody is watching. Reading the
+/// lightweight backlog count is enough -- activation itself is what publishes the observation.
 /// </remarks>
 internal sealed class DeadLetterBacklogReconciler(
     IActorProxyFactory actorProxyFactory,
@@ -38,7 +38,7 @@ internal sealed class DeadLetterBacklogReconciler(
                     new ActorId(value.TopicName),
                     DeadLetterDrainActor.ActorTypeName);
                 _ = await actor
-                    .ListAsync(new DeadLetterListRequest(null, 1, 0))
+                    .CountAsync(new DeadLetterCountRequest(null))
                     .ConfigureAwait(false);
                 return;
             }

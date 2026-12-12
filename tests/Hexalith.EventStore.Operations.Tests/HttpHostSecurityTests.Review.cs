@@ -114,7 +114,7 @@ public sealed partial class HttpHostSecurityTests
     public async Task GlobalCountRequiresAdminAndReturnsActorCount(string claimType, string claimValue, bool allowed)
     {
         var actor = Substitute.For<Actors.IDeadLetterDrainActor>();
-        actor.ListAsync(Arg.Any<DeadLetterListRequest>()).Returns(new DeadLetterListResult([], 37, null));
+        actor.CountAsync(Arg.Any<DeadLetterCountRequest>()).Returns(new DeadLetterCountResult(37));
         await using var factory = Factory(actor);
         using var client = factory.CreateClient();
         using var request = Authorized(HttpMethod.Get, "/internal/dead-letters/count");
@@ -125,9 +125,8 @@ public sealed partial class HttpHostSecurityTests
         if (allowed)
         {
             (await response.Content.ReadFromJsonAsync<int>(TestContext.Current.CancellationToken).ConfigureAwait(true)).ShouldBe(37);
-            var value = actor.ReceivedCalls().ShouldHaveSingleItem().GetArguments()[0].ShouldBeOfType<DeadLetterListRequest>();
+            var value = actor.ReceivedCalls().ShouldHaveSingleItem().GetArguments()[0].ShouldBeOfType<DeadLetterCountRequest>();
             value.TenantId.ShouldBeNull();
-            value.Count.ShouldBe(1);
         }
         else actor.ReceivedCalls().ShouldBeEmpty();
     }

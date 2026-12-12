@@ -98,9 +98,13 @@ public sealed class DeadLetterDrainActor(
             DeliveryFailure = request.DeliveryFailure,
         };
 
+        DeadLetterIndex updatedIndex = await BuildUpdatedIndexAsync(
+            index,
+            updatedRecords: null,
+            appendedRecord: record).ConfigureAwait(false);
         await StateManager.SetStateAsync(itemStateName, record).ConfigureAwait(false);
         await StateManager
-            .SetStateAsync(IndexStateName, new DeadLetterIndex([.. index.MessageIds, request.Identity.MessageId]))
+            .SetStateAsync(IndexStateName, updatedIndex)
             .ConfigureAwait(false);
         if (request.DeliveryFailure is not null)
         {
@@ -112,10 +116,14 @@ public sealed class DeadLetterDrainActor(
         await StateManager.SaveStateAsync().ConfigureAwait(false);
         await StateManager.ClearCacheAsync().ConfigureAwait(false);
         ConditionalValue<DeadLetterRecord> saved = await StateManager.TryGetStateAsync<DeadLetterRecord>(itemStateName).ConfigureAwait(false);
+        DeadLetterIndex savedIndex = await ReadIndexAsync().ConfigureAwait(false);
         if (!saved.HasValue || !ValidStoredBody(saved.Value) || saved.Value.Identity != request.Identity || saved.Value.Topic != request.Topic
             || saved.Value.BodySha256 != request.BodySha256 || saved.Value.DeliveryFingerprint != request.DeliveryFingerprint
             || !MatchesEvidence(saved.Value.DeliveryFailure, request.DeliveryFailure)
-            || !(await ReadIndexAsync().ConfigureAwait(false)).MessageIds.Contains(request.Identity.MessageId, StringComparer.Ordinal))
+            || !savedIndex.MessageIds.Contains(request.Identity.MessageId, StringComparer.Ordinal)
+            || (savedIndex.Entries is not null
+                && (!TryGetValidEntries(savedIndex, out IReadOnlyList<DeadLetterIndexEntry> savedEntries)
+                    || !string.Equals(savedEntries[^1].MessageId, request.Identity.MessageId, StringComparison.Ordinal))))
         {
             throw new InvalidOperationException("Durable subscriber poison capture could not be confirmed.");
         }
@@ -235,6 +243,76 @@ public sealed class DeadLetterDrainActor(
     }
 
     /// <inheritdoc/>
+    public async Task<DeadLetterCountResult> CountAsync(DeadLetterCountRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.TenantId is not null && !DeadLetterSafeIdentity.IsValidValue(request.TenantId))
+        {
+            throw new ArgumentException("The tenant scope is invalid.", nameof(request));
+        }
+
+        await StateManager.ClearCacheAsync().ConfigureAwait(false);
+        DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
+        int totalCount = 0;
+        DateTimeOffset? oldestFailureAt = null;
+        if (TryGetValidEntries(index, out IReadOnlyList<DeadLetterIndexEntry> entries))
+        {
+            foreach (DeadLetterIndexEntry entry in entries)
+            {
+                if (request.TenantId is not null && !TenantMatches(entry.TenantId, request.TenantId))
+                {
+                    continue;
+                }
+
+                if (!IsOpenState(entry.State))
+                {
+                    continue;
+                }
+
+                totalCount++;
+                oldestFailureAt = oldestFailureAt is null || entry.FirstFailureAtUtc < oldestFailureAt
+                    ? entry.FirstFailureAtUtc
+                    : oldestFailureAt;
+            }
+
+            return new DeadLetterCountResult(totalCount) { OldestFailureAt = oldestFailureAt };
+        }
+
+        foreach (string messageId in index.MessageIds)
+        {
+            ConditionalValue<DeadLetterRecord> item = await StateManager
+                .TryGetStateAsync<DeadLetterRecord>(ItemStateName(messageId))
+                .ConfigureAwait(false);
+            if (!item.HasValue || item.Value.Identity?.MessageId != messageId
+                || !item.Value.Identity.HasBoundedRetainedValues())
+            {
+                throw new InvalidOperationException("The indexed subscriber poison evidence is unavailable.");
+            }
+
+            if (request.TenantId is not null && !TenantMatches(item.Value.Identity, request.TenantId))
+            {
+                continue;
+            }
+
+            if (!Enum.IsDefined(item.Value.State))
+            {
+                throw new InvalidOperationException("The indexed subscriber poison evidence is unavailable.");
+            }
+
+            if (!IsOpenState(item.Value.State))
+            {
+                continue;
+            }
+
+            totalCount++;
+            DateTimeOffset failureAt = item.Value.DeliveryFailure?.FirstFailure ?? item.Value.CapturedAtUtc;
+            oldestFailureAt = oldestFailureAt is null || failureAt < oldestFailureAt ? failureAt : oldestFailureAt;
+        }
+
+        return new DeadLetterCountResult(totalCount) { OldestFailureAt = oldestFailureAt };
+    }
+
+    /// <inheritdoc/>
     public async Task<DeadLetterListResult> ListAsync(DeadLetterListRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -252,6 +330,57 @@ public sealed class DeadLetterDrainActor(
         int totalCount = 0;
         DateTimeOffset? oldestFailureAt = null;
         int? nextOffset = null;
+        if (TryGetValidEntries(index, out IReadOnlyList<DeadLetterIndexEntry> entries))
+        {
+            for (int rawIndex = 0; rawIndex < entries.Count; rawIndex++)
+            {
+                DeadLetterIndexEntry entry = entries[rawIndex];
+                if (request.TenantId is not null && !TenantMatches(entry.TenantId, request.TenantId))
+                {
+                    continue;
+                }
+
+                if (!IsOpenState(entry.State))
+                {
+                    continue;
+                }
+
+                totalCount++;
+                oldestFailureAt = oldestFailureAt is null || entry.FirstFailureAtUtc < oldestFailureAt
+                    ? entry.FirstFailureAtUtc
+                    : oldestFailureAt;
+                if (rawIndex < request.Offset)
+                {
+                    continue;
+                }
+
+                if (page.Count < request.Count)
+                {
+                    ConditionalValue<DeadLetterRecord> item = await StateManager
+                        .TryGetStateAsync<DeadLetterRecord>(ItemStateName(entry.MessageId))
+                        .ConfigureAwait(false);
+                    if (!item.HasValue || item.Value.Identity?.MessageId != entry.MessageId
+                        || !item.Value.Identity.HasBoundedRetainedValues()
+                        || !Enum.IsDefined(item.Value.State)
+                        || !string.Equals(item.Value.Identity.TenantId, entry.TenantId, StringComparison.Ordinal)
+                        || !IsOpenState(item.Value.State))
+                    {
+                        throw new InvalidOperationException("The indexed subscriber poison evidence is unavailable.");
+                    }
+
+                    page.Add(ToListItem(item.Value));
+                    continue;
+                }
+
+                // The cursor points at the next entry that actually satisfies this request, not merely at the next
+                // raw index. Handing back a cursor derived from index position alone yields an empty page whenever
+                // every later entry is terminal or belongs to another tenant.
+                nextOffset ??= rawIndex;
+            }
+
+            return new DeadLetterListResult(page, totalCount, nextOffset) { OldestFailureAt = oldestFailureAt };
+        }
+
         for (int rawIndex = 0; rawIndex < index.MessageIds.Count; rawIndex++)
         {
             string messageId = index.MessageIds[rawIndex];
@@ -340,24 +469,29 @@ public sealed class DeadLetterDrainActor(
             return new DeadLetterActorActionResult(false, "action-pending");
         }
 
+        var updatedRecords = new Dictionary<string, DeadLetterRecord>(records.Count, StringComparer.Ordinal);
         foreach (DeadLetterRecord record in records)
         {
             // The attempt counter is reset here on purpose. It bounds one operator-requested replay campaign, not
             // the item's lifetime: an operator who has fixed the target is asking for a fresh budget, and carrying
             // the previous outage's attempts forward would exhaust the item on its first delivery and archive it
             // beyond recovery.
+            DeadLetterRecord updated = record with
+            {
+                State = DeadLetterReplayState.ReplayRequested,
+                ReplayAttempts = 0,
+                LastReasonCode = null,
+                ActionOperationId = operationId,
+            };
+            updatedRecords[record.Identity.MessageId] = updated;
             await StateManager
-                .SetStateAsync(
-                    ItemStateName(record.Identity.MessageId),
-                    record with
-                    {
-                        State = DeadLetterReplayState.ReplayRequested,
-                        ReplayAttempts = 0,
-                        LastReasonCode = null,
-                        ActionOperationId = operationId,
-                    })
+                .SetStateAsync(ItemStateName(record.Identity.MessageId), updated)
                 .ConfigureAwait(false);
         }
+
+        DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
+        DeadLetterIndex updatedIndex = await BuildUpdatedIndexAsync(index, updatedRecords).ConfigureAwait(false);
+        await StateManager.SetStateAsync(IndexStateName, updatedIndex).ConfigureAwait(false);
 
         var accepted = new DeadLetterActorActionResult(true, "replay-requested") { OperationId = operationId, State = operationId is null ? null : "pending" };
         if (operationId is not null)
@@ -378,6 +512,10 @@ public sealed class DeadLetterDrainActor(
         {
             // Preserve the direct actor compatibility path used by existing development consumers.
             await DrainReplayRequestsAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            await ObserveBacklogAsync().ConfigureAwait(false);
         }
 
         _telemetry.Action(_options.TopicName, "accepted", "replay-requested");
@@ -416,7 +554,8 @@ public sealed class DeadLetterDrainActor(
     {
         DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
         bool recoveryNeeded = false;
-        foreach (string messageId in index.MessageIds)
+        Dictionary<string, DeadLetterRecord>? updatedRecords = null;
+        foreach (string messageId in OpenCandidateMessageIds(index))
         {
             ConditionalValue<DeadLetterRecord> item = await StateManager
                 .TryGetStateAsync<DeadLetterRecord>(ItemStateName(messageId))
@@ -426,10 +565,15 @@ public sealed class DeadLetterDrainActor(
                 recoveryNeeded = true;
                 if (item.Value.State == DeadLetterReplayState.Replaying)
                 {
+                    DeadLetterRecord normalized = item.Value with
+                    {
+                        State = DeadLetterReplayState.ReplayRequested,
+                        LastReasonCode = "restart-recovery",
+                    };
+                    updatedRecords ??= new Dictionary<string, DeadLetterRecord>(StringComparer.Ordinal);
+                    updatedRecords[messageId] = normalized;
                     await StateManager
-                        .SetStateAsync(
-                            ItemStateName(messageId),
-                            item.Value with { State = DeadLetterReplayState.ReplayRequested, LastReasonCode = "restart-recovery" })
+                        .SetStateAsync(ItemStateName(messageId), normalized)
                         .ConfigureAwait(false);
                 }
             }
@@ -437,6 +581,12 @@ public sealed class DeadLetterDrainActor(
 
         if (recoveryNeeded)
         {
+            if (updatedRecords is not null)
+            {
+                DeadLetterIndex updatedIndex = await BuildUpdatedIndexAsync(index, updatedRecords).ConfigureAwait(false);
+                await StateManager.SetStateAsync(IndexStateName, updatedIndex).ConfigureAwait(false);
+            }
+
             await StateManager.SaveStateAsync().ConfigureAwait(false);
             await ArmReplayReminderAsync().ConfigureAwait(false);
         }
@@ -479,14 +629,24 @@ public sealed class DeadLetterDrainActor(
             return new DeadLetterActorActionResult(false, "action-pending");
         }
 
+        var updatedRecords = new Dictionary<string, DeadLetterRecord>(records.Count, StringComparer.Ordinal);
         foreach (DeadLetterRecord record in records)
         {
+            DeadLetterRecord updated = record with
+            {
+                State = DeadLetterReplayState.Archived,
+                LastReasonCode = reasonCode,
+                ActionOperationId = operationId,
+            };
+            updatedRecords[record.Identity.MessageId] = updated;
             await StateManager
-                .SetStateAsync(
-                    ItemStateName(record.Identity.MessageId),
-                    record with { State = DeadLetterReplayState.Archived, LastReasonCode = reasonCode, ActionOperationId = operationId })
+                .SetStateAsync(ItemStateName(record.Identity.MessageId), updated)
                 .ConfigureAwait(false);
         }
+
+        DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
+        DeadLetterIndex updatedIndex = await BuildUpdatedIndexAsync(index, updatedRecords).ConfigureAwait(false);
+        await StateManager.SetStateAsync(IndexStateName, updatedIndex).ConfigureAwait(false);
 
         var completed = new DeadLetterActorActionResult(true, reasonCode) { OperationId = operationId, State = operationId is null ? null : "completed" };
         if (operationId is not null)
@@ -615,7 +775,8 @@ public sealed class DeadLetterDrainActor(
     private async Task DrainReplayRequestsAsync()
     {
         DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
-        foreach (string messageId in index.MessageIds)
+        IReadOnlyList<string> candidates = [.. OpenCandidateMessageIds(index)];
+        foreach (string messageId in candidates)
         {
             ConditionalValue<DeadLetterRecord> item = await StateManager
                 .TryGetStateAsync<DeadLetterRecord>(ItemStateName(messageId))
@@ -633,7 +794,12 @@ public sealed class DeadLetterDrainActor(
                     : item.Value.ReplayAttempts + 1,
                 LastReasonCode = null,
             };
+            index = await BuildUpdatedIndexAsync(
+                index,
+                new Dictionary<string, DeadLetterRecord>(StringComparer.Ordinal) { [messageId] = replaying })
+                .ConfigureAwait(false);
             await StateManager.SetStateAsync(ItemStateName(messageId), replaying).ConfigureAwait(false);
+            await StateManager.SetStateAsync(IndexStateName, index).ConfigureAwait(false);
             await StateManager.SaveStateAsync().ConfigureAwait(false);
 
             string? failure = null;
@@ -648,19 +814,23 @@ public sealed class DeadLetterDrainActor(
 
             bool exhausted = failure is not null && replaying.ReplayAttempts >= _options.MaxReplayAttempts;
             string reason = failure ?? "target-acknowledged";
-            await StateManager.SetStateAsync(ItemStateName(messageId), replaying with
+            DeadLetterRecord completed = replaying with
             {
                 State = failure is null ? DeadLetterReplayState.Replayed
                     : exhausted ? DeadLetterReplayState.Archived : DeadLetterReplayState.ReplayRequested,
                 LastReasonCode = exhausted ? ReplayExhaustedPrefix + reason : reason,
-            }).ConfigureAwait(false);
+            };
+            index = await BuildUpdatedIndexAsync(
+                index,
+                new Dictionary<string, DeadLetterRecord>(StringComparer.Ordinal) { [messageId] = completed })
+                .ConfigureAwait(false);
+            await StateManager.SetStateAsync(ItemStateName(messageId), completed).ConfigureAwait(false);
+            await StateManager.SetStateAsync(IndexStateName, index).ConfigureAwait(false);
             await StageReplayActionOutcomeAsync(replaying.ActionOperationId).ConfigureAwait(false);
             await StateManager.SaveStateAsync().ConfigureAwait(false);
             _telemetry.Action(_options.TopicName, failure is null ? "replayed" : exhausted ? "exhausted" : "retryable", reason);
         }
 
-        // Observed once per drain rather than once per item: the observation rescans the whole backlog, so
-        // doing it inside the loop makes a drain quadratic in retained items.
         await ObserveBacklogAsync().ConfigureAwait(false);
 
         if (!await HasReplayRequestsAsync().ConfigureAwait(false))
@@ -679,6 +849,11 @@ public sealed class DeadLetterDrainActor(
     private async Task<bool> HasReplayRequestsAsync()
     {
         DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
+        if (TryGetValidEntries(index, out IReadOnlyList<DeadLetterIndexEntry> entries))
+        {
+            return entries.Any(static entry => entry.State == DeadLetterReplayState.ReplayRequested);
+        }
+
         foreach (string messageId in index.MessageIds)
         {
             ConditionalValue<DeadLetterRecord> item = await StateManager
@@ -696,29 +871,31 @@ public sealed class DeadLetterDrainActor(
     private async Task NormalizeReplayingAsync()
     {
         DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
-        bool changed = false;
-        foreach (string messageId in index.MessageIds)
+        Dictionary<string, DeadLetterRecord>? updatedRecords = null;
+        foreach (string messageId in OpenCandidateMessageIds(index))
         {
             ConditionalValue<DeadLetterRecord> item = await StateManager
                 .TryGetStateAsync<DeadLetterRecord>(ItemStateName(messageId))
                 .ConfigureAwait(false);
             if (item.HasValue && item.Value.State == DeadLetterReplayState.Replaying)
             {
+                DeadLetterRecord normalized = item.Value with
+                {
+                    State = DeadLetterReplayState.ReplayRequested,
+                    LastReasonCode = "restart-recovery",
+                };
+                updatedRecords ??= new Dictionary<string, DeadLetterRecord>(StringComparer.Ordinal);
+                updatedRecords[messageId] = normalized;
                 await StateManager
-                    .SetStateAsync(
-                        ItemStateName(messageId),
-                        item.Value with
-                        {
-                            State = DeadLetterReplayState.ReplayRequested,
-                            LastReasonCode = "restart-recovery",
-                        })
+                    .SetStateAsync(ItemStateName(messageId), normalized)
                     .ConfigureAwait(false);
-                changed = true;
             }
         }
 
-        if (changed)
+        if (updatedRecords is not null)
         {
+            DeadLetterIndex updatedIndex = await BuildUpdatedIndexAsync(index, updatedRecords).ConfigureAwait(false);
+            await StateManager.SetStateAsync(IndexStateName, updatedIndex).ConfigureAwait(false);
             await StateManager.SaveStateAsync().ConfigureAwait(false);
         }
     }
@@ -728,6 +905,25 @@ public sealed class DeadLetterDrainActor(
         DeadLetterIndex index = await ReadIndexAsync().ConfigureAwait(false);
         int count = 0;
         DateTimeOffset? oldest = null;
+        if (TryGetValidEntries(index, out IReadOnlyList<DeadLetterIndexEntry> entries))
+        {
+            foreach (DeadLetterIndexEntry entry in entries)
+            {
+                if (!IsOpenState(entry.State))
+                {
+                    continue;
+                }
+
+                count++;
+                oldest = oldest is null || entry.CapturedAtUtc < oldest.Value
+                    ? entry.CapturedAtUtc
+                    : oldest;
+            }
+
+            _telemetry.SetBacklog(_options.TopicName, count, oldest);
+            return;
+        }
+
         foreach (string messageId in index.MessageIds)
         {
             ConditionalValue<DeadLetterRecord> item = await StateManager
@@ -798,9 +994,137 @@ public sealed class DeadLetterDrainActor(
         return index.HasValue ? index.Value : DeadLetterIndex.Empty;
     }
 
+    private async Task<DeadLetterIndex> BuildUpdatedIndexAsync(
+        DeadLetterIndex index,
+        IReadOnlyDictionary<string, DeadLetterRecord>? updatedRecords,
+        DeadLetterRecord? appendedRecord = null)
+    {
+        string[] messageIds = appendedRecord is null
+            ? [.. index.MessageIds]
+            : [.. index.MessageIds, appendedRecord.Identity.MessageId];
+
+        if (TryGetValidEntries(index, out IReadOnlyList<DeadLetterIndexEntry> existingEntries))
+        {
+            var entries = new DeadLetterIndexEntry[messageIds.Length];
+            for (int i = 0; i < existingEntries.Count; i++)
+            {
+                DeadLetterIndexEntry current = existingEntries[i];
+                entries[i] = updatedRecords is not null && updatedRecords.TryGetValue(current.MessageId, out DeadLetterRecord? updated)
+                    ? ToIndexEntry(updated)
+                    : current;
+            }
+
+            if (appendedRecord is not null)
+            {
+                entries[^1] = ToIndexEntry(appendedRecord);
+            }
+
+            return new DeadLetterIndex(messageIds) { Entries = entries };
+        }
+
+        // Upgrade legacy persisted indexes on mutation when every existing item is readable and valid.
+        // If any legacy item is missing or corrupted, preserve Entries = null so read paths stay fail-closed.
+        var rebuilt = new DeadLetterIndexEntry[messageIds.Length];
+        for (int i = 0; i < index.MessageIds.Count; i++)
+        {
+            string messageId = index.MessageIds[i];
+            if (updatedRecords is not null && updatedRecords.TryGetValue(messageId, out DeadLetterRecord? updated))
+            {
+                rebuilt[i] = ToIndexEntry(updated);
+                continue;
+            }
+
+            ConditionalValue<DeadLetterRecord> item = await StateManager
+                .TryGetStateAsync<DeadLetterRecord>(ItemStateName(messageId))
+                .ConfigureAwait(false);
+            if (!item.HasValue
+                || item.Value.Identity?.MessageId != messageId
+                || !item.Value.Identity.HasBoundedRetainedValues()
+                || !Enum.IsDefined(item.Value.State))
+            {
+                return new DeadLetterIndex(messageIds);
+            }
+
+            rebuilt[i] = ToIndexEntry(item.Value);
+        }
+
+        if (appendedRecord is not null)
+        {
+            rebuilt[^1] = ToIndexEntry(appendedRecord);
+        }
+
+        return new DeadLetterIndex(messageIds) { Entries = rebuilt };
+    }
+
+    private static IEnumerable<string> OpenCandidateMessageIds(DeadLetterIndex index)
+    {
+        if (TryGetValidEntries(index, out IReadOnlyList<DeadLetterIndexEntry> entries))
+        {
+            foreach (DeadLetterIndexEntry entry in entries)
+            {
+                if (IsOpenState(entry.State))
+                {
+                    yield return entry.MessageId;
+                }
+            }
+
+            yield break;
+        }
+
+        foreach (string messageId in index.MessageIds)
+        {
+            yield return messageId;
+        }
+    }
+
+    private static bool TryGetValidEntries(
+        DeadLetterIndex index,
+        out IReadOnlyList<DeadLetterIndexEntry> entries)
+    {
+        if (index.MessageIds.Count == 0)
+        {
+            entries = [];
+            return true;
+        }
+
+        if (index.Entries is not { } candidate || candidate.Count != index.MessageIds.Count)
+        {
+            entries = [];
+            return false;
+        }
+
+        for (int i = 0; i < candidate.Count; i++)
+        {
+            DeadLetterIndexEntry? entry = candidate[i];
+            if (entry is null
+                || !string.Equals(entry.MessageId, index.MessageIds[i], StringComparison.Ordinal)
+                || !DeadLetterSafeIdentity.IsValidValue(entry.MessageId)
+                || (entry.TenantId is not null && !DeadLetterSafeIdentity.IsValidValue(entry.TenantId))
+                || !Enum.IsDefined(entry.State))
+            {
+                entries = [];
+                return false;
+            }
+        }
+
+        entries = candidate;
+        return true;
+    }
+
+    private static DeadLetterIndexEntry ToIndexEntry(DeadLetterRecord record)
+        => new(
+            record.Identity.MessageId,
+            record.Identity.TenantId,
+            record.CapturedAtUtc,
+            record.DeliveryFailure?.FirstFailure ?? record.CapturedAtUtc,
+            record.State);
+
     private static bool TenantMatches(DeadLetterSafeIdentity identity, string tenantId)
+        => TenantMatches(identity.TenantId, tenantId);
+
+    private static bool TenantMatches(string? recordTenantId, string tenantId)
         => string.Equals(
-            identity.TenantId ?? DeadLetterSafeIdentity.UnidentifiedTenantId,
+            recordTenantId ?? DeadLetterSafeIdentity.UnidentifiedTenantId,
             tenantId,
             StringComparison.Ordinal);
 

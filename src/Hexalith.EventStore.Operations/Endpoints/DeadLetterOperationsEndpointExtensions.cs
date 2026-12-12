@@ -216,8 +216,8 @@ internal static class DeadLetterOperationsEndpointExtensions
 
         try
         {
-            DeadLetterListResult result = await Actor(actorProxyFactory, options.Value)
-                .ListAsync(new DeadLetterListRequest(tenantId, 1, 0))
+            DeadLetterCountResult result = await Actor(actorProxyFactory, options.Value)
+                .CountAsync(new DeadLetterCountRequest(tenantId))
                 .WaitAsync(request.HttpContext.RequestAborted).ConfigureAwait(false);
             if (!detailed)
             {

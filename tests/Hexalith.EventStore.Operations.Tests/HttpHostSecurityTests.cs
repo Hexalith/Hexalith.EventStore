@@ -173,7 +173,7 @@ public sealed partial class HttpHostSecurityTests
     public async Task SummaryRequiresAuthorizedScopeAndReturnsOldestVisibleAge()
     {
         IDeadLetterDrainActor actor = Substitute.For<IDeadLetterDrainActor>();
-        actor.ListAsync(Arg.Any<DeadLetterListRequest>()).Returns(new DeadLetterListResult([], 1, null)
+        actor.CountAsync(Arg.Any<DeadLetterCountRequest>()).Returns(new DeadLetterCountResult(1)
         {
             OldestFailureAt = DateTimeOffset.UtcNow.AddMinutes(-2),
         });
@@ -191,7 +191,7 @@ public sealed partial class HttpHostSecurityTests
         DeadLetterSummary summary = (await response.Content.ReadFromJsonAsync<DeadLetterSummary>()).ShouldNotBeNull();
         summary.Count.ShouldBe(1);
         summary.OldestAge.ShouldNotBeNull().ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMinutes(2));
-        _ = await actor.Received(1).ListAsync(new DeadLetterListRequest("tenant-a", 1, 0));
+        _ = await actor.Received(1).CountAsync(new DeadLetterCountRequest("tenant-a"));
     }
 
     [Fact]
@@ -295,6 +295,8 @@ public sealed partial class HttpHostSecurityTests
         IDeadLetterDrainActor actor = Substitute.For<IDeadLetterDrainActor>();
         _ = actor.ListAsync(Arg.Any<DeadLetterListRequest>())
             .Returns(Task.FromException<DeadLetterListResult>(new InvalidOperationException("private store information")));
+        _ = actor.CountAsync(Arg.Any<DeadLetterCountRequest>())
+            .Returns(Task.FromException<DeadLetterCountResult>(new InvalidOperationException("private store information")));
         await using WebApplicationFactory<Program> factory = Factory(actor);
         using HttpClient client = factory.CreateClient();
         using var request = Authorized(HttpMethod.Get, path, "read-only");
