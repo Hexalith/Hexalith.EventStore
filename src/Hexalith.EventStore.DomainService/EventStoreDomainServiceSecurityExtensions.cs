@@ -126,16 +126,34 @@ public static class EventStoreDomainServiceSecurityExtensions
         properties[marker] = true;
         app.Use(async (context, next) =>
         {
-            if (context.GetEndpoint() is RouteEndpoint endpoint)
+            if (context.GetEndpoint() is { } endpoint)
             {
-                bool canonical = EventStoreDomainServiceRoutes.TryGet(endpoint.RoutePattern.RawText, out EventStoreDomainServiceRoute? route);
-                bool canonicalPostWithoutGuard = canonical
-                    && (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>() is not { } methods
-                        || methods.HttpMethods.Count == 0 || methods.HttpMethods.Contains(HttpMethods.Post, StringComparer.OrdinalIgnoreCase))
+                RouteOptions? hostRouteOptions = context.RequestServices.GetService<IOptions<RouteOptions>>()?.Value;
+                IReadOnlyList<EventStoreDomainServiceRoute> canonicalRoutes =
+                    EventStoreDomainServiceRouteMatcher.GetEffectiveCanonicalRoutes(context, endpoint, hostRouteOptions);
+                bool canonicalPostWithoutGuard = canonicalRoutes.Count > 0
+                    && (HttpMethods.IsPost(context.Request.Method) || EventStoreDomainServiceRouteMatcher.AllowsPost(endpoint))
                     && endpoint.Metadata.GetMetadata<DomainRouteCatalogGuardMetadata>() is null;
-                if (canonicalPostWithoutGuard || EventStoreDomainServiceEndpointInventory.Validate([endpoint], fallbackPolicy: null).Count > 0
-                    || (canonical && !await EventStoreDomainServiceEndpointInventory.HasCanonicalOperationPolicyAsync(
-                        route!, context.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>()).ConfigureAwait(false)))
+
+                bool inventoryViolation = canonicalPostWithoutGuard
+                    || EventStoreDomainServiceEndpointInventory.ValidateSelectedEndpoint(context, endpoint, canonicalRoutes, hostRouteOptions).Count > 0;
+
+                if (!inventoryViolation && canonicalRoutes.Count > 0)
+                {
+                    IAuthorizationPolicyProvider policyProvider = context.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>();
+                    HashSet<string> checkedPolicies = new(StringComparer.Ordinal);
+                    foreach (EventStoreDomainServiceRoute route in canonicalRoutes)
+                    {
+                        if (checkedPolicies.Add(route.Policy)
+                            && !await EventStoreDomainServiceEndpointInventory.HasCanonicalOperationPolicyAsync(route, policyProvider).ConfigureAwait(false))
+                        {
+                            inventoryViolation = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (inventoryViolation)
                 {
                     Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogRefusalDiagnostics.Report(
                         context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("Hexalith.EventStore.DomainService.Security"),

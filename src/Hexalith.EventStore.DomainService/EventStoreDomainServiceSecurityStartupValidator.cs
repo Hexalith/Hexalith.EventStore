@@ -26,7 +26,8 @@ internal sealed partial class EventStoreDomainServiceSecurityStartupValidator(
     IOptionsMonitor<JwtBearerAuthenticationOptions> contractOptions,
     IConfiguration configuration,
     IHostEnvironment environment,
-    ILogger<EventStoreDomainServiceSecurityStartupValidator> logger) : IHostedLifecycleService
+    ILogger<EventStoreDomainServiceSecurityStartupValidator> logger,
+    IOptions<RouteOptions>? routeOptions = null) : IHostedLifecycleService
 {
     /// <inheritdoc />
     public async Task StartingAsync(CancellationToken cancellationToken)
@@ -34,19 +35,33 @@ internal sealed partial class EventStoreDomainServiceSecurityStartupValidator(
         IEndpointRouteBuilder? endpoints = endpointSource.Endpoints;
         if (endpoints is not null)
         {
+            RouteOptions? hostRouteOptions = routeOptions?.Value;
             var inventory = endpoints.DataSources.SelectMany(static source => source.Endpoints).ToArray();
-            List<string> violations = [.. EventStoreDomainServiceEndpointInventory.Validate(inventory, authorizationOptions.Value.FallbackPolicy)];
+            List<string> violations = [.. EventStoreDomainServiceEndpointInventory.Validate(inventory, authorizationOptions.Value.FallbackPolicy, hostRouteOptions)];
             foreach (RouteEndpoint endpoint in inventory.OfType<RouteEndpoint>())
             {
-                var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>();
-                if (EventStoreDomainServiceRoutes.TryGet(endpoint.RoutePattern.RawText, out EventStoreDomainServiceRoute? route))
+                IReadOnlyList<EventStoreDomainServiceRoute> canonicalRoutes =
+                    EventStoreDomainServiceRouteMatcher.GetMatchedCanonicalRoutes(endpoint, hostRouteOptions);
+                if (canonicalRoutes.Count == 0)
                 {
-                    if ((methods is null || methods.HttpMethods.Count == 0 || methods.HttpMethods.Contains("POST", StringComparer.OrdinalIgnoreCase))
-                        && endpoint.Metadata.GetMetadata<DomainRouteCatalogGuardMetadata>() is null)
-                        violations.Add($"{endpoint.RoutePattern.RawText}: canonical POST overrides must install the receiver catalog guard via RequireEventStoreDomainServicePolicy().");
+                    continue;
+                }
 
-                    if (!await EventStoreDomainServiceEndpointInventory.HasCanonicalOperationPolicyAsync(route!, policyProvider).ConfigureAwait(false))
-                        violations.Add($"{route!.Route}: the resolved policy must require the cataloged workload operation.");
+                if (EventStoreDomainServiceRouteMatcher.AllowsPost(endpoint)
+                    && endpoint.Metadata.GetMetadata<DomainRouteCatalogGuardMetadata>() is null)
+                {
+                    string displayRoute = EventStoreDomainServiceRouteMatcher.GetDisplayRoute(endpoint.RoutePattern);
+                    violations.Add($"{displayRoute}: canonical POST overrides must install the receiver catalog guard via RequireEventStoreDomainServicePolicy().");
+                }
+
+                HashSet<string> checkedPolicies = new(StringComparer.Ordinal);
+                foreach (EventStoreDomainServiceRoute route in canonicalRoutes)
+                {
+                    if (checkedPolicies.Add(route.Policy)
+                        && !await EventStoreDomainServiceEndpointInventory.HasCanonicalOperationPolicyAsync(route, policyProvider).ConfigureAwait(false))
+                    {
+                        violations.Add($"{route.Route}: the resolved policy must require the cataloged workload operation.");
+                    }
                 }
             }
             if (violations.Count > 0)
