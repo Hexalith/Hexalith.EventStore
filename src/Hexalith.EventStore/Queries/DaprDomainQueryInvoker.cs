@@ -101,7 +101,14 @@ public sealed class DaprDomainQueryInvoker : IDomainQueryInvoker {
                 registration.AppId,
                 committed?.Target.Method ?? QueryMethodName,
                 query);
-            if (query.CallerAuthority is not null) httpRequest.Options.Set(QueryCallerAuthorityBinding.RequestBindings, QueryCallerAuthorityBinding.Bind(query));
+            if (query.CallerAuthority is not null)
+            {
+                httpRequest.Options.Set(QueryCallerAuthorityBinding.RequestBindings, QueryCallerAuthorityBinding.Bind(query));
+            }
+            else if (query.IsGlobalAdmin && !string.IsNullOrWhiteSpace(query.UserId))
+            {
+                httpRequest.Options.Set(QueryActorAuthorityBinding.RequestBindings, QueryActorAuthorityBinding.Bind(query));
+            }
             HttpClient httpClient = httpClientFactory.CreateClient(HttpClientName);
             long requestStarted = _clock.GetTimestamp();
             using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);

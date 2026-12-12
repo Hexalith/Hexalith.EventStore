@@ -311,6 +311,49 @@ public sealed class CatalogReceiverScopeTests
         (await fixture.Store.ReadAsync(default)).State.Leases.ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData("user", "tenant-a", "tenants", true)]
+    [InlineData("other-user", "tenant-a", "tenants", false)]
+    [InlineData("user", "tenant-b", "tenants", false)]
+    [InlineData("user", "tenant-a", "other-domain", false)]
+    public async Task QueryRouteEnforcesSuppliedSignedActorAndScopeBindingsBeforeCatalogAdmission(
+        string boundActor,
+        string boundTenant,
+        string boundDomain,
+        bool accepted)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        var candidate = fixture.Candidate();
+        await fixture.ActivateAsync(candidate);
+        int index = Array.FindIndex(fixture.Hosts, host => host.AppId == "tenants");
+        var guard = new DomainRouteCatalogGuard(
+            fixture.Authorities[index],
+            Options.Create(new RouteCatalogHostOptions { Identity = fixture.Hosts[index] }));
+        var query = new QueryEnvelope("tenant-a", "tenants", "aggregate", "get-tenant", "{}"u8.ToArray(), "correlation", "user", isGlobalAdmin: true);
+        var invocation = Context("query", query, candidate.RootDigest, "1");
+        invocation.HttpContext.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+        [
+            new System.Security.Claims.Claim(Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "eventstore"),
+            new System.Security.Claims.Claim(Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.OperationClaimType, Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadOperations.DomainServiceQuery),
+            new System.Security.Claims.Claim(Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType, boundActor),
+            new System.Security.Claims.Claim(Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType, boundTenant),
+            new System.Security.Claims.Claim(Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType, boundDomain),
+        ],
+        Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.WorkloadScheme));
+
+        if (accepted)
+        {
+            await using var lease = await guard.AcquireAsync(invocation);
+            lease.ShouldNotBeNull();
+        }
+        else
+        {
+            _ = await Should.ThrowAsync<DomainRouteCatalogForbiddenAuxiliaryRequestException>(() => guard.AcquireAsync(invocation));
+        }
+
+        (await fixture.Store.ReadAsync(default)).State.Leases.ShouldBeEmpty();
+    }
+
     private static DomainServiceRequest Command() => new(new("01ARZ3NDEKTSV4RRFFQ69G5FAV", "tenant-a", "counter", "aggregate", "increment-counter", "{}"u8.ToArray(), "correlation", null, "user", null), null);
 
     private static EndpointFilterInvocationContext Context(string method, object body, string root, string epoch)

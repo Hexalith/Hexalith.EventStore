@@ -351,7 +351,15 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
         {
             Content = JsonContent.Create(query, options: JsonSerializerOptions.Web),
         };
-        AddInternalHeaders(queryRequest, Assertion([EventStoreWorkloadOperations.DomainServiceQuery]), [ChannelToken]);
+        AddInternalHeaders(
+            queryRequest,
+            Assertion(
+                [EventStoreWorkloadOperations.DomainServiceQuery],
+                extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType] = "acting-user",
+                }),
+            [ChannelToken]);
 
         int commandLogStart = logs.Messages.Count;
         using HttpResponseMessage commandResponse = await client.SendAsync(command, TestContext.Current.CancellationToken);
@@ -519,7 +527,15 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
         {
             Content = JsonContent.Create(query, options: JsonSerializerOptions.Web),
         };
-        AddInternalHeaders(request, Assertion([EventStoreWorkloadOperations.DomainServiceQuery]), [ChannelToken]);
+        AddInternalHeaders(
+            request,
+            Assertion(
+                [EventStoreWorkloadOperations.DomainServiceQuery],
+                extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType] = "acting-user",
+                }),
+            [ChannelToken]);
 
         using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
 
@@ -528,7 +544,26 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
         // The protected query pipeline suppresses detailed diagnostics, including administrator assertion logs.
         logs.Entries.ShouldNotContain(static entry => entry.EventId.Id == 5521);
         using IServiceScope scope = app.Services.CreateScope();
-        QueryEnvelope rebuilt = await DomainServiceAdministratorAssertions.RebuildAsync(scope.ServiceProvider, query, TestContext.Current.CancellationToken);
+        IHttpContextAccessor httpContextAccessor = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+        httpContextAccessor.HttpContext = new DefaultHttpContext
+        {
+            User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                [
+                    new System.Security.Claims.Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, Caller),
+                    new System.Security.Claims.Claim(EventStoreWorkloadAuthenticationDefaults.OperationClaimType, EventStoreWorkloadOperations.DomainServiceQuery),
+                    new System.Security.Claims.Claim(EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType, "acting-user"),
+                ],
+                EventStoreWorkloadAuthenticationDefaults.WorkloadScheme)),
+        };
+        QueryEnvelope rebuilt;
+        try
+        {
+            rebuilt = await DomainServiceAdministratorAssertions.RebuildAsync(scope.ServiceProvider, query, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            httpContextAccessor.HttpContext = null;
+        }
         rebuilt.IsGlobalAdmin.ShouldBe(verifier == "allow");
         var removals = logs.Entries.Where(static entry => entry.EventId.Id == 5521).ToArray();
         if (verifier == "allow") removals.ShouldBeEmpty();

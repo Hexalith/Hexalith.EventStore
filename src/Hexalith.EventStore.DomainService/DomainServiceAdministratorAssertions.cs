@@ -112,15 +112,37 @@ public static partial class DomainServiceAdministratorAssertions
     }
 
     /// <summary>
-    /// Returns the query with its administrator assertion cleared unless current authority is verified.
+    /// Returns the query with its administrator assertion cleared unless authenticated actor binding and current
+    /// authority are verified.
     /// </summary>
     /// <param name="serviceProvider">The request service provider.</param>
     /// <param name="query">The inbound query.</param>
     /// <param name="cancellationToken">A cancellation token.</param>
     /// <returns>The query carrying only verified administrator context.</returns>
-    public static async Task<QueryEnvelope> RebuildAsync(
+    public static Task<QueryEnvelope> RebuildAsync(
         IServiceProvider serviceProvider,
         QueryEnvelope query,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(serviceProvider);
+        ArgumentNullException.ThrowIfNull(query);
+        HttpContext? httpContext = serviceProvider.GetService<IHttpContextAccessor>()?.HttpContext;
+        return RebuildAsync(serviceProvider, query, httpContext, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the query with its administrator assertion cleared unless authenticated actor binding and current
+    /// authority are verified before any administrator membership lookup runs.
+    /// </summary>
+    /// <param name="serviceProvider">The request service provider.</param>
+    /// <param name="query">The inbound query.</param>
+    /// <param name="httpContext">The current HTTP context carrying the authenticated workload principal, if any.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>The query carrying only verified administrator context.</returns>
+    internal static async Task<QueryEnvelope> RebuildAsync(
+        IServiceProvider serviceProvider,
+        QueryEnvelope query,
+        HttpContext? httpContext,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(serviceProvider);
@@ -130,32 +152,29 @@ public static partial class DomainServiceAdministratorAssertions
             return query;
         }
 
-        (bool verified, bool hasVerifier) = await VerifyAsync(
-            serviceProvider,
-            new DomainServiceAdministratorClaim(query.TenantId, query.Domain, query.UserId, query.CorrelationId),
-            cancellationToken).ConfigureAwait(false);
+        IDomainServiceAdministratorVerifier[] verifiers = [.. serviceProvider.GetServices<IDomainServiceAdministratorVerifier>()];
+        bool hasVerifier = verifiers.Length > 0;
+        bool verified = false;
+        if (hasVerifier
+            && DomainQueryActorBinding.TryVerifyAdministratorActor(
+                serviceProvider,
+                httpContext?.User,
+                query,
+                out _))
+        {
+            verified = await VerifyWithVerifiersAsync(
+                verifiers,
+                new DomainServiceAdministratorClaim(query.TenantId, query.Domain, query.UserId, query.CorrelationId),
+                cancellationToken).ConfigureAwait(false);
+        }
+
         if (verified)
         {
             return query;
         }
 
-        RecordAssertionRemoved(serviceProvider, hasVerifier, query.CorrelationId);
+        RecordAssertionRemoved(serviceProvider, hasVerifier, query.CorrelationId, httpContext);
         return query with { IsGlobalAdmin = false };
-    }
-
-    private static async Task<(bool Verified, bool HasVerifier)> VerifyAsync(
-        IServiceProvider serviceProvider,
-        DomainServiceAdministratorClaim claim,
-        CancellationToken cancellationToken)
-    {
-        IDomainServiceAdministratorVerifier[] verifiers = [.. serviceProvider.GetServices<IDomainServiceAdministratorVerifier>()];
-        if (verifiers.Length == 0 || string.IsNullOrWhiteSpace(claim.UserId))
-        {
-            return (false, verifiers.Length > 0);
-        }
-
-        bool verified = await VerifyWithVerifiersAsync(verifiers, claim, cancellationToken).ConfigureAwait(false);
-        return (verified, true);
     }
 
     private static async Task<bool> VerifyWithVerifiersAsync(

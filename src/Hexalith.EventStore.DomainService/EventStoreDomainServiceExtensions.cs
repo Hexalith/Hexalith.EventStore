@@ -459,6 +459,15 @@ public static class EventStoreDomainServiceExtensions {
         _ = app.MapPost(
             "/query",
             async (QueryEnvelope query, HttpContext httpContext, IServiceProvider serviceProvider, CancellationToken cancellationToken) => {
+                bool hasQueryAuthorityBinding = query.CallerAuthority is not null
+                    || httpContext.User.HasClaim(static claim => string.Equals(claim.Type, QueryCallerAuthorityBinding.DigestClaim, StringComparison.Ordinal));
+                if (!hasQueryAuthorityBinding
+                    && !DomainQueryActorBinding.TryValidateSuppliedBindings(httpContext.User, query, out string? queryBindingDenial))
+                {
+                    DomainQueryActorBinding.RecordDenial(httpContext, queryBindingDenial!, StatusCodes.Status403Forbidden);
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
                 QueryResult result;
                 try {
                     result = await DomainQueryDispatcher.ExecuteWithAdministratorVerificationAsync(

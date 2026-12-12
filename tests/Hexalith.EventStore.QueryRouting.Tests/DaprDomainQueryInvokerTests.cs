@@ -5,6 +5,7 @@ using Dapr.Client;
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Queries;
 using Hexalith.EventStore.Server.DomainServices;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -40,6 +41,55 @@ public sealed class DaprDomainQueryInvokerTests {
 
         capture.Authorization.ShouldBeNull();
         capture.RequestUri!.AbsolutePath.ShouldEndWith("/invoke/projects-app/method/query");
+        capture.QueryActorBindings.ShouldBeNull();
+        capture.QueryCallerAuthorityBindings.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// Story 5.5 (QF-1): legacy queries carrying <see cref="QueryEnvelope.IsGlobalAdmin"/> attach
+    /// <see cref="QueryActorAuthorityBinding.RequestBindings"/>, while queries with
+    /// <see cref="QueryEnvelope.CallerAuthority"/> continue to attach <see cref="QueryCallerAuthorityBinding.RequestBindings"/>.
+    /// </summary>
+    /// <param name="hasCallerAuthority">Whether the query carries an explicit <see cref="QueryCallerAuthority"/>.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvokeAsync_AdminHintQuery_AttachesAppropriateActorOrCallerAuthorityBindings(bool hasCallerAuthority) {
+        using DaprClient daprClient = new DaprClientBuilder().Build();
+        IDomainServiceResolver resolver = Substitute.For<IDomainServiceResolver>();
+        _ = resolver
+            .ResolveAsync("tenant-a", "projects", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(new DomainServiceRegistration("projects-app", "process", "tenant-a", "projects", null));
+        var capture = new QueryRequestCaptureHandler();
+        using var httpClient = new HttpClient(capture);
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = httpClientFactory.CreateClient(Arg.Any<string>()).Returns(httpClient);
+        var invoker = new DaprDomainQueryInvoker(
+            daprClient,
+            httpClientFactory,
+            resolver,
+            NullLogger<DaprDomainQueryInvoker>.Instance);
+        QueryEnvelope query = Query() with
+        {
+            IsGlobalAdmin = true,
+            OriginalActorId = hasCallerAuthority ? "actor-1" : null,
+            CallerAuthority = hasCallerAuthority ? new QueryCallerAuthority("authenticated-caller", ["Reader"], []) : null,
+        };
+
+        _ = await invoker.InvokeAsync(query, TestContext.Current.CancellationToken);
+
+        if (hasCallerAuthority) {
+            capture.QueryCallerAuthorityBindings.ShouldNotBeNull();
+            capture.QueryCallerAuthorityBindings[QueryCallerAuthorityBinding.DigestClaim].ShouldNotBeNullOrWhiteSpace();
+            capture.QueryActorBindings.ShouldBeNull();
+        }
+        else {
+            capture.QueryActorBindings.ShouldNotBeNull();
+            capture.QueryActorBindings[EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType].ShouldBe("tenant-a");
+            capture.QueryActorBindings[EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType].ShouldBe("projects");
+            capture.QueryActorBindings[EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType].ShouldBe("actor-1");
+            capture.QueryCallerAuthorityBindings.ShouldBeNull();
+        }
     }
 
     [Fact]

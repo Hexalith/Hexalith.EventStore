@@ -86,6 +86,12 @@ internal sealed class DomainRouteCatalogGuard(IRouteCatalogAuthority authority, 
                     if (!known) _ = ValidateCommand(snapshot, appId, method, request);
                     break;
                 case QueryEnvelope query:
+                    if (!DomainQueryActorBinding.TryValidateSuppliedBindings(context.HttpContext.User, query, out string? queryBindingDenial))
+                    {
+                        DomainQueryActorBinding.RecordDenial(context.HttpContext, queryBindingDenial!, StatusCodes.Status403Forbidden);
+                        throw new DomainRouteCatalogForbiddenAuxiliaryRequestException();
+                    }
+
                     var selected = snapshot.Resolve("query", query.TenantId, query.Domain, query.QueryType);
                     if (selected.Target.AppId != appId || selected.Target.Method != method || selected.Declaration.Execution!.TargetKind != "domain-service")
                         throw new RouteCatalogUnavailableException("The query was sent to a different target.");

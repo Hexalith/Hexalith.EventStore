@@ -166,6 +166,56 @@ public sealed partial class DomainServiceWorkloadAssertionHandlerTests
     }
 
     /// <summary>
+    /// Story 5.5 (QF-1): when a legacy query invocation carries <see cref="QueryActorAuthorityBinding.RequestBindings"/>,
+    /// the handler passes actor/tenant/domain bindings whenever the issuer can bind resources, and falls back to an
+    /// unbound operation assertion when the issuer does not support resource bindings (such as standard OIDC).
+    /// </summary>
+    /// <param name="canBindResources">Whether the configured workload issuer supports resource bindings.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SendAsync_QueryActorBindings_AreForwardedOnlyWhenIssuerCanBindResources(bool canBindResources)
+    {
+        IWorkloadAssertionIssuer issuer = Substitute.For<IWorkloadAssertionIssuer>();
+        _ = issuer.CanBindResources.Returns(canBindResources);
+        _ = issuer.IssueAsync(Arg.Any<WorkloadAssertionRequest>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult<string?>("bound-or-unbound-query-assertion"));
+        var capture = new CapturingHandler();
+        using var handler = new DomainServiceWorkloadAssertionHandler(IssuerProvider(issuer))
+        {
+            InnerHandler = capture,
+        };
+        using var invoker = new HttpMessageInvoker(handler);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:3501/v1.0/invoke/widget/method/query");
+        var query = new Hexalith.EventStore.Contracts.Queries.QueryEnvelope(
+            "tenant-a",
+            "widget",
+            "widget-1",
+            "GetWidget",
+            [],
+            "corr-q1",
+            "admin-user",
+            isGlobalAdmin: true);
+        request.Options.Set(QueryActorAuthorityBinding.RequestBindings, QueryActorAuthorityBinding.Bind(query));
+
+        using HttpResponseMessage response = await invoker.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        capture.Assertions.ShouldBe(["bound-or-unbound-query-assertion"]);
+        _ = await issuer.Received(1).IssueAsync(
+            Arg.Is<WorkloadAssertionRequest>(assertion =>
+                assertion.Audience == "widget"
+                && assertion.Operation == EventStoreWorkloadOperations.DomainServiceQuery
+                && (canBindResources
+                    ? assertion.Bindings != null
+                        && assertion.Bindings[EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType] == "tenant-a"
+                        && assertion.Bindings[EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType] == "widget"
+                        && assertion.Bindings[EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType] == "admin-user"
+                    : assertion.Bindings == null)),
+            Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
     /// End to end: every factory client built by <c>AddEventStoreServer</c> carries the platform handler, and the
     /// assertion it attaches validates on a domain-service receiver for exactly that application and operation.
     /// </summary>
@@ -300,6 +350,84 @@ public sealed partial class DomainServiceWorkloadAssertionHandlerTests
 
         rebuilt.Command.Extensions.ShouldNotBeNull();
         rebuilt.Command.Extensions[DomainServiceAdministratorAssertions.GlobalAdminExtensionKey].ShouldBe("true");
+        _ = await verifier.Received(1).IsCurrentGlobalAdministratorAsync(Arg.Any<DomainServiceAdministratorClaim>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// End-to-end round trip for QF-1: a legacy EventStore query invocation carrying <c>IsGlobalAdmin = true</c>
+    /// attaches a workload assertion signed with the acting user's tenant, domain, and actor bindings, and the
+    /// domain-service receiver validates that binding before invoking the administrator verifier.
+    /// </summary>
+    /// <param name="delegated">Whether the query carries consistent delegated-actor metadata.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EventStoreServerClients_LegacyQueryWithActorBinding_RestoresAdminHintAfterVerification(bool delegated)
+    {
+        Dictionary<string, string?> settings = SymmetricContract();
+        var capture = new CapturingHandler();
+        IServiceCollection services = CreateHostServices(settings);
+        _ = services.AddEventStoreServer(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        _ = services.ConfigureHttpClientDefaults(builder => builder.ConfigurePrimaryHttpMessageHandler(() => capture));
+        await using ServiceProvider eventStore = services.BuildServiceProvider();
+        HttpClient client = eventStore.GetRequiredService<IHttpClientFactory>().CreateClient();
+
+        var query = new Hexalith.EventStore.Contracts.Queries.QueryEnvelope(
+            "tenant-a",
+            "widget",
+            "widget-1",
+            "GetWidget",
+            [],
+            "corr-qf1-roundtrip",
+            "admin-user",
+            isGlobalAdmin: true)
+        {
+            OriginalActorId = delegated ? "admin-user" : null,
+            IsDelegated = delegated,
+            DelegationId = delegated ? "delegation-1" : null,
+        };
+        using var outbound = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:3501/v1.0/invoke/widget/method/query")
+        {
+            Content = new StringContent("{}"),
+        };
+        outbound.Options.Set(QueryActorAuthorityBinding.RequestBindings, QueryActorAuthorityBinding.Bind(query));
+
+        using HttpResponseMessage response = await client.SendAsync(outbound, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        string assertion = capture.Assertions.ShouldHaveSingleItem();
+        await using ServiceProvider receiver = CreateReceiver(settings, audience: "widget");
+        WorkloadAssertionValidator validator = receiver.GetRequiredService<WorkloadAssertionValidator>();
+        WorkloadAssertionEvaluation accepted = await validator.ValidateAsync(
+            EventStoreWorkloadAuthenticationDefaults.WorkloadScheme,
+            assertion,
+            EventStoreWorkloadOperations.DomainServiceQuery,
+            allowedCallersOverride: null,
+            TestContext.Current.CancellationToken);
+        accepted.Succeeded.ShouldBeTrue(accepted.ReasonCode);
+
+        IDomainServiceAdministratorVerifier verifier = Substitute.For<IDomainServiceAdministratorVerifier>();
+        _ = verifier.IsCurrentGlobalAdministratorAsync(
+            Arg.Is<DomainServiceAdministratorClaim>(claim =>
+                claim.TenantId == "tenant-a"
+                && claim.Domain == "widget"
+                && claim.UserId == "admin-user"),
+            Arg.Any<CancellationToken>())
+            .Returns(true);
+        await using ServiceProvider domainServices = new ServiceCollection()
+            .AddSingleton<Microsoft.AspNetCore.Http.IHttpContextAccessor>(new Microsoft.AspNetCore.Http.HttpContextAccessor
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = accepted.Principal! },
+            })
+            .AddSingleton(verifier)
+            .BuildServiceProvider();
+
+        Hexalith.EventStore.Contracts.Queries.QueryEnvelope rebuilt = await DomainServiceAdministratorAssertions.RebuildAsync(
+            domainServices,
+            query,
+            TestContext.Current.CancellationToken);
+
+        rebuilt.IsGlobalAdmin.ShouldBeTrue();
         _ = await verifier.Received(1).IsCurrentGlobalAdministratorAsync(Arg.Any<DomainServiceAdministratorClaim>(), Arg.Any<CancellationToken>());
     }
 

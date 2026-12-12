@@ -48,11 +48,15 @@ public static class DomainQueryDispatcher {
             string gateway = serviceProvider.GetService<IConfiguration>()?["Authentication:QueryAuthority:GatewayWorkloadId"] ?? "eventstore";
             if (http is null || !QueryCallerAuthorityBinding.Verify(originalQuery, http.User, gateway)) return QueryResult.Failure("safe-denial");
         }
+        else if (!DomainQueryActorBinding.TryValidateSuppliedBindings(http?.User, originalQuery, out _))
+        {
+            return QueryResult.Failure("safe-denial");
+        }
 
         try
         {
             QueryEnvelope query = verifyAdministrator
-                ? await DomainServiceAdministratorAssertions.RebuildAsync(serviceProvider, originalQuery, cancellationToken).ConfigureAwait(false)
+                ? await DomainServiceAdministratorAssertions.RebuildAsync(serviceProvider, originalQuery, http, cancellationToken).ConfigureAwait(false)
                 : originalQuery;
             if (requiresBinding) VerifiedQueryCaller.Set(http!, query, originalQuery);
 

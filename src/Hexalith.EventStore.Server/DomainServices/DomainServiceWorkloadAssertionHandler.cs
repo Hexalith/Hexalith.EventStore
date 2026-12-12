@@ -74,6 +74,10 @@ public sealed partial class DomainServiceWorkloadAssertionHandler(IServiceProvid
             IReadOnlyDictionary<string, string>? bindings = route.Operation == EventStoreWorkloadOperations.DomainServiceQuery
                 && request.Options.TryGetValue(QueryCallerAuthorityBinding.RequestBindings, out IReadOnlyDictionary<string, string>? queryBindings)
                 ? queryBindings
+                : route.Operation == EventStoreWorkloadOperations.DomainServiceQuery
+                    && issuer?.CanBindResources == true
+                    && request.Options.TryGetValue(QueryActorAuthorityBinding.RequestBindings, out IReadOnlyDictionary<string, string>? queryActorBindings)
+                ? queryActorBindings
                 : hasCompleteSourceBindings
                 ? sourceBindings
                 : route.Operation == EventStoreWorkloadOperations.DomainServiceProcess

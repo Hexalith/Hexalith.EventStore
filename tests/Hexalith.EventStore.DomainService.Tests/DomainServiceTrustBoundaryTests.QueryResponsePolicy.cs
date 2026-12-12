@@ -62,8 +62,17 @@ public sealed class DomainServiceQueryResponsePolicyTests : DomainServiceTrustBo
         {
             Content = JsonContent.Create(query, options: JsonSerializerOptions.Web),
         };
-        AddInternalHeaders(request, Assertion([scenario == "operation"
-            ? EventStoreWorkloadOperations.DomainServiceProcess : EventStoreWorkloadOperations.DomainServiceQuery]), [ChannelToken]);
+        AddInternalHeaders(
+            request,
+            Assertion(
+                [scenario == "operation"
+                    ? EventStoreWorkloadOperations.DomainServiceProcess
+                    : EventStoreWorkloadOperations.DomainServiceQuery],
+                extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType] = "acting-user",
+                }),
+            [ChannelToken]);
         using var client = app.GetTestClient();
 
         using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
