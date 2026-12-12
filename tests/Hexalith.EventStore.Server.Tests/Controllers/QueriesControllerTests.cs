@@ -1385,6 +1385,97 @@ public partial class QueriesControllerTests {
     }
 
     [Theory]
+    [InlineData("ab.1", "cd.2")]
+    [InlineData("aQ.1", "YQ.2")]
+    [InlineData("Y291bnRlcg.1", "b3JkZXJz.2")]
+    [InlineData("v1.0", "v2.0")]
+    public async Task Submit_QuotedDottedOpaqueValidatorListContainingMatch_Returns304(
+        string otherOpaqueTag,
+        string matchingOpaqueTag)
+    {
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: matchingOpaqueTag)));
+        IETagService eTagService = Substitute.For<IETagService>();
+        var logger = new RecordingQueriesLogger();
+        QueriesController controller = CreateController(mediator, eTagService, logger: logger);
+
+        IActionResult actionResult = await controller.Submit(
+            CreateTestRequest(),
+            $"\"{otherOpaqueTag}\", \"{matchingOpaqueTag}\"",
+            TestContext.Current.CancellationToken);
+
+        actionResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(StatusCodes.Status304NotModified);
+        controller.Response.Headers.ETag.ToString().ShouldBe($"\"{matchingOpaqueTag}\"");
+        logger.Entries.ShouldNotContain(entry => entry.EventId.Id == 1067);
+        eTagService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("v1.0")]
+    [InlineData("ab.1")]
+    [InlineData("rev.1")]
+    [InlineData("etag.42")]
+    [InlineData("aQ.1")]
+    [InlineData("Y291bnRlcg.1")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX_AKB")]
+    public async Task Submit_UnquotedDottedOpaqueValidator_Returns200AndAllowsQuoted304(string opaqueTag)
+    {
+        JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: opaqueTag)));
+        IETagService eTagService = Substitute.For<IETagService>();
+
+        QueriesController unquotedController = CreateController(mediator, eTagService);
+        IActionResult unquotedResult = await unquotedController.Submit(
+            CreateTestRequest(),
+            opaqueTag,
+            TestContext.Current.CancellationToken);
+
+        SubmitQueryResponse unquotedResponse = unquotedResult
+            .ShouldBeOfType<OkObjectResult>()
+            .Value.ShouldBeOfType<SubmitQueryResponse>();
+        unquotedResponse.Metadata.ShouldNotBeNull().ETag.ShouldBe(opaqueTag);
+        unquotedController.Response.Headers.ETag.ToString().ShouldBe($"\"{opaqueTag}\"");
+
+        QueriesController mixedUnquotedTailController = CreateController(mediator, eTagService);
+        IActionResult mixedUnquotedTailResult = await mixedUnquotedTailController.Submit(
+            CreateTestRequest(),
+            $"\"{opaqueTag}\", rev.1",
+            TestContext.Current.CancellationToken);
+        _ = mixedUnquotedTailResult.ShouldBeOfType<OkObjectResult>();
+
+        QueriesController quotedController = CreateController(mediator, eTagService);
+        IActionResult quotedResult = await quotedController.Submit(
+            CreateTestRequest(),
+            $"\"{opaqueTag}\"",
+            TestContext.Current.CancellationToken);
+        quotedResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(StatusCodes.Status304NotModified);
+        eTagService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Submit_QuotedSelfRoutingValidatorWithDottedOpaqueSibling_Returns304()
+    {
+        string ordersETag = GenerateTestETag("orders");
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: ordersETag)));
+        IETagService eTagService = Substitute.For<IETagService>();
+        QueriesController controller = CreateController(mediator, eTagService);
+
+        IActionResult actionResult = await controller.Submit(
+            CreateTestRequest(),
+            $"\"ab.1\", \"{ordersETag}\", \"cd.2\"",
+            TestContext.Current.CancellationToken);
+
+        actionResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(StatusCodes.Status304NotModified);
+        controller.Response.Headers.ETag.ToString().ShouldBe($"\"{ordersETag}\"");
+        eTagService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Submit_MultiValueHeaderWithMixedProjectionTypes_Returns200(bool hasProducerETag) {
@@ -1411,6 +1502,27 @@ public partial class QueriesControllerTests {
         response.Metadata.ShouldNotBeNull().ETag.ShouldBe(responseETag);
         controller.Response.Headers.ETag.ToString().ShouldBe(hasProducerETag ? $"\"{ordersETag}\"" : string.Empty);
         eTagService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Submit_UnquotedMixedProjectionSelfRoutingValidators_Returns200AndLogsSkip()
+    {
+        string ordersETag = GenerateTestETag("orders");
+        string counterETag = ProjectionQueryETag.Create("counter", "{\"data\":1}"u8).ShouldNotBeNull();
+        JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: ordersETag)));
+        var logger = new RecordingQueriesLogger();
+        QueriesController controller = CreateController(mediator, logger: logger);
+
+        IActionResult actionResult = await controller.Submit(
+            CreateTestRequest(),
+            $"{ordersETag}, {counterETag}",
+            TestContext.Current.CancellationToken);
+
+        _ = actionResult.ShouldBeOfType<OkObjectResult>();
+        logger.Entries.ShouldContain(entry => entry.EventId.Id == 1067);
     }
 
     [Fact]

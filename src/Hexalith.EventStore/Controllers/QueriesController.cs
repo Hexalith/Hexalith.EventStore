@@ -691,8 +691,13 @@ public partial class QueriesController : ControllerBase {
         }
 
         // Validate the entire bounded list across all physical header fields before decoding or matching.
-        return validators.Count > 0 && validators.All(static validator => validator.StartsWith('"')
-            || SelfRoutingETag.TryDecode(validator, out _, out _));
+        if (validators.Count == 0 || !validators.All(static validator => validator.StartsWith('"')
+            || SelfRoutingETag.TryDecode(validator, out _, out _))) {
+            validators = [];
+            return false;
+        }
+
+        return true;
     }
 
     private static bool TryAppendConditionalValidators(string ifNoneMatchField, List<string> validators) {

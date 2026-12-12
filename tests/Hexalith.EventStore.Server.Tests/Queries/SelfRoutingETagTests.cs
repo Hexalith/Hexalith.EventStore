@@ -165,16 +165,104 @@ public class SelfRoutingETagTests {
     }
 
     [Fact]
-    public void TryDecode_MultipleDots_UsesFirstDotAsSeparator() {
-        // Edge case: projection type that base64-encodes with no dots,
-        // but someone sends multiple dots — should use first dot
+    public void TryDecode_MultipleDots_ReturnsFalse()
+    {
         string etag = SelfRoutingETag.Encode("counter", "part1.part2");
 
         bool result = SelfRoutingETag.TryDecode(etag, out string? projectionType, out string? suffix);
 
+        result.ShouldBeFalse();
+        projectionType.ShouldBeNull();
+        suffix.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("ab.1")]
+    [InlineData("cd.2")]
+    [InlineData("v1.0")]
+    [InlineData("rev.1")]
+    [InlineData("etag.42")]
+    [InlineData("aQ.1")]
+    [InlineData("YQ.2")]
+    [InlineData("Y291bnRlcg.1")]
+    [InlineData("b3JkZXJz.Y2FjaGUtMQ")]
+    [InlineData("Y291bnRlcg.part1.part2.part3456")]
+    public void TryDecode_DottedOpaqueValidators_ReturnsFalse(string opaqueValidator)
+    {
+        bool result = SelfRoutingETag.TryDecode(opaqueValidator, out string? projectionType, out string? suffix);
+
+        result.ShouldBeFalse();
+        projectionType.ShouldBeNull();
+        suffix.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX_AK")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX_AKAA")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX_AKB")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX+AKA")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX/AKA")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX_A==")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX.AKA")]
+    [InlineData("Y291bnRlcg.KW4RnPjU7EuIVqT4LX AKA")]
+    public void TryDecode_MalformedOrNonCanonicalSuffix_ReturnsFalse(string malformedETag)
+    {
+        bool result = SelfRoutingETag.TryDecode(malformedETag, out string? projectionType, out string? suffix);
+
+        result.ShouldBeFalse();
+        projectionType.ShouldBeNull();
+        suffix.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("Y291bnRlch.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("ab.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("v1.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("Y291bnRlcg==.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("4KG+.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("4KG/.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("Y291 bnRlcg.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("vw.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("wIA.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("7aCA.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("ICAg.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("AAAA.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("YQA.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("YQpb.KW4RnPjU7EuIVqT4LX_AKA")]
+    [InlineData("77u_YQ.KW4RnPjU7EuIVqT4LX_AKA")]
+    public void TryDecode_InvalidNonCanonicalUtf8OrProjectionTypePrefix_ReturnsFalse(string malformedETag)
+    {
+        bool result = SelfRoutingETag.TryDecode(malformedETag, out string? projectionType, out string? suffix);
+
+        result.ShouldBeFalse();
+        projectionType.ShouldBeNull();
+        suffix.ShouldBeNull();
+    }
+
+    [Fact]
+    public void TryDecode_ProjectionTypeExceeding100Characters_ReturnsFalse()
+    {
+        string overLimit = new('a', 101);
+        string etag = SelfRoutingETag.Encode(overLimit, "KW4RnPjU7EuIVqT4LX_AKA");
+
+        bool result = SelfRoutingETag.TryDecode(etag, out string? projectionType, out string? suffix);
+
+        result.ShouldBeFalse();
+        projectionType.ShouldBeNull();
+        suffix.ShouldBeNull();
+    }
+
+    [Fact]
+    public void TryDecode_ProjectionTypeAt100MultiByteUtf8Boundary_ReturnsTrue()
+    {
+        string atLimit = new('日', 100);
+        string etag = SelfRoutingETag.GenerateNew(atLimit);
+
+        bool result = SelfRoutingETag.TryDecode(etag, out string? projectionType, out string? suffix);
+
         result.ShouldBeTrue();
-        projectionType.ShouldBe("counter");
-        suffix.ShouldBe("part1.part2");
+        projectionType.ShouldBe(atLimit);
+        suffix.ShouldNotBeNull().Length.ShouldBe(22);
     }
 
     // ===== Roundtrip tests =====
@@ -188,6 +276,8 @@ public class SelfRoutingETagTests {
     [InlineData("very-long-projection-type-name-for-testing")]
     [InlineData("données")]
     [InlineData("日本語")]
+    [InlineData("\u087E")]
+    [InlineData("\u087F")]
     public void Roundtrip_EncodeDecodePreservesProjectionType(string projectionType) {
         string etag = SelfRoutingETag.GenerateNew(projectionType);
 

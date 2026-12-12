@@ -462,6 +462,8 @@ public sealed class QueryResponseProvenancePersistenceTests(
 
     [Theory]
     [InlineData("revision-1", "\"revision-1\"", "\"other\"", HttpStatusCode.NotModified)]
+    [InlineData("cd.2", "\"ab.1\"", "\"cd.2\"", HttpStatusCode.NotModified)]
+    [InlineData("v1.0", "\"v1.0\"", "v1.0", HttpStatusCode.OK)]
     [InlineData("rev,1", "\"v1\",\"v2\",\"v3\",\"v4\",\"v5\"", "\"v6\",\"v7\",\"v8\",\"v9\",\"rev,1\"", HttpStatusCode.NotModified)]
     [InlineData("revision-1", "\"revision-1\"", "W/\"other\"", HttpStatusCode.OK)]
     [InlineData("revision-1", "\"revision-1\"", "*", HttpStatusCode.OK)]

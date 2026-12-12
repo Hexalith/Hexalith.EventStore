@@ -6970,6 +6970,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Distinguish opaque dotted validators from self-routing validators during mixed-projection detection.
   evidence: The existing decoder accepts any nonempty suffix after a decodable prefix. A list of quoted opaque validators with different decodable prefixes can therefore miss revalidation despite containing the selected validator.
+  status: done 2026-12-12
+  resolution: Resolved alongside the expanded `SelfRoutingETag.TryDecode` entry below; hardened `SelfRoutingETag.TryDecode` to require canonical unpadded base64url for both segments, strict UTF-8 decoding with valid non-control/non-format projection type names (`<= 100` chars, non-whitespace, no colon), and a canonical 22-character (16-byte) base64url suffix, preventing dotted opaque lists like `"ab.1", "cd.2"` from triggering false mixed-projection skips. Regression tests added in `SelfRoutingETagTests`, `QueriesControllerTests`, and `QueryResponseProvenancePersistenceTests`.
 
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Require a definitive status observation before repairing an exact command replay.
@@ -7058,7 +7060,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Distinguish dotted opaque validators from self-routing validators in `SelfRoutingETag.TryDecode` (medium, pre-existing; expands existing dotted-validator entry).
   evidence: `SelfRoutingETag.TryDecode` (`src/Hexalith.EventStore.Server/Queries/SelfRoutingETag.cs:45-105`) accepts any base64url-ish prefix + `.` + any non-empty suffix with lenient UTF-8 decoding. Besides false mixed-projection skips on quoted dotted opaque lists (`"ab.1","cd.2"`), this also allows unquoted dotted opaque tokens like `v1.0` to pass `TryGetConditionalValidators` (`QueriesController.cs:685-686`) and return `304`.
-  status: open
+  status: done 2026-12-12
+  resolution: Hardened `SelfRoutingETag.TryDecode` (`src/Hexalith.EventStore.Server/Queries/SelfRoutingETag.cs`) using `Base64Url.DecodeFromChars` + canonical base64url round-trip verification for both prefix and suffix, strict UTF-8 decoding (`throwOnInvalidBytes: true`), `IsValidProjectionType` plus control/format-character rejection, and exact 22-character (16-byte) suffix enforcement matching `SelfRoutingETag.GenerateNew` and `ProjectionQueryETag.Create`; also ensured `QueriesController.TryGetConditionalValidators` clears `validators` on failure. Quoted dotted opaque lists (`"ab.1", "cd.2"`, `"aQ.1", "YQ.2"`, `"Y291bnRlcg.1", "b3JkZXJz.2"`) now revalidate and return `304`, unquoted dotted opaque tokens (`v1.0`, `ab.1`, `rev.1`, non-canonical suffixes) fail validation and return `200`, and genuine mixed-projection self-routing lists still fail open with `200` and EventId 1067. Added unit, controller, and Kestrel wire regression tests in `SelfRoutingETagTests`, `QueriesControllerTests`, and `QueryResponseProvenancePersistenceTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Preserve safe `ex.GetType().Name` in `QueryRouter.ActorInvocationFailed` logs (medium, Story 2.19).
