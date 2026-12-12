@@ -130,9 +130,20 @@ public partial class EventReplayProjectionActor(
         ConditionalValue<ProjectionRebuildPromotionReceipt> existingReceipt = await ReadPublicationStateAsync<ProjectionRebuildPromotionReceipt>(ProjectionRebuildPromotionReceiptKey)
             .ConfigureAwait(false);
         if (existingReceipt.HasValue
-            && string.Equals(existingReceipt.Value.OperationId, request.OperationId, StringComparison.Ordinal)) {
+            && string.Equals(existingReceipt.Value.OperationId, request.OperationId, StringComparison.Ordinal))
+        {
             ProjectionRebuildInspection selected = await InspectProjectionRebuildAsync(request).ConfigureAwait(false);
-            return selected.Status == ProjectionRebuildInspectionStatus.Promoted;
+            if (selected.Status != ProjectionRebuildInspectionStatus.Promoted)
+            {
+                return false;
+            }
+
+            if (selected.State is not null)
+            {
+                await NotifyProjectionHintsFailOpenAsync(selected.State).ConfigureAwait(false);
+            }
+
+            return true;
         }
 
         ConditionalValue<ProjectionRebuildCandidate> candidate = await ReadPublicationStateAsync<ProjectionRebuildCandidate>(ProjectionRebuildCandidateKey)

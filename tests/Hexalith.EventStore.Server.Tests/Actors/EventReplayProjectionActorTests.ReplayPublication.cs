@@ -1,5 +1,6 @@
-using System.Security.Cryptography;
+using System.Diagnostics.Metrics;
 using System.Runtime.Serialization;
+using System.Security.Cryptography;
 
 using Dapr.Actors;
 using Dapr.Actors.Runtime;
@@ -158,7 +159,11 @@ public partial class EventReplayProjectionActorTests
         persisted.Status.ShouldBe(boundary == "stage"
             ? committed ? ProjectionRebuildInspectionStatus.Staged : ProjectionRebuildInspectionStatus.Missing
             : boundary == "promote" && !committed ? ProjectionRebuildInspectionStatus.Staged : ProjectionRebuildInspectionStatus.Promoted);
-        if (boundary == "promote" || boundary == "stage") notifier.ReceivedCalls().ShouldBeEmpty();
+        if (boundary == "stage" || (boundary == "promote" && !committed))
+            notifier.ReceivedCalls().ShouldBeEmpty();
+        else if (boundary == "promote" && committed)
+            await notifier.Received(1).NotifyProjectionChangedAsync(TestProjectionType, TestTenantId,
+                Arg.Any<string?>(), Arg.Any<CancellationToken>()).ConfigureAwait(true);
         if (boundary == "finalize")
         {
             var receipt = (ProjectionRebuildPromotionReceipt)state.CommittedState[EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey];
@@ -308,6 +313,199 @@ public partial class EventReplayProjectionActorTests
         after.Success.ShouldBeTrue();
         after.GetPayload().GetProperty("count").GetInt32().ShouldBe(77);
         after.Metadata.ShouldNotBeNull().ETag.ShouldNotBeNull().ShouldNotBe(firstValidator);
+    }
+
+    [Fact]
+    public async Task PromoteReplayAsync_LostCommittedSaveRecovery_NotifiesPersistedStateAndHandlesNotifierFailureFailOpen()
+    {
+        var (actor, state, lifecycle, notifier, _) = CreatePublicationActor();
+        await lifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest request = PublicationRequest(await lifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        request = request with
+        {
+            State = request.State! with { NotificationGroupScope = "counter-status" },
+        };
+        (await actor.StageReplayAsync(request).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Staged);
+
+        int saveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+        state.FaultAfterCall("SaveState", saveCall, new TimeoutException("lost committed response"));
+
+        ProjectionRebuildInspection recovered = await actor.PromoteReplayAsync(request).ConfigureAwait(true);
+
+        recovered.Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        Received.InOrder(() =>
+        {
+            _ = notifier.NotifyProjectionChangedAsync(TestProjectionType, TestTenantId, null, Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Is<ProjectionChangedDetail>(detail =>
+                    detail.ProjectionType == TestProjectionType
+                    && detail.TenantId == TestTenantId
+                    && detail.GroupScope == "counter-status"),
+                Arg.Any<CancellationToken>());
+        });
+
+        var (failingActor, failingState, failingLifecycle, failingNotifier, _) = CreatePublicationActor();
+        _ = failingNotifier.NotifyProjectionChangedAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("notifier unavailable")));
+        await failingLifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest failOpenRequest = PublicationRequest(await failingLifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        (await failingActor.StageReplayAsync(failOpenRequest).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Staged);
+
+        var unavailableOutcomes = new List<KeyValuePair<string, object?>[]>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, current) =>
+        {
+            if (instrument.Name == ProjectionDeliveryDiagnostics.CounterName)
+            {
+                current.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            KeyValuePair<string, object?>[] snapshot = tags.ToArray();
+            if (snapshot.Any(static item => item.Key == ProjectionDeliveryDiagnostics.ReasonTag && Equals(item.Value, "notification_unavailable")))
+            {
+                unavailableOutcomes.Add(snapshot);
+            }
+        });
+        listener.Start();
+
+        int failingSaveCall = failingState.Trace.Count(static item => item == "SaveState") + 1;
+        failingState.FaultAfterCall("SaveState", failingSaveCall, new TimeoutException("lost committed response"));
+
+        ProjectionRebuildInspection failOpenResult = await failingActor.PromoteReplayAsync(failOpenRequest).ConfigureAwait(true);
+
+        failOpenResult.Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        await failingNotifier.Received(1).NotifyProjectionChangedAsync(TestProjectionType, TestTenantId, null, Arg.Any<CancellationToken>()).ConfigureAwait(true);
+        unavailableOutcomes.ShouldNotBeEmpty();
+
+        var (canceledActor, canceledState, canceledLifecycle, canceledNotifier, _) = CreatePublicationActor();
+        _ = canceledNotifier.NotifyProjectionChangedAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new OperationCanceledException("notifier cancelled")));
+        await canceledLifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest canceledRequest = PublicationRequest(await canceledLifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        (await canceledActor.StageReplayAsync(canceledRequest).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Staged);
+
+        int canceledSaveCall = canceledState.Trace.Count(static item => item == "SaveState") + 1;
+        canceledState.FaultAfterCall("SaveState", canceledSaveCall, new TimeoutException("lost committed response"));
+
+        _ = await Should.ThrowAsync<OperationCanceledException>(() => canceledActor.PromoteReplayAsync(canceledRequest)).ConfigureAwait(true);
+    }
+
+    [Fact]
+    public async Task PromoteReplayAsync_IdempotentRetryOnExistingMatchingBinding_NotifiesFailOpenWhenPromotedAndSkipsOnConflict()
+    {
+        var (actor, state, lifecycle, notifier, _) = CreatePublicationActor();
+        await lifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest request = PublicationRequest(await lifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        request = request with
+        {
+            State = request.State! with { NotificationGroupScope = "counter-status" },
+        };
+        (await actor.StageReplayAsync(request).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Staged);
+
+        string receiptReadOp = $"TryGetState:{EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey}";
+        int saveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+        int inspectReadCall = state.Trace.Count(item => item == receiptReadOp) + 3;
+        state.FaultAfterCall("SaveState", saveCall, new TimeoutException("lost committed response"));
+        state.FaultOnCall(receiptReadOp, inspectReadCall, new TimeoutException("transient readback failure"));
+
+        _ = await Should.ThrowAsync<TimeoutException>(() => actor.PromoteReplayAsync(request)).ConfigureAwait(true);
+        notifier.ReceivedCalls().ShouldBeEmpty();
+
+        ProjectionRebuildInspection retried = await actor.PromoteReplayAsync(request).ConfigureAwait(true);
+        retried.Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        Received.InOrder(() =>
+        {
+            _ = notifier.NotifyProjectionChangedAsync(TestProjectionType, TestTenantId, null, Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Is<ProjectionChangedDetail>(detail =>
+                    detail.ProjectionType == TestProjectionType
+                    && detail.TenantId == TestTenantId
+                    && detail.GroupScope == "counter-status"),
+                Arg.Any<CancellationToken>());
+        });
+
+        // A further idempotent retry after notification succeeded on this activation does not double-notify.
+        (await actor.PromoteReplayAsync(request).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        await notifier.Received(1).NotifyProjectionChangedAsync(TestProjectionType, TestTenantId, null, Arg.Any<CancellationToken>()).ConfigureAwait(true);
+
+        // Fail-open on notifier failure during idempotent retry of an uncompleted receipt.
+        var (failOpenActor, failOpenState, failOpenLifecycle, failOpenNotifier, _) = CreatePublicationActor();
+        _ = failOpenNotifier.NotifyProjectionChangedAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("notifier unavailable")));
+        await failOpenLifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest failOpenRequest = PublicationRequest(await failOpenLifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        await failOpenState.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = failOpenRequest.State!,
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt(
+                failOpenRequest.Binding.OperationId,
+                null,
+                failOpenRequest.State!)
+            {
+                PublicationBinding = failOpenRequest.Binding,
+                PublicationFloor = failOpenRequest.Binding,
+                SelectedStateFingerprint = failOpenRequest.Binding.CandidateFingerprint,
+            },
+        }).ConfigureAwait(true);
+
+        (await failOpenActor.PromoteReplayAsync(failOpenRequest).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Promoted);
+        await failOpenNotifier.Received(1).NotifyProjectionChangedAsync(TestProjectionType, TestTenantId, null, Arg.Any<CancellationToken>()).ConfigureAwait(true);
+
+        // Conflict on mismatched binding skips notification.
+        var (conflictActor, conflictState, conflictLifecycle, conflictNotifier, _) = CreatePublicationActor();
+        await conflictLifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest conflictRequest = PublicationRequest(await conflictLifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        await conflictState.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = conflictRequest.State!,
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt(
+                "other-op",
+                null,
+                conflictRequest.State!)
+            {
+                PublicationBinding = conflictRequest.Binding with { OperationId = "other-op" },
+                PublicationFloor = conflictRequest.Binding with { OperationId = "other-op" },
+                SelectedStateFingerprint = conflictRequest.Binding.CandidateFingerprint,
+            },
+        }).ConfigureAwait(true);
+
+        (await conflictActor.PromoteReplayAsync(conflictRequest).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Conflict);
+        conflictNotifier.ReceivedCalls().ShouldBeEmpty();
+
+        // Matching binding whose live state diverged returns Conflict and skips notification.
+        var (divergedActor, divergedState, divergedLifecycle, divergedNotifier, _) = CreatePublicationActor();
+        await divergedLifecycle.BeginDeliveryWriteAsync(new("lease-1")).ConfigureAwait(true);
+        ProjectionReplayPublicationRequest divergedRequest = PublicationRequest(await divergedLifecycle.ReadSnapshotAsync().ConfigureAwait(true));
+        await divergedState.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = divergedRequest.State! with { StateBytes = "{\"count\":999}"u8.ToArray() },
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt(
+                divergedRequest.Binding.OperationId,
+                null,
+                divergedRequest.State!)
+            {
+                PublicationBinding = divergedRequest.Binding,
+                PublicationFloor = divergedRequest.Binding,
+                SelectedStateFingerprint = divergedRequest.Binding.CandidateFingerprint,
+            },
+        }).ConfigureAwait(true);
+
+        (await divergedActor.PromoteReplayAsync(divergedRequest).ConfigureAwait(true)).Status.ShouldBe(ProjectionRebuildInspectionStatus.Conflict);
+        divergedNotifier.ReceivedCalls().ShouldBeEmpty();
     }
 
     private static (EventReplayProjectionActor Actor, FaultInjectingActorStateManager State, ProjectionLifecycleActor Lifecycle,

@@ -1000,6 +1000,155 @@ public partial class EventReplayProjectionActorTests {
     }
 
     [Fact]
+    public async Task PromoteProjectionAsync_ExistingMatchingReceiptPromoted_NotifiesUsingSelectedState()
+    {
+        var state = new FaultInjectingActorStateManager();
+        ILogger<EventReplayProjectionActor> logger = Substitute.For<ILogger<EventReplayProjectionActor>>();
+        _ = logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        IETagService eTagService = Substitute.For<IETagService>();
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        var actor = new EventReplayProjectionActor(
+            ActorHost.CreateForTest<EventReplayProjectionActor>(new ActorTestOptions { ActorId = new ActorId(ActorIdString) }),
+            eTagService,
+            notifier,
+            logger);
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with
+        {
+            StateBytes = """{"count":99}"""u8.ToArray(),
+            NotificationGroupScope = "counter-status",
+        };
+        await actor.StageProjectionAsync(new ProjectionRebuildCandidate("op-retry-notify", promoted));
+        int saveCall = state.Trace.Count(static item => item == "SaveState") + 1;
+        state.FaultAfterCall("SaveState", saveCall, new TimeoutException("lost promote response"));
+
+        _ = await Should.ThrowAsync<TimeoutException>(() => actor.PromoteProjectionAsync(new ProjectionRebuildCandidateOperation("op-retry-notify")));
+        notifier.ReceivedCalls().ShouldBeEmpty();
+
+        bool retried = await actor.PromoteProjectionAsync(new ProjectionRebuildCandidateOperation("op-retry-notify"));
+
+        retried.ShouldBeTrue();
+        Received.InOrder(() =>
+        {
+            _ = notifier.NotifyProjectionChangedAsync("counter", TestTenantId, null, Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Is<ProjectionChangedDetail>(detail =>
+                    detail.ProjectionType == "counter"
+                    && detail.TenantId == TestTenantId
+                    && detail.GroupScope == "counter-status"),
+                Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Fact]
+    public async Task PromoteProjectionAsync_ExistingMatchingReceiptPromoted_NotificationFailureIsFailOpen()
+    {
+        var state = new FaultInjectingActorStateManager();
+        ILogger<EventReplayProjectionActor> logger = Substitute.For<ILogger<EventReplayProjectionActor>>();
+        _ = logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        IETagService eTagService = Substitute.For<IETagService>();
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => throw new InvalidOperationException("notifier unavailable"));
+        var actor = new EventReplayProjectionActor(
+            ActorHost.CreateForTest<EventReplayProjectionActor>(new ActorTestOptions { ActorId = new ActorId(ActorIdString) }),
+            eTagService,
+            notifier,
+            logger);
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":55}"""u8.ToArray() };
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = promoted,
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt("op-retry-fail-open", null, promoted),
+        });
+
+        bool result = await actor.PromoteProjectionAsync(new ProjectionRebuildCandidateOperation("op-retry-fail-open"));
+
+        result.ShouldBeTrue();
+        await notifier.Received(1).NotifyProjectionChangedAsync("counter", TestTenantId, null, Arg.Any<CancellationToken>());
+        logger.Received(1).Log(
+            LogLevel.Warning,
+            Arg.Is<EventId>(id => id.Id == 1093),
+            Arg.Any<object?>(),
+            Arg.Any<Exception?>(),
+            Arg.Any<Func<object?, Exception?, string>>()!);
+    }
+
+    [Fact]
+    public async Task PromoteProjectionAsync_ExistingMatchingReceiptPromoted_NotifierThrowsOperationCanceled_RethrowsWithoutFailOpenLog()
+    {
+        var state = new FaultInjectingActorStateManager();
+        ILogger<EventReplayProjectionActor> logger = Substitute.For<ILogger<EventReplayProjectionActor>>();
+        _ = logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        IETagService eTagService = Substitute.For<IETagService>();
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => throw new OperationCanceledException("notifier cancelled"));
+        var actor = new EventReplayProjectionActor(
+            ActorHost.CreateForTest<EventReplayProjectionActor>(new ActorTestOptions { ActorId = new ActorId(ActorIdString) }),
+            eTagService,
+            notifier,
+            logger);
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":55}"""u8.ToArray() };
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = promoted,
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt("op-retry-oce", null, promoted),
+        });
+
+        OperationCanceledException exception = await Should.ThrowAsync<OperationCanceledException>(
+            () => actor.PromoteProjectionAsync(new ProjectionRebuildCandidateOperation("op-retry-oce")));
+
+        _ = exception.ShouldBeAssignableTo<OperationCanceledException>();
+        logger.DidNotReceive().Log(
+            Arg.Any<LogLevel>(),
+            Arg.Is<EventId>(id => id.Id == 1093),
+            Arg.Any<object?>(),
+            Arg.Any<Exception?>(),
+            Arg.Any<Func<object?, Exception?, string>>()!);
+    }
+
+    [Fact]
+    public async Task PromoteProjectionAsync_ExistingMatchingReceiptWithConflictStatus_SkipsNotificationAndReturnsFalse()
+    {
+        var state = new FaultInjectingActorStateManager();
+        IETagService eTagService = Substitute.For<IETagService>();
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        var actor = new EventReplayProjectionActor(
+            ActorHost.CreateForTest<EventReplayProjectionActor>(new ActorTestOptions { ActorId = new ActorId(ActorIdString) }),
+            eTagService,
+            notifier,
+            Substitute.For<ILogger<EventReplayProjectionActor>>());
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":55}"""u8.ToArray() };
+        ProjectionState divergedLive = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":77}"""u8.ToArray() };
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = divergedLive,
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt("op-retry-conflict", null, promoted),
+        });
+
+        bool result = await actor.PromoteProjectionAsync(new ProjectionRebuildCandidateOperation("op-retry-conflict"));
+
+        result.ShouldBeFalse();
+        notifier.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task QueryAsync_PageSizeVariants_ShareTheUnpagedCacheEntry() {
         (EventReplayProjectionActor actor, IActorStateManager stateManager, _, IETagService eTagService) = CreateActor();
         ProjectionState state = CreateTestState(projectionType: "counter");
