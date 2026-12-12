@@ -252,12 +252,12 @@ public static class EventStoreServiceCollectionExtensions {
                 }
 
                 // Use eventstore:tenant claim set by EventStoreClaimsTransformation (H1), then verified internal identity.
-                string? actorPartition = EventStoreRateLimitPartition.TrustedActorPartition(context);
+                string? actorPartition = EventStoreRateLimitPartition.ResolveActorPartition(context);
                 string tenantId = actorPartition
                     ?? context.GetEndpoint()?.Metadata.GetMetadata<WorkloadAuthorityEndpointMetadata>()?.Partition
                     ?? context.User?.FindFirst("eventstore:tenant")?.Value
-                    ?? EventStoreRateLimitPartition.TrustedTenantPartition(context.User)
-                    ?? EventStoreRateLimitPartition.TrustedInternalPartition(context.User)
+                    ?? EventStoreRateLimitPartition.ResolveTenantPartition(context.User)
+                    ?? EventStoreRateLimitPartition.ResolveInternalPartition(context.User)
                     ?? "anonymous";
 
                 IOptionsMonitor<RateLimitingOptions> optionsMonitor = context.RequestServices.GetRequiredService<IOptionsMonitor<RateLimitingOptions>>();
@@ -302,12 +302,12 @@ public static class EventStoreServiceCollectionExtensions {
                 // Human consumer identity comes from JWT "sub"; verified internal identities have their own
                 // bounded buckets. All other traffic shares one anonymous consumer bucket.
                 string? rawConsumerId = context.User?.FindFirst("sub")?.Value;
-                string? actorPartition = EventStoreRateLimitPartition.TrustedActorPartition(context);
+                string? actorPartition = EventStoreRateLimitPartition.ResolveActorPartition(context);
                 string consumerId = actorPartition
                     ?? context.GetEndpoint()?.Metadata.GetMetadata<WorkloadAuthorityEndpointMetadata>()?.Partition
                     ?? (!string.IsNullOrWhiteSpace(rawConsumerId)
                         ? rawConsumerId
-                        : EventStoreRateLimitPartition.TrustedInternalPartition(context.User) ?? "anonymous");
+                        : EventStoreRateLimitPartition.ResolveInternalPartition(context.User) ?? "anonymous");
 
                 IOptionsMonitor<RateLimitingOptions> optionsMonitor = context.RequestServices.GetRequiredService<IOptionsMonitor<RateLimitingOptions>>();
                 RateLimitingOptions rateLimitOptions = optionsMonitor.CurrentValue;
@@ -341,16 +341,16 @@ public static class EventStoreServiceCollectionExtensions {
                     ILogger logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Hexalith.EventStore.RateLimiting");
 
                     string correlationId = context.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString() ?? string.Empty;
-                    string? actorPartition = EventStoreRateLimitPartition.TrustedActorPartition(context.HttpContext);
+                    string? actorPartition = EventStoreRateLimitPartition.ResolveActorPartition(context.HttpContext);
                     string tenantId = actorPartition
                         ?? context.HttpContext.User?.FindFirst("eventstore:tenant")?.Value
-                        ?? EventStoreRateLimitPartition.TrustedTenantPartition(context.HttpContext.User)
+                        ?? EventStoreRateLimitPartition.ResolveTenantPartition(context.HttpContext.User)
                         ?? context.HttpContext.Items["RequestTenantId"]?.ToString()
-                        ?? EventStoreRateLimitPartition.TrustedInternalPartition(context.HttpContext.User)
+                        ?? EventStoreRateLimitPartition.ResolveInternalPartition(context.HttpContext.User)
                         ?? "unknown";
                     string? rawConsumerId = context.HttpContext.User?.FindFirst("sub")?.Value;
                     string consumerId = actorPartition ?? (string.IsNullOrWhiteSpace(rawConsumerId)
-                        ? EventStoreRateLimitPartition.TrustedInternalPartition(context.HttpContext.User) ?? "anonymous"
+                        ? EventStoreRateLimitPartition.ResolveInternalPartition(context.HttpContext.User) ?? "anonymous"
                         : rawConsumerId);
                     string? sourceIp = context.HttpContext.Connection.RemoteIpAddress?.ToString();
 
