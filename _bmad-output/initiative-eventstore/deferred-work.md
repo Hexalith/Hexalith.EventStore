@@ -7192,6 +7192,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
   summary: Enforce physical cardinality of the signed workload caller identity.
   evidence: The unchanged receiver evaluator deduplicates caller claims before checking count, unlike the bound issuer's claim-count check.
+  status: done 2026-12-12
+  resolution: `WorkloadAssertionEvaluator.Evaluate` now counts every physical `EventStoreWorkloadAuthenticationDefaults.CallerClaimType` claim in `validated.FindAll(...)` without `.Distinct(...)`, rejecting missing or single blank/whitespace caller claims with `CallerMissing` and rejecting any duplicate caller claims (identical, differing, blank/whitespace, or split across `ClaimsIdentity` instances) with `CallerAmbiguous`. Regression tests added in `WorkloadAssertionEvaluatorTests`.
 
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
   summary: Put authority discovery, signing-key retrieval, and queue waits inside one issuance deadline.

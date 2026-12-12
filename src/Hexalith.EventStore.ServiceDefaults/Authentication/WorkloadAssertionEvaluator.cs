@@ -55,9 +55,8 @@ public static class WorkloadAssertionEvaluator
         }
 
         string[] callers = [.. validated.FindAll(EventStoreWorkloadAuthenticationDefaults.CallerClaimType)
-            .Select(static claim => claim.Value)
-            .Distinct(StringComparer.Ordinal)];
-        if (callers.Length == 0 || string.IsNullOrWhiteSpace(callers[0]))
+            .Select(static claim => claim.Value)];
+        if (callers.Length == 0)
         {
             return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.CallerMissing);
         }
@@ -65,6 +64,11 @@ public static class WorkloadAssertionEvaluator
         if (callers.Length > 1)
         {
             return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.CallerAmbiguous);
+        }
+
+        if (string.IsNullOrWhiteSpace(callers[0]))
+        {
+            return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.CallerMissing);
         }
 
         string caller = callers[0];
