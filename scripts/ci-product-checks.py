@@ -23,6 +23,7 @@ KIND_IMAGE = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056
 LATEST_DAPR_LOCK = "deploy/dapr/qualification/runtime-lock-1.19.3.json"
 LATEST_BROKER_LOCK = "runtime-lock-1.19.2-kafka-only-v2.json"
 LATEST_BROKER_PLATFORM_CONFIG = "docs/implementation/story-4-17-kafka-phase-a.json"
+LATEST_BROKER_PLATFORM_CONFIG_SHA256 = "f715a06e23a79d43f6819bf65d11a68703a03ea0ca75befcb9b99573d32b7fca"
 UNIT_TEST_PATTERNS = (
     "test_release_package_contract.py",
     "test_package_consumer_environment.py",
@@ -316,9 +317,9 @@ def brokers(output: Path, job_tmp: Path | None = None) -> None:
     profile = "deploy/dapr/qualification/" + LATEST_BROKER_LOCK
     platform_config = ROOT / "references/Hexalith.Platform" / LATEST_BROKER_PLATFORM_CONFIG
     if not platform_config.is_file():
-        platform_config = ROOT.parent / "platform" / LATEST_BROKER_PLATFORM_CONFIG
-    if not platform_config.is_file():
-        raise ValueError(f"Expected Platform broker configuration at {platform_config}")
+        raise ValueError(f"Expected pinned Platform broker configuration at {platform_config}")
+    if _file_sha256(platform_config) != LATEST_BROKER_PLATFORM_CONFIG_SHA256:
+        raise ValueError(f"Pinned Platform broker configuration checksum mismatch at {platform_config}")
     destination = scratch / LATEST_BROKER_LOCK.removesuffix(".json")
     subprocess.run(
         [sys.executable, "-B", "tools/dapr_qualification_installer.py", "--profile", profile, "--destination", str(destination)],
