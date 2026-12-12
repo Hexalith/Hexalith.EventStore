@@ -560,7 +560,7 @@ def _require_timestamp(value: Any, field: str) -> dt.datetime:
     return base
 
 
-def load_trusted_baseline(
+def load_pinned_baseline(
     profile_path: Path | None = None,
     *,
     repo_root: Path | None = None,
@@ -1158,7 +1158,7 @@ def validate_rehearsal_receipt(
 ) -> tuple[dict[str, Any], int]:
     """Validate a Phase B rehearsal receipt and return `(result_payload, exit_code)`."""
     try:
-        baseline = load_trusted_baseline(profile_path=profile_path, repo_root=repo_root)
+        baseline = load_pinned_baseline(profile_path=profile_path, repo_root=repo_root)
         receipt_bytes, receipt = load_json_file(Path(receipt_path), "receipt", scan_secrets=True)
         receipt_sha256 = _sha256_bytes(receipt_bytes)
         failed_checks, failed_vectors = _validate_receipt_structure_and_baseline(receipt, baseline)

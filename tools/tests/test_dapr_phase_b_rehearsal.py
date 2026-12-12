@@ -27,7 +27,7 @@ import dapr_phase_b_rehearsal as verifier  # noqa: E402
 
 
 def _make_valid_receipt(repo_root: Path = ROOT) -> dict:
-    baseline = verifier.load_trusted_baseline(repo_root=repo_root)
+    baseline = verifier.load_pinned_baseline(repo_root=repo_root)
     return {
         "schema": verifier.SCHEMA,
         "schemaVersion": 1,
