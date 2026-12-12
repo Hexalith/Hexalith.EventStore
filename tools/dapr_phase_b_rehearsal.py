@@ -267,7 +267,7 @@ FORBIDDEN_KEY_MARKERS = (
 
 FORBIDDEN_EXACT_KEYS = frozenset({"secret", "token"})
 
-AUTHORITY_REFUSAL_MESSAGE = (
+PRODUCTION_REFUSAL_MESSAGE = (
     "production eligibility FAIL: Phase B rehearsal intake never issues production authority; "
     "adopted-AD-26 PR/CI/maintainer promotion, Story 4.16 Path C1 append/conflict-protection proof, "
     "Story 7.22 restore posture, and Story 5.7/3.19 publication/profile bindings remain separate gates"
@@ -357,8 +357,8 @@ def _contains_secret_value(text: str) -> bool:
     return any(pattern.search(text) for pattern in SECRET_VALUE_PATTERNS)
 
 
-def _is_forbidden_key_name(key: str) -> bool:
-    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+def _is_forbidden_field_name(entry_name: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", entry_name.lower())
     if normalized in FORBIDDEN_EXACT_KEYS:
         return True
     if any(marker in normalized for marker in FORBIDDEN_KEY_MARKERS):
@@ -366,19 +366,19 @@ def _is_forbidden_key_name(key: str) -> bool:
     return normalized.endswith(("secret", "token", "password", "privatekey"))
 
 
-def _is_sensitive_key(key: str) -> bool:
-    return _is_forbidden_key_name(key) or _contains_secret_value(key)
+def _is_forbidden_entry(entry_name: str) -> bool:
+    return _is_forbidden_field_name(entry_name) or _contains_secret_value(entry_name)
 
 
-def _safe_key_label(entry_name: str) -> str:
-    return "<redacted-key>" if _is_sensitive_key(entry_name) else entry_name
+def _safe_field_label(entry_name: str) -> str:
+    return "<redacted-key>" if _is_forbidden_entry(entry_name) else entry_name
 
 
 def _check_depth(node: Any, field: str, level: int = 0) -> None:
     _require(level <= MAX_DEPTH, field, f"JSON nesting depth exceeds maximum of {MAX_DEPTH}")
     if isinstance(node, dict):
         for entry_name, value in node.items():
-            safe_label = _safe_key_label(str(entry_name))
+            safe_label = _safe_field_label(str(entry_name))
             child = f"{field}.{safe_label}" if field else safe_label
             _check_depth(value, child, level + 1)
     elif isinstance(node, list):
@@ -391,9 +391,9 @@ def scan_secret_hygiene(node: Any, path: str = "$") -> None:
     if isinstance(node, dict):
         for entry_name, value in node.items():
             name_str = str(entry_name)
-            safe_label = _safe_key_label(name_str)
+            safe_label = _safe_field_label(name_str)
             child_path = safe_label if path == "$" else f"{path}.{safe_label}"
-            if _is_sensitive_key(name_str):
+            if _is_forbidden_entry(name_str):
                 _fail(child_path, "forbidden secret/credential key detected")
             scan_secret_hygiene(value, child_path)
     elif isinstance(node, list):
@@ -417,7 +417,7 @@ def parse_strict_json(content: bytes, field: str, *, scan_secrets: bool = True) 
         result: dict[str, Any] = {}
         for entry_name, value in pairs:
             if entry_name in result:
-                _fail(field, f"duplicate JSON key '{_safe_key_label(entry_name)}'")
+                _fail(field, f"duplicate JSON key '{_safe_field_label(entry_name)}'")
             result[entry_name] = value
         return result
 
@@ -471,7 +471,7 @@ def _require_closed_dict(value: Any, keys: tuple[str, ...], field: str) -> dict[
     actual = set(value.keys())
     unknown = sorted(actual - expected)
     if unknown:
-        first_unknown = _safe_key_label(str(unknown[0]))
+        first_unknown = _safe_field_label(str(unknown[0]))
         unknown_path = first_unknown if field == "$" else f"{field}.{first_unknown}"
         _fail(unknown_path, "unknown key is forbidden in closed schema")
     missing = sorted(expected - actual)
@@ -560,12 +560,12 @@ def _require_timestamp(value: Any, field: str) -> dt.datetime:
     return base
 
 
-def load_trusted_pins(
+def load_trusted_baseline(
     profile_path: Path | None = None,
     *,
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Load dynamic runtime, chart, image, v2 lock, and Builds v6.12.2 pins from EventStore's tracked files."""
+    """Load dynamic runtime, chart, image, v2 lock, and Builds v6.12.2 baselines from EventStore's tracked files."""
     root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parents[1]
     default_profile_path = root / DEFAULT_PROFILE_RELPATH
     default_lock_bytes = _read_regular_file(default_profile_path, "profile")
@@ -634,7 +634,7 @@ def load_trusted_pins(
 
     images_obj = lock_data.get("images")
     _require(isinstance(images_obj, dict), "profile.images", "expected object")
-    pinned_images: dict[str, str] = {}
+    locked_images: dict[str, str] = {}
     for image_name in REQUIRED_RUNTIME_IMAGE_KEYS:
         entry = images_obj.get(image_name)
         _require(isinstance(entry, dict), f"profile.images.{image_name}", "expected object")
@@ -650,7 +650,7 @@ def load_trusted_pins(
             f"profile.images.{image_name}.manifest.sha256",
             "image manifest sha256 does not match reference digest",
         )
-        pinned_images[image_name] = ref
+        locked_images[image_name] = ref
     kafka_version_str = images_obj["kafka"].get("version")
     parse_three_part_version(kafka_version_str, "profile.images.kafka.version")
 
@@ -745,7 +745,7 @@ def load_trusted_pins(
             "appVersion": chart_app_version,
             "sha256": chart_sha256,
         },
-        "images": pinned_images,
+        "images": locked_images,
         "phaseAOpenBaoDigests": frozenset(phase_a_openbao_digests),
         "builds": {
             "version": BUILDS_VERSION,
@@ -759,9 +759,9 @@ def load_trusted_pins(
     }
 
 
-def _validate_receipt_structure_and_pins(
+def _validate_receipt_structure_and_baseline(
     receipt: dict[str, Any],
-    pins: dict[str, Any],
+    baseline: dict[str, Any],
 ) -> tuple[list[str], list[str]]:
     _require_closed_dict(receipt, RECEIPT_TOP_KEYS, "$")
 
@@ -835,13 +835,13 @@ def _validate_receipt_structure_and_pins(
     openbao_image = _require_immutable_image(openbao["image"], "rehearsal.openBao.image")
     openbao_digest = _extract_image_digest(openbao_image)
     _require(
-        openbao_digest not in pins["phaseAOpenBaoDigests"],
+        openbao_digest not in baseline["phaseAOpenBaoDigests"],
         "rehearsal.openBao.image",
         "rehearsal OpenBao image must not reuse Phase A OpenBao 2.6.2 digest",
     )
-    pinned_runtime_digests = {_extract_image_digest(ref) for ref in pins["images"].values()}
+    locked_runtime_digests = {_extract_image_digest(ref) for ref in baseline["images"].values()}
     _require(
-        openbao_digest not in pinned_runtime_digests,
+        openbao_digest not in locked_runtime_digests,
         "rehearsal.openBao.image",
         "rehearsal OpenBao image must not reuse a pinned Dapr or Kafka image digest",
     )
@@ -853,12 +853,12 @@ def _validate_receipt_structure_and_pins(
 
     # Phase A Attempt 2 (Run 46700491285) binding.
     phase_a = _require_closed_dict(receipt["phaseA"], PHASE_A_KEYS, "phaseA")
-    _require(phase_a["profileId"] == pins["profileId"], "phaseA.profileId", f"expected '{pins['profileId']}'")
+    _require(phase_a["profileId"] == baseline["profileId"], "phaseA.profileId", f"expected '{baseline['profileId']}'")
     _require_safe_relpath(phase_a["profilePath"], "phaseA.profilePath")
-    _require(phase_a["profilePath"] == pins["profilePath"], "phaseA.profilePath", f"expected '{pins['profilePath']}'")
+    _require(phase_a["profilePath"] == baseline["profilePath"], "phaseA.profilePath", f"expected '{baseline['profilePath']}'")
     _require_sha256(phase_a["profileSha256"], "phaseA.profileSha256")
     _require(
-        phase_a["profileSha256"] == pins["profileSha256"],
+        phase_a["profileSha256"] == baseline["profileSha256"],
         "phaseA.profileSha256",
         "Phase A v2 lock digest mismatch",
     )
@@ -939,9 +939,9 @@ def _validate_receipt_structure_and_pins(
         "Dapr runtime version is below 1.18.3 floor",
     )
     _require(
-        runtime["version"] == pins["runtimeVersion"],
+        runtime["version"] == baseline["runtimeVersion"],
         "runtime.version",
-        f"expected '{pins['runtimeVersion']}' from v2 lock",
+        f"expected '{baseline['runtimeVersion']}' from v2 lock",
     )
     min_version = parse_three_part_version(runtime["minimum"], "runtime.minimum")
     _require(
@@ -950,45 +950,45 @@ def _validate_receipt_structure_and_pins(
         "Dapr minimum floor cannot be below 1.18.3",
     )
     _require(
-        runtime["minimum"] == pins["minimumRuntimeVersion"],
+        runtime["minimum"] == baseline["minimumRuntimeVersion"],
         "runtime.minimum",
-        f"expected '{pins['minimumRuntimeVersion']}' from v2 lock",
+        f"expected '{baseline['minimumRuntimeVersion']}' from v2 lock",
     )
     _require(
-        runtime["componentsVersion"] == pins["componentsVersion"],
+        runtime["componentsVersion"] == baseline["componentsVersion"],
         "runtime.componentsVersion",
-        f"expected '{pins['componentsVersion']}' from v2 lock",
+        f"expected '{baseline['componentsVersion']}' from v2 lock",
     )
     _require(
-        runtime["cliVersion"] == pins["cliVersion"],
+        runtime["cliVersion"] == baseline["cliVersion"],
         "runtime.cliVersion",
-        f"expected '{pins['cliVersion']}' from v2 lock",
+        f"expected '{baseline['cliVersion']}' from v2 lock",
     )
     _require(
-        runtime["sdkVersion"] == pins["sdkVersion"],
+        runtime["sdkVersion"] == baseline["sdkVersion"],
         "runtime.sdkVersion",
-        f"expected '{pins['sdkVersion']}' from v2 lock",
+        f"expected '{baseline['sdkVersion']}' from v2 lock",
     )
     _require(
-        runtime["kafkaVersion"] == pins["kafkaVersion"],
+        runtime["kafkaVersion"] == baseline["kafkaVersion"],
         "runtime.kafkaVersion",
-        f"expected '{pins['kafkaVersion']}' from v2 lock",
+        f"expected '{baseline['kafkaVersion']}' from v2 lock",
     )
 
     chart = _require_closed_dict(runtime["chart"], CHART_KEYS, "runtime.chart")
     _require(
-        chart["version"] == pins["chart"]["version"],
+        chart["version"] == baseline["chart"]["version"],
         "runtime.chart.version",
-        f"expected '{pins['chart']['version']}' from v2 lock",
+        f"expected '{baseline['chart']['version']}' from v2 lock",
     )
     _require(
-        chart["appVersion"] == pins["chart"]["appVersion"],
+        chart["appVersion"] == baseline["chart"]["appVersion"],
         "runtime.chart.appVersion",
-        f"expected '{pins['chart']['appVersion']}' from v2 lock",
+        f"expected '{baseline['chart']['appVersion']}' from v2 lock",
     )
     _require_sha256(chart["sha256"], "runtime.chart.sha256")
     _require(
-        chart["sha256"] == pins["chart"]["sha256"],
+        chart["sha256"] == baseline["chart"]["sha256"],
         "runtime.chart.sha256",
         "Dapr Helm chart SHA-256 mismatch against v2 lock",
     )
@@ -998,14 +998,14 @@ def _validate_receipt_structure_and_pins(
         field_name = f"runtime.images.{image_name}"
         ref = _require_immutable_image(images[image_name], field_name)
         _require(
-            ref == pins["images"][image_name],
+            ref == baseline["images"][image_name],
             field_name,
             "image digest mismatch against v2 lock",
         )
 
     # Builds v6.12.2 pin & dynamically loaded publication digest.
     builds = _require_closed_dict(receipt["builds"], BUILDS_KEYS, "builds")
-    expected_builds = pins["builds"]
+    expected_builds = baseline["builds"]
     _require(builds["version"] == expected_builds["version"], "builds.version", f"expected '{expected_builds['version']}'")
     _require(builds["tag"] == expected_builds["tag"], "builds.tag", f"expected '{expected_builds['tag']}'")
     _require_sha1(builds["commit"], "builds.commit")
@@ -1074,14 +1074,14 @@ def _validate_receipt_structure_and_pins(
         f"expected '{STORY_4_16_ACTOR_STATE_VERSION}'",
     )
     _require(
-        story416["runtimeVersion"] == pins["runtimeVersion"],
+        story416["runtimeVersion"] == baseline["runtimeVersion"],
         "story416.runtimeVersion",
-        f"expected '{pins['runtimeVersion']}' from v2 lock",
+        f"expected '{baseline['runtimeVersion']}' from v2 lock",
     )
     _require(
-        story416["sdkVersion"] == pins["sdkVersion"],
+        story416["sdkVersion"] == baseline["sdkVersion"],
         "story416.sdkVersion",
-        f"expected '{pins['sdkVersion']}' from v2 lock",
+        f"expected '{baseline['sdkVersion']}' from v2 lock",
     )
     status_416 = story416["appendProtectionStatus"]
     _require(
@@ -1158,10 +1158,10 @@ def validate_rehearsal_receipt(
 ) -> tuple[dict[str, Any], int]:
     """Validate a Phase B rehearsal receipt and return `(result_payload, exit_code)`."""
     try:
-        pins = load_trusted_pins(profile_path=profile_path, repo_root=repo_root)
+        baseline = load_trusted_baseline(profile_path=profile_path, repo_root=repo_root)
         receipt_bytes, receipt = load_json_file(Path(receipt_path), "receipt", scan_secrets=True)
         receipt_sha256 = _sha256_bytes(receipt_bytes)
-        failed_checks, failed_vectors = _validate_receipt_structure_and_pins(receipt, pins)
+        failed_checks, failed_vectors = _validate_receipt_structure_and_baseline(receipt, baseline)
     except RehearsalValidationError as error:
         return (
             {
@@ -1185,8 +1185,8 @@ def validate_rehearsal_receipt(
         "technicalQualification": "PASS" if technical_pass else "FAIL",
         "productionEligibility": "FAIL",
         "selectedBroker": None,
-        "profileId": pins["profileId"],
-        "profileSha256": pins["profileSha256"],
+        "profileId": baseline["profileId"],
+        "profileSha256": baseline["profileSha256"],
         "phaseARunId": ATTEMPT_2_RUN_ID,
         "receiptSha256": receipt_sha256,
         "passedChecks": len(KUBERNETES_CHECKS) - len(failed_checks),
@@ -1198,7 +1198,7 @@ def validate_rehearsal_receipt(
     }
 
     if require_production_authority:
-        result["error"] = AUTHORITY_REFUSAL_MESSAGE
+        result["error"] = PRODUCTION_REFUSAL_MESSAGE
         return result, 1
 
     if not technical_pass and not allow_failures:

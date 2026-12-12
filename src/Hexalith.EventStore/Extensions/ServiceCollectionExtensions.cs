@@ -360,11 +360,15 @@ public static class EventStoreServiceCollectionExtensions {
                         retryAfterSeconds = (int)Math.Ceiling(retryAfter.TotalSeconds);
                     }
 
+                    string sanitizedCorrelationId = SanitizeForLog(correlationId);
+                    string sanitizedTenantId = SanitizeForLog(tenantId);
+                    string sanitizedConsumerId = SanitizeForLog(consumerId);
+
                     logger.LogWarning(
                         "Rate limit exceeded: CorrelationId={CorrelationId}, TenantId={TenantId}, ConsumerId={ConsumerId}, SourceIP={SourceIP}",
-                        correlationId,
-                        tenantId,
-                        consumerId,
+                        sanitizedCorrelationId,
+                        sanitizedTenantId,
+                        sanitizedConsumerId,
                         sourceIp);
 
                     context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
@@ -396,7 +400,7 @@ public static class EventStoreServiceCollectionExtensions {
                     // Use GetService (not GetRequiredService) to avoid a secondary throw if DI is unavailable.
                     ILogger? logger = context.HttpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("Hexalith.EventStore.RateLimiting");
                     string correlationId = context.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString() ?? string.Empty;
-                    logger?.LogError(ex, "OnRejected callback failed: CorrelationId={CorrelationId}", correlationId);
+                    logger?.LogError(ex, "OnRejected callback failed: CorrelationId={CorrelationId}", SanitizeForLog(correlationId));
 
                     if (context.HttpContext.Response.HasStarted) {
                         return;
@@ -532,6 +536,12 @@ public static class EventStoreServiceCollectionExtensions {
 
         return services;
     }
+
+    private static string SanitizeForLog(string value)
+        => value
+            .Replace(Environment.NewLine, string.Empty, StringComparison.Ordinal)
+            .Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Replace("\n", string.Empty, StringComparison.Ordinal);
 
     private static string NormalizeModelStateKey(string key) {
         if (string.IsNullOrWhiteSpace(key)) {
