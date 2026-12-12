@@ -1,0 +1,101 @@
+# Story 5.17 review input only. This is not a Dapr resource or rendering input.
+kind: eventstore-invocation-delivery-review
+invocation:
+  authority: transport-only
+  namespace: eventstore-review
+  trustDomain: eventstore-review.invalid
+  receivers:
+    eventstore:
+      configuration: accesscontrol
+      defaultAction: deny
+      callers:
+        tenants-api:
+          defaultAction: deny
+          namespace: eventstore-review
+          trustDomain: eventstore-review.invalid
+          operations:
+            - { path: /api/v1/commands, verb: POST }
+            - { path: /api/v1/queries, verb: POST }
+            - { path: /ready, verb: GET }
+        tenants:
+          defaultAction: deny
+          namespace: eventstore-review
+          trustDomain: eventstore-review.invalid
+          operations:
+            - { path: /api/v1/commands, verb: POST }
+            - { path: /api/v1/commands/bound/workload, verb: POST }
+    eventstore-admin:
+      configuration: accesscontrol-eventstore-admin
+      defaultAction: deny
+      callers: {}
+    tenants:
+      configuration: accesscontrol-tenants
+      defaultAction: deny
+      callers:
+        eventstore:
+          defaultAction: deny
+          namespace: eventstore-review
+          trustDomain: eventstore-review.invalid
+          operations:
+            - { path: /process, verb: POST }
+            - { path: /query, verb: POST }
+            - { path: /replay-state, verb: POST }
+            - { path: /project, verb: POST }
+            - { path: /admin/operational-index-metadata, verb: POST }
+        tenants:
+          defaultAction: deny
+          namespace: eventstore-review
+          trustDomain: eventstore-review.invalid
+          operations:
+            - { path: /alive, verb: GET }
+  channelOnly:
+    subscriptionCallbacks: [/domain-events, /projections/changed]
+    subscriptionDiscovery: /dapr/subscribe
+    frameworkConfiguration: /dapr/config
+    frameworkHealth: /healthz
+    actorRoutePrefix: /actors/
+delivery:
+  component: pubsub
+  type: pubsub.kafka
+  version: v1
+  defaultAction: deny
+  producerRole: eventstore
+  componentMembers: [eventstore]
+  # Neither membership nor a producer role authorizes a topic.
+  # An empty list means no authorization, never an omitted Dapr scoping field.
+  topics:
+    live: []
+    producerDeadLetter: []
+  publishingScopes:
+    live: []
+    producerDeadLetter: []
+  subscriptionScopes:
+    live: []
+    producerDeadLetter: []
+  callbacks:
+    live: []
+    producerDeadLetter: []
+appHealth:
+  eventstore: { enabled: true, path: /alive }
+  eventstore-admin: { enabled: true, path: /alive }
+  tenants: { enabled: true, path: /alive }
+resiliency:
+  policies:
+    retries:
+      defaultRetry: { policy: exponential, maxInterval: 15s, maxRetries: 10 }
+      pubsubRetryOutbound: { policy: exponential, maxInterval: 10s, maxRetries: 5 }
+      pubsubRetryInbound: { policy: exponential, maxInterval: 60s, maxRetries: -1 }
+    timeouts:
+      daprSidecar: 5s
+      pubsubTimeout: 10s
+      subscriberTimeout: 30s
+    circuitBreakers:
+      defaultBreaker: { maxRequests: 1, interval: 60s, timeout: 60s, trip: consecutiveFailures > 5 }
+      pubsubBreaker: { maxRequests: 1, interval: 60s, timeout: 60s, trip: consecutiveFailures > 10 }
+  targets:
+    apps:
+      eventstore: { retry: defaultRetry, timeout: daprSidecar, circuitBreaker: defaultBreaker }
+    components:
+      pubsub:
+        outbound: { retry: pubsubRetryOutbound, timeout: pubsubTimeout, circuitBreaker: pubsubBreaker }
+        inbound: { retry: pubsubRetryInbound, timeout: subscriberTimeout }

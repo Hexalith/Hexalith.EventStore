@@ -26,6 +26,22 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InvocationDeliveryAppHostInput Include="../../src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.yaml;
+                                           ../../src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.eventstore-admin.yaml;
+                                           ../../src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.tenants.yaml;
+                                           ../../src/Hexalith.EventStore.AppHost/DaprComponents/resiliency.yaml" />
+    <InvocationDeliveryDeployInput Include="../../deploy/dapr/accesscontrol.yaml;
+                                          ../../deploy/dapr/accesscontrol.eventstore-admin.yaml;
+                                          ../../deploy/dapr/pubsub-kafka.yaml;
+                                          ../../deploy/dapr/resiliency.yaml" />
+    <None Include="@(InvocationDeliveryAppHostInput)" Link="DaprComponents/InvocationDeliveryInputs/AppHost/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="@(InvocationDeliveryDeployInput)" Link="DaprComponents/InvocationDeliveryInputs/Deploy/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../module/hexalith.module-manifest.v2.json" Link="DaprComponents/InvocationDeliveryInputs/hexalith.module-manifest.v2.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/architecture/candidates/eventstore-invocation-delivery-policies.yaml" Link="DaprComponents/InvocationDeliveryInputs/eventstore-invocation-delivery-policies.yaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="DaprComponents/Fixtures/InvocationDelivery/synthetic-kafka.yaml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 

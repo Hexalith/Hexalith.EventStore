@@ -1,0 +1,25 @@
+# Test-only positive vector. These identities, topics and routes are not candidate grants.
+component: pubsub
+type: pubsub.kafka
+version: v1
+defaultAction: deny
+producerRole: eventstore
+componentMembers: [eventstore, fixture-subscriber, fixture-monitor]
+topics:
+  live: [fixture-tenant.fixture-domain.events]
+  producerDeadLetter: [deadletter.fixture-tenant.fixture-domain.events]
+publishingScopes:
+  live:
+    - { app: eventstore, topic: fixture-tenant.fixture-domain.events }
+  producerDeadLetter:
+    - { app: eventstore, topic: deadletter.fixture-tenant.fixture-domain.events }
+subscriptionScopes:
+  live:
+    - { app: fixture-subscriber, topic: fixture-tenant.fixture-domain.events }
+  producerDeadLetter:
+    - { app: fixture-monitor, topic: deadletter.fixture-tenant.fixture-domain.events }
+callbacks:
+  live:
+    - { app: fixture-subscriber, topic: fixture-tenant.fixture-domain.events, route: /fixture-delivery }
+  producerDeadLetter:
+    - { app: fixture-monitor, topic: deadletter.fixture-tenant.fixture-domain.events, route: /fixture-deadletter }
