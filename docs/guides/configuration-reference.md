@@ -514,6 +514,8 @@ Configuration section: `EventStore:SubscriberDelivery`
 
 Outside Development a delivery needs a durable marker store and the forwarded `cloudevent.*` headers that `UseEventStoreDomainService()` configures.
 
+> **Operator note (broker-qualification fixture):** The hash-pinned Story 3.21 broker-qualification catalog (`deploy/dapr/qualification/subscriptions.yaml`, scoped exclusively to the disposable `qualification-consumer` probe app-id) intentionally retains `deadLetterTopic: qualification.quarantine` (on `qualification-poison`) and `deadLetterTopic: qualification.quarantine-denied` (on `qualification-failed-diversion`). The qualification runner (`tools/qualify-dapr-brokers.py`) generates a bounded inbound resiliency policy (`maxRetries: 2`, `200ms` constant) specifically to prove broker quarantine durability and denied-diversion fail-closed recovery; do not copy those `deadLetterTopic` routes or bounded inbound retry policies into runtime EventStore subscriber topologies.
+
 ### Operations Dead-Letter Recovery
 
 `Hexalith.EventStore.Operations` binds `EventStoreOperations`. Subscriber recovery is isolated and non-production until the AD-31 gates are met.

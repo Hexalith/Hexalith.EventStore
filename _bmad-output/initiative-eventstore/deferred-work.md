@@ -6953,7 +6953,8 @@ source_spec: `spec-7-1-delivery-contract-and-poison-handling.md`
 owner: Story 3.21 hosted broker qualification
 severity: medium (unverified)
 reason: The qualification profile still declares `deadLetterTopic: qualification.quarantine`. Story 7.1 removed component and subscription dead-letter routes because one can move a delivery off the live topic before Operations confirms capture. The structured topology test covers only top-level `deploy/dapr` files. Settle by checking whether the qualification resiliency policy can exhaust inbound retries and use that route; if it can, align the profile or record why qualification needs it.
-status: open
+status: done 2026-12-12
+resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qualification harness intentionally generates bounded inbound retries (`policy: constant`, `duration: 200ms`, `maxRetries: 2`, untouched by `apply_resiliency`) to exercise broker quarantine (`qualification-poison` -> `qualification.quarantine`) and denied-diversion fail-closed recovery (`qualification-failed-diversion` -> `qualification.quarantine-denied`), while the hash-pinned `deploy/dapr/qualification/` files remain strictly isolated to `qualification-consumer` / `qualification-publisher`. Added structural guardrail tests in `SubscriptionConfigurationTests` enforcing scope isolation, exact two-fixture `deadLetterTopic` allowlist, zero component-level `deadLetterTopic` in `kafka.yaml`/`rabbitmq.yaml`, and recursive Story 7.1 topology enforcement across all `deploy/dapr/` YAML outside `deploy/dapr/qualification/`, plus an operator note under Subscriber Delivery in `docs/guides/configuration-reference.md`.
 
 ---
 
