@@ -502,7 +502,7 @@ internal static class RestApiControllerEmitter
         builder.AppendLine("            Response.Headers[ProjectionLifecyclePolicy.HeaderName] = GetCanonicalProjectionLifecycleName(lifecycle);");
         builder.AppendLine("        }");
         builder.AppendLine();
-        builder.AppendLine("        if (metadata.ServedAt is not null)");
+        builder.AppendLine("        if (provenance == QueryResponseProvenance.ProjectionBacked && metadata.ServedAt is not null)");
         builder.AppendLine("        {");
         builder.AppendLine("            Response.Headers[\"X-Hexalith-Served-At\"] = metadata.ServedAt.Value.ToString(\"O\", CultureInfo.InvariantCulture);");
         builder.AppendLine("        }");
@@ -512,7 +512,7 @@ internal static class RestApiControllerEmitter
         builder.AppendLine("            Response.Headers[\"X-Hexalith-Is-Stale\"] = isStale.Value ? \"true\" : \"false\";");
         builder.AppendLine("        }");
         builder.AppendLine();
-        builder.AppendLine("        if (isDegraded is not null)");
+        builder.AppendLine("        if (provenance == QueryResponseProvenance.ProjectionBacked && isDegraded is not null)");
         builder.AppendLine("        {");
         builder.AppendLine("            Response.Headers[\"X-Hexalith-Is-Degraded\"] = isDegraded.Value ? \"true\" : \"false\";");
         builder.AppendLine("        }");

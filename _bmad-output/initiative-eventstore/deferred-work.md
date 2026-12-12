@@ -3434,7 +3434,8 @@ status: open
 origin: code review of spec-4-7-tenants-query-provenance-follow-up (2026-09-06)
 location: src/Hexalith.EventStore.RestApi.Generators/RestApiControllerEmitter.cs (472-485)
 reason: The emitter gates `X-Hexalith-Projection-Version` and `X-Hexalith-Is-Stale` on `provenance == QueryResponseProvenance.ProjectionBacked`, but emits `X-Hexalith-Served-At` on `metadata.ServedAt is not null` and `X-Hexalith-Is-Degraded` on `isDegraded is not null` with no provenance check. `ProjectionLifecyclePolicy.ProjectIsDegraded(Unknown, producerValue)` returns the producer's value verbatim, so a HandlerComputed producer that authors `IsDegraded` or `ServedAt` leaks freshness-adjacent headers the AD-15 contract says it may not claim. Story 4.7 closes this at the Tenants producer only; the platform guard remains fail-open for every other domain. Story 4.7's frozen boundary forbids editing the emitter. The new generated-controller test also leaves both fields unset, so the leak path is uncovered — a fix should set `ServedAt` and `IsDegraded` on the hostile fixture metadata and assert both headers are absent.
-status: open
+status: done 2026-12-12
+resolution: Provenance-gated both `X-Hexalith-Served-At` and `X-Hexalith-Is-Degraded` on `provenance == QueryResponseProvenance.ProjectionBacked` in `RestApiControllerEmitter.AppendQueryMetadataHeaders`, updated `QueryAction_NonProjectionProvenance_OmitsProjectionEvidenceAndPreservesSafeMetadata`, added generated-source assertions in `RestApiControllerGenerationTests`, and added positive (`ProjectionBacked`) and hostile (`HandlerComputed`/`Unknown` with `ServedAt` and `IsDegraded` `true`/`false`) regression tests in `RestApiGeneratedControllerErrorSemanticsTests`.
 
 ### DW-489: Correct the release-history record for the Story 4.7 producer change.
 

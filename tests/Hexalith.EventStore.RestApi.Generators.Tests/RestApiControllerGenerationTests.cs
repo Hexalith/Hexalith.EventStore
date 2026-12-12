@@ -92,6 +92,8 @@ public sealed class RestApiControllerGenerationTests
         source.ShouldContain("MaxProblemErrorCount");
         source.ShouldContain("MaxRetryAfterSeconds");
         source.ShouldContain("TryGetSafeRetryAfterHeaderValue(exception.RetryAfter, out string? retryAfter)");
+        source.ShouldContain("if (provenance == QueryResponseProvenance.ProjectionBacked && metadata.ServedAt is not null)");
+        source.ShouldContain("if (provenance == QueryResponseProvenance.ProjectionBacked && isDegraded is not null)");
         source.ShouldContain("Response.Headers[\"X-Hexalith-Is-Degraded\"]");
         source.ShouldContain("Response.Headers[\"X-Hexalith-Warning-Codes\"]");
         source.ShouldContain("Response.Headers[\"X-Hexalith-Page-Size\"]");

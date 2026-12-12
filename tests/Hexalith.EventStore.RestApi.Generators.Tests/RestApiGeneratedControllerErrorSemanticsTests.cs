@@ -301,11 +301,102 @@ public sealed partial class RestApiGeneratedControllerErrorSemanticsTests
         headers.ContainsKey("X-Hexalith-Projection-Version").ShouldBeFalse();
         headers.ContainsKey("X-Hexalith-Is-Stale").ShouldBeFalse();
         headers.ContainsKey(ProjectionLifecyclePolicy.HeaderName).ShouldBeFalse();
-        headers["X-Hexalith-Served-At"].ToString().ShouldBe(servedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
-        headers["X-Hexalith-Is-Degraded"].ToString().ShouldBe("true");
+        headers.ContainsKey("X-Hexalith-Served-At").ShouldBeFalse();
+        headers.ContainsKey("X-Hexalith-Is-Degraded").ShouldBeFalse();
         headers["X-Hexalith-Warning-Codes"].ToString().ShouldBe(QueryWarningCodes.DegradedSearch);
         headers["X-Hexalith-Page-Size"].ToString().ShouldBe("25");
         headers["X-Hexalith-Page-Has-More"].ToString().ShouldBe("false");
+    }
+
+    [Theory]
+    [InlineData(QueryResponseProvenance.HandlerComputed, ProjectionLifecycleState.Unknown, true, "HandlerComputed")]
+    [InlineData(QueryResponseProvenance.HandlerComputed, ProjectionLifecycleState.Unknown, false, "HandlerComputed")]
+    [InlineData(QueryResponseProvenance.HandlerComputed, ProjectionLifecycleState.Degraded, true, "HandlerComputed")]
+    [InlineData(QueryResponseProvenance.HandlerComputed, ProjectionLifecycleState.Degraded, false, "HandlerComputed")]
+    [InlineData(QueryResponseProvenance.Unknown, ProjectionLifecycleState.Unknown, true, "Unknown")]
+    [InlineData(QueryResponseProvenance.Unknown, ProjectionLifecycleState.Unknown, false, "Unknown")]
+    [InlineData(QueryResponseProvenance.Unknown, ProjectionLifecycleState.Degraded, true, "Unknown")]
+    [InlineData(QueryResponseProvenance.Unknown, ProjectionLifecycleState.Degraded, false, "Unknown")]
+    public async Task QueryAction_NonProjectionProvenanceWithHostileFreshnessMetadata_OmitsServedAtAndIsDegraded(
+        QueryResponseProvenance provenance,
+        ProjectionLifecycleState lifecycle,
+        bool isDegraded,
+        string expectedProvenanceHeader)
+    {
+        RestApiGeneratedController controller = CreateController();
+        DateTimeOffset servedAt = new(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
+        controller.Gateway.QueryHandler = (_, _, _) =>
+        {
+            JsonElement payload = JsonSerializer.SerializeToElement(new { counterId = "counter-1" });
+            return Task.FromResult(new EventStoreQueryResult(
+                "01KTESTQUERY200000000000",
+                payload,
+                IsNotModified: false,
+                ETag: null)
+            {
+                Metadata = new QueryResponseMetadata(
+                    IsStale: true,
+                    IsDegraded: isDegraded,
+                    ProjectionVersion: "v9",
+                    ServedAt: servedAt)
+                {
+                    Provenance = provenance,
+                    Lifecycle = lifecycle,
+                },
+            });
+        };
+
+        IActionResult result = await InvokeQueryAsync(controller);
+
+        _ = result.ShouldBeOfType<OkObjectResult>();
+        IHeaderDictionary headers = controller.HttpContext.Response.Headers;
+        headers[QueryResponseProvenancePolicy.HeaderName].ToString().ShouldBe(expectedProvenanceHeader);
+        headers.ContainsKey("X-Hexalith-Served-At").ShouldBeFalse();
+        headers.ContainsKey("X-Hexalith-Is-Degraded").ShouldBeFalse();
+        headers.ContainsKey("X-Hexalith-Is-Stale").ShouldBeFalse();
+        headers.ContainsKey("X-Hexalith-Projection-Version").ShouldBeFalse();
+        headers.ContainsKey(ProjectionLifecyclePolicy.HeaderName).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(ProjectionLifecycleState.Current, true, "true")]
+    [InlineData(ProjectionLifecycleState.Current, false, "false")]
+    [InlineData(ProjectionLifecycleState.Degraded, false, "true")]
+    [InlineData(ProjectionLifecycleState.Unknown, true, "true")]
+    [InlineData(ProjectionLifecycleState.Unknown, false, "false")]
+    public async Task QueryAction_ProjectionBackedProvenance_EmitsServedAtAndIsDegraded(
+        ProjectionLifecycleState lifecycle,
+        bool isDegraded,
+        string expectedDegradedHeader)
+    {
+        RestApiGeneratedController controller = CreateController();
+        DateTimeOffset servedAt = new(2026, 12, 12, 15, 0, 0, TimeSpan.Zero);
+        controller.Gateway.QueryHandler = (_, _, _) =>
+        {
+            JsonElement payload = JsonSerializer.SerializeToElement(new { counterId = "counter-1" });
+            return Task.FromResult(new EventStoreQueryResult(
+                "01KTESTQUERY200000000000",
+                payload,
+                IsNotModified: false,
+                ETag: null)
+            {
+                Metadata = new QueryResponseMetadata(
+                    IsDegraded: isDegraded,
+                    ServedAt: servedAt)
+                {
+                    Provenance = QueryResponseProvenance.ProjectionBacked,
+                    Lifecycle = lifecycle,
+                },
+            });
+        };
+
+        IActionResult result = await InvokeQueryAsync(controller);
+
+        _ = result.ShouldBeOfType<OkObjectResult>();
+        IHeaderDictionary headers = controller.HttpContext.Response.Headers;
+        headers[QueryResponseProvenancePolicy.HeaderName].ToString().ShouldBe("ProjectionBacked");
+        headers["X-Hexalith-Served-At"].ToString().ShouldBe(servedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        headers["X-Hexalith-Is-Degraded"].ToString().ShouldBe(expectedDegradedHeader);
     }
 
     [Fact]
