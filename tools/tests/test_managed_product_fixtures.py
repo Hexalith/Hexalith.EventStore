@@ -428,14 +428,54 @@ class ManagedStageBoundaryTests(unittest.TestCase):
             self.assertTrue(any("deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json" in cmd for cmd in commands))
             self.assertFalse(any("deploy/dapr/qualification/runtime-lock.json" in cmd for cmd in commands))
             self.assertFalse(any("deploy/dapr/qualification/runtime-lock-1.19.1.json" in cmd for cmd in commands))
+            expected_platform_config = str(product.ROOT / "references/Hexalith.Platform" / product.LATEST_BROKER_PLATFORM_CONFIG)
             qualify_cmd = commands[1]
             self.assertIn("--brokers", qualify_cmd)
             self.assertEqual("kafka", qualify_cmd[qualify_cmd.index("--brokers") + 1])
             self.assertIn("--platform-config", qualify_cmd)
-            self.assertTrue(qualify_cmd[qualify_cmd.index("--platform-config") + 1].endswith("docs/implementation/story-4-17-kafka-phase-a.json"))
+            self.assertEqual(expected_platform_config, qualify_cmd[qualify_cmd.index("--platform-config") + 1])
             for validate_cmd in commands[2:]:
                 self.assertIn("--platform-config", validate_cmd)
-                self.assertTrue(validate_cmd[validate_cmd.index("--platform-config") + 1].endswith("docs/implementation/story-4-17-kafka-phase-a.json"))
+                self.assertEqual(expected_platform_config, validate_cmd[validate_cmd.index("--platform-config") + 1])
+
+    def test_brokers_stage_rejects_missing_or_mismatched_pinned_platform_config(self):
+        env = {
+            "RUNNER_ENVIRONMENT": "github-hosted",
+            "GITHUB_RUN_ID": "10",
+            "GITHUB_JOB": "nightly",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "PATH": os.environ["PATH"],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            fake_root = base / "eventstore"
+            fake_root.mkdir()
+            ambient_platform = base / "platform" / product.LATEST_BROKER_PLATFORM_CONFIG
+            ambient_platform.parent.mkdir(parents=True)
+            ambient_platform.write_bytes((ROOT / "references/Hexalith.Platform" / product.LATEST_BROKER_PLATFORM_CONFIG).read_bytes())
+            scratch = base / "scratch"
+            scratch.mkdir()
+            output = base / "out"
+
+            with mock.patch.object(product, "ROOT", fake_root), \
+                    mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(product.subprocess, "check_output", return_value="daemon-1"), \
+                    mock.patch.object(product.subprocess, "run") as invoke:
+                with self.assertRaisesRegex(ValueError, "Expected pinned Platform broker configuration"):
+                    product.brokers(output, scratch)
+                invoke.assert_not_called()
+
+            pinned_config = fake_root / "references/Hexalith.Platform" / product.LATEST_BROKER_PLATFORM_CONFIG
+            pinned_config.parent.mkdir(parents=True)
+            pinned_config.write_text('{"schemaVersion": 1}\n', encoding="utf-8")
+
+            with mock.patch.object(product, "ROOT", fake_root), \
+                    mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(product.subprocess, "check_output", return_value="daemon-1"), \
+                    mock.patch.object(product.subprocess, "run") as invoke:
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    product.brokers(output, scratch)
+                invoke.assert_not_called()
 
     def test_nightly_stage_runs_brokers_and_live_scale(self):
         with tempfile.TemporaryDirectory() as folder:
