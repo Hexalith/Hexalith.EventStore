@@ -437,8 +437,16 @@ public static class EventStoreDomainServiceExtensions {
 
         _ = app.MapPost(
             "/replay-state",
-            async (AggregateReconstructionRequest request, IServiceProvider serviceProvider, CancellationToken cancellationToken)
-                => Results.Ok(await DomainServiceRequestRouter.ReplayAsync(serviceProvider, request, cancellationToken).ConfigureAwait(false)))
+            async (AggregateReconstructionRequest request, HttpContext httpContext, IServiceProvider serviceProvider, CancellationToken cancellationToken) =>
+            {
+                if (!DomainReplayTenantBinding.TryAuthorize(httpContext.User, request, out string? denialReason))
+                {
+                    DomainReplayTenantBinding.RecordDenial(httpContext, denialReason!);
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
+                return Results.Ok(await DomainServiceRequestRouter.ReplayAsync(serviceProvider, request, cancellationToken).ConfigureAwait(false));
+            })
             .RequireEventStoreDomainServicePolicy("/replay-state");
 
         _ = app.MapPost(

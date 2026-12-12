@@ -221,6 +221,54 @@ public sealed class CatalogReceiverScopeTests
         effects.ShouldBe(accepted ? 1 : 0);
     }
 
+    [Theory]
+    [InlineData("tenant-a", "tenant-a", "tenant-a", true)]
+    [InlineData("tenant-a", "tenant-a", "Tenant-A", true)]
+    [InlineData("*", "tenant-a", "tenant-a", true)]
+    [InlineData("tenant-a", "tenant-b", "tenant-a", false)]
+    [InlineData("*", "tenant-a", "tenant-b", false)]
+    [InlineData("*", "TENANT-A", "tenant-a", false)]
+    [InlineData("*", "tenant-a", "system", false)]
+    public async Task ReconstructionEnforcesSignedTenantBindingBeforeCatalogLease(
+        string catalogTenantPattern,
+        string boundTenant,
+        string requestTenant,
+        bool accepted)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        var envelope = RouteCatalogCodec.Seal(fixture.Envelope with
+        {
+            Routes = fixture.Envelope.Routes
+                .Select(r => fixture.Envelope.Declarations.Any(d => d.RouteId == r.RouteId && d.Domain == "counter" && d.Kind == "command")
+                    ? r with { ResolverTenantPattern = catalogTenantPattern } : r).ToArray(),
+        });
+        var snapshot = new CommittedRouteCatalogSnapshot(RouteCatalogCodec.Encode(envelope), RouteCatalogCodec.ComputeRootDigest(envelope), 1,
+            auxiliaryOperations: [new("sample", "replay-state", "domain-service:replay-state", "counter")]);
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        int effects = 0;
+        authority.AcquireAsync(Arg.Any<CancellationToken>()).Returns(_ => new RouteCatalogDispatchLease(snapshot, () => Task.CompletedTask));
+        var guard = new DomainRouteCatalogGuard(authority, Options.Create(new RouteCatalogHostOptions { Identity = fixture.Hosts.Single(h => h.AppId == "sample") }));
+        var body = new AggregateReconstructionRequest(requestTenant, "counter", "counter", "aggregate", 0, [], false, null);
+        var invocation = Context("replay-state", body, snapshot.RootDigest, "1");
+        invocation.HttpContext.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+        [
+            new System.Security.Claims.Claim(Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType, boundTenant),
+        ],
+        Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreWorkloadAuthenticationDefaults.WorkloadScheme));
+
+        if (accepted)
+        {
+            await using var lease = await guard.AcquireAsync(invocation);
+            effects++;
+        }
+        else
+        {
+            _ = await Should.ThrowAsync<DomainRouteCatalogForbiddenAuxiliaryRequestException>(() => guard.AcquireAsync(invocation));
+        }
+
+        effects.ShouldBe(accepted ? 1 : 0);
+    }
+
     private static DomainServiceRequest Command() => new(new("01ARZ3NDEKTSV4RRFFQ69G5FAV", "tenant-a", "counter", "aggregate", "increment-counter", "{}"u8.ToArray(), "correlation", null, "user", null), null);
 
     private static EndpointFilterInvocationContext Context(string method, object body, string root, string epoch)

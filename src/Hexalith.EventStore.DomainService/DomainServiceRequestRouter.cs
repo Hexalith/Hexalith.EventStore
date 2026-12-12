@@ -417,6 +417,7 @@ public static class DomainServiceRequestRouter {
             return refusal;
         }
 
+        EnsureReplayTenantBinding(serviceProvider, request);
         return ReplayLegacyAdmitted(serviceProvider, request, input, CancellationToken.None);
     }
 
@@ -501,6 +502,7 @@ public static class DomainServiceRequestRouter {
             return refusal;
         }
 
+        EnsureReplayTenantBinding(serviceProvider, request);
         IAsyncAggregateReplay[] asyncRoutes = SelectReplayRoutes(
             serviceProvider.GetKeyedServices<IAsyncAggregateReplay>(request.Domain),
             route => route.CanReplayAggregateType(request.AggregateType), cancellationToken);
@@ -527,6 +529,16 @@ public static class DomainServiceRequestRouter {
         AggregateReconstructionResult legacyResult = ReplayLegacyAdmitted(serviceProvider, request, input, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return legacyResult;
+    }
+
+    private static void EnsureReplayTenantBinding(IServiceProvider serviceProvider, AggregateReconstructionRequest request)
+    {
+        System.Security.Claims.ClaimsPrincipal? principal = serviceProvider
+            .GetService<Microsoft.AspNetCore.Http.IHttpContextAccessor>()?.HttpContext?.User;
+        if (!DomainReplayTenantBinding.TryAuthorize(principal, request, out _))
+        {
+            throw new UnauthorizedAccessException("ReplayTenantBindingDenied");
+        }
     }
 
     private static TRoute[] SelectReplayRoutes<TRoute>(IEnumerable<TRoute> routes,

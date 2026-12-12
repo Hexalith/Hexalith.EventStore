@@ -7206,6 +7206,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
   summary: Enforce a workload assertion's signed tenant binding on domain replay.
   evidence: QS-2. The operation policy preserves authenticated resource bindings, but replay applies catalog tenant eligibility without comparing the signed tenant binding to the canonical request tenant. Prove matching signed scope is accepted and mismatched scope is denied before reconstruction.
+  status: done 2026-12-12
+  resolution: Added `DomainReplayTenantBinding` and enforced it on `POST /replay-state`, in `DomainRouteCatalogGuard` before catalog lease admission, and in `DomainServiceRequestRouter.Replay`/`ReplayAsync` before reconstruction. When `eventstore:bound-tenant` is present on the workload principal, it must be a single non-blank exact match for the canonical request tenant (`TenantCanonicalizer.TryCanonicalize`); mismatched, non-canonical, wildcard, reserved (`system`), malformed, or ambiguous bindings fail closed with HTTP `403` and bounded `WorkloadAuthenticationTelemetry` denial before any aggregate reconstruction runs, while unbound operation-only assertions remain accepted. Regression tests added in `DomainServiceReplayTenantBindingTests` and `CatalogReceiverScopeTests`.
 
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
   summary: Supply the provider verification credential in the BMad Pact CI example.

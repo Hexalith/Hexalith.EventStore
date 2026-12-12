@@ -98,7 +98,17 @@ internal sealed class DomainRouteCatalogGuard(IRouteCatalogAuthority authority, 
                     break;
                 case AggregateReconstructionRequest reconstruction:
                     RouteCatalogProjectionPolicy.Auxiliary(snapshot, reconstruction.Domain, appId, method, operation);
-                    ValidateAuxiliaryTenant(snapshot, appId, reconstruction.Domain, reconstruction.TenantId);
+                    if (!DomainReplayTenantBinding.TryAuthorize(context.HttpContext.User, reconstruction, out string? replayBindingDenial))
+                    {
+                        DomainReplayTenantBinding.RecordDenial(context.HttpContext, replayBindingDenial!);
+                        throw new DomainRouteCatalogForbiddenAuxiliaryRequestException();
+                    }
+
+                    string replayTenant = Hexalith.EventStore.Contracts.Identity.TenantCanonicalizer.TryCanonicalize(
+                        reconstruction.TenantId, out string canonicalReplayTenant)
+                        ? canonicalReplayTenant
+                        : reconstruction.TenantId;
+                    ValidateAuxiliaryTenant(snapshot, appId, reconstruction.Domain, replayTenant);
                     break;
                 case AdminOperationalIndexMetadata.Request metadata:
                     if (metadata.Domains is not { Count: > 0 })
