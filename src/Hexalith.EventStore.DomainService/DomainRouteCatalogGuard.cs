@@ -98,7 +98,7 @@ internal sealed class DomainRouteCatalogGuard(IRouteCatalogAuthority authority, 
                     break;
                 case AggregateReconstructionRequest reconstruction:
                     RouteCatalogProjectionPolicy.Auxiliary(snapshot, reconstruction.Domain, appId, method, operation);
-                    if (!DomainReplayTenantBinding.TryAuthorize(context.HttpContext.User, reconstruction, out string? replayBindingDenial))
+                    if (!DomainReplayTenantBinding.TryMatchTenant(context.HttpContext.User, reconstruction, out string? replayBindingDenial))
                     {
                         DomainReplayTenantBinding.RecordDenial(context.HttpContext, replayBindingDenial!);
                         throw new DomainRouteCatalogForbiddenAuxiliaryRequestException();

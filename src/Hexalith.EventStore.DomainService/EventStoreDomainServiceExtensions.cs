@@ -439,7 +439,7 @@ public static class EventStoreDomainServiceExtensions {
             "/replay-state",
             async (AggregateReconstructionRequest request, HttpContext httpContext, IServiceProvider serviceProvider, CancellationToken cancellationToken) =>
             {
-                if (!DomainReplayTenantBinding.TryAuthorize(httpContext.User, request, out string? denialReason))
+                if (!DomainReplayTenantBinding.TryMatchTenant(httpContext.User, request, out string? denialReason))
                 {
                     DomainReplayTenantBinding.RecordDenial(httpContext, denialReason!);
                     return Results.StatusCode(StatusCodes.Status403Forbidden);

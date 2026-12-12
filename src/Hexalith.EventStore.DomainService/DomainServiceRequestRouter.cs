@@ -535,7 +535,7 @@ public static class DomainServiceRequestRouter {
     {
         System.Security.Claims.ClaimsPrincipal? principal = serviceProvider
             .GetService<Microsoft.AspNetCore.Http.IHttpContextAccessor>()?.HttpContext?.User;
-        if (!DomainReplayTenantBinding.TryAuthorize(principal, request, out _))
+        if (!DomainReplayTenantBinding.TryMatchTenant(principal, request, out _))
         {
             throw new UnauthorizedAccessException("ReplayTenantBindingDenied");
         }

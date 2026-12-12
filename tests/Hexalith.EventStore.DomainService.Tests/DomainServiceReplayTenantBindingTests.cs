@@ -253,7 +253,7 @@ public sealed class DomainServiceReplayTenantBindingTests : DomainServiceTrustBo
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
         };
 
-        bool authorized = DomainReplayTenantBinding.TryAuthorize(
+        bool authorized = DomainReplayTenantBinding.TryMatchTenant(
             principal,
             BuildPayload("tenant-a", SpyDomain, "SpyAggregate"),
             out string? denialReason);

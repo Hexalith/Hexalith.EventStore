@@ -27,7 +27,7 @@ internal static class DomainReplayTenantBinding
     /// <see langword="true"/> when no tenant binding is present or the single signed tenant binding matches the
     /// canonical request tenant; otherwise <see langword="false"/>.
     /// </returns>
-    internal static bool TryAuthorize(
+    internal static bool TryMatchTenant(
         ClaimsPrincipal? principal,
         AggregateReconstructionRequest request,
         out string? denialReason)
