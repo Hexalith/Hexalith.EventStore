@@ -1395,7 +1395,8 @@ public class PublicationRecoveryActivationTests {
     }
 
     [Fact]
-    public async Task ProcessCommand_EventsCommittedAndPublicationSucceeds_StagesIndexEntryInTheCommitBatch() {
+    public async Task ProcessCommand_EventsCommittedAndPublicationSucceeds_StagesIndexEntryInTheCommitBatch()
+    {
         // The commit-batch staging site is the ONLY one that runs on a path where publication later
         // succeeds — the choke point never executes because no drain record is created. This test
         // must therefore drive a SUCCEEDING publication and must NOT seed the index, or the
@@ -1403,6 +1404,39 @@ public class PublicationRecoveryActivationTests {
         ActivationContext ctx = CreateActorForBoundedDrain();
         ConfigureCommandDefaults(ctx);
         CommandEnvelope envelope = CreateEnvelope("msg-commit-batch", "corr-commit-batch");
+
+        var calls = new List<string>();
+        ctx.StateManager
+            .When(s => s.SetStateAsync(Arg.Any<string>(), Arg.Any<EventEnvelope>(), Arg.Any<CancellationToken>()))
+            .Do(call => calls.Add($"SetState:{call.ArgAt<string>(0)}"));
+        ctx.StateManager
+            .When(s => s.SetStateAsync(Arg.Any<string>(), Arg.Any<AggregateMetadata>(), Arg.Any<CancellationToken>()))
+            .Do(call => calls.Add($"SetState:{call.ArgAt<string>(0)}"));
+        ctx.StateManager
+            .When(s => s.SetStateAsync(
+                Arg.Any<string>(),
+                Arg.Any<UnpublishedPublicationIndex>(),
+                Arg.Any<CancellationToken>()))
+            .Do(call => calls.Add(
+                $"SetState:{call.ArgAt<string>(0)}:contains={call.ArgAt<UnpublishedPublicationIndex>(1).Contains("msg-commit-batch")}"));
+        ctx.StateManager
+            .When(s => s.SetStateAsync(Arg.Any<string>(), Arg.Any<PipelineState>(), Arg.Any<CancellationToken>()))
+            .Do(call => calls.Add(
+                $"SetState:{call.ArgAt<string>(0)}:{call.ArgAt<PipelineState>(1).CurrentStage}"));
+        ctx.StateManager
+            .When(s => s.SaveStateAsync(Arg.Any<CancellationToken>()))
+            .Do(_ => calls.Add("SaveState"));
+        _ = ctx.EventPublisher.PublishEventsAsync(
+                Arg.Any<AggregateIdentity>(),
+                Arg.Any<IReadOnlyList<EventEnvelope>>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<bool>())
+            .Returns(callInfo =>
+            {
+                calls.Add("PublishEvents");
+                return new EventPublishResult(true, callInfo.ArgAt<IReadOnlyList<EventEnvelope>>(1).Count, null);
+            });
 
         CommandProcessingResult result = await ctx.Actor.ProcessCommandAsync(envelope);
 
@@ -1417,10 +1451,296 @@ public class PublicationRecoveryActivationTests {
             UnpublishedPublicationIndex.StateKey,
             Arg.Is<UnpublishedPublicationIndex>(i => i.Contains("msg-commit-batch")),
             Arg.Any<CancellationToken>());
+
+        // DW-311: prove the publication-index entry is staged strictly BEFORE the first event-commit
+        // SaveStateAsync() in the exact same atomic batch as the committed events, metadata, and
+        // EventsStored checkpoint (and strictly before event publication begins).
+        int admissionSaveOrder = calls.IndexOf("SaveState");
+        int eventStageOrder = calls.IndexOf($"SetState:{ActorId}:events:1");
+        int metadataStageOrder = calls.IndexOf($"SetState:{ActorId}:metadata");
+        int indexStageOrder = calls.IndexOf($"SetState:{UnpublishedPublicationIndex.StateKey}:contains=True");
+        int eventsStoredStageOrder = calls.IndexOf($"SetState:{PipelineKeyPrefix}corr-commit-batch:EventsStored");
+        int firstCommitSaveOrder = calls.IndexOf("SaveState", eventStageOrder);
+        int publishOrder = calls.IndexOf("PublishEvents");
+
+        admissionSaveOrder.ShouldBeGreaterThanOrEqualTo(0);
+        eventStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        metadataStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        indexStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        eventsStoredStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        firstCommitSaveOrder.ShouldBeGreaterThan(eventStageOrder);
+        metadataStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+        indexStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+        eventsStoredStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+        publishOrder.ShouldBeGreaterThan(firstCommitSaveOrder);
     }
 
     [Fact]
-    public async Task ProcessCommand_PublishSucceeds_ReleasesTheIndexEntryInTheTerminalBatch() {
+    public async Task ProcessCommand_EventsCommittedAndPublicationSucceeds_CommitsIndexAtomicallyWithEventsThenReleasesInTerminalBatch()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        ActivationContext ctx = CreateActorForBoundedDrain(stateManager: stateManager);
+        int publishTraceIndex = -1;
+        ConfigureDomainAndPublisher(
+            ctx,
+            publishSucceeds: true,
+            onPublish: () => publishTraceIndex = stateManager.Trace.Count);
+        CommandEnvelope envelope = CreateEnvelope("msg-atomic-happy", "corr-atomic-happy");
+
+        CommandProcessingResult result = await ctx.Actor.ProcessCommandAsync(envelope);
+
+        result.Accepted.ShouldBeTrue();
+
+        List<int> saveIndices = FindTraceIndices(stateManager.Trace, "SaveState");
+        saveIndices.Count.ShouldBeGreaterThanOrEqualTo(3);
+
+        int admissionSaveOrder = saveIndices[0];
+        int firstCommitSaveOrder = saveIndices[1];
+        int terminalSaveOrder = saveIndices[2];
+
+        int eventStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:events:1");
+        int metadataStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:metadata");
+        List<int> indexStageOrders = FindTraceIndices(
+            stateManager.Trace,
+            $"SetState:{UnpublishedPublicationIndex.StateKey}");
+
+        indexStageOrders.Count.ShouldBe(2);
+        int commitBatchIndexStageOrder = indexStageOrders[0];
+        int terminalCleanupIndexStageOrder = indexStageOrders[1];
+
+        // Event-commit batch: event, metadata, and publication-index entry are staged together
+        // strictly between the admission save and the first event-commit SaveStateAsync().
+        eventStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        metadataStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        commitBatchIndexStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        eventStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+        metadataStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+        commitBatchIndexStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+
+        // Post-publish cleanup batch: index removal is staged strictly after PublishEventsAsync()
+        // and strictly before the terminal SaveStateAsync().
+        publishTraceIndex.ShouldBeGreaterThan(firstCommitSaveOrder);
+        terminalCleanupIndexStageOrder.ShouldBeGreaterThan(publishTraceIndex);
+        terminalCleanupIndexStageOrder.ShouldBeLessThan(terminalSaveOrder);
+
+        // Verify durable committed snapshots across batch boundaries.
+        IReadOnlyDictionary<string, object> afterAdmission = stateManager.CommittedSnapshots[0];
+        afterAdmission.ShouldNotContainKey($"{ActorId}:events:1");
+        afterAdmission.ShouldNotContainKey($"{ActorId}:metadata");
+        afterAdmission.ShouldNotContainKey(UnpublishedPublicationIndex.StateKey);
+
+        IReadOnlyDictionary<string, object> afterEventCommit = stateManager.CommittedSnapshots[1];
+        afterEventCommit.ShouldContainKey($"{ActorId}:events:1");
+        afterEventCommit.ShouldContainKey($"{ActorId}:metadata");
+        afterEventCommit.ShouldNotContainKey("drain:msg-atomic-happy");
+        ((UnpublishedPublicationIndex)afterEventCommit[UnpublishedPublicationIndex.StateKey])
+            .Contains("msg-atomic-happy").ShouldBeTrue();
+
+        IReadOnlyDictionary<string, object> afterTerminalCleanup = stateManager.CommittedSnapshots[2];
+        ((UnpublishedPublicationIndex)afterTerminalCleanup[UnpublishedPublicationIndex.StateKey])
+            .Entries.ShouldBeEmpty();
+        ((IdempotencyRecord)afterTerminalCleanup["idempotency:msg-atomic-happy"])
+            .Disposition.ShouldBe(IdempotencyRecordDisposition.Terminal);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_PublishFails_StagesIndexBeforeEventCommitSaveAndDrainRecordBeforeDrainSave()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        ActivationContext ctx = CreateActorForBoundedDrain(stateManager: stateManager);
+        int publishTraceIndex = -1;
+        ConfigureDomainAndPublisher(
+            ctx,
+            publishSucceeds: false,
+            onPublish: () => publishTraceIndex = stateManager.Trace.Count);
+        CommandEnvelope envelope = CreateEnvelope("msg-commit-then-drain", "corr-commit-then-drain");
+
+        CommandProcessingResult result = await ctx.Actor.ProcessCommandAsync(envelope);
+
+        result.Accepted.ShouldBeTrue();
+
+        List<int> saveIndices = FindTraceIndices(stateManager.Trace, "SaveState");
+        saveIndices.Count.ShouldBeGreaterThanOrEqualTo(3);
+
+        int admissionSaveOrder = saveIndices[0];
+        int firstCommitSaveOrder = saveIndices[1];
+        int drainCommitSaveOrder = saveIndices[2];
+
+        int eventStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:events:1");
+        int metadataStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:metadata");
+        int drainRecordStageOrder = stateManager.Trace.IndexOf("SetState:drain:msg-commit-then-drain");
+        List<int> indexStageOrders = FindTraceIndices(
+            stateManager.Trace,
+            $"SetState:{UnpublishedPublicationIndex.StateKey}");
+
+        indexStageOrders.Count.ShouldBe(2);
+        int commitBatchIndexStageOrder = indexStageOrders[0];
+        int drainBatchIndexStageOrder = indexStageOrders[1];
+
+        // First commit batch stages events, metadata, and index entry strictly before SaveStateAsync().
+        eventStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        metadataStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        commitBatchIndexStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        eventStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+        metadataStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+        commitBatchIndexStageOrder.ShouldBeLessThan(firstCommitSaveOrder);
+
+        // Drain batch stages UnpublishedEventsRecord and publication-index entry strictly after
+        // PublishEventsAsync() failure and strictly before the drain SaveStateAsync().
+        publishTraceIndex.ShouldBeGreaterThan(firstCommitSaveOrder);
+        drainRecordStageOrder.ShouldBeGreaterThan(publishTraceIndex);
+        drainBatchIndexStageOrder.ShouldBeGreaterThan(publishTraceIndex);
+        drainRecordStageOrder.ShouldBeLessThan(drainCommitSaveOrder);
+        drainBatchIndexStageOrder.ShouldBeLessThan(drainCommitSaveOrder);
+
+        // Durable snapshots confirm atomic visibility in both batches.
+        IReadOnlyDictionary<string, object> afterEventCommit = stateManager.CommittedSnapshots[1];
+        afterEventCommit.ShouldContainKey($"{ActorId}:events:1");
+        afterEventCommit.ShouldContainKey($"{ActorId}:metadata");
+        afterEventCommit.ShouldNotContainKey("drain:msg-commit-then-drain");
+        ((UnpublishedPublicationIndex)afterEventCommit[UnpublishedPublicationIndex.StateKey])
+            .Contains("msg-commit-then-drain").ShouldBeTrue();
+
+        IReadOnlyDictionary<string, object> afterDrainCommit = stateManager.CommittedSnapshots[2];
+        afterDrainCommit.ShouldContainKey("drain:msg-commit-then-drain");
+        ((UnpublishedPublicationIndex)afterDrainCommit[UnpublishedPublicationIndex.StateKey])
+            .Contains("msg-commit-then-drain").ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ProcessCommand_FirstCommitSaveFails_IndexStagedOnlyForAbortedBatchAndNeverSavedSeparately()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        // SaveState #1 is admission; SaveState #2 is the first event-commit SaveStateAsync().
+        stateManager.FaultOnCall("SaveState", 2, new IOException("event commit save failed"));
+        ActivationContext ctx = CreateActorForBoundedDrain(stateManager: stateManager);
+        ConfigureDomainAndPublisher(ctx, publishSucceeds: true);
+        CommandEnvelope envelope = CreateEnvelope("msg-commit-crash", "corr-commit-crash");
+
+        CommandProcessingResult result = await ctx.Actor.ProcessCommandAsync(envelope);
+
+        result.Accepted.ShouldBeFalse();
+        _ = await ctx.EventPublisher.DidNotReceive().PublishEventsAsync(
+            Arg.Any<AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>());
+
+        List<int> saveIndices = FindTraceIndices(stateManager.Trace, "SaveState");
+        saveIndices.Count.ShouldBeGreaterThanOrEqualTo(2);
+        int admissionSaveOrder = saveIndices[0];
+        int failedCommitSaveOrder = saveIndices[1];
+
+        // The publication-index entry was staged ONCE — strictly inside the aborted commit batch
+        // before the failing SaveStateAsync() — and no subsequent batch ever stages or saves it.
+        int indexStageOrder = FindTraceIndices(
+            stateManager.Trace,
+            $"SetState:{UnpublishedPublicationIndex.StateKey}").ShouldHaveSingleItem();
+        int eventStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:events:1");
+        int metadataStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:metadata");
+        int clearCacheAfterFailure = stateManager.Trace.IndexOf("ClearCache", failedCommitSaveOrder);
+
+        eventStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        metadataStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        indexStageOrder.ShouldBeGreaterThan(admissionSaveOrder);
+        eventStageOrder.ShouldBeLessThan(failedCommitSaveOrder);
+        metadataStageOrder.ShouldBeLessThan(failedCommitSaveOrder);
+        indexStageOrder.ShouldBeLessThan(failedCommitSaveOrder);
+        clearCacheAfterFailure.ShouldBeGreaterThan(failedCommitSaveOrder);
+
+        // No committed snapshot (including subsequent rejection/finalization saves) contains the
+        // aborted batch's events, metadata, or publication-index entry.
+        foreach (IReadOnlyDictionary<string, object> snapshot in stateManager.CommittedSnapshots)
+        {
+            snapshot.ShouldNotContainKey(UnpublishedPublicationIndex.StateKey);
+            snapshot.ShouldNotContainKey($"{ActorId}:events:1");
+            snapshot.ShouldNotContainKey($"{ActorId}:metadata");
+        }
+
+        stateManager.CommittedState.ShouldNotContainKey(UnpublishedPublicationIndex.StateKey);
+        stateManager.CommittedState.ShouldNotContainKey($"{ActorId}:events:1");
+        stateManager.CommittedState.ShouldNotContainKey($"{ActorId}:metadata");
+    }
+
+    [Fact]
+    public async Task ProcessCommand_MultiCommandWithPendingDrain_PreservesPriorOwnerAndStagesNewOwnerBeforeSecondCommitSave()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        ActivationContext ctx = CreateActorForBoundedDrain(stateManager: stateManager);
+
+        // Command 1: publication fails so msg-first stays in publication-index as an outstanding owner.
+        ConfigureDomainAndPublisher(ctx, publishSucceeds: false);
+        CommandProcessingResult firstResult = await ctx.Actor.ProcessCommandAsync(
+            CreateEnvelope("msg-first", "corr-first"));
+        firstResult.Accepted.ShouldBeTrue();
+        ((UnpublishedPublicationIndex)stateManager.CommittedState[UnpublishedPublicationIndex.StateKey])
+            .Contains("msg-first").ShouldBeTrue();
+
+        int cmd2TraceStart = stateManager.Trace.Count;
+        int cmd2SnapshotStart = stateManager.CommittedSnapshots.Count;
+        int cmd2PublishTraceIndex = -1;
+
+        // Command 2: publication succeeds; must stage [msg-first, msg-second] before its event-commit
+        // SaveStateAsync() and remove only msg-second in its post-publish terminal cleanup batch.
+        ConfigureDomainAndPublisher(
+            ctx,
+            publishSucceeds: true,
+            onPublish: () => cmd2PublishTraceIndex = stateManager.Trace.Count);
+        CommandProcessingResult secondResult = await ctx.Actor.ProcessCommandAsync(
+            CreateEnvelope("msg-second", "corr-second"));
+        secondResult.Accepted.ShouldBeTrue();
+
+        List<int> cmd2SaveIndices = FindTraceIndices(stateManager.Trace, "SaveState", cmd2TraceStart);
+        cmd2SaveIndices.Count.ShouldBeGreaterThanOrEqualTo(3);
+        int cmd2AdmissionSaveOrder = cmd2SaveIndices[0];
+        int cmd2FirstCommitSaveOrder = cmd2SaveIndices[1];
+        int cmd2TerminalSaveOrder = cmd2SaveIndices[2];
+
+        int cmd2EventStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:events:2", cmd2TraceStart);
+        int cmd2MetadataStageOrder = stateManager.Trace.IndexOf($"SetState:{ActorId}:metadata", cmd2TraceStart);
+        List<int> cmd2IndexStageOrders = FindTraceIndices(
+            stateManager.Trace,
+            $"SetState:{UnpublishedPublicationIndex.StateKey}",
+            cmd2TraceStart);
+
+        cmd2IndexStageOrders.Count.ShouldBe(2);
+        int cmd2CommitBatchIndexOrder = cmd2IndexStageOrders[0];
+        int cmd2TerminalCleanupIndexOrder = cmd2IndexStageOrders[1];
+
+        cmd2EventStageOrder.ShouldBeGreaterThan(cmd2AdmissionSaveOrder);
+        cmd2MetadataStageOrder.ShouldBeGreaterThan(cmd2AdmissionSaveOrder);
+        cmd2CommitBatchIndexOrder.ShouldBeGreaterThan(cmd2AdmissionSaveOrder);
+        cmd2EventStageOrder.ShouldBeLessThan(cmd2FirstCommitSaveOrder);
+        cmd2MetadataStageOrder.ShouldBeLessThan(cmd2FirstCommitSaveOrder);
+        cmd2CommitBatchIndexOrder.ShouldBeLessThan(cmd2FirstCommitSaveOrder);
+
+        cmd2PublishTraceIndex.ShouldBeGreaterThan(cmd2FirstCommitSaveOrder);
+        cmd2TerminalCleanupIndexOrder.ShouldBeGreaterThan(cmd2PublishTraceIndex);
+        cmd2TerminalCleanupIndexOrder.ShouldBeLessThan(cmd2TerminalSaveOrder);
+
+        // Immediately after Command 2's event-commit save, both owners are durably tracked.
+        IReadOnlyDictionary<string, object> afterCmd2Commit = stateManager.CommittedSnapshots[cmd2SnapshotStart + 1];
+        afterCmd2Commit.ShouldContainKey($"{ActorId}:events:2");
+        ((AggregateMetadata)afterCmd2Commit[$"{ActorId}:metadata"]).CurrentSequence.ShouldBe(2);
+        var indexAfterCmd2Commit = (UnpublishedPublicationIndex)afterCmd2Commit[UnpublishedPublicationIndex.StateKey];
+        indexAfterCmd2Commit.Contains("msg-first").ShouldBeTrue();
+        indexAfterCmd2Commit.Contains("msg-second").ShouldBeTrue();
+
+        // Immediately after Command 2's terminal cleanup save, msg-second is released while msg-first remains.
+        IReadOnlyDictionary<string, object> afterCmd2Terminal = stateManager.CommittedSnapshots[cmd2SnapshotStart + 2];
+        var indexAfterCmd2Terminal = (UnpublishedPublicationIndex)afterCmd2Terminal[UnpublishedPublicationIndex.StateKey];
+        indexAfterCmd2Terminal.Contains("msg-first").ShouldBeTrue();
+        indexAfterCmd2Terminal.Contains("msg-second").ShouldBeFalse();
+
+        var finalIndex = (UnpublishedPublicationIndex)stateManager.CommittedState[UnpublishedPublicationIndex.StateKey];
+        finalIndex.Contains("msg-first").ShouldBeTrue();
+        finalIndex.Contains("msg-second").ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task ProcessCommand_PublishSucceeds_ReleasesTheIndexEntryInTheTerminalBatch()
+    {
         ActivationContext ctx = CreateActorForBoundedDrain();
         ConfigureCommandDefaults(ctx);
         CommandEnvelope envelope = CreateEnvelope("msg-happy", "corr-happy");
@@ -1429,13 +1749,28 @@ public class PublicationRecoveryActivationTests {
         SeedCheckpoint(ctx.StateManager, envelope.CorrelationId, new PipelineState(envelope.CorrelationId,
             CommandStatus.EventsStored, envelope.CommandType, DateTimeOffset.UnixEpoch, 1, null,
             MessageId: envelope.MessageId, CausationId: envelope.MessageId, StartSequence: 1, EndSequence: 1));
+        var calls = new List<string>();
+        ctx.StateManager
+            .When(s => s.SetStateAsync(
+                UnpublishedPublicationIndex.StateKey,
+                Arg.Any<UnpublishedPublicationIndex>(),
+                Arg.Any<CancellationToken>()))
+            .Do(call => calls.Add(
+                $"SetState:{UnpublishedPublicationIndex.StateKey}:contains={call.ArgAt<UnpublishedPublicationIndex>(1).Contains("msg-happy")}"));
+        ctx.StateManager
+            .When(s => s.SaveStateAsync(Arg.Any<CancellationToken>()))
+            .Do(_ => calls.Add("SaveState"));
         _ = ctx.EventPublisher.PublishEventsAsync(
-            Arg.Any<AggregateIdentity>(),
-            Arg.Any<IReadOnlyList<EventEnvelope>>(),
-            Arg.Any<string>(),
-            Arg.Any<CancellationToken>(),
-            Arg.Any<bool>())
-            .Returns(callInfo => new EventPublishResult(true, callInfo.ArgAt<IReadOnlyList<EventEnvelope>>(1).Count, null));
+                Arg.Any<AggregateIdentity>(),
+                Arg.Any<IReadOnlyList<EventEnvelope>>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<bool>())
+            .Returns(callInfo =>
+            {
+                calls.Add("PublishEvents");
+                return new EventPublishResult(true, callInfo.ArgAt<IReadOnlyList<EventEnvelope>>(1).Count, null);
+            });
 
         CommandProcessingResult result = await ctx.Actor.ProcessCommandAsync(envelope);
 
@@ -1444,6 +1779,55 @@ public class PublicationRecoveryActivationTests {
             UnpublishedPublicationIndex.StateKey,
             Arg.Is<UnpublishedPublicationIndex>(i => !i.Contains("msg-happy")),
             Arg.Any<CancellationToken>());
+
+        int publishOrder = calls.IndexOf("PublishEvents");
+        int releaseStageOrder = calls.IndexOf($"SetState:{UnpublishedPublicationIndex.StateKey}:contains=False");
+        int terminalSaveOrder = calls.IndexOf("SaveState", releaseStageOrder);
+
+        publishOrder.ShouldBeGreaterThanOrEqualTo(0);
+        releaseStageOrder.ShouldBeGreaterThan(publishOrder);
+        terminalSaveOrder.ShouldBeGreaterThan(releaseStageOrder);
+    }
+
+    private static void ConfigureDomainAndPublisher(
+        ActivationContext context,
+        bool publishSucceeds = true,
+        Action? onPublish = null,
+        int domainEventCount = 1)
+    {
+        TestEvent[] events = [.. Enumerable.Range(0, domainEventCount).Select(_ => new TestEvent())];
+        _ = context.Invoker.InvokeAsync(
+                Arg.Any<CommandEnvelope>(),
+                Arg.Any<object?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(DomainResult.Success(events));
+        _ = context.EventPublisher.PublishEventsAsync(
+                Arg.Any<AggregateIdentity>(),
+                Arg.Any<IReadOnlyList<EventEnvelope>>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>(),
+                Arg.Any<bool>())
+            .Returns(callInfo =>
+            {
+                onPublish?.Invoke();
+                return publishSucceeds
+                    ? new EventPublishResult(true, callInfo.ArgAt<IReadOnlyList<EventEnvelope>>(1).Count, null)
+                    : new EventPublishResult(false, 0, "Pub/sub unavailable");
+            });
+    }
+
+    private static List<int> FindTraceIndices(IReadOnlyList<string> trace, string operation, int startIndex = 0)
+    {
+        var indices = new List<int>();
+        for (int i = startIndex; i < trace.Count; i++)
+        {
+            if (string.Equals(trace[i], operation, StringComparison.Ordinal))
+            {
+                indices.Add(i);
+            }
+        }
+
+        return indices;
     }
 
     [Fact]

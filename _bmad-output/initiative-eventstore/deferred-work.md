@@ -2118,7 +2118,8 @@ archived: 2026-09-18
 origin: migrated from legacy ledger ("Deferred from: code review of spec-4-4-committed-event-publication-recovery (2026-08-11)"), 2026-08-30
 location: AggregateActor.cs:688-727
 reason: source_spec: `_bmad-output/implementation-artifacts/spec-4-4-committed-event-publication-recovery.md` summary: [MEDIUM] Commit-batch index staging order is not asserted by tests (reconfirmed, group-1 review). evidence: Existing commit-batch test asserts `SetStateAsync(publication-index)` occurred but not before the first commit `SaveStateAsync`. Already on ledger; reconfirmed against `AggregateActor.cs:688-727`.
-status: open
+status: done 2026-12-12
+resolution: Verified `AggregateActor.cs` stages `UnpublishedPublicationIndex.StateKey` strictly before the event-commit `SaveStateAsync()` (lines 1759-1827). Strengthened `ProcessCommand_EventsCommittedAndPublicationSucceeds_StagesIndexEntryInTheCommitBatch` and `ProcessCommand_PublishSucceeds_ReleasesTheIndexEntryInTheTerminalBatch` with ordered call recording, and added regression tests in `PublicationRecoveryActivationTests` proving atomic event-commit staging, publish-failure drain staging order, aborted-batch isolation when the first event-commit `SaveStateAsync()` fails, and multi-command owner preservation and cleanup order.
 
 ### DW-312: ResolveWithin uses Ordinal StartsWith on Path.GetFullPath roots — case-insensitive hosts can theoretically mismatch path identity; Linux CI primary path is Ordinal-correct.
 
