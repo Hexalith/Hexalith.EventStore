@@ -77,13 +77,13 @@ public sealed class CustomHostActorCallbackRateLimitTests
             context.Request.Method = endpoint.Metadata.GetMetadata<HttpMethodMetadata>()!.HttpMethods.Single();
             context.Request.Headers[DaprAppChannelToken.HeaderName] = ChannelToken;
             context.SetEndpoint(endpoint);
-            EventStoreRateLimitPartition.TrustedActorPartition(context).ShouldNotBeNull();
+            EventStoreRateLimitPartition.ResolveActorPartition(context).ShouldNotBeNull();
             context.Request.Headers.Remove(DaprAppChannelToken.HeaderName);
-            EventStoreRateLimitPartition.TrustedActorPartition(context).ShouldBeNull();
+            EventStoreRateLimitPartition.ResolveActorPartition(context).ShouldBeNull();
             context.Request.Headers[DaprAppChannelToken.HeaderName] = ChannelToken;
             context.SetEndpoint(new RouteEndpoint(_ => Task.CompletedTask,
                 RoutePatternFactory.Parse(endpoint.RoutePattern.RawText!), endpoint.Order, endpoint.Metadata, endpoint.DisplayName));
-            EventStoreRateLimitPartition.TrustedActorPartition(context).ShouldBeNull();
+            EventStoreRateLimitPartition.ResolveActorPartition(context).ShouldBeNull();
         }
     }
 }

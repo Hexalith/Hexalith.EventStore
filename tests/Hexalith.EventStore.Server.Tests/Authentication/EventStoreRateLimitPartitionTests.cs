@@ -17,7 +17,7 @@ public class EventStoreRateLimitPartitionTests {
                 new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "chatbot"),
             ], DaprInternalAuthenticationOptions.SchemeName));
 
-        EventStoreRateLimitPartition.TrustedInternalPartition(principal).ShouldBe("workload:chatbot");
+        EventStoreRateLimitPartition.ResolveInternalPartition(principal).ShouldBe("workload:chatbot");
     }
 
     [Fact]
@@ -33,8 +33,8 @@ public class EventStoreRateLimitPartitionTests {
                 new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "chatbot"),
             ], DaprInternalAuthenticationOptions.SchemeName));
 
-        EventStoreRateLimitPartition.TrustedInternalPartition(userJwt).ShouldBeNull();
-        EventStoreRateLimitPartition.TrustedInternalPartition(mismatchedWorkload).ShouldBeNull();
+        EventStoreRateLimitPartition.ResolveInternalPartition(userJwt).ShouldBeNull();
+        EventStoreRateLimitPartition.ResolveInternalPartition(mismatchedWorkload).ShouldBeNull();
     }
 
     [Fact]
@@ -43,9 +43,9 @@ public class EventStoreRateLimitPartitionTests {
             [new Claim(EventStoreWorkloadAuthenticationDefaults.ChannelClaimType, value)],
             EventStoreWorkloadAuthenticationDefaults.SidecarChannelScheme));
 
-        EventStoreRateLimitPartition.TrustedInternalPartition(Channel(DaprSidecarChannelAuthenticationHandler.VerifiedChannel))
+        EventStoreRateLimitPartition.ResolveInternalPartition(Channel(DaprSidecarChannelAuthenticationHandler.VerifiedChannel))
             .ShouldBe("sidecar:verified");
-        EventStoreRateLimitPartition.TrustedInternalPartition(Channel(DaprSidecarChannelAuthenticationHandler.DevelopmentUnverifiedChannel))
+        EventStoreRateLimitPartition.ResolveInternalPartition(Channel(DaprSidecarChannelAuthenticationHandler.DevelopmentUnverifiedChannel))
             .ShouldBeNull();
     }
 }
