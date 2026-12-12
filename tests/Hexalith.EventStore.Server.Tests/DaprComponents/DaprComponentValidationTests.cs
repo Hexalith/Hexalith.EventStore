@@ -458,6 +458,22 @@ public class DaprComponentValidationTests {
         AssertDomainServicePrecedenceOrder(eventVersioning);
     }
 
+    [Fact]
+    public void EventDrainDocumentation_DescribesConstantReminderPeriodWithoutExponentialBackoff() {
+        string configurationReference = ReadSource(ConfigurationReferencePath);
+        string drainSection = GetBlock(configurationReference, "### Event Drain / Recovery", "### Snapshots");
+
+        drainSection.ShouldNotContain("exponential backoff between the minimum and maximum drain periods");
+        drainSection.ShouldNotContain("prevents infinite backoff growth");
+        drainSection.ShouldContain("constant recurring interval");
+        drainSection.ShouldContain("not exponential backoff");
+        drainSection.ShouldContain("effectivePeriod = min(DrainPeriod, MaxDrainPeriod)");
+        drainSection.ShouldContain("InitialDrainDelay + (MaxDrainAttempts - 1) * effectivePeriod");
+        drainSection.ShouldContain("00:07:30");
+        drainSection.ShouldContain("InitialDrainDelay + MaxDrainAttempts * effectivePeriod");
+        drainSection.ShouldContain("00:08:30");
+    }
+
     /// <summary>
     /// Reads a repository source file, normalizing CRLF to LF so markers containing "\n" match on any
     /// checkout. Kept in step with the identical helpers in the AppHost launch-settings tests.

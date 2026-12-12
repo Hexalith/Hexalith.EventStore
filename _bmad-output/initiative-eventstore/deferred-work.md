@@ -1633,7 +1633,8 @@ status: open
 origin: migrated from legacy ledger ("Deferred from: code review of 4-4-committed-event-publication-recovery (2026-08-07)"), 2026-08-30
 location: docs/guides/configuration-reference.md
 reason: source_spec: `_bmad-output/implementation-artifacts/spec-4-4-committed-event-publication-recovery.md` summary: [MEDIUM] `docs/guides/configuration-reference.md` claims exponential backoff between the minimum and maximum drain periods, but drain reminders register a constant period. evidence: `configuration-reference.md:92` documents exponential backoff, while `AggregateActor.GetDrainReminderSchedule` registers a fixed `DrainPeriod` and only clamps it against `MaxDrainPeriod`. Pre-existing drift from Story 4.2. It becomes more consequential with a bounded attempt count, since the wall-clock budget before permanent dead-lettering is then `MaxDrainAttempts * DrainPeriod` (~8 minutes on defaults) rather than a growing backoff window.
-status: open
+status: done 2026-12-12
+resolution: Updated `docs/guides/configuration-reference.md` (Event Drain / Recovery section and Quick Reference table) and `EventDrainOptions` XML docs to document the constant recurring reminder interval (`DrainPeriod` clamped to `MaxDrainPeriod`, no exponential backoff), runtime normalization fallbacks, and exact bounded-attempt wall-clock math (`InitialDrainDelay + (MaxDrainAttempts - 1) * effectivePeriod` = `00:07:30` for the final publish attempt; `InitialDrainDelay + MaxDrainAttempts * effectivePeriod` = `00:08:30` for the dead-lettering firing on defaults). Added regression coverage for `MaxDrainPeriod <= 0` fallback and a documentation guardrail test.
 
 ### DW-238: [LOW] `DrainReasonCodes` is `internal` but its values are now part of the public HTTP and wire contract, forcing consumers and tests to hard-code string literals.
 

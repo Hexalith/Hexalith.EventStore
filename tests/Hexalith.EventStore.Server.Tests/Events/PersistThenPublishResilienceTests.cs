@@ -380,6 +380,41 @@ public class PersistThenPublishResilienceTests {
                 r.Period == expectedPeriod));
     }
 
+    // --- DW-237: MaxDrainPeriod boundary values ---
+
+    [Theory]
+    [InlineData(0)]      // Zero -- should fall back to 30 min max clamp
+    [InlineData(-1)]     // Negative -- should fall back to 30 min max clamp
+    public async Task ProcessCommand_PublishFailed_DrainReminderWithBoundaryMaxPeriod(int maxPeriodSeconds) {
+        // Arrange -- DrainPeriod exceeds the 30 min fallback so clamping proves the fallback took effect
+        var customOptions = new EventDrainOptions {
+            InitialDrainDelay = TimeSpan.FromSeconds(30),
+            DrainPeriod = TimeSpan.FromMinutes(45),
+            MaxDrainPeriod = TimeSpan.FromSeconds(maxPeriodSeconds),
+        };
+        (AggregateActor actor, IActorStateManager stateManager, IEventPublisher eventPublisher, ActorTimerManager timerManager) =
+            CreateActorWithTimerManager(customOptions);
+        CommandEnvelope envelope = CreateTestEnvelope();
+
+        _ = eventPublisher.PublishEventsAsync(
+            Arg.Any<AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>())
+            .Returns(new EventPublishResult(false, 0, "Pub/sub unavailable"));
+
+        // Act
+        CommandProcessingResult result = await actor.ProcessCommandAsync(envelope);
+
+        // Assert -- MaxDrainPeriod falls back to 30 min and clamps the constant reminder period
+        result.Accepted.ShouldBeTrue();
+        await timerManager.Received(1).RegisterReminderAsync(
+            Arg.Is<ActorReminder>(r =>
+                r.DueTime == TimeSpan.FromSeconds(30)
+                && r.Period == TimeSpan.FromMinutes(30)));
+    }
+
     // --- Task 8.5: Events still in state store after PublishFailed ---
 
     [Fact]

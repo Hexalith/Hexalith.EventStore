@@ -90,16 +90,18 @@ Configuration section: `EventStore:Publisher`
 
 ### Event Drain / Recovery
 
-The event drain mechanism retries publishing events that failed their initial pub/sub delivery. It uses exponential backoff between the minimum and maximum drain periods.
+The event drain mechanism retries publishing events that failed their initial pub/sub delivery using a DAPR actor reminder with a **constant recurring interval** (not exponential backoff). The first drain attempt fires after `InitialDrainDelay`, and every subsequent reminder firing repeats at a fixed `effectivePeriod = min(DrainPeriod, MaxDrainPeriod)` after runtime normalization (negative `InitialDrainDelay` clamps to `00:00:00`; non-positive `DrainPeriod` defaults to `00:01:00`; non-positive `MaxDrainPeriod` defaults to `00:30:00`; `DrainPeriod > MaxDrainPeriod` clamps to `MaxDrainPeriod`).
+
+`MaxDrainAttempts` bounds automatic publish retries before the committed range is permanently dead-lettered. Because the reminder period is constant rather than growing exponentially, drain publish attempts `1..MaxDrainAttempts` run across `InitialDrainDelay + (MaxDrainAttempts - 1) * effectivePeriod` (`00:07:30` on defaults: 1st attempt at `00:00:30`, 8th attempt at `00:07:30`). When the `MaxDrainAttempts`-th attempt fails, advisory command status immediately transitions to `retryable: false` with `recoveryReasonCode: "drain_attempts_exhausted"`. On the next reminder firing — at `InitialDrainDelay + MaxDrainAttempts * effectivePeriod` (`00:08:30` on defaults) — the pre-publish check observes `RetryCount >= MaxDrainAttempts`, skips publication, publishes the reduced dead-letter envelope to the tenant dead-letter topic, clears actor recovery state, and unregisters the reminder. To extend the wall-clock recovery window before dead-lettering, increase `DrainPeriod` (within `MaxDrainPeriod`) and/or `MaxDrainAttempts`.
 
 Configuration section: `EventStore:Drain`
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `InitialDrainDelay` | TimeSpan | `00:00:30` | Delay before the first drain attempt after a publish failure |
-| `DrainPeriod` | TimeSpan | `00:01:00` | Base recurring retry interval |
-| `MaxDrainPeriod` | TimeSpan | `00:30:00` | Upper bound for retry intervals (prevents infinite backoff growth) |
-| `MaxDrainAttempts` | int | `8` | Drain attempts allowed for one committed range before its events are dead-lettered. Checked before each publish attempt |
+| `InitialDrainDelay` | TimeSpan | `00:00:30` | Delay before the first drain attempt after a publish failure (negative values clamp to `00:00:00`) |
+| `DrainPeriod` | TimeSpan | `00:01:00` | Constant recurring reminder interval between drain firings (non-positive defaults to `00:01:00`; clamped to `MaxDrainPeriod`) |
+| `MaxDrainPeriod` | TimeSpan | `00:30:00` | Upper clamp applied to `DrainPeriod` when registering the constant drain reminder period (non-positive defaults to `00:30:00`) |
+| `MaxDrainAttempts` | int | `8` | Drain publish attempts allowed for one committed range before dead-lettering on the following reminder firing. Checked before each publish attempt; non-positive falls back to `8` |
 | `MaxOutstandingPublicationEntries` | int | derived | Maximum committed-but-unpublished commands tracked per aggregate for crash recovery. Any non-positive value derives from `EventStore:Backpressure:MaxPendingCommandsPerAggregate`, floored at `1`. See the operator note below |
 
 ```json
@@ -972,9 +974,9 @@ This table lists every configurable setting for quick scanning, including explic
 | `EventStore:ExtensionMetadata:MaxExtensionCount` | int | `32` | Integer `> 0` | Application |
 | `EventStore:Publisher:PubSubName` | string | `"pubsub"` | Non-empty string | Application |
 | `EventStore:Publisher:DeadLetterTopicPrefix` | string | `"deadletter"` | Non-empty string | Application |
-| `EventStore:Drain:InitialDrainDelay` | TimeSpan | `00:00:30` | TimeSpan `>= 00:00:00` | Application |
-| `EventStore:Drain:DrainPeriod` | TimeSpan | `00:01:00` | TimeSpan `> 00:00:00` | Application |
-| `EventStore:Drain:MaxDrainPeriod` | TimeSpan | `00:30:00` | TimeSpan `>= DrainPeriod` | Application |
+| `EventStore:Drain:InitialDrainDelay` | TimeSpan | `00:00:30` | TimeSpan `>= 00:00:00` (negative clamps to `00:00:00`) | Application |
+| `EventStore:Drain:DrainPeriod` | TimeSpan | `00:01:00` | TimeSpan `> 00:00:00` (non-positive defaults to `00:01:00`; clamped to `MaxDrainPeriod`) | Application |
+| `EventStore:Drain:MaxDrainPeriod` | TimeSpan | `00:30:00` | TimeSpan `> 00:00:00` (non-positive defaults to `00:30:00`; clamps `DrainPeriod`) | Application |
 | `EventStore:Drain:MaxDrainAttempts` | int | `8` | Integer `> 0` (non-positive falls back to `8`) | Application |
 | `EventStore:Drain:MaxOutstandingPublicationEntries` | int | `0` (derive) | Integer `> 0`; ANY non-positive value derives from `EventStore:Backpressure:MaxPendingCommandsPerAggregate`, floored at `1` | Application |
 | `EventStore:Snapshots:DefaultInterval` | int | `100` | Integer `>= 10` | Application |
