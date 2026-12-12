@@ -156,9 +156,25 @@ public static class WorkloadAssertionEvaluator
     private static bool TryReadSingleNumericDate(ClaimsPrincipal principal, string claimType, out long value)
     {
         value = 0;
-        string[] values = [.. principal.FindAll(claimType).Select(static claim => claim.Value).Distinct(StringComparer.Ordinal)];
-        return values.Length == 1
-            && long.TryParse(values[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
-            && value > 0;
+        Claim? single = null;
+        foreach (Claim claim in principal.FindAll(claimType))
+        {
+            if (single is not null)
+            {
+                return false;
+            }
+
+            single = claim;
+        }
+
+        if (single is not null
+            && long.TryParse(single.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)
+            && parsed > 0)
+        {
+            value = parsed;
+            return true;
+        }
+
+        return false;
     }
 }

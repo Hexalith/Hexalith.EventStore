@@ -7234,6 +7234,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
   summary: QCL-5. Enforce physical claim cardinality for `iat` and `exp` in `WorkloadAssertionEvaluator.TryReadSingleNumericDate`.
   evidence: Pre-existing at `c1faa0bf` (`src/Hexalith.EventStore.ServiceDefaults/Authentication/WorkloadAssertionEvaluator.cs:156-163`): `TryReadSingleNumericDate` deduplicates `iat` and `exp` claims with `.Distinct(StringComparer.Ordinal)` before checking `values.Length == 1`, admitting duplicate identical timestamps instead of rejecting them as ambiguous.
+  status: done 2026-12-12
+  resolution: `WorkloadAssertionEvaluator.TryReadSingleNumericDate` now counts every physical claim in `principal.FindAll(claimType)` without `.Distinct(...)`, rejecting missing or duplicate `iat`/`exp` claims (identical, differing, or split across `ClaimsIdentity` instances) with `AssertionStale`. Regression tests added in `WorkloadAssertionEvaluatorTests`.
 
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-internal-and-domain-service-trust-boundary-plan.md`
   summary: QCL-6. Add verifier-unavailable 503/telemetry events and whitespace-bearer rejection to the forwarded-human owner-query scheme.
