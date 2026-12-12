@@ -6917,7 +6917,8 @@ source_spec: `spec-5-4-admin-surface-safety-hygiene.md`
 owner: Story 5.4 (PRD FR26-C4)
 severity: medium
 reason: The registered Admin host middleware (Program.cs:54) keeps `X-Correlation-ID` only when `Guid.TryParse` succeeds and otherwise mints `Guid.NewGuid()`, so a canonical ULID is replaced, and `MiddlewareOrderTests.cs:41` asserts that the minted header parses as a GUID. PRD FR26-C4 and §8.2 forbid `Guid.TryParse` for `correlationId`, and AD-32 requires downstream hosts to preserve valid values. Accept exactly one 1–128-character ASCII alphanumeric-or-hyphen value (ULID and GUID text included) through `CorrelationIdGrammar.IsValid`, otherwise mint `UniqueIdHelper.GenerateSortableUniqueStringId()`, mirroring the gateway middleware including its `OnStarting` restore. Replace the GUID assertion and add host-level regressions: canonical ULID preserved, GUID-form token preserved, blank, duplicate, oversized and malformed values replaced. FR26-C4 closes only when this lands; Story 5.4 stays done.
-status: open
+status: done 2026-12-12
+resolution: Aligned Admin Server Host `CorrelationIdMiddleware` with the gateway middleware (`CorrelationIdGrammar.IsValid`, `MaxIdentifierLength = 128`, `UniqueIdHelper.GenerateSortableUniqueStringId()`, and `OnStarting` header restore) and added full `WebApplicationFactory<Program>` host-level regressions in `MiddlewareOrderTests` covering canonical ULID, GUID-form, and 128-char preservation, replacement of blank/duplicate/oversized/malformed headers with canonical ULIDs, and `OnStarting` restore across cleared headers and exception-handler responses.
 
 ### DW-550: Measure the Story 7.1 subscriber hot path against NFR2
 
