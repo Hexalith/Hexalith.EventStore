@@ -109,7 +109,9 @@ public abstract partial class CachingProjectionActor(
                 else if (!string.Equals(_discoveredProjectionType, result.ProjectionType, StringComparison.Ordinal)) {
                     Log.ProjectionTypeMismatch(logger, envelope.CorrelationId, Id.GetId(),
                         _discoveredProjectionType, result.ProjectionType);
-                    // DO NOT update — first discovery wins until actor deactivation
+                    // DO NOT update — first discovery wins until actor deactivation.
+                    // ETag was fetched using _discoveredProjectionType — do not cache a result from a different projection.
+                    return result;
                 }
             }
 

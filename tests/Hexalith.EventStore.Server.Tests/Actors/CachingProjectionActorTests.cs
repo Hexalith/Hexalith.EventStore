@@ -519,6 +519,122 @@ public class CachingProjectionActorTests {
     }
 
     [Fact]
+    public async Task QueryAsync_ProjectionTypeMismatchAfterDiscovery_LogsWarningSkipsCacheAndPreservesDiscoveredType() {
+        // Arrange — discover "orders", then serve a mismatched valid "invoices" result under the same "orders" ETag.
+        string ordersETag = GenerateTestETag("orders");
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("orders", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(ordersETag);
+
+        QueryResult ordersResult = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { order = 1 }),
+            projectionType: "orders",
+            metadata: new QueryResponseMetadata(ETag: "orders-v1"));
+        QueryResult invoicesV1 = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { invoice = 1 }),
+            projectionType: "invoices",
+            metadata: new QueryResponseMetadata(ETag: "invoices-v1"));
+        QueryResult invoicesV2 = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { invoice = 2 }),
+            projectionType: "invoices",
+            metadata: new QueryResponseMetadata(ETag: "invoices-v2"));
+
+        var logEntries = new List<LogEntry>();
+        var testLogger = new TestLoggerInstance(logEntries);
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, testLogger, ordersResult, invoicesV1, invoicesV2);
+
+        QueryEnvelope ordersQuery = CreateEnvelope(domain: "orders", queryType: "GetOrders");
+        QueryEnvelope invoicesQuery = CreateEnvelope(domain: "orders", queryType: "GetInvoices");
+
+        // Act
+        QueryResult discoveredOrders = await actor.QueryAsync(ordersQuery);
+        QueryResult firstMismatch = await actor.QueryAsync(invoicesQuery);
+        QueryResult secondMismatch = await actor.QueryAsync(invoicesQuery);
+        QueryResult cachedOrders = await actor.QueryAsync(ordersQuery);
+
+        // Assert — mismatched results return fresh origin data and are never cached under "orders"'s stamp.
+        discoveredOrders.ProjectionType.ShouldBe("orders");
+        discoveredOrders.Metadata.ShouldNotBeNull().ETag.ShouldBe("orders-v1");
+
+        firstMismatch.Success.ShouldBeTrue();
+        firstMismatch.ProjectionType.ShouldBe("invoices");
+        firstMismatch.GetPayload().GetProperty("invoice").GetInt32().ShouldBe(1);
+        firstMismatch.Metadata.ShouldNotBeNull().ETag.ShouldBe("invoices-v1");
+
+        secondMismatch.Success.ShouldBeTrue();
+        secondMismatch.ProjectionType.ShouldBe("invoices");
+        secondMismatch.GetPayload().GetProperty("invoice").GetInt32().ShouldBe(2);
+        secondMismatch.Metadata.ShouldNotBeNull().ETag.ShouldBe("invoices-v2");
+
+        // Normal "orders" queries continue to hit cache and _discoveredProjectionType stays "orders".
+        cachedOrders.Success.ShouldBeTrue();
+        cachedOrders.ProjectionType.ShouldBe("orders");
+        cachedOrders.GetPayload().GetProperty("order").GetInt32().ShouldBe(1);
+        cachedOrders.Metadata.ShouldNotBeNull().ETag.ShouldBe("orders-v1");
+
+        actor.ExecuteCallCount.ShouldBe(3);
+        _ = await eTagService.Received(4).GetCurrentETagAsync("orders", "tenant1", Arg.Any<CancellationToken>());
+        _ = await eTagService.DidNotReceive().GetCurrentETagAsync("invoices", "tenant1", Arg.Any<CancellationToken>());
+
+        logEntries.Count(e =>
+            e.Level == LogLevel.Warning
+            && e.EventId.Id == 1075
+            && e.Message.Contains("CachedProjectionType=orders", StringComparison.Ordinal)
+            && e.Message.Contains("NewProjectionType=invoices", StringComparison.Ordinal))
+            .ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task QueryAsync_ProjectionTypeMismatchAfterStampRotation_DoesNotCacheAndResumesCachingOnMatch() {
+        // Arrange — same cache key returns "orders" under stamp 1, mismatches under stamp 2, then matches "orders" again.
+        string ordersETag1 = GenerateTestETag("orders");
+        string ordersETag2 = GenerateTestETag("orders");
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("orders", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(ordersETag1, ordersETag2, ordersETag2, ordersETag2, ordersETag2);
+
+        QueryResult ordersV1 = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { order = 1 }),
+            projectionType: "orders",
+            metadata: new QueryResponseMetadata(ETag: "orders-v1"));
+        QueryResult mismatchV1 = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { invoice = 1 }),
+            projectionType: "invoices",
+            metadata: new QueryResponseMetadata(ETag: "invoices-v1"));
+        QueryResult mismatchV2 = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { invoice = 2 }),
+            projectionType: "invoices",
+            metadata: new QueryResponseMetadata(ETag: "invoices-v2"));
+        QueryResult ordersV2 = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { order = 2 }),
+            projectionType: "orders",
+            metadata: new QueryResponseMetadata(ETag: "orders-v2"));
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, ordersV1, mismatchV1, mismatchV2, ordersV2);
+        QueryEnvelope query = CreateEnvelope(domain: "orders", queryType: "GetOrders");
+
+        // Act
+        _ = await actor.QueryAsync(query); // Discovers and caches ordersV1 under ordersETag1
+        QueryResult firstMismatch = await actor.QueryAsync(query); // Stamp rotates to ordersETag2; mismatch skips cache
+        QueryResult secondMismatch = await actor.QueryAsync(query); // Still ordersETag2; misses cache and reads fresh mismatchV2
+        QueryResult refreshedOrders = await actor.QueryAsync(query); // Still ordersETag2; matches "orders" and caches ordersV2
+        QueryResult warmOrders = await actor.QueryAsync(query); // Still ordersETag2; hits cache for ordersV2
+
+        // Assert
+        firstMismatch.GetPayload().GetProperty("invoice").GetInt32().ShouldBe(1);
+        firstMismatch.Metadata.ShouldNotBeNull().ETag.ShouldBe("invoices-v1");
+        secondMismatch.GetPayload().GetProperty("invoice").GetInt32().ShouldBe(2);
+        secondMismatch.Metadata.ShouldNotBeNull().ETag.ShouldBe("invoices-v2");
+        refreshedOrders.GetPayload().GetProperty("order").GetInt32().ShouldBe(2);
+        warmOrders.GetPayload().GetProperty("order").GetInt32().ShouldBe(2);
+        warmOrders.Metadata.ShouldNotBeNull().ETag.ShouldBe("orders-v2");
+        actor.ExecuteCallCount.ShouldBe(4);
+        _ = await eTagService.DidNotReceive().GetCurrentETagAsync("invoices", "tenant1", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task QueryAsync_SameProjectionTypeAsDomain_CachesNormally() {
         // Arrange — domain="counter", projection returns "counter" (same)
         string counterETag = GenerateTestETag();

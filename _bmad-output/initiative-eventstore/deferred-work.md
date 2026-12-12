@@ -7096,7 +7096,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Skip caching projection-type-mismatched results under `_discoveredProjectionType`'s cache stamp in `CachingProjectionActor` (medium, pre-existing).
   evidence: `CachingProjectionActor.QueryAsync` (`src/Hexalith.EventStore.Server/Actors/CachingProjectionActor.cs:109-125`) logs `ProjectionTypeMismatch` when a query returns a valid `ProjectionType` differing from `_discoveredProjectionType`, but falls through and caches the payload, `ProjectionType`, and `Metadata.ETag` under `_discoveredProjectionType`'s cache stamp. Subsequent updates to the mismatched projection will not rotate `_discoveredProjectionType`'s stamp, allowing warm cache hits to serve stale payloads and validators. Pre-existing since before Story 2.18; note that unnamed `ProjectionType: null` caching is intentionally preserved and tested by `QueryAsync_WarmUnnamedResultRemainsUnnamedAfterDiscovery`.
-  status: open
+  status: done 2026-12-12
+  resolution: Return the origin `QueryResult` immediately after logging `ProjectionTypeMismatch` in `CachingProjectionActor.QueryAsync` so results with a valid `ProjectionType` differing from `_discoveredProjectionType` are never cached under `_discoveredProjectionType`'s cache stamp, while keeping `_discoveredProjectionType` unchanged and preserving unnamed (`ProjectionType: null`) and invalid-projection-type fallback caching. Added focused regression tests in `CachingProjectionActorTests`.
 
 ## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, fourth pass)
 
