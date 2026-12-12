@@ -21,8 +21,16 @@ internal static class ForwardedOwnerQueryCaller
     internal static string? Scope(IConfiguration? configuration, string workload, SubmitQueryRequest query)
         => configuration?[$"Authentication:BoundOwnerQuery:ForwardedHumanQueries:{workload}:{query.Domain}:{query.QueryType}"];
 
+    /// <summary>Gets whether the request carries a single non-whitespace bearer authorization header.</summary>
+    internal static bool HasBearerToken(HttpRequest request)
+        => request.Headers.Authorization is { Count: 1 } values
+            && AuthenticationHeaderValue.TryParse(values[0], out AuthenticationHeaderValue? header)
+            && string.Equals(header.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(header.Parameter);
+
     /// <summary>Validates an independent bearer and binds its actor and tenant to the signed query.</summary>
-    internal static async Task<QueryCallerAuthority?> AuthenticateAsync(HttpContext context, BoundOwnerQueryRequest request, string scope)
+    internal static async Task<ForwardedOwnerQueryAuthenticationResult> AuthenticateAsync(
+        HttpContext context, BoundOwnerQueryRequest request, string scope)
     {
         SubmitQueryRequest query = request.Query;
         string? tenant = scope switch
@@ -32,25 +40,33 @@ internal static class ForwardedOwnerQueryCaller
             _ => null,
         };
         if (!TenantCanonicalizer.TryCanonicalize(tenant, out string canonical) || tenant != canonical ||
-            context.Request.Headers.Authorization is not { Count: 1 } values ||
-            !AuthenticationHeaderValue.TryParse(values[0], out AuthenticationHeaderValue? header) ||
-            !string.Equals(header.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(header.Parameter))
-            return null;
+            !HasBearerToken(context.Request))
+        {
+            return ForwardedOwnerQueryAuthenticationResult.Denied;
+        }
 
         AuthenticateResult result = await context.AuthenticateAsync(Scheme).ConfigureAwait(false);
+        if (!result.Succeeded)
+        {
+            return WorkloadAssertionEvaluator.ClassifyFailure(result.Failure) == WorkloadAuthenticationReasons.VerifierUnavailable
+                ? ForwardedOwnerQueryAuthenticationResult.Unavailable
+                : ForwardedOwnerQueryAuthenticationResult.Denied;
+        }
+
         // This scheme accepts only explicit canonical tenant grants from the signed payload.
-        if (!result.Succeeded || result.Principal is not { } principal ||
+        if (result.Principal is not { } principal ||
             RouteCatalogSurfacePolicy.Surface(principal) != "ui" ||
             !principal.FindAll("sub").Select(static claim => claim.Value).SequenceEqual([request.PrincipalId], StringComparer.Ordinal) ||
             principal.HasClaim(static claim => claim.Type is "act" or "act.sub" || claim.Type == EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType) ||
             !HumanClaimsNormalization.ForPrincipal(principal).DirectTenants.Contains(canonical))
-            return null;
+        {
+            return ForwardedOwnerQueryAuthenticationResult.Denied;
+        }
 
-        return new QueryCallerAuthority("delegated-owner-query", [], [])
+        return ForwardedOwnerQueryAuthenticationResult.Succeeded(new QueryCallerAuthority("delegated-owner-query", [], [])
         {
             OriginatingContext = new(request.PrincipalId, null, false, null, null,
                 principal.FindAll("aud").Select(static claim => claim.Value).ToArray()),
-        };
+        });
     }
 }

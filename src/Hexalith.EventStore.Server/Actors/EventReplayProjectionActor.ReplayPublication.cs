@@ -10,6 +10,8 @@ namespace Hexalith.EventStore.Server.Actors;
 
 public partial class EventReplayProjectionActor
 {
+    private string? _lastNotifiedReplayOperationId;
+
     /// <inheritdoc/>
     public async Task<bool> ReconcileBoundReplayCompletionAsync(ProjectionReplayPublicationRequest request)
     {
@@ -115,8 +117,23 @@ public partial class EventReplayProjectionActor
         ProjectionReplayPublicationBinding binding = request.Binding;
         ConditionalValue<ProjectionRebuildPromotionReceipt> existing = await ReadPublicationStateAsync<ProjectionRebuildPromotionReceipt>(ProjectionRebuildPromotionReceiptKey).ConfigureAwait(false);
         if (existing.HasValue)
-            return existing.Value.PublicationBinding == binding
-                ? await InspectProjectionRebuildAsync(new(binding.OperationId)).ConfigureAwait(false) : PublicationConflict(request);
+        {
+            if (existing.Value.PublicationBinding != binding)
+            {
+                return PublicationConflict(request);
+            }
+
+            ProjectionRebuildInspection inspected = await InspectProjectionRebuildAsync(new(binding.OperationId)).ConfigureAwait(false);
+            if (!existing.Value.Completed
+                && inspected.Status == ProjectionRebuildInspectionStatus.Promoted
+                && inspected.State is not null
+                && !string.Equals(_lastNotifiedReplayOperationId, binding.OperationId, StringComparison.Ordinal))
+            {
+                await NotifyReplayHintsFailOpenAsync(inspected.State, binding).ConfigureAwait(false);
+            }
+
+            return inspected;
+        }
         ConditionalValue<ProjectionRebuildCandidate> candidate = await ReadPublicationStateAsync<ProjectionRebuildCandidate>(ProjectionRebuildCandidateKey).ConfigureAwait(false);
         if (!candidate.HasValue || candidate.Value.PublicationBinding != binding
             || !MatchesPublicationState(candidate.Value.State, binding)) return PublicationConflict(request);
@@ -135,17 +152,10 @@ public partial class EventReplayProjectionActor
             ProjectionRebuildInspection persisted = await InspectProjectionRebuildAsync(new(binding.OperationId)).ConfigureAwait(false);
             if (persisted.Status != ProjectionRebuildInspectionStatus.Promoted
                 || persisted.State is null || !MatchesPublicationState(persisted.State, binding)) throw;
+            await NotifyReplayHintsFailOpenAsync(persisted.State, binding).ConfigureAwait(false);
             return persisted;
         }
-        try
-        {
-            await NotifyProjectionHintsAsync(selected).ConfigureAwait(false);
-        }
-        catch
-        {
-            ProjectionDeliveryDiagnostics.RecordGuarded("unknown", "full_replay", "retryable", "notification_unavailable",
-                binding.HeadSequence, 0);
-        }
+        await NotifyReplayHintsFailOpenAsync(selected, binding).ConfigureAwait(false);
         return new(binding.OperationId, ProjectionRebuildInspectionStatus.Promoted, selected);
     }
 
@@ -202,6 +212,24 @@ public partial class EventReplayProjectionActor
     private static bool MatchesPublicationState(ProjectionState state, ProjectionReplayPublicationBinding binding)
         => state.StateBytes is not null && state.ProjectionType == binding.ProjectionName && state.TenantId == binding.TenantId
             && Convert.ToHexStringLower(SHA256.HashData(state.StateBytes)) == binding.CandidateFingerprint;
+
+    private async Task NotifyReplayHintsFailOpenAsync(ProjectionState state, ProjectionReplayPublicationBinding binding)
+    {
+        try
+        {
+            await NotifyProjectionHintsAsync(state).ConfigureAwait(false);
+            _lastNotifiedReplayOperationId = binding.OperationId;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            ProjectionDeliveryDiagnostics.RecordGuarded("unknown", "full_replay", "retryable", "notification_unavailable",
+                binding.HeadSequence, 0);
+        }
+    }
 
     private static ProjectionRebuildInspection PublicationConflict(ProjectionReplayPublicationRequest request)
         => new(request.Binding.OperationId, ProjectionRebuildInspectionStatus.Conflict, null);

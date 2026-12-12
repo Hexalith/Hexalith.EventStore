@@ -31,7 +31,8 @@ public sealed class RestApiControllerGenerationTests
         source.ShouldContain("IEventStoreGatewayClient");
         source.ShouldContain("public sealed partial class CounterRestController(IEventStoreGatewayClient gateway, ICommandStatusLocationBuilder statusLocationBuilder) : ControllerBase");
         source.ShouldContain(".SubmitCommandAsync(__hexalithRequest, cancellationToken)");
-        source.ShouldContain(".SubmitQueryAsync(__hexalithRequest, ifNoneMatch, cancellationToken)");
+        source.ShouldContain("string? __hexalithIfNoneMatch = ResolveIfNoneMatch(ifNoneMatch);");
+        source.ShouldContain(".SubmitQueryAsync(__hexalithRequest, __hexalithIfNoneMatch, cancellationToken)");
         source.ShouldContain(".ConfigureAwait(false)");
         source.ShouldContain("UniqueIdHelper.GenerateSortableUniqueStringId()");
         source.ShouldContain("[ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized, \"application/problem+json\")]");
@@ -155,7 +156,8 @@ public sealed class RestApiControllerGenerationTests
         string source = RestApiGeneratorTestHarness.GetGeneratedSource(runResult, ".Controller.g.cs");
 
         source.ShouldContain("[HttpGet(\"\")]");
-        source.ShouldContain(".SubmitQueryAsync(__hexalithRequest, ifNoneMatch, cancellationToken)");
+        source.ShouldContain("string? __hexalithIfNoneMatch = ResolveIfNoneMatch(ifNoneMatch);");
+        source.ShouldContain(".SubmitQueryAsync(__hexalithRequest, __hexalithIfNoneMatch, cancellationToken)");
     }
 
     [Fact]
@@ -444,7 +446,8 @@ public sealed class RestApiControllerGenerationTests
         source.ShouldContain("global::Hexalith.EventStore.Sample.Counter.Queries.GetCounterStatusQuery.Domain");
         source.ShouldContain("global::Hexalith.EventStore.Sample.Counter.Queries.GetCounterStatusQuery.QueryType");
         source.ShouldContain("global::Hexalith.EventStore.Sample.Counter.Queries.GetCounterStatusQuery.ProjectionType");
-        source.ShouldContain(".SubmitQueryAsync(__hexalithRequest, ifNoneMatch, cancellationToken)");
+        source.ShouldContain("string? __hexalithIfNoneMatch = ResolveIfNoneMatch(ifNoneMatch);");
+        source.ShouldContain(".SubmitQueryAsync(__hexalithRequest, __hexalithIfNoneMatch, cancellationToken)");
         source.ShouldContain("StatusCodes.Status304NotModified");
         source.ShouldContain("TryFormatStrongETag(__hexalithETag, out string? __hexalithBoundedETag)");
         source.ShouldContain("Response.Headers[\"ETag\"] = __hexalithBoundedETag;");
@@ -622,6 +625,40 @@ public sealed class RestApiControllerGenerationTests
         source.ShouldContain("[FromRoute(Name = \"__hexalithStatusMessageId\")] string __hexalithStatusMessageId");
         source.ShouldContain("[FromQuery(Name = \"__hexalithStatusMessageId\")]");
         source.ShouldContain("[\"__hexalithStatusMessageId\"] = __hexalithStatusMessageId,");
+    }
+
+    [Fact]
+    public void Run_QueryRouteParameterCollidesWithIfNoneMatchLocal_ReportsDuplicateIdentifier()
+    {
+        CSharpCompilation compilation = RestApiGeneratorTestHarness.CreateCompilation("""
+            using Hexalith.EventStore.Contracts.Queries;
+            using Hexalith.EventStore.Contracts.Rest;
+
+            [assembly: RestApi("api/counter", "counter", RestTenantSource.System)]
+
+            namespace Smoke;
+
+            [RestRoute(RestVerb.Get, "{__hexalithIfNoneMatch}")]
+            public sealed record GetCounterByReservedLocal(string __hexalithIfNoneMatch) : IQueryContract
+            {
+                public static string QueryType => "get-counter-by-reserved-local";
+                public static string Domain => "counter";
+                public static string ProjectionType => "counter";
+            }
+            """);
+
+        CSharpCompilation outputCompilation = RestApiGeneratorTestHarness.RunAndUpdateCompilation(
+            compilation,
+            out GeneratorDriverRunResult runResult,
+            out ImmutableArray<Diagnostic> updateDiagnostics);
+
+        Diagnostic diagnostic = updateDiagnostics
+            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .ShouldHaveSingleItem();
+        diagnostic.Id.ShouldBe("HESREST004");
+        diagnostic.GetMessage().ShouldContain("duplicate action identifier '__hexalithIfNoneMatch'");
+        RestApiGeneratorTestHarness.ContainsGeneratedSource(runResult, ".Controller.g.cs").ShouldBeFalse();
+        ShouldHaveNoErrors(outputCompilation.GetDiagnostics(TestContext.Current.CancellationToken));
     }
 
     [Fact]

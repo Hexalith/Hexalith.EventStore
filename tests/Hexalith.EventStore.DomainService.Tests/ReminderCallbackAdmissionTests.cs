@@ -239,6 +239,59 @@ public sealed class ReminderCallbackAdmissionTests
         harness.Status.Snapshot().Quarantined.ShouldBe(0);
     }
 
+    /// <summary>A stale callback whose cancellation fails keeps both witnesses of one logical submission without quarantining the replacement.</summary>
+    /// <param name="advanceRevision">Whether the reschedule also advances the schedule revision or changes only the due instant.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StaleWitnessWithSameSourceCoordinatesRecoversCancellationFailure(bool advanceRevision)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent stale = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1), revision: 1, sequence: 3);
+        ReminderIntent current = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(8), revision: advanceRevision ? 2 : 1, sequence: 3);
+        string staleName = ReminderTestHarness.Name(stale);
+        string currentName = ReminderTestHarness.Name(current);
+        currentName.ShouldNotBe(staleName);
+        harness.Source.Set(Item, stale);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+        harness.Source.Set(Item, current);
+        harness.Time.Advance(TimeSpan.FromHours(1));
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.CancelFailure = new InvalidOperationException("Synthetic Scheduler outage.");
+
+        ReminderDisposition? retained = await harness.FireAsync(actorId, staleName);
+
+        retained.ShouldBe(ReminderDisposition.Retrying);
+        ReminderItemState held = harness.ItemState(actorId).ShouldNotBeNull();
+        held.Entries.Count.ShouldBe(2);
+        held.Quarantine.ShouldBeEmpty();
+        ReminderEntry retrying = held.Entries.Single(entry => entry.ReminderName == staleName);
+        retrying.Status.ShouldBe(ReminderEntryStatus.Retrying);
+        retrying.LastReasonCode.ShouldBe("cancel-failed");
+        ReminderEntry replacement = held.Entries.Single(entry => entry.ReminderName == currentName);
+        replacement.Status.ShouldBe(ReminderEntryStatus.Armed);
+        scheduler.Armed.Keys.Order().ShouldBe(new[] { staleName, currentName }.Order());
+        harness.Submitter.Calls.ShouldBeEmpty();
+
+        scheduler.CancelFailure = null;
+        ReminderDisposition? recovered = await harness.FireAsync(actorId, staleName);
+
+        recovered.ShouldBe(ReminderDisposition.Stale);
+        ReminderItemState state = harness.ItemState(actorId).ShouldNotBeNull();
+        state.Entries.ShouldHaveSingleItem().ReminderName.ShouldBe(currentName);
+        state.Quarantine.ShouldBeEmpty();
+        scheduler.Cancelled.ShouldContain(staleName);
+        scheduler.Armed.Keys.ShouldBe([currentName]);
+
+        harness.Time.Advance(TimeSpan.FromHours(7));
+        (await harness.FireAsync(actorId, currentName)).ShouldBe(ReminderDisposition.Submitted);
+        harness.Submitter.Calls.ShouldHaveSingleItem();
+        harness.Submitter.Receipts.ShouldHaveSingleItem();
+        harness.ItemState(actorId).ShouldBeNull();
+        harness.Status.Snapshot().Quarantined.ShouldBe(0);
+    }
+
     /// <summary>A callback delivered to another item's actor finds no witness: no submission, no write, no disclosure.</summary>
     [Fact]
     public async Task WrongIdentityCallbackMutatesNothing()

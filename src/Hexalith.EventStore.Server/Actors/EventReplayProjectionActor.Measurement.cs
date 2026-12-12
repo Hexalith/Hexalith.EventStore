@@ -96,7 +96,12 @@ public partial class EventReplayProjectionActor
         }
         finally
         {
-            if (modelChanged) InvalidateCache();
+            if (modelChanged)
+            {
+                _lastNotifiedReplayOperationId = null;
+                InvalidateCache();
+            }
+
             ResetPublicationMeasurements();
         }
     }

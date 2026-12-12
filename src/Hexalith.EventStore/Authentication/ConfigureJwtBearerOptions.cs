@@ -54,7 +54,8 @@ public class ConfigureJwtBearerOptions(
             {
                 // Only the explicitly invoked owner-query scheme accepts this audience.
                 JwtBearerAuthenticationContract.Configure(options, authOptions.Value with { Audience = audience, ValidAudiences = [] });
-                options.Events.OnTokenValidated = HumanClaimsNormalization.OnForwardedTokenValidatedAsync;
+                options.Events = new ForwardedOwnerQueryJwtBearerEvents(
+                    loggerFactory.CreateLogger<ForwardedOwnerQueryJwtBearerEvents>());
                 options.SaveToken = false;
                 options.IncludeErrorDetails = false;
             }

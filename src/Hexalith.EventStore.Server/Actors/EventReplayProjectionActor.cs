@@ -25,7 +25,7 @@ namespace Hexalith.EventStore.Server.Actors;
 /// </para>
 /// <para>
 /// Caching and HTTP validator interaction:
-/// 1. Persisted-state writes (<see cref="UpdateProjectionAsync(ProjectionState, CancellationToken)"/>, <see cref="PromoteProjectionAsync"/>, <see cref="PromoteReplayAsync"/>, and <see cref="RollbackProjectionAsync"/>) write or remove <see cref="ProjectionState"/> in DAPR actor state, immediately invalidate this warm actor's in-memory cache, and (except rollback) trigger <see cref="IProjectionChangeNotifier"/> to rotate the shared actor-cache stamp.
+/// 1. Persisted-state writes (<see cref="UpdateProjectionAsync(ProjectionState, CancellationToken)"/>, <see cref="PromoteProjectionAsync"/>, <see cref="PromoteReplayAsync"/>, and <see cref="RollbackProjectionAsync"/>) write or remove <see cref="ProjectionState"/> in DAPR actor state, immediately invalidate this warm actor's in-memory cache, and trigger <see cref="IProjectionChangeNotifier"/> to rotate the shared actor-cache stamp.
 /// 2. Query arrives → <see cref="CachingProjectionActor.QueryAsync"/> checks its in-memory cache against the actor-cache stamp from <see cref="IETagService"/>.
 /// 3. Cache miss (local cache invalidated or actor-cache stamp changed) → calls <see cref="ExecuteQueryAsync"/> → reads <see cref="ProjectionState"/> from DAPR actor state, derives a deterministic SHA-256 self-routing HTTP validator in <see cref="QueryResponseMetadata.ETag"/> from the returned <see cref="ProjectionState.StateBytes"/>, and caches the result in memory.
 /// 4. Cache hit (same actor-cache stamp and warm local cache) → returns the in-memory cached payload and its bound HTTP validator directly (no DAPR state read).
@@ -89,20 +89,7 @@ public partial class EventReplayProjectionActor(
         cancellationToken.ThrowIfCancellationRequested();
 
         // 2. Rotate the actor-cache stamp + broadcast SignalR (fail-open on notifier path)
-        try {
-            await NotifyProjectionHintsAsync(state, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) {
-            // Bare OperationCanceledException is rethrown so cancellation is not converted into a
-            // notifier-fail-open log entry (AC9). Notifier paths that wrap OCE inside another
-            // exception (e.g. SignalR transport / DAPR pub-sub wrappers) fall through to the generic
-            // catch below and the documented fail-open path. See Dapr.Actors / SignalR transport
-            // docs on exception propagation; revisit if production telemetry shows wrapping here.
-            throw;
-        }
-        catch (Exception ex) {
-            Log.ProjectionChangeNotificationFailed(logger, Id.GetId(), state.ProjectionType, state.TenantId, ex.GetType().Name);
-        }
+        await NotifyProjectionHintsFailOpenAsync(state, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -143,9 +130,20 @@ public partial class EventReplayProjectionActor(
         ConditionalValue<ProjectionRebuildPromotionReceipt> existingReceipt = await ReadPublicationStateAsync<ProjectionRebuildPromotionReceipt>(ProjectionRebuildPromotionReceiptKey)
             .ConfigureAwait(false);
         if (existingReceipt.HasValue
-            && string.Equals(existingReceipt.Value.OperationId, request.OperationId, StringComparison.Ordinal)) {
+            && string.Equals(existingReceipt.Value.OperationId, request.OperationId, StringComparison.Ordinal))
+        {
             ProjectionRebuildInspection selected = await InspectProjectionRebuildAsync(request).ConfigureAwait(false);
-            return selected.Status == ProjectionRebuildInspectionStatus.Promoted;
+            if (selected.Status != ProjectionRebuildInspectionStatus.Promoted)
+            {
+                return false;
+            }
+
+            if (selected.State is not null)
+            {
+                await NotifyProjectionHintsFailOpenAsync(selected.State).ConfigureAwait(false);
+            }
+
+            return true;
         }
 
         ConditionalValue<ProjectionRebuildCandidate> candidate = await ReadPublicationStateAsync<ProjectionRebuildCandidate>(ProjectionRebuildCandidateKey)
@@ -176,20 +174,7 @@ public partial class EventReplayProjectionActor(
             Id.GetId(),
             candidate.Value.State.ProjectionType,
             candidate.Value.State.TenantId);
-        try {
-            await NotifyProjectionHintsAsync(candidate.Value.State).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) {
-            throw;
-        }
-        catch (Exception ex) {
-            Log.ProjectionChangeNotificationFailed(
-                logger,
-                Id.GetId(),
-                candidate.Value.State.ProjectionType,
-                candidate.Value.State.TenantId,
-                ex.GetType().Name);
-        }
+        await NotifyProjectionHintsFailOpenAsync(candidate.Value.State).ConfigureAwait(false);
 
         return true;
     }
@@ -262,6 +247,21 @@ public partial class EventReplayProjectionActor(
         else await RemovePublicationStateAsync(ProjectionRebuildPromotionReceiptKey).ConfigureAwait(false);
         _ = await TryRemovePublicationStateAsync(ProjectionRebuildCandidateKey).ConfigureAwait(false);
         await SaveRebuildStateAsync().ConfigureAwait(false);
+
+        if (receipt.Value.PreviousState is { } previous)
+        {
+            await NotifyProjectionHintsFailOpenAsync(previous).ConfigureAwait(false);
+            if (!string.Equals(previous.ProjectionType, promoted.ProjectionType, StringComparison.Ordinal)
+                || !string.Equals(previous.TenantId, promoted.TenantId, StringComparison.Ordinal))
+            {
+                await NotifyProjectionHintsFailOpenAsync(promoted).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            await NotifyProjectionHintsFailOpenAsync(promoted).ConfigureAwait(false);
+        }
+
         return true;
     }
 
@@ -358,6 +358,27 @@ public partial class EventReplayProjectionActor(
         string? eTag = ProjectionQueryETag.Create(state.ProjectionType, state.StateBytes);
         QueryResponseMetadata? metadata = eTag is null ? null : new QueryResponseMetadata(ETag: eTag);
         return QueryResult.FromPayload(state.GetState(), state.ProjectionType, metadata);
+    }
+
+    private async Task NotifyProjectionHintsFailOpenAsync(ProjectionState state, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await NotifyProjectionHintsAsync(state, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Bare OperationCanceledException is rethrown so cancellation is not converted into a
+            // notifier-fail-open log entry (AC9). Notifier paths that wrap OCE inside another
+            // exception (e.g. SignalR transport / DAPR pub-sub wrappers) fall through to the generic
+            // catch below and the documented fail-open path. See Dapr.Actors / SignalR transport
+            // docs on exception propagation; revisit if production telemetry shows wrapping here.
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.ProjectionChangeNotificationFailed(logger, Id.GetId(), state.ProjectionType, state.TenantId, ex.GetType().Name);
+        }
     }
 
     private static void ValidateState(ProjectionState state) {

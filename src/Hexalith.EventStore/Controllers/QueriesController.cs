@@ -178,9 +178,12 @@ public partial class QueriesController : ControllerBase {
         {
             if (catalogAuthority is null || forwardedScope is null ||
                 string.IsNullOrWhiteSpace(configuration?[ForwardedOwnerQueryCaller.AudienceKey])) return Forbid();
-            ownerAuthority = await ForwardedOwnerQueryCaller.AuthenticateAsync(HttpContext, request, forwardedScope)
+            ForwardedOwnerQueryAuthenticationResult forwarded = await ForwardedOwnerQueryCaller
+                .AuthenticateAsync(HttpContext, request, forwardedScope)
                 .ConfigureAwait(false);
-            if (ownerAuthority is null) return Forbid();
+            if (forwarded.VerifierUnavailable) return StatusCode(StatusCodes.Status503ServiceUnavailable);
+            if (forwarded.Authority is null) return Forbid();
+            ownerAuthority = forwarded.Authority;
         }
 
         string correlationId = HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString()
@@ -223,7 +226,7 @@ public partial class QueriesController : ControllerBase {
         }
         Response.Headers.CacheControl = "no-store";
         return Ok(new SubmitQueryResponse(result.CorrelationId, result.Payload,
-            Metadata: NormalizeProducerMetadata(result.Metadata)));
+            Metadata: NormalizeProducerMetadata(result.Metadata) with { ETag = null }));
     }
 
     [HttpPost]
@@ -352,6 +355,7 @@ public partial class QueriesController : ControllerBase {
             : request.EntityId;
 
         string? identityProof = null;
+        bool isNoStore = false;
         if (IdentityOperationCatalog.RequiresAdmission(request.QueryType)
             || identityAdmission?.RequiresAdmission(request.Domain, request.QueryType) == true)
         {
@@ -369,6 +373,7 @@ public partial class QueriesController : ControllerBase {
             }
 
             Response.Headers.CacheControl = "no-store";
+            isNoStore = true;
         }
 
         if (protectedInternalIdentity && string.IsNullOrWhiteSpace(identityProof)) return Forbid();
@@ -410,7 +415,7 @@ public partial class QueriesController : ControllerBase {
         QueryResponseMetadata producerMetadata = NormalizeProducerMetadata(result.Metadata);
         bool projectionBacked = producerMetadata.Provenance == QueryResponseProvenance.ProjectionBacked;
         string? producerETag = null;
-        if (projectionBacked && !string.IsNullOrWhiteSpace(result.ProjectionType)) {
+        if (!isNoStore && projectionBacked && !string.IsNullOrWhiteSpace(result.ProjectionType)) {
             if (IsStrongETagToken(producerMetadata.ETag)) {
                 producerETag = producerMetadata.ETag;
             }
