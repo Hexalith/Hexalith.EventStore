@@ -3,6 +3,7 @@ using Dapr.Actors.Runtime;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Results;
+using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Events;
 
 using Microsoft.Extensions.Logging;
@@ -165,10 +166,23 @@ public partial class AggregateActor
             {
                 // The exact terminal duplicate proves publication, but the retained result
                 // does not carry the committed range. Readers must verify that separately.
-                CommandStatusRecord? observed = await commandStatusStore
-                    .ReadStatusAsync(command.TenantId, command.MessageId).ConfigureAwait(false);
-                if (observed is null || observed is { Status: CommandStatus.Received, Domain: null,
-                        EventCount: null, CommittedEventSequence: null, RejectionEventType: null, FailureReason: null }
+                if (commandStatusStore is not IDefinitiveCommandStatusStore definitiveStatusStore)
+                {
+                    ReportRecoveryRetention(command.MessageId, "advisory_status_observation_unsupported");
+                    return;
+                }
+
+                CommandStatusObservation? observation = await definitiveStatusStore
+                    .ObserveStatusAsync(command.TenantId, command.MessageId).ConfigureAwait(false);
+                if (observation is not { IsDefinitive: true })
+                {
+                    ReportRecoveryRetention(command.MessageId, "advisory_status_read_failed");
+                    return;
+                }
+
+                if (observation.Outcome == CommandStatusObservationOutcome.NotFound
+                    || observation.Record is { Status: CommandStatus.Received, Domain: null,
+                        EventCount: null, CommittedEventSequence: null, RejectionEventType: null, FailureReason: null } observed
                     && observed.MessageId == command.MessageId
                     && observed.CorrelationId == command.CorrelationId
                     && observed.AggregateId == command.AggregateId)

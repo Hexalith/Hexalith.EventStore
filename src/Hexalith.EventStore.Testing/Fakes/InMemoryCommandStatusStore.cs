@@ -9,7 +9,7 @@ namespace Hexalith.EventStore.Testing.Fakes;
 /// In-memory implementation of <see cref="ICommandStatusStore"/> for testing.
 /// Simulates TTL expiry using stored expiration timestamps.
 /// </summary>
-public sealed class InMemoryCommandStatusStore : ICommandStatusStore {
+public sealed class InMemoryCommandStatusStore : IDefinitiveCommandStatusStore {
     private readonly ConcurrentDictionary<string, (CommandStatusRecord Record, DateTimeOffset Expiry)> _store = new();
     private readonly ConcurrentDictionary<string, ConcurrentQueue<CommandStatusRecord>> _history = new();
 
@@ -41,19 +41,39 @@ public sealed class InMemoryCommandStatusStore : ICommandStatusStore {
         CancellationToken cancellationToken = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        cancellationToken.ThrowIfCancellationRequested();
 
+        return Task.FromResult(TryReadActiveRecord(tenantId, messageId));
+    }
+
+    /// <inheritdoc/>
+    public Task<CommandStatusObservation> ObserveStatusAsync(
+        string tenantId,
+        string messageId,
+        CancellationToken cancellationToken = default) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        CommandStatusRecord? record = TryReadActiveRecord(tenantId, messageId);
+        return Task.FromResult(record is null
+            ? CommandStatusObservation.NotFound()
+            : CommandStatusObservation.Found(record));
+    }
+
+    private CommandStatusRecord? TryReadActiveRecord(string tenantId, string messageId) {
         string key = CommandStatusConstants.BuildKey(tenantId, messageId);
 
         if (_store.TryGetValue(key, out (CommandStatusRecord Record, DateTimeOffset Expiry) entry)) {
             if (entry.Expiry <= DateTimeOffset.UtcNow) {
                 _ = _store.TryRemove(key, out _);
-                return Task.FromResult<CommandStatusRecord?>(null);
+                return null;
             }
 
-            return Task.FromResult<CommandStatusRecord?>(entry.Record);
+            return entry.Record;
         }
 
-        return Task.FromResult<CommandStatusRecord?>(null);
+        return null;
     }
 
     /// <summary>Gets a snapshot of all stored statuses (including expired) for test assertions.</summary>

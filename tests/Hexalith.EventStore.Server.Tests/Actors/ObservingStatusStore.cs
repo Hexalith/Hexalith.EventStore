@@ -7,7 +7,7 @@ namespace Hexalith.EventStore.Server.Tests.Actors;
 /// <summary>Observes the committed actor state immediately before an advisory command status is written.</summary>
 /// <param name="inner">The in-memory status store that retains the observed status.</param>
 /// <param name="onWrite">The observer invoked before the status write.</param>
-internal sealed class ObservingStatusStore(InMemoryCommandStatusStore inner, Action<CommandStatusRecord> onWrite) : ICommandStatusStore
+internal sealed class ObservingStatusStore(InMemoryCommandStatusStore inner, Action<CommandStatusRecord> onWrite) : IDefinitiveCommandStatusStore
 {
     /// <inheritdoc />
     public Task WriteStatusAsync(string tenantId, string messageId, CommandStatusRecord status, CancellationToken cancellationToken = default)
@@ -19,4 +19,8 @@ internal sealed class ObservingStatusStore(InMemoryCommandStatusStore inner, Act
     /// <inheritdoc />
     public Task<CommandStatusRecord?> ReadStatusAsync(string tenantId, string messageId, CancellationToken cancellationToken = default)
         => inner.ReadStatusAsync(tenantId, messageId, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<CommandStatusObservation> ObserveStatusAsync(string tenantId, string messageId, CancellationToken cancellationToken = default)
+        => inner.ObserveStatusAsync(tenantId, messageId, cancellationToken);
 }

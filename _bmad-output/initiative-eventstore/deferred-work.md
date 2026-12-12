@@ -6974,6 +6974,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Require a definitive status observation before repairing an exact command replay.
   evidence: The separate command-recovery change in `f84fad626865c5ba1fafeb85bfef6fcba83b7c06` treats both a missing key and a failed Dapr read as null. A repair after a transient read failure can replace terminal status and discard its committed event sequence.
+  status: done 2026-12-12
+  resolution: Added additive `IDefinitiveCommandStatusStore`, `CommandStatusObservation`, and `CommandStatusObservationOutcome` (`ReadFailed`, `NotFound`, `Found`) without breaking `ICommandStatusStore`; implemented `ObserveStatusAsync` on `DaprCommandStatusStore` and `InMemoryCommandStatusStore` so transient read failures return `ReadFailed` while preserving `ReadStatusAsync` backward compatibility and `OperationCanceledException` propagation. Updated `AggregateActor.RepairMatchingTerminalAdvisoryAsync` to require a definitive observation before writing advisory `Completed` status on exact command replay, failing closed with recovery retention (`advisory_status_read_failed` / `advisory_status_observation_unsupported`) so existing terminal statuses and `CommittedEventSequence` cannot be overwritten after a transient read error. Regression tests added in `DaprCommandStatusStoreTests` and `CommandRecoveryIntegrityTests`.
 
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Protect command replay status repair against a concurrent status update.

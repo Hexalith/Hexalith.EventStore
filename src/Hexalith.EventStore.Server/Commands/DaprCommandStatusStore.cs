@@ -15,7 +15,7 @@ namespace Hexalith.EventStore.Server.Commands;
 public class DaprCommandStatusStore(
     DaprClient daprClient,
     IOptions<CommandStatusOptions> options,
-    ILogger<DaprCommandStatusStore> logger) : ICommandStatusStore {
+    ILogger<DaprCommandStatusStore> logger) : IDefinitiveCommandStatusStore {
     /// <inheritdoc/>
     /// <remarks>
     /// This method propagates exceptions to the caller. Advisory error handling
@@ -57,17 +57,33 @@ public class DaprCommandStatusStore(
         string tenantId,
         string messageId,
         CancellationToken cancellationToken = default) {
+        CommandStatusObservation observation = await ObserveStatusAsync(tenantId, messageId, cancellationToken)
+            .ConfigureAwait(false);
+        return observation.Outcome == CommandStatusObservationOutcome.Found
+            ? observation.Record
+            : null;
+    }
+
+    /// <inheritdoc/>
+    public async Task<CommandStatusObservation> ObserveStatusAsync(
+        string tenantId,
+        string messageId,
+        CancellationToken cancellationToken = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        cancellationToken.ThrowIfCancellationRequested();
 
         string key = CommandStatusConstants.BuildKey(tenantId, messageId);
         CommandStatusOptions opts = options.Value;
 
         try {
-            return await daprClient.GetStateAsync<CommandStatusRecord>(
+            CommandStatusRecord? record = await daprClient.GetStateAsync<CommandStatusRecord>(
                 opts.StateStoreName,
                 key,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
+            return record is null
+                ? CommandStatusObservation.NotFound()
+                : CommandStatusObservation.Found(record);
         }
         catch (OperationCanceledException) {
             throw;
@@ -75,9 +91,9 @@ public class DaprCommandStatusStore(
         catch (Exception ex) {
             logger.LogWarning(
                 ex,
-                "Failed to read command status for {MessageId}. Returning null.",
+                "Failed to read command status for {MessageId}. Returning non-definitive observation.",
                 messageId);
-            return null;
+            return CommandStatusObservation.ReadFailed();
         }
     }
 }

@@ -1,4 +1,5 @@
 
+using Dapr;
 using Dapr.Client;
 
 using Hexalith.EventStore.Contracts.Commands;
@@ -140,5 +141,136 @@ public class DaprCommandStatusStoreTests {
 
         // Assert
         result.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task ObserveStatusAsync_ExistingKey_ReturnsFoundObservation()
+    {
+        // Arrange
+        DaprCommandStatusStore store = CreateStore();
+        var expected = new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-1", 2, null, null, null, "message-123", "corr-123")
+        {
+            Domain = "orders",
+            CommittedEventSequence = 5,
+        };
+
+        _ = _daprClient.GetStateAsync<CommandStatusRecord>(
+            "statestore",
+            "tenant-a:message-123:status",
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(expected);
+
+        // Act
+        CommandStatusObservation observation = await store.ObserveStatusAsync("tenant-a", "message-123", CancellationToken.None);
+
+        // Assert
+        observation.Outcome.ShouldBe(CommandStatusObservationOutcome.Found);
+        observation.IsDefinitive.ShouldBeTrue();
+        observation.Record.ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task ObserveStatusAsync_NonExistentKey_ReturnsNotFoundObservation()
+    {
+        // Arrange
+        DaprCommandStatusStore store = CreateStore();
+
+        _ = _daprClient.GetStateAsync<CommandStatusRecord>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((CommandStatusRecord)null!);
+
+        // Act
+        CommandStatusObservation observation = await store.ObserveStatusAsync("tenant-a", "message-missing", CancellationToken.None);
+
+        // Assert
+        observation.Outcome.ShouldBe(CommandStatusObservationOutcome.NotFound);
+        observation.IsDefinitive.ShouldBeTrue();
+        observation.Record.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("dapr")]
+    [InlineData("http")]
+    [InlineData("io")]
+    [InlineData("invalid-op")]
+    public async Task ObserveStatusAsync_TransientReadFailure_ReturnsReadFailedObservation(string failureKind)
+    {
+        // Arrange
+        DaprCommandStatusStore store = CreateStore();
+        Exception exception = failureKind switch
+        {
+            "dapr" => new DaprException("State store unavailable"),
+            "http" => new HttpRequestException("Sidecar connection reset"),
+            "io" => new IOException("Transient read error"),
+            _ => new InvalidOperationException("Dapr sidecar unavailable"),
+        };
+
+        _ = _daprClient.GetStateAsync<CommandStatusRecord>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>())
+            .ThrowsAsync(exception);
+
+        // Act
+        CommandStatusObservation observation = await store.ObserveStatusAsync("tenant-a", "message-123", CancellationToken.None);
+
+        // Assert
+        observation.Outcome.ShouldBe(CommandStatusObservationOutcome.ReadFailed);
+        observation.IsDefinitive.ShouldBeFalse();
+        observation.Record.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task ObserveStatusAsync_DaprClientThrowsOperationCanceled_PropagatesCancellation()
+    {
+        // Arrange
+        DaprCommandStatusStore store = CreateStore();
+
+        _ = _daprClient.GetStateAsync<CommandStatusRecord>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>())
+            .ThrowsAsync(new OperationCanceledException("Read canceled"));
+
+        // Act & Assert
+        _ = await Should.ThrowAsync<OperationCanceledException>(
+            () => store.ObserveStatusAsync("tenant-a", "message-123", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ObserveStatusAsync_PreCanceledToken_PropagatesCancellationWithoutCallingDapr()
+    {
+        // Arrange
+        DaprCommandStatusStore store = CreateStore();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        // Act & Assert
+        _ = await Should.ThrowAsync<OperationCanceledException>(
+            () => store.ObserveStatusAsync("tenant-a", "message-123", cts.Token));
+        _ = await _daprClient.DidNotReceiveWithAnyArgs().GetStateAsync<CommandStatusRecord>(default!, default!, default, default, default);
+    }
+
+    [Fact]
+    public void CommandStatusObservation_IsDefinitive_MatchesOutcomeAndRecordInvariants()
+    {
+        var record = new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-1", 1, null, null, null);
+
+        CommandStatusObservation.Found(record).IsDefinitive.ShouldBeTrue();
+        CommandStatusObservation.NotFound().IsDefinitive.ShouldBeTrue();
+        CommandStatusObservation.ReadFailed().IsDefinitive.ShouldBeFalse();
+        new CommandStatusObservation(CommandStatusObservationOutcome.Found, null).IsDefinitive.ShouldBeFalse();
+        new CommandStatusObservation(CommandStatusObservationOutcome.NotFound, record).IsDefinitive.ShouldBeFalse();
+        new CommandStatusObservation(CommandStatusObservationOutcome.ReadFailed, record).IsDefinitive.ShouldBeFalse();
     }
 }
