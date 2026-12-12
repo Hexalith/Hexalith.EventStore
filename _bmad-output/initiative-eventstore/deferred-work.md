@@ -7092,7 +7092,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Invalidate earlier actor query entries after the cache-stamp service returns no stamp (medium, pre-existing).
   evidence: `CachingProjectionActor.QueryAsync` uses the origin response when the stamp lookup returns null and retains earlier entries. If the old stamp is available again before an update notification arrives, it can select the previous cached response. Define the desired fail-open cache behavior and exercise the stamp recovery sequence.
-  status: open
+  status: done 2026-12-12
+  resolution: Documented and implemented fail-open cache invalidation in `CachingProjectionActor.QueryAsync` (`src/Hexalith.EventStore.Server/Actors/CachingProjectionActor.cs`): when `IETagService.GetCurrentETagAsync` returns `null`/whitespace or throws a transient non-cancellation error (logged via EventId 1072 while preserving `OperationCanceledException` propagation), `InvalidateCache()` immediately clears `_payloadCache` and resets `_cachedETag` before origin execution so recovering an earlier stamp never resurrects pre-outage entries (even across multiple cached query keys or when origin fails/throws, while preserving `_discoveredProjectionType`). Added stamp-loss and stamp-recovery regression tests in `CachingProjectionActorTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Review the opaque producer validator field in the HTTP 304 debug event (low, pre-existing).

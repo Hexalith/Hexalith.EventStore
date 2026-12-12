@@ -17,6 +17,9 @@ namespace Hexalith.EventStore.Server.Actors;
 /// </summary>
 /// <remarks>
 /// Optional: DAPR hosting projects may implement <see cref="IDaprProjectionActor"/> directly for non-cached projections.
+/// When the cache-stamp service returns no stamp (<see langword="null"/> or whitespace) or fails with a transient
+/// error, the actor fails open to <see cref="ExecuteQueryAsync(QueryEnvelope, CancellationToken)"/> and immediately
+/// invalidates any previously cached entries so that recovering an earlier stamp never serves pre-outage data.
 /// </remarks>
 public abstract partial class CachingProjectionActor(
     ActorHost host,
@@ -47,18 +50,45 @@ public abstract partial class CachingProjectionActor(
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(envelope);
 
-        // IETagService handles actor ID derivation, proxy timeout, and fail-open (returns null on error)
-        string? currentETag = await eTagService
-            .GetCurrentETagAsync(GetEffectiveProjectionType(envelope.Domain), envelope.TenantId, cancellationToken)
-            .ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
+        string? currentETag;
+        try
+        {
+            // IETagService handles actor ID derivation, proxy timeout, and fail-open (returns null on error).
+            // Also guard here so custom IETagService implementations that throw transient failures fail open identically.
+            currentETag = await eTagService
+                .GetCurrentETagAsync(GetEffectiveProjectionType(envelope.Domain), envelope.TenantId, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex)
+            when (cancellationToken.IsCancellationRequested || ex.InnerException is not TimeoutException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.ETagLookupFailed(logger, envelope.CorrelationId, Id.GetId(), ex.GetType().Name);
+            currentETag = null;
+        }
 
-        // ETag changed → every cached entry is now stale (the underlying read model moved). Wipe
-        // the whole map and track the new ETag as the validity stamp for subsequent stores.
-        if (currentETag is not null && !string.Equals(currentETag, _cachedETag, StringComparison.Ordinal)) {
+        if (string.IsNullOrWhiteSpace(currentETag))
+        {
+            currentETag = null;
+
+            // No stamp available → the stamp authority can no longer validate previously cached entries.
+            // Invalidate the local cache immediately so that if an older stamp reappears before an update
+            // notification rotates it, pre-outage entries are never resurrected.
+            InvalidateCache();
+        }
+        else if (!string.Equals(currentETag, _cachedETag, StringComparison.Ordinal))
+        {
+            // ETag changed → every cached entry is now stale (the underlying read model moved). Wipe
+            // the whole map and track the new ETag as the validity stamp for subsequent stores.
             _payloadCache.Clear();
             _cachedETag = currentETag;
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         var cacheKey = new CacheEntryKey(
             envelope.QueryType,
@@ -247,6 +277,12 @@ public abstract partial class CachingProjectionActor(
             Level = LogLevel.Debug,
             Message = "Query actor cache miss: CorrelationId={CorrelationId}, ActorId={ActorId}, NewETag={NewETagPrefix}, Stage=CacheMiss")]
         public static partial void CacheMiss(ILogger logger, string correlationId, string actorId, string newETagPrefix);
+
+        [LoggerMessage(
+            EventId = 1072,
+            Level = LogLevel.Warning,
+            Message = "Query actor ETag lookup failed: CorrelationId={CorrelationId}, ActorId={ActorId}, ExceptionType={ExceptionType}. Invalidating local cache and proceeding fail-open, Stage=ETagLookupFailed")]
+        public static partial void ETagLookupFailed(ILogger logger, string correlationId, string actorId, string exceptionType);
 
         [LoggerMessage(
             EventId = 1073,

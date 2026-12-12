@@ -1131,12 +1131,393 @@ public class CachingProjectionActorTests {
         actor.ExecuteCallCount.ShouldBe(34);
     }
 
+    // ===== Stamp-loss fail-open invalidation and recovery tests (spec-2-18) =====
+
+    [Fact]
+    public async Task QueryAsync_NullETagAfterWarmCache_InvalidatesEarlierEntriesAndDoesNotResurrectOnStampRecovery()
+    {
+        // Arrange — warm cache under stamp-1, then stamp lookup returns null (degraded),
+        // then the old stamp-1 recovers before an update notification arrives.
+        string stamp1 = GenerateTestETag();
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(stamp1, stamp1, null, stamp1, stamp1);
+
+        QueryResult payloadA = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { count = 1 }),
+            projectionType: "counter",
+            metadata: new QueryResponseMetadata(ETag: "v1"));
+        QueryResult payloadB = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { count = 2 }),
+            projectionType: "counter",
+            metadata: new QueryResponseMetadata(ETag: "v2"));
+        QueryResult payloadC = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { count = 3 }),
+            projectionType: "counter",
+            metadata: new QueryResponseMetadata(ETag: "v3"));
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, payloadA, payloadB, payloadC);
+        QueryEnvelope envelope = CreateEnvelope();
+
+        // Act
+        QueryResult initial = await actor.QueryAsync(envelope); // cold miss -> caches payloadA under stamp1
+        QueryResult warmBeforeOutage = await actor.QueryAsync(envelope); // warm hit -> payloadA
+        QueryResult duringNullStamp = await actor.QueryAsync(envelope); // null stamp -> invalidates cache, queries origin (payloadB)
+        QueryResult afterStampRecovery = await actor.QueryAsync(envelope); // stamp1 returns -> MUST NOT serve stale payloadA; queries origin (payloadC)
+        QueryResult warmAfterRecovery = await actor.QueryAsync(envelope); // stamp1 still valid -> hits cache with payloadC
+
+        // Assert
+        initial.GetPayload().GetProperty("count").GetInt32().ShouldBe(1);
+        warmBeforeOutage.GetPayload().GetProperty("count").GetInt32().ShouldBe(1);
+        warmBeforeOutage.Metadata.ShouldNotBeNull().ETag.ShouldBe("v1");
+
+        duringNullStamp.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        duringNullStamp.Metadata.ShouldNotBeNull().ETag.ShouldBe("v2");
+
+        afterStampRecovery.GetPayload().GetProperty("count").GetInt32().ShouldBe(3);
+        afterStampRecovery.Metadata.ShouldNotBeNull().ETag.ShouldBe("v3");
+
+        warmAfterRecovery.GetPayload().GetProperty("count").GetInt32().ShouldBe(3);
+        warmAfterRecovery.Metadata.ShouldNotBeNull().ETag.ShouldBe("v3");
+        actor.ExecuteCallCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task QueryAsync_ETagServiceThrowsTransientError_FailsOpenInvalidatesCacheAndDoesNotResurrectOnRecovery()
+    {
+        // Arrange — custom IETagService throws a transient error after cache warmup, then recovers with stamp-1.
+        string stamp1 = GenerateTestETag();
+        int callNumber = 0;
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                callNumber++;
+                return callNumber switch
+                {
+                    1 or 2 => Task.FromResult<string?>(stamp1),
+                    3 => Task.FromException<string?>(new InvalidOperationException("ETag actor unavailable")),
+                    _ => Task.FromResult<string?>(stamp1),
+                };
+            });
+
+        QueryResult payloadA = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { count = 1 }),
+            projectionType: "counter",
+            metadata: new QueryResponseMetadata(ETag: "v1"));
+        QueryResult payloadB = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { count = 2 }),
+            projectionType: "counter",
+            metadata: new QueryResponseMetadata(ETag: "v2"));
+        QueryResult payloadC = QueryResult.FromPayload(
+            JsonSerializer.SerializeToElement(new { count = 3 }),
+            projectionType: "counter",
+            metadata: new QueryResponseMetadata(ETag: "v3"));
+
+        var logEntries = new List<LogEntry>();
+        var testLogger = new TestLoggerInstance(logEntries);
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, testLogger, payloadA, payloadB, payloadC);
+        QueryEnvelope envelope = CreateEnvelope();
+
+        // Act
+        _ = await actor.QueryAsync(envelope); // caches payloadA under stamp1
+        QueryResult warmBeforeError = await actor.QueryAsync(envelope); // warm hit -> payloadA
+        QueryResult duringError = await actor.QueryAsync(envelope); // throws -> fail-open + invalidate -> payloadB
+        QueryResult afterRecovery = await actor.QueryAsync(envelope); // stamp1 recovers -> re-queries origin -> payloadC
+        QueryResult warmAfterRecovery = await actor.QueryAsync(envelope); // warm hit -> payloadC
+
+        // Assert
+        warmBeforeError.GetPayload().GetProperty("count").GetInt32().ShouldBe(1);
+        duringError.Success.ShouldBeTrue();
+        duringError.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        duringError.Metadata.ShouldNotBeNull().ETag.ShouldBe("v2");
+
+        afterRecovery.GetPayload().GetProperty("count").GetInt32().ShouldBe(3);
+        afterRecovery.Metadata.ShouldNotBeNull().ETag.ShouldBe("v3");
+        warmAfterRecovery.GetPayload().GetProperty("count").GetInt32().ShouldBe(3);
+        actor.ExecuteCallCount.ShouldBe(3);
+
+        logEntries.ShouldContain(e =>
+            e.Level == LogLevel.Warning
+            && e.EventId.Id == 1072
+            && e.Message.Contains("ExceptionType=InvalidOperationException", StringComparison.Ordinal));
+        logEntries.ShouldContain(e =>
+            e.Level == LogLevel.Debug
+            && e.EventId.Id == 1073);
+    }
+
+    [Fact]
+    public async Task QueryAsync_ETagServiceThrowsHttpTimeoutTaskCanceledException_FailsOpenAndInvalidatesCache()
+    {
+        // Arrange — HttpClient wraps request timeout in TaskCanceledException(inner: TimeoutException)
+        // while the caller's CancellationToken is NOT cancelled. Treat this as a transient stamp failure.
+        string stamp1 = GenerateTestETag();
+        int callNumber = 0;
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                callNumber++;
+                return callNumber switch
+                {
+                    1 => Task.FromResult<string?>(stamp1),
+                    2 => Task.FromException<string?>(new TaskCanceledException("Request timed out", new TimeoutException("Timed out"))),
+                    _ => Task.FromResult<string?>(stamp1),
+                };
+            });
+
+        QueryResult payloadA = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 1 }));
+        QueryResult payloadB = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 2 }));
+        QueryResult payloadC = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 3 }));
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, payloadA, payloadB, payloadC);
+        QueryEnvelope envelope = CreateEnvelope();
+
+        // Act
+        _ = await actor.QueryAsync(envelope); // caches payloadA
+        QueryResult duringTimeout = await actor.QueryAsync(envelope); // fails open -> payloadB, invalidates cache
+        QueryResult afterRecovery = await actor.QueryAsync(envelope); // stamp1 recovers -> re-queries origin -> payloadC
+
+        // Assert
+        duringTimeout.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        afterRecovery.GetPayload().GetProperty("count").GetInt32().ShouldBe(3);
+        actor.ExecuteCallCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task QueryAsync_ETagServiceThrowsOperationCanceledException_PropagatesCancellationWithoutFailOpen()
+    {
+        // Arrange — bare OperationCanceledException must propagate and NOT degrade into a fail-open origin call.
+        string stamp1 = GenerateTestETag();
+        int callNumber = 0;
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                callNumber++;
+                return callNumber == 1
+                    ? Task.FromResult<string?>(stamp1)
+                    : Task.FromException<string?>(new OperationCanceledException("ETag lookup cancelled"));
+            });
+
+        QueryResult payloadA = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 1 }));
+        var logEntries = new List<LogEntry>();
+        var testLogger = new TestLoggerInstance(logEntries);
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, testLogger, payloadA);
+
+        _ = await actor.QueryAsync(CreateEnvelope());
+        actor.ExecuteCallCount.ShouldBe(1);
+
+        // Act & Assert
+        _ = await Should.ThrowAsync<OperationCanceledException>(() => actor.QueryAsync(CreateEnvelope()));
+        actor.ExecuteCallCount.ShouldBe(1);
+        logEntries.ShouldNotContain(e => e.EventId.Id == 1072);
+    }
+
+    [Fact]
+    public async Task QueryAsync_NullETagAfterMultipleCachedKeys_InvalidatesAllEarlierEntriesBeforeStampRecovery()
+    {
+        // Arrange — populate multiple distinct query keys under stamp-1, then observe a null stamp on
+        // QueryA only. When stamp-1 recovers, QueryB (which never directly saw the null stamp) AND
+        // QueryA must both miss cache and re-fetch from origin.
+        string stamp1 = GenerateTestETag();
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(stamp1, stamp1, null, stamp1, stamp1, stamp1, stamp1);
+
+        QueryResult aV1 = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { qt = "A", v = 1 }));
+        QueryResult bV1 = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { qt = "B", v = 1 }));
+        QueryResult aV2 = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { qt = "A", v = 2 }));
+        QueryResult bV2 = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { qt = "B", v = 2 }));
+        QueryResult aV3 = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { qt = "A", v = 3 }));
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, aV1, bV1, aV2, bV2, aV3);
+
+        QueryEnvelope queryA = CreateEnvelope(queryType: "QueryA");
+        QueryEnvelope queryB = CreateEnvelope(queryType: "QueryB");
+
+        // Warm both keys under stamp1
+        _ = await actor.QueryAsync(queryA);
+        _ = await actor.QueryAsync(queryB);
+        actor.ExecuteCallCount.ShouldBe(2);
+
+        // Act — null stamp observed via QueryA wipes the entire actor cache
+        QueryResult aDuringNull = await actor.QueryAsync(queryA);
+        aDuringNull.GetPayload().GetProperty("v").GetInt32().ShouldBe(2);
+        actor.ExecuteCallCount.ShouldBe(3);
+
+        // Stamp recovers to old stamp1 — QueryB must NOT return stale bV1, and QueryA must NOT return stale aV1
+        QueryResult bAfterRecovery = await actor.QueryAsync(queryB);
+        QueryResult aAfterRecovery = await actor.QueryAsync(queryA);
+        QueryResult bWarmHit = await actor.QueryAsync(queryB);
+        QueryResult aWarmHit = await actor.QueryAsync(queryA);
+
+        // Assert
+        bAfterRecovery.GetPayload().GetProperty("qt").GetString().ShouldBe("B");
+        bAfterRecovery.GetPayload().GetProperty("v").GetInt32().ShouldBe(2);
+        aAfterRecovery.GetPayload().GetProperty("qt").GetString().ShouldBe("A");
+        aAfterRecovery.GetPayload().GetProperty("v").GetInt32().ShouldBe(3);
+        bWarmHit.GetPayload().GetProperty("v").GetInt32().ShouldBe(2);
+        aWarmHit.GetPayload().GetProperty("v").GetInt32().ShouldBe(3);
+        actor.ExecuteCallCount.ShouldBe(5);
+    }
+
+    [Fact]
+    public async Task QueryAsync_NullETagAndOriginReturnsFailure_StillInvalidatesCacheBeforeStampRecovery()
+    {
+        // Arrange — warm cache under stamp-1, then stamp returns null AND origin returns a failed QueryResult.
+        // Earlier cached entry must still be invalidated so recovery to stamp-1 does not serve pre-outage data.
+        string stamp1 = GenerateTestETag();
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(stamp1, null, stamp1, stamp1);
+
+        QueryResult payloadA = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 1 }));
+        QueryResult originFailure = QueryResult.Failure("Origin temporarily unavailable");
+        QueryResult payloadB = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 2 }));
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, payloadA, originFailure, payloadB);
+        QueryEnvelope envelope = CreateEnvelope();
+
+        // Act
+        _ = await actor.QueryAsync(envelope); // caches payloadA
+        QueryResult failed = await actor.QueryAsync(envelope); // null stamp -> invalidates cache; origin returns failure
+        QueryResult recovered = await actor.QueryAsync(envelope); // stamp1 recovers -> re-queries origin -> payloadB
+        QueryResult warmRecovered = await actor.QueryAsync(envelope); // warm hit -> payloadB
+
+        // Assert
+        failed.Success.ShouldBeFalse();
+        failed.ErrorMessage.ShouldBe("Origin temporarily unavailable");
+        recovered.Success.ShouldBeTrue();
+        recovered.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        warmRecovered.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        actor.ExecuteCallCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task QueryAsync_NullETagAndOriginThrows_StillInvalidatesCacheBeforeStampRecovery()
+    {
+        // Arrange — warm cache under stamp-1, then stamp returns null AND origin throws an exception.
+        // Cache must already be invalidated before ExecuteQueryAsync runs so recovery to stamp-1 does not
+        // resurrect pre-outage data.
+        string stamp1 = GenerateTestETag();
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(stamp1, null, stamp1, stamp1);
+
+        QueryResult payloadA = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 1 }));
+        QueryResult payloadB = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 2 }));
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(
+            host,
+            eTagService,
+            (callIndex, _) => callIndex switch
+            {
+                0 => Task.FromResult(payloadA),
+                1 => Task.FromException<QueryResult>(new InvalidOperationException("Origin store unavailable")),
+                _ => Task.FromResult(payloadB),
+            });
+        QueryEnvelope envelope = CreateEnvelope();
+
+        // Act
+        _ = await actor.QueryAsync(envelope); // caches payloadA
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => actor.QueryAsync(envelope)); // null stamp invalidates, then origin throws
+        QueryResult recovered = await actor.QueryAsync(envelope); // stamp1 recovers -> must NOT serve payloadA; re-queries origin -> payloadB
+        QueryResult warmRecovered = await actor.QueryAsync(envelope); // warm hit -> payloadB
+
+        // Assert
+        recovered.Success.ShouldBeTrue();
+        recovered.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        warmRecovered.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        actor.ExecuteCallCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task QueryAsync_NullETagAfterDiscovery_InvalidatesCachePreservesDiscoveredProjectionTypeAndRecovers()
+    {
+        // Arrange — domain="orders" discovers "order-list", caches under "order-list" stamp-1,
+        // then "order-list" stamp returns null and later recovers with the same stamp-1.
+        string ordersStamp = GenerateTestETag("orders");
+        string orderListStamp1 = GenerateTestETag("order-list");
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("orders", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(ordersStamp);
+        _ = eTagService.GetCurrentETagAsync("order-list", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(orderListStamp1, orderListStamp1, null, orderListStamp1, orderListStamp1);
+
+        QueryResult discoveryPayload = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { v = 0 }), "order-list");
+        QueryResult payloadA = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { v = 1 }), "order-list");
+        QueryResult payloadB = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { v = 2 }), "order-list");
+        QueryResult payloadC = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { v = 3 }), "order-list");
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, discoveryPayload, payloadA, payloadB, payloadC);
+        QueryEnvelope envelope = CreateEnvelope(domain: "orders");
+
+        // Act
+        _ = await actor.QueryAsync(envelope); // Call 1: looks up "orders", discovers "order-list", skips cache
+        _ = await actor.QueryAsync(envelope); // Call 2: looks up "order-list" (orderListStamp1), caches payloadA
+        QueryResult warmA = await actor.QueryAsync(envelope); // Call 3: warm hit -> payloadA
+        QueryResult duringNull = await actor.QueryAsync(envelope); // Call 4: "order-list" stamp null -> invalidates cache, queries origin -> payloadB
+        QueryResult recovered = await actor.QueryAsync(envelope); // Call 5: "order-list" stamp recovers -> misses cache, queries origin -> payloadC
+        QueryResult warmC = await actor.QueryAsync(envelope); // Call 6: warm hit -> payloadC
+
+        // Assert
+        warmA.GetPayload().GetProperty("v").GetInt32().ShouldBe(1);
+        duringNull.GetPayload().GetProperty("v").GetInt32().ShouldBe(2);
+        recovered.GetPayload().GetProperty("v").GetInt32().ShouldBe(3);
+        recovered.ProjectionType.ShouldBe("order-list");
+        warmC.GetPayload().GetProperty("v").GetInt32().ShouldBe(3);
+        warmC.ProjectionType.ShouldBe("order-list");
+        actor.ExecuteCallCount.ShouldBe(4);
+        _ = await eTagService.Received(1).GetCurrentETagAsync("orders", "tenant1", Arg.Any<CancellationToken>());
+        _ = await eTagService.Received(5).GetCurrentETagAsync("order-list", "tenant1", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task QueryAsync_WhitespaceETagAfterWarmCache_TreatedAsMissingStampAndInvalidatesCache()
+    {
+        // Arrange — whitespace-only stamp is treated as missing (same as null).
+        string stamp1 = GenerateTestETag();
+        IETagService eTagService = Substitute.For<IETagService>();
+        _ = eTagService.GetCurrentETagAsync("counter", "tenant1", Arg.Any<CancellationToken>())
+            .Returns(stamp1, "   ", stamp1, stamp1);
+
+        QueryResult payloadA = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 1 }));
+        QueryResult payloadB = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 2 }));
+        QueryResult payloadC = QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 3 }));
+
+        var host = ActorHost.CreateForTest<TestCachingProjectionActor>();
+        var actor = new TestCachingProjectionActor(host, eTagService, payloadA, payloadB, payloadC);
+        QueryEnvelope envelope = CreateEnvelope();
+
+        // Act
+        _ = await actor.QueryAsync(envelope); // caches payloadA
+        QueryResult duringBlank = await actor.QueryAsync(envelope); // whitespace -> invalidates cache, returns payloadB
+        QueryResult recovered = await actor.QueryAsync(envelope); // stamp1 recovers -> re-queries origin -> payloadC
+        QueryResult warmRecovered = await actor.QueryAsync(envelope); // warm hit -> payloadC
+
+        // Assert
+        duringBlank.GetPayload().GetProperty("count").GetInt32().ShouldBe(2);
+        recovered.GetPayload().GetProperty("count").GetInt32().ShouldBe(3);
+        warmRecovered.GetPayload().GetProperty("count").GetInt32().ShouldBe(3);
+        actor.ExecuteCallCount.ShouldBe(3);
+    }
+
     /// <summary>
     /// Concrete test implementation of <see cref="CachingProjectionActor"/>.
     /// Returns preconfigured results in sequence.
     /// </summary>
     private sealed class TestCachingProjectionActor : CachingProjectionActor {
         private readonly QueryResult[] _results;
+        private readonly Func<int, QueryEnvelope, Task<QueryResult>>? _executeFunc;
 
         public TestCachingProjectionActor(
             ActorHost host,
@@ -1151,11 +1532,22 @@ public class CachingProjectionActorTests {
             params QueryResult[] results)
             : base(host, eTagService, logger) => _results = results;
 
+        public TestCachingProjectionActor(
+            ActorHost host,
+            IETagService eTagService,
+            Func<int, QueryEnvelope, Task<QueryResult>> executeFunc,
+            ILogger? logger = null)
+            : base(host, eTagService, logger ?? NullLogger<TestCachingProjectionActor>.Instance)
+        {
+            _results = [];
+            _executeFunc = executeFunc;
+        }
+
         public int ExecuteCallCount { get; private set; }
 
         protected override Task<QueryResult> ExecuteQueryAsync(QueryEnvelope envelope) {
             LastCancellationToken = CancellationToken.None;
-            return ExecuteCoreAsync();
+            return ExecuteCoreAsync(envelope);
         }
 
         public CancellationToken LastCancellationToken { get; private set; }
@@ -1163,12 +1555,18 @@ public class CachingProjectionActorTests {
         protected override Task<QueryResult> ExecuteQueryAsync(QueryEnvelope envelope, CancellationToken cancellationToken) {
             LastCancellationToken = cancellationToken;
             cancellationToken.ThrowIfCancellationRequested();
-            return ExecuteCoreAsync();
+            return ExecuteCoreAsync(envelope);
         }
 
-        private Task<QueryResult> ExecuteCoreAsync() {
-            int index = Math.Min(ExecuteCallCount, _results.Length - 1);
+        private Task<QueryResult> ExecuteCoreAsync(QueryEnvelope envelope) {
+            int callIndex = ExecuteCallCount;
             ExecuteCallCount++;
+            if (_executeFunc is not null)
+            {
+                return _executeFunc(callIndex, envelope);
+            }
+
+            int index = Math.Min(callIndex, _results.Length - 1);
             return Task.FromResult(_results[index]);
         }
     }
