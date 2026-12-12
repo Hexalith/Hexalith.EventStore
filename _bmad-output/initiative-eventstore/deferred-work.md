@@ -7273,6 +7273,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-admin-claims-normalization-plan.md`
   summary: Prove physical tenant-scope cardinality on direct Gateway snapshot and snapshot-policy mutation bodies.
   evidence: The existing Gateway guards do not validate body property duplication or a competing tenant query. The Story 7.2 Admin MVC guards establish both before protected work. Settle the direct Gateway behavior with invalid-scope zero-work and valid controls.
+  status: done 2026-12-12
+  resolution: Enrolled `AdminStorageCommandController` in Gateway's `AdminTenantAuthorizationFilter` (`Order = -2001`), implemented `IAsyncResourceFilter` request buffering and physical root JSON `tenantId` cardinality validation (rejecting exact/case/Unicode-escaped duplicates, competing body `tenant` aliases, missing/non-string/malformed bodies, non-UTF-8 charsets, and competing `tenantId`/`tenant` query, route, or header scopes with bounded HTTP `403` before protected work), and hardened `AdminStorageCommandController.HasUnambiguousTenantScope()` against competing query/route scopes. Added Gateway host zero-work and persisted state-store regression tests in `AdminStorageCommandGatewayScopeTests`, plus unit tests in `AdminStorageCommandControllerTests` and `AdminTenantAuthorizationFilterTests`.
 
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-admin-claims-normalization-plan.md`
   summary: Adapt the Pub/Sub dashboard dead-letter count to the explicit tenant contract.

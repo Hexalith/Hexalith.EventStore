@@ -33,7 +33,7 @@ public class AdminStorageCommandControllerTests {
     {
         foreach (string operation in new[] { "snapshot", "set", "delete" })
         {
-            foreach (string violation in new[] { "reserved", "malformed", "tenant-header", "platform-header", "invalid-grant", "duplicate-grant" })
+            foreach (string violation in new[] { "reserved", "malformed", "tenant-header", "platform-header", "tenant-id-query", "tenant-alias-query", "invalid-grant", "duplicate-grant" })
             {
                 yield return [operation, violation];
             }
@@ -72,6 +72,14 @@ public class AdminStorageCommandControllerTests {
         if (violation == "platform-header")
         {
             controller.Request.Headers["X-Hexalith-Scope"] = "platform:tenants";
+        }
+        if (violation == "tenant-id-query")
+        {
+            controller.Request.QueryString = QueryString.Create("tenantId", "tenant-b");
+        }
+        if (violation == "tenant-alias-query")
+        {
+            controller.Request.QueryString = QueryString.Create("tenant", "tenant-b");
         }
 
         AdminOperationResult result = ExtractOperation(await InvokeStorageMutation(controller, operation, tenant));

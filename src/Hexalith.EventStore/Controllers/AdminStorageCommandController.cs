@@ -30,6 +30,7 @@ namespace Hexalith.EventStore.Controllers;
 [Hexalith.EventStore.Contracts.Routing.EventStoreTechnicalHttpController]
 [ApiController]
 [Authorize(Policy = Hexalith.EventStore.ServiceDefaults.Authentication.EventStoreHttpHostSecurityExtensions.HumanPolicy)]
+[ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
 [Route("api/v1/admin/storage")]
 [Tags("Admin - Storage Writes")]
 public sealed class AdminStorageCommandController(
@@ -336,6 +337,10 @@ public sealed class AdminStorageCommandController(
     private bool HasUnambiguousTenantScope()
         => !Request.Headers.ContainsKey("X-Hexalith-Tenant")
         && !Request.Headers.ContainsKey("X-Hexalith-Scope")
+        && !Request.Query.ContainsKey("tenantId")
+        && !Request.Query.ContainsKey("tenant")
+        && !(RouteData?.Values.ContainsKey("tenantId") ?? false)
+        && !(RouteData?.Values.ContainsKey("tenant") ?? false)
         && HumanClaimsNormalization.ForPrincipal(User).IsValid;
 
     private async Task<AdminOperationResult?> AuthorizePolicyMutationAsync(

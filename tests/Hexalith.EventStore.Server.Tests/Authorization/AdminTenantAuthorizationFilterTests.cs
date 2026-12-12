@@ -1,9 +1,11 @@
 using System.Reflection;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Commands;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Commands;
 using Hexalith.EventStore.Contracts.Routing;
@@ -395,6 +397,72 @@ public class AdminTenantAuthorizationFilterTests {
         ActionExecutingContext context = CreateCommandActivityContext(credential.Principal.ShouldNotBeNull());
         context.HttpContext.Request.Headers["X-Hexalith-Scope"] = AdminPlatformScopeCatalog.Namespace;
         return context;
+    }
+
+    [Fact]
+    public async Task OnResourceExecutionAsync_StorageMutation_EnablesRequestBuffering()
+    {
+        AdminTenantAuthorizationFilter filter = CreateFilter();
+        var httpContext = new DefaultHttpContext();
+        byte[] payload = Encoding.UTF8.GetBytes("""{"tenantId":"tenant-a","domain":"orders","aggregateId":"order-1"}""");
+        httpContext.Request.Body = new NonSeekableReadStream(payload);
+        httpContext.Request.Body.CanSeek.ShouldBeFalse();
+
+        var descriptor = new ControllerActionDescriptor
+        {
+            ControllerTypeInfo = typeof(AdminStorageCommandController).GetTypeInfo(),
+            MethodInfo = typeof(AdminStorageCommandController).GetMethod(nameof(AdminStorageCommandController.CreateSnapshot))!,
+        };
+        var resourceContext = new ResourceExecutingContext(
+            new ActionContext(httpContext, new RouteData(), descriptor),
+            [],
+            []);
+
+        bool nextCalled = false;
+        await filter.OnResourceExecutionAsync(resourceContext, () =>
+        {
+            nextCalled = true;
+            httpContext.Request.Body.CanSeek.ShouldBeTrue();
+            return Task.FromResult(new ResourceExecutedContext(resourceContext, []));
+        });
+
+        nextCalled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task OnActionExecutionAsync_StorageMutation_UnbufferedNonSeekableBody_ReturnsForbidden()
+    {
+        AdminTenantAuthorizationFilter filter = CreateFilter();
+        var validated = await HumanClaimsFixtures.ValidateShapeAsync(
+            """{"sub":"operator","eventstore:tenant":"tenant-a","permissions":"command:replay"}""");
+        var httpContext = new DefaultHttpContext
+        {
+            User = validated.Principal.ShouldNotBeNull(),
+        };
+        httpContext.Items[CorrelationIdMiddleware.HttpContextKey] = "corr-1";
+        httpContext.Request.Body = new NonSeekableReadStream(
+            Encoding.UTF8.GetBytes("""{"tenantId":"tenant-a","domain":"orders","aggregateId":"order-1"}"""));
+
+        var descriptor = new ControllerActionDescriptor
+        {
+            ControllerTypeInfo = typeof(AdminStorageCommandController).GetTypeInfo(),
+            MethodInfo = typeof(AdminStorageCommandController).GetMethod(nameof(AdminStorageCommandController.CreateSnapshot))!,
+        };
+        var context = new ActionExecutingContext(
+            new ActionContext(httpContext, new RouteData(), descriptor),
+            [],
+            new Dictionary<string, object?>
+            {
+                ["request"] = new ManualSnapshotRequest("tenant-a", "orders", "order-1"),
+            },
+            controller: new object());
+
+        bool called = await InvokeAsync(filter, context);
+
+        called.ShouldBeFalse();
+        ObjectResult denied = context.Result.ShouldBeOfType<ObjectResult>();
+        denied.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        denied.Value.ShouldBeOfType<ProblemDetails>().Extensions["correlationId"].ShouldBe("corr-1");
     }
 
     private static ActionExecutingContext CreateCommandActivityContext(ClaimsPrincipal principal, string? tenant = null) {
