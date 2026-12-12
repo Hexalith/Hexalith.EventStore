@@ -2696,6 +2696,263 @@ public class EventDrainRecoveryTests {
             Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task InitialPublishFailure_RejectionCommand_DrainSuccessPreservesRejectionEventType()
+    {
+        var state = new InMemoryStateManager();
+        var statuses = new InMemoryCommandStatusStore();
+        (AggregateActor actor, _, IDomainServiceInvoker invoker, FakeEventPublisher publisher, _) = CreateInMemoryActor(statuses, state);
+        const string messageId = "msg-rej-initial";
+        const string correlationId = "corr-rej-initial";
+        const string rejectionType = "Orders.OrderRejected";
+
+        _ = invoker.InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>())
+            .Returns(DomainResult.Rejection([new SerializedDomainRejectionEventPayload(rejectionType, [1, 2], "json", 1, null, null)]));
+        publisher.SetupFailure("Pub/sub unavailable");
+
+        CommandEnvelope command = new(
+            MessageId: messageId, TenantId: "test-tenant", Domain: "test-domain", AggregateId: "agg-001",
+            CommandType: "CreateOrder", Payload: [1, 2, 3], CorrelationId: correlationId, CausationId: "cause-rej-initial",
+            UserId: "system", Extensions: null);
+
+        CommandProcessingResult initialResult = await actor.ProcessCommandAsync(command).ConfigureAwait(true);
+
+        initialResult.Accepted.ShouldBeFalse();
+        initialResult.RejectionEventType.ShouldBe(rejectionType);
+
+        var drain = (UnpublishedEventsRecord)state.CommittedState[UnpublishedEventsRecord.GetStateKey(messageId)];
+        drain.IsRejection.ShouldBeTrue();
+        drain.RejectionEventType.ShouldBe(rejectionType);
+
+        CommandStatusRecord initialStatus = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        initialStatus.Status.ShouldBe(CommandStatus.PublishFailed);
+        initialStatus.RejectionEventType.ShouldBe(rejectionType);
+
+        publisher.ClearFailure();
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        CommandStatusRecord finalStatus = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        finalStatus.Status.ShouldBe(CommandStatus.Rejected);
+        finalStatus.RejectionEventType.ShouldBe(rejectionType);
+        finalStatus.CommittedEventSequence.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task DrainRetryFailureAndExhaustion_RejectionRecord_PreservesRejectionEventType()
+    {
+        const string messageId = "msg-rej-retry";
+        const string correlationId = "corr-rej-retry";
+        const string causationId = "cause-rej-retry";
+        const string rejectionType = "Orders.OrderRejected";
+
+        var state = new InMemoryStateManager();
+        BoundedDrainContext ctx = CreateActorForBoundedDrain(
+            drainOptions: new EventDrainOptions { MaxDrainAttempts = 2 },
+            stateManager: state);
+        _ = ctx.DeadLetterPublisher.PublishDeadLetterAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Any<DeadLetterMessage>(),
+            Arg.Any<CancellationToken>())
+            .Returns(true);
+        _ = ctx.EventPublisher.PublishEventsAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>())
+            .Returns(new EventPublishResult(false, 0, "Pub/sub unavailable"));
+
+        var initialRecord = new UnpublishedEventsRecord(
+            correlationId, 1, 1, 1, "CreateOrder", IsRejection: true, DateTimeOffset.UtcNow,
+            RetryCount: 0, LastFailureReason: "Pub/sub unavailable", MessageId: messageId, CausationId: causationId)
+        {
+            RejectionEventType = rejectionType,
+        };
+        await state.SetStateAsync(UnpublishedEventsRecord.GetStateKey(messageId), initialRecord).ConfigureAwait(true);
+        await state.SetStateAsync(UnpublishedPublicationIndex.StateKey, new UnpublishedPublicationIndex([new(messageId, correlationId, DateTimeOffset.UtcNow)])).ConfigureAwait(true);
+        await state.SetStateAsync("pending_command_count", 1).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:events:1", new EventEnvelope(
+            Guid.NewGuid().ToString(), "agg-001", "test-aggregate", "test-tenant", "test-domain", 1, 0,
+            DateTimeOffset.UtcNow, correlationId, causationId, "system", "1.0.0", rejectionType, 1, "json", [1], null))
+            .ConfigureAwait(true);
+        await state.SaveStateAsync().ConfigureAwait(true);
+
+        // Attempt 1 (retryable failure)
+        await ctx.Actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        var afterRetry1 = (UnpublishedEventsRecord)state.CommittedState[UnpublishedEventsRecord.GetStateKey(messageId)];
+        afterRetry1.RetryCount.ShouldBe(1);
+        afterRetry1.RejectionEventType.ShouldBe(rejectionType);
+        await ctx.StatusStore.Received(1).WriteStatusAsync(
+            "test-tenant",
+            messageId,
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.PublishFailed
+                && r.RejectionEventType == rejectionType
+                && r.Retryable == true
+                && r.DrainAttemptCount == 1),
+            Arg.Any<CancellationToken>());
+
+        // Attempt 2 (reaches budget cap)
+        await ctx.Actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        await ctx.StatusStore.Received(1).WriteStatusAsync(
+            "test-tenant",
+            messageId,
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.PublishFailed
+                && r.RejectionEventType == rejectionType
+                && r.Retryable == false
+                && r.RecoveryReasonCode == DrainReasonCodes.AttemptsExhausted
+                && r.DrainAttemptCount == 2),
+            Arg.Any<CancellationToken>());
+
+        // Attempt 3 (exhaustion dead-letter closeout)
+        await ctx.Actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        await ctx.StatusStore.Received(2).WriteStatusAsync(
+            "test-tenant",
+            messageId,
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.PublishFailed
+                && r.RejectionEventType == rejectionType
+                && r.Retryable == false
+                && r.RecoveryReasonCode == DrainReasonCodes.AttemptsExhausted
+                && r.DrainAttemptCount == 2),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task StaleCheckpointHandoff_RejectionPipeline_PreservesRejectionEventTypeAcrossDrainSuccess()
+    {
+        var state = new InMemoryStateManager();
+        var statuses = new InMemoryCommandStatusStore();
+        (AggregateActor actor, _, _, _, _) = CreateInMemoryActor(statuses, state);
+        const string correlationId = "corr-stale-rej";
+        const string rejectionType = "Orders.InsufficientCredit";
+        var checkpoint = new PipelineState(
+            correlationId, CommandStatus.EventsStored, "CreateOrder", DateTimeOffset.UtcNow.AddMinutes(-5),
+            EventCount: 1, RejectionEventType: rejectionType, MessageId: "msg-stale-rej", CausationId: "cause-stale-rej",
+            StartSequence: 1, EndSequence: 1);
+        await state.SetStateAsync($"test-tenant:test-domain:agg-001:pipeline:{correlationId}", checkpoint).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:metadata",
+            new AggregateMetadata(1, DateTimeOffset.UtcNow, null)).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:events:1", new EventEnvelope(
+            Guid.NewGuid().ToString(), "agg-001", "test-aggregate", "test-tenant", "test-domain", 1, 0,
+            DateTimeOffset.UtcNow, correlationId, "cause-stale-rej", "system", "1.0.0", rejectionType, 1, "json", [1], null))
+            .ConfigureAwait(true);
+        await state.SaveStateAsync().ConfigureAwait(true);
+
+        CommandEnvelope incoming = new(
+            MessageId: "msg-incoming-rej", TenantId: "test-tenant", Domain: "test-domain", AggregateId: "agg-001",
+            CommandType: "CreateOrder", Payload: [1], CorrelationId: correlationId, CausationId: "cause-incoming-rej",
+            UserId: "system", Extensions: null);
+        _ = await actor.ProcessCommandAsync(incoming).ConfigureAwait(true);
+
+        var drain = (UnpublishedEventsRecord)state.CommittedState[UnpublishedEventsRecord.GetStateKey("msg-stale-rej")];
+        drain.IsRejection.ShouldBeTrue();
+        drain.RejectionEventType.ShouldBe(rejectionType);
+
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName("msg-stale-rej"), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        CommandStatusRecord rejected = (await statuses.ReadStatusAsync("test-tenant", "msg-stale-rej").ConfigureAwait(true)).ShouldNotBeNull();
+        rejected.Status.ShouldBe(CommandStatus.Rejected);
+        rejected.RejectionEventType.ShouldBe(rejectionType);
+        rejected.CommittedEventSequence.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task ResumePublishFailure_RejectionPipeline_PreservesRejectionEventTypeAcrossDrainSuccess()
+    {
+        var state = new InMemoryStateManager();
+        var statuses = new InMemoryCommandStatusStore();
+        (AggregateActor actor, _, IDomainServiceInvoker invoker, FakeEventPublisher publisher, _) = CreateInMemoryActor(statuses, state);
+        const string messageId = "msg-resume-rej";
+        const string correlationId = "corr-resume-rej";
+        const string causationId = "cause-resume-rej";
+        const string rejectionType = "Orders.InsufficientCredit";
+        var checkpoint = new PipelineState(
+            correlationId, CommandStatus.EventsStored, "CreateOrder", DateTimeOffset.UtcNow.AddMinutes(-5),
+            EventCount: 1, RejectionEventType: rejectionType, MessageId: messageId, CausationId: causationId,
+            StartSequence: 1, EndSequence: 1);
+        await state.SetStateAsync($"test-tenant:test-domain:agg-001:pipeline:{correlationId}", checkpoint).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:metadata",
+            new AggregateMetadata(1, DateTimeOffset.UtcNow, null)).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:events:1", new EventEnvelope(
+            Guid.NewGuid().ToString(), "agg-001", "test-aggregate", "test-tenant", "test-domain", 1, 0,
+            DateTimeOffset.UtcNow, correlationId, causationId, "system", "1.0.0", rejectionType, 1, "json", [1], null))
+            .ConfigureAwait(true);
+        await state.SaveStateAsync().ConfigureAwait(true);
+
+        publisher.SetupFailure("Pub/sub unavailable");
+        CommandEnvelope resume = new(
+            MessageId: messageId, TenantId: "test-tenant", Domain: "test-domain", AggregateId: "agg-001",
+            CommandType: "CreateOrder", Payload: [1], CorrelationId: correlationId, CausationId: causationId,
+            UserId: "system", Extensions: null);
+        CommandProcessingResult resumeResult = await actor.ProcessCommandAsync(resume).ConfigureAwait(true);
+
+        resumeResult.Accepted.ShouldBeFalse();
+        resumeResult.RejectionEventType.ShouldBe(rejectionType);
+        _ = await invoker.DidNotReceive().InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>());
+
+        var drain = (UnpublishedEventsRecord)state.CommittedState[UnpublishedEventsRecord.GetStateKey(messageId)];
+        drain.IsRejection.ShouldBeTrue();
+        drain.RejectionEventType.ShouldBe(rejectionType);
+
+        publisher.ClearFailure();
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        CommandStatusRecord rejected = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        rejected.Status.ShouldBe(CommandStatus.Rejected);
+        rejected.RejectionEventType.ShouldBe(rejectionType);
+        rejected.CommittedEventSequence.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(true, "Orders.LegacyRejected", CommandStatus.Rejected, "Orders.LegacyRejected")]
+    [InlineData(false, "Orders.OrderCreated", CommandStatus.Completed, null)]
+    public async Task LegacyDrainRecord_NullRejectionEventType_FallsBackToPersistedEventTypeNameOnlyForRejections(
+        bool isRejection,
+        string storedEventTypeName,
+        CommandStatus expectedStatus,
+        string? expectedRejectionEventType)
+    {
+        var state = new InMemoryStateManager();
+        var statuses = new InMemoryCommandStatusStore();
+        (AggregateActor actor, _, _, _, _) = CreateInMemoryActor(statuses, state);
+        const string messageId = "msg-legacy-rej";
+        const string correlationId = "corr-legacy-rej";
+        const string causationId = "cause-legacy-rej";
+
+        var legacyRecord = new UnpublishedEventsRecord(
+            correlationId, 1, 1, 1, "CreateOrder", IsRejection: isRejection, DateTimeOffset.UtcNow,
+            RetryCount: 0, LastFailureReason: "Pub/sub unavailable", MessageId: messageId, CausationId: causationId);
+        legacyRecord.RejectionEventType.ShouldBeNull();
+
+        await state.SetStateAsync(UnpublishedEventsRecord.GetStateKey(messageId), legacyRecord).ConfigureAwait(true);
+        await state.SetStateAsync(UnpublishedPublicationIndex.StateKey, new UnpublishedPublicationIndex([new(messageId, correlationId, DateTimeOffset.UtcNow)])).ConfigureAwait(true);
+        await state.SetStateAsync("pending_command_count", 1).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:events:1", new EventEnvelope(
+            Guid.NewGuid().ToString(), "agg-001", "test-aggregate", "test-tenant", "test-domain", 1, 0,
+            DateTimeOffset.UtcNow, correlationId, causationId, "system", "1.0.0", storedEventTypeName, 1, "json", [1], null))
+            .ConfigureAwait(true);
+        await state.SaveStateAsync().ConfigureAwait(true);
+
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        CommandStatusRecord finalStatus = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        finalStatus.Status.ShouldBe(expectedStatus);
+        finalStatus.RejectionEventType.ShouldBe(expectedRejectionEventType);
+        finalStatus.CommittedEventSequence.ShouldBe(isRejection ? null : 1);
+    }
+
     private static CommandEnvelope CreateCapacityEnvelope() => new(
         MessageId: "msg-capacity",
         TenantId: "test-tenant",

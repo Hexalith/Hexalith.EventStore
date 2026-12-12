@@ -3412,7 +3412,8 @@ status: open
 origin: migrated from legacy ledger ("Deferred from: code review of spec-5-1-infrastructure-failure-cache-clear (2026-09-06)"), 2026-09-06
 location: src/Hexalith.EventStore.Server/Actors/AggregateActor.cs (legacy location 2097)
 reason: Successful recovery of rejection events writes advisory status with `RejectionEventType: null`, losing rejection-type fidelity. `UnpublishedEventsRecord` does not retain that value and this behavior predates Story 5.1, so correcting all recovery paths requires separate status-contract work.
-status: open
+status: done 2026-12-12
+resolution: Added nullable `init` property `RejectionEventType` (with `[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]`) to `UnpublishedEventsRecord` without breaking existing positional constructor or `Deconstruct` signatures, populated it at all drain creation sites in `AggregateActor` (initial publish failure, stale-checkpoint handoff, and resume publish failure), forwarded it across drain success (`TerminalAdvisoryIntent`), drain retry failure, and drain exhaustion (`WriteDrainAdvisoryStatusAsync`) with a safe persisted-event `EventTypeName` fallback for legacy rejection drain records, and added compatibility and recovery regression tests in `UnpublishedEventsRecordCompatibilityTests` and `EventDrainRecoveryTests`.
 
 ### DW-486: Make ownerless persisted drains rediscoverable after reminder failure.
 

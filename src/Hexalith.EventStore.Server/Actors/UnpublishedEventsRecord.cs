@@ -97,6 +97,10 @@ public record UnpublishedEventsRecord(
         ReminderArmedAt = this.ReminderArmedAt;
     }
 
+    /// <summary>Gets the rejection event type name when <see cref="IsRejection"/> is <c>true</c>, or <c>null</c> for non-rejection ranges and legacy records persisted before this property existed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RejectionEventType { get; init; }
+
     /// <summary>State key prefix for unpublished event records.</summary>
     public const string StateKeyPrefix = "drain:";
 

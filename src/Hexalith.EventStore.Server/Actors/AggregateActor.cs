@@ -2024,7 +2024,10 @@ public partial class AggregateActor(
                         RetryCount: 0,
                         LastFailureReason: publishResult.FailureReason,
                         MessageId: command.MessageId,
-                        CausationId: commandIdentity.CausationId);
+                        CausationId: commandIdentity.CausationId)
+                    {
+                        RejectionEventType = rejectionEventType,
+                    };
                     PipelineState originalRecoveryPipeline = eventsStoredState
                         ?? throw new InvalidOperationException("EventsStored checkpoint was not established.");
                     UnpublishedPublicationIndex originalPublicationIndex = await ReadPublicationIndexAsync()
@@ -3335,6 +3338,8 @@ public partial class AggregateActor(
             return;
         }
 
+        string? rejectionEventType = ResolveDrainRejectionEventType(record, verifiedEvents);
+
         // Story 4.4: the bound is checked BEFORE publication so it is a real bound -- an
         // unpublishable range can never consume another attempt once its budget is spent.
         // Corrupted negative retry counts fail closed into exhaustion rather than re-entering
@@ -3343,7 +3348,7 @@ public partial class AggregateActor(
         _ = (activity?.SetTag("eventstore.max_drain_attempts", maxDrainAttempts));
         if (record.IsDrainBudgetExhausted(maxDrainAttempts))
         {
-            await CompleteDrainExhaustionAsync(identity, trackingId, record, maxDrainAttempts, activity)
+            await CompleteDrainExhaustionAsync(identity, trackingId, record, maxDrainAttempts, activity, rejectionEventType)
                 .ConfigureAwait(false);
             return;
         }
@@ -3381,7 +3386,7 @@ public partial class AggregateActor(
                     identity.AggregateId, drainedMessageId, record.CorrelationId, committedCausationId!,
                     record.CommandType, record.EventCount, record.StartSequence, record.EndSequence,
                     new CommandStatusRecord(drainStatus, IdempotencyTimeProvider.GetUtcNow(), identity.AggregateId,
-                        record.EventCount, null, null, null, drainedMessageId, record.CorrelationId,
+                        record.EventCount, rejectionEventType, null, null, drainedMessageId, record.CorrelationId,
                         Retryable: false, DrainAttemptCount: record.RetryCount)
                     {
                         Domain = identity.Domain,
@@ -3504,7 +3509,8 @@ public partial class AggregateActor(
                     recoveryReasonCode: retryRemains
                         ? DrainReasonCodes.PublishFailed
                         : DrainReasonCodes.AttemptsExhausted,
-                    attemptCount: updatedRecord.RetryCount).ConfigureAwait(false);
+                    attemptCount: updatedRecord.RetryCount,
+                    rejectionEventType: rejectionEventType).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) {
@@ -3553,7 +3559,8 @@ public partial class AggregateActor(
                 recoveryReasonCode: retryRemains
                     ? failureReasonCode
                     : DrainReasonCodes.AttemptsExhausted,
-                attemptCount: updatedRecord.RetryCount).ConfigureAwait(false);
+                attemptCount: updatedRecord.RetryCount,
+                rejectionEventType: rejectionEventType).ConfigureAwait(false);
         }
     }
 
@@ -3569,7 +3576,8 @@ public partial class AggregateActor(
         string trackingId,
         UnpublishedEventsRecord record,
         int maxDrainAttempts,
-        Activity? activity) {
+        Activity? activity,
+        string? rejectionEventType = null) {
         string drainedIdentity = record.GetTrackingIdentity(trackingId);
         int reportedRetryCount = UnpublishedEventsRecord.NormalizeRetryCount(record.RetryCount);
         _ = (activity?.SetTag("eventstore.failure_reason", DrainReasonCodes.AttemptsExhausted));
@@ -3715,7 +3723,8 @@ public partial class AggregateActor(
             DrainReasonCodes.AttemptsExhausted,
             retryable: false,
             recoveryReasonCode: DrainReasonCodes.AttemptsExhausted,
-            attemptCount: reportedRetryCount).ConfigureAwait(false);
+            attemptCount: reportedRetryCount,
+            rejectionEventType: rejectionEventType).ConfigureAwait(false);
 
         Log.DrainAttemptsExhausted(
             logger,
@@ -3740,7 +3749,13 @@ public partial class AggregateActor(
         string? failureReason,
         bool retryable,
         string? recoveryReasonCode,
-        int attemptCount) {
+        int attemptCount,
+        string? rejectionEventType = null) {
+        string? effectiveRejectionEventType = record.IsRejection
+            ? (!string.IsNullOrWhiteSpace(rejectionEventType)
+                ? rejectionEventType
+                : ResolveDrainRejectionEventType(record))
+            : null;
         try {
             await commandStatusStore.WriteStatusAsync(
                 identity.TenantId,
@@ -3750,7 +3765,7 @@ public partial class AggregateActor(
                     DateTimeOffset.UtcNow,
                     identity.AggregateId,
                     EventCount: record.EventCount,
-                    RejectionEventType: null,
+                    RejectionEventType: effectiveRejectionEventType,
                     FailureReason: failureReason,
                     TimeoutDuration: null,
                     MessageId: record.MessageId,
@@ -3770,6 +3785,28 @@ public partial class AggregateActor(
                 record.CorrelationId,
                 status);
         }
+    }
+
+    private static string? ResolveDrainRejectionEventType(
+        UnpublishedEventsRecord record,
+        IReadOnlyList<EventEnvelope>? events = null)
+    {
+        if (!record.IsRejection)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(record.RejectionEventType))
+        {
+            return record.RejectionEventType;
+        }
+
+        if (events is { Count: > 0 } && !string.IsNullOrWhiteSpace(events[0].EventTypeName))
+        {
+            return events[0].EventTypeName;
+        }
+
+        return null;
     }
 
     internal static string ClassifyDrainFailure(Exception exception) =>
@@ -4734,7 +4771,10 @@ public partial class AggregateActor(
             RetryCount: 0,
             LastFailureReason: "stale_checkpoint_handoff",
             MessageId: staleMessageId,
-            CausationId: stalePipeline.CausationId);
+            CausationId: stalePipeline.CausationId)
+        {
+            RejectionEventType = stalePipeline.RejectionEventType,
+        };
 
         _ = await StoreDrainRecordAndRegisterReminderAsync(staleMessageId, unpublishedRecord)
             .ConfigureAwait(false);
@@ -5004,20 +5044,31 @@ public partial class AggregateActor(
                     ? 0
                     : UnpublishedEventsRecord.NormalizeRetryCount(priorDrain.RetryCount);
 
+                string? drainRejectionEventType = !string.IsNullOrWhiteSpace(existingPipeline.RejectionEventType)
+                    ? existingPipeline.RejectionEventType
+                    : priorDrain?.IsRejection == true
+                        ? priorDrain.RejectionEventType
+                        : null;
+                bool isRejection = existingPipeline.RejectionEventType is not null
+                    || (priorDrain?.IsRejection ?? false);
+
                 var unpublishedRecord = new UnpublishedEventsRecord(
                     command.CorrelationId,
                     startSequence,
                     endSequence,
                     eventCount,
                     command.CommandType,
-                    existingPipeline.RejectionEventType is not null,
+                    isRejection,
                     IdempotencyTimeProvider.GetUtcNow(),
                     RetryCount: drainAttemptCount,
                     LastFailureReason: failureReason,
                     MessageId: drainTrackingId,
                     DeadLettered: priorDrain?.DeadLettered ?? false,
                     ReminderArmedAt: priorDrain?.ReminderArmedAt,
-                    CausationId: resumeIdentity.CausationId);
+                    CausationId: resumeIdentity.CausationId)
+                {
+                    RejectionEventType = drainRejectionEventType,
+                };
                 recoveryEntryTracked = await StoreDrainRecordAndRegisterReminderAsync(
                     drainTrackingId,
                     unpublishedRecord).ConfigureAwait(false);
@@ -5133,7 +5184,7 @@ public partial class AggregateActor(
             CommandStatus.PublishFailed,
             failureReason,
             existingPipeline.EventCount,
-            existingPipeline.RejectionEventType,
+            committedDrainRecord?.RejectionEventType ?? existingPipeline.RejectionEventType,
             retryable: !drainBudgetExhausted && (drainReminderArmed || recoveryEntryTracked),
             recoveryReasonCode: drainBudgetExhausted
                 ? DrainReasonCodes.AttemptsExhausted
