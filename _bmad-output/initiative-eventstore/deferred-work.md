@@ -1886,7 +1886,8 @@ status: open
 origin: migrated from legacy ledger ("Deferred from: spec-gh-29567058321-fix-ci-cd review (2026-08-08)"), 2026-08-30
 location: n/a
 reason: source_spec: `_bmad-output/implementation-artifacts/spec-3-13-deployed-runtime-parity-closure.md` summary: Negative or overflowing persisted drain retry counts can evade or break the bounded-attempt guarantee. evidence: `UnpublishedEventsRecord.IncrementRetry` performs unchecked addition and the reminder path validates only `RetryCount >= MaxDrainAttempts`.
-status: open
+status: done 2026-12-12
+resolution: Saturated `UnpublishedEventsRecord.IncrementRetry` at `int.MaxValue` on overflow and negative counts, added fail-closed `IsDrainBudgetExhausted` and `NormalizeRetryCount` helpers, enforced them across `AggregateActor` drain/exhaustion/resume paths and `DeadLetterMessage.FromDrainExhaustion`, and added unit and actor regression tests.
 
 ### DW-277: A crash after dead-letter broker acceptance but before the `DeadLettered` state save can publish the same exhausted range twice.
 

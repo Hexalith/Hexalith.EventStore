@@ -2541,6 +2541,161 @@ public class EventDrainRecoveryTests {
             Arg.Any<CancellationToken>());
     }
 
+    // --- DW-276: negative and overflowing persisted drain retry counts ---
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(int.MinValue)]
+    public async Task ReceiveReminder_NegativePersistedRetryCount_FailsClosedIntoExhaustionWithoutPublishing(int corruptedRetryCount)
+    {
+        BoundedDrainContext ctx = CreateActorForBoundedDrain();
+        _ = SeedExhaustedRecord(ctx, retryCount: corruptedRetryCount);
+
+        await ctx.Actor.ReceiveReminderAsync($"drain-unpublished-{ExhaustedTrackingId}", [], TimeSpan.Zero, TimeSpan.Zero);
+
+        _ = await ctx.EventPublisher.DidNotReceive().PublishEventsAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>());
+        _ = await ctx.DeadLetterPublisher.Received(1).PublishDeadLetterAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Is<DeadLetterMessage>(m =>
+                !m.ReplayEligible
+                && m.ReasonCode == DrainReasonCodes.AttemptsExhausted
+                && m.DrainAttempts == int.MaxValue),
+            Arg.Any<CancellationToken>());
+        await ctx.StateManager.Received(1).RemoveStateAsync(
+            $"drain:{ExhaustedTrackingId}", Arg.Any<CancellationToken>());
+        await ctx.StateManager.Received(1).SetStateAsync(
+            "pending_command_count", 0, Arg.Any<CancellationToken>());
+        await ctx.TimerManager.Received(1).UnregisterReminderAsync(Arg.Any<ActorReminderToken>());
+        await ctx.StatusStore.Received(1).WriteStatusAsync(
+            "test-tenant",
+            ExhaustedTrackingId,
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.PublishFailed
+                && r.Retryable == false
+                && r.RecoveryReasonCode == DrainReasonCodes.AttemptsExhausted
+                && r.DrainAttemptCount == int.MaxValue),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(EventDrainOptions.DefaultMaxDrainAttempts)]
+    [InlineData(int.MaxValue)]
+    public async Task ReceiveReminder_MaxValuePersistedRetryCount_FailsClosedIntoExhaustionWithoutOverflow(int configuredMaxDrainAttempts)
+    {
+        BoundedDrainContext ctx = CreateActorForBoundedDrain(new EventDrainOptions { MaxDrainAttempts = configuredMaxDrainAttempts });
+        _ = SeedExhaustedRecord(ctx, retryCount: int.MaxValue);
+
+        await ctx.Actor.ReceiveReminderAsync($"drain-unpublished-{ExhaustedTrackingId}", [], TimeSpan.Zero, TimeSpan.Zero);
+
+        _ = await ctx.EventPublisher.DidNotReceive().PublishEventsAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>());
+        _ = await ctx.DeadLetterPublisher.Received(1).PublishDeadLetterAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Is<DeadLetterMessage>(m =>
+                !m.ReplayEligible
+                && m.ReasonCode == DrainReasonCodes.AttemptsExhausted
+                && m.DrainAttempts == int.MaxValue),
+            Arg.Any<CancellationToken>());
+        await ctx.StatusStore.Received(1).WriteStatusAsync(
+            "test-tenant",
+            ExhaustedTrackingId,
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.PublishFailed
+                && r.Retryable == false
+                && r.RecoveryReasonCode == DrainReasonCodes.AttemptsExhausted
+                && r.DrainAttemptCount == int.MaxValue),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ReceiveReminder_MaxIntCapOneAttemptBelow_IncrementsToMaxValueWithoutOverflowAndReportsNonRetryable()
+    {
+        BoundedDrainContext ctx = CreateActorForBoundedDrain(new EventDrainOptions { MaxDrainAttempts = int.MaxValue });
+        _ = SeedExhaustedRecord(ctx, retryCount: int.MaxValue - 1);
+        _ = ctx.EventPublisher.PublishEventsAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>())
+            .Returns(new EventPublishResult(false, 0, "still unavailable"));
+
+        await ctx.Actor.ReceiveReminderAsync($"drain-unpublished-{ExhaustedTrackingId}", [], TimeSpan.Zero, TimeSpan.Zero);
+
+        await ctx.StateManager.Received(1).SetStateAsync(
+            $"drain:{ExhaustedTrackingId}",
+            Arg.Is<UnpublishedEventsRecord>(r => r.RetryCount == int.MaxValue),
+            Arg.Any<CancellationToken>());
+        await ctx.StatusStore.Received(1).WriteStatusAsync(
+            "test-tenant",
+            ExhaustedTrackingId,
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.PublishFailed
+                && r.Retryable == false
+                && r.RecoveryReasonCode == DrainReasonCodes.AttemptsExhausted
+                && r.DrainAttemptCount == int.MaxValue),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ResumePublishFailed_NegativePersistedRetryCount_NormalizesAndReportsNonRetryable()
+    {
+        BoundedDrainContext ctx = CreateActorForBoundedDrain();
+        ConfigureFreshCommandState(ctx);
+        _ = ctx.StateManager.TryGetStateAsync<PipelineState>(
+            Arg.Is<string>(s => s.Contains(":pipeline:corr-capacity", StringComparison.Ordinal)),
+            Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<PipelineState>(true, new PipelineState(
+                "corr-capacity",
+                CommandStatus.EventsStored,
+                "CreateOrder",
+                DateTimeOffset.UtcNow.AddSeconds(-5),
+                EventCount: 2,
+                RejectionEventType: null,
+                MessageId: "msg-capacity",
+                CausationId: "msg-capacity",
+                StartSequence: 1,
+                EndSequence: 2)));
+        ConfigureEventsInState(ctx.StateManager, eventCount: 2, correlationId: "corr-capacity", causationId: "msg-capacity");
+        _ = ctx.StateManager.TryGetStateAsync<UnpublishedEventsRecord>(
+            "drain:msg-capacity", Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<UnpublishedEventsRecord>(true, new UnpublishedEventsRecord(
+                "corr-capacity", 1, 2, 2, "CreateOrder", false, DateTimeOffset.UtcNow.AddMinutes(-5),
+                RetryCount: -1, LastFailureReason: "pubsub down", MessageId: "msg-capacity")));
+        _ = ctx.EventPublisher.PublishEventsAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>())
+            .Returns(new EventPublishResult(false, 0, "Pub/sub unavailable"));
+
+        _ = await ctx.Actor.ProcessCommandAsync(CreateCapacityEnvelope());
+
+        await ctx.StateManager.Received().SetStateAsync(
+            "drain:msg-capacity",
+            Arg.Is<UnpublishedEventsRecord>(r => r.RetryCount == int.MaxValue),
+            Arg.Any<CancellationToken>());
+        await ctx.StatusStore.Received(1).WriteStatusAsync(
+            "test-tenant",
+            "msg-capacity",
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.PublishFailed
+                && r.Retryable == false
+                && r.RecoveryReasonCode == DrainReasonCodes.AttemptsExhausted
+                && r.DrainAttemptCount == int.MaxValue),
+            Arg.Any<CancellationToken>());
+    }
+
     private static CommandEnvelope CreateCapacityEnvelope() => new(
         MessageId: "msg-capacity",
         TenantId: "test-tenant",

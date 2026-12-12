@@ -3337,9 +3337,12 @@ public partial class AggregateActor(
 
         // Story 4.4: the bound is checked BEFORE publication so it is a real bound -- an
         // unpublishable range can never consume another attempt once its budget is spent.
+        // Corrupted negative retry counts fail closed into exhaustion rather than re-entering
+        // unbounded retries.
         int maxDrainAttempts = MaxDrainAttempts;
         _ = (activity?.SetTag("eventstore.max_drain_attempts", maxDrainAttempts));
-        if (record.RetryCount >= maxDrainAttempts) {
+        if (record.IsDrainBudgetExhausted(maxDrainAttempts))
+        {
             await CompleteDrainExhaustionAsync(identity, trackingId, record, maxDrainAttempts, activity)
                 .ConfigureAwait(false);
             return;
@@ -3490,7 +3493,7 @@ public partial class AggregateActor(
                 // Story 4.4: retryable only while the budget is genuinely left. When THIS attempt
                 // raised the count to the cap, the next firing does nothing but dead-letter, so the
                 // status must already say so rather than promise one more try.
-                bool retryRemains = updatedRecord.RetryCount < maxDrainAttempts;
+                bool retryRemains = !updatedRecord.IsDrainBudgetExhausted(maxDrainAttempts);
                 await WriteDrainAdvisoryStatusAsync(
                     identity,
                     updatedRecord,
@@ -3539,7 +3542,7 @@ public partial class AggregateActor(
             _ = (activity?.SetTag("eventstore.retry_count", updatedRecord.RetryCount));
 
             // Story 4.4: retryable only while the budget is genuinely left (see the sibling branch).
-            bool retryRemains = updatedRecord.RetryCount < maxDrainAttempts;
+            bool retryRemains = !updatedRecord.IsDrainBudgetExhausted(maxDrainAttempts);
             await WriteDrainAdvisoryStatusAsync(
                 identity,
                 updatedRecord,
@@ -3568,22 +3571,27 @@ public partial class AggregateActor(
         int maxDrainAttempts,
         Activity? activity) {
         string drainedIdentity = record.GetTrackingIdentity(trackingId);
+        int reportedRetryCount = UnpublishedEventsRecord.NormalizeRetryCount(record.RetryCount);
         _ = (activity?.SetTag("eventstore.failure_reason", DrainReasonCodes.AttemptsExhausted));
         _ = (activity?.SetStatus(ActivityStatusCode.Error, DrainReasonCodes.AttemptsExhausted));
 
-        if (!record.DeadLettered) {
+        if (!record.DeadLettered)
+        {
             bool published;
-            try {
+            try
+            {
                 published = await deadLetterPublisher
                     .PublishDeadLetterAsync(
                         identity,
-                        DeadLetterMessage.FromDrainExhaustion(identity, record, trackingId, record.RetryCount))
+                        DeadLetterMessage.FromDrainExhaustion(identity, record, trackingId, reportedRetryCount))
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException) {
+            catch (OperationCanceledException)
+            {
                 throw;
             }
-            catch (Exception ex) {
+            catch (Exception ex)
+            {
                 published = false;
                 logger.LogError(
                     ex,
@@ -3592,14 +3600,15 @@ public partial class AggregateActor(
                     drainedIdentity);
             }
 
-            if (!published) {
+            if (!published)
+            {
                 // Sink unavailable: retain the record, the index entry and the reminder. Committed
                 // events are never dropped just because the exhaustion sink is down.
                 Log.DrainExhaustionRetained(
                     logger,
                     record.CorrelationId,
                     drainedIdentity,
-                    record.RetryCount);
+                    reportedRetryCount);
                 return;
             }
 
@@ -3706,7 +3715,7 @@ public partial class AggregateActor(
             DrainReasonCodes.AttemptsExhausted,
             retryable: false,
             recoveryReasonCode: DrainReasonCodes.AttemptsExhausted,
-            attemptCount: record.RetryCount).ConfigureAwait(false);
+            attemptCount: reportedRetryCount).ConfigureAwait(false);
 
         Log.DrainAttemptsExhausted(
             logger,
@@ -3714,7 +3723,7 @@ public partial class AggregateActor(
             identity.TenantId,
             identity.Domain,
             identity.AggregateId,
-            record.RetryCount,
+            reportedRetryCount,
             maxDrainAttempts,
             record.EventCount);
     }
@@ -4991,7 +5000,9 @@ public partial class AggregateActor(
                         UnpublishedEventsRecord.GetStateKey(drainTrackingId))
                     .ConfigureAwait(false);
                 UnpublishedEventsRecord? priorDrain = existingDrain.HasValue ? existingDrain.Value : null;
-                drainAttemptCount = priorDrain?.RetryCount ?? 0;
+                drainAttemptCount = priorDrain is null
+                    ? 0
+                    : UnpublishedEventsRecord.NormalizeRetryCount(priorDrain.RetryCount);
 
                 var unpublishedRecord = new UnpublishedEventsRecord(
                     command.CorrelationId,
@@ -5113,6 +5124,9 @@ public partial class AggregateActor(
 
         LogStageTransition(CommandStatus.PublishFailed, command, causationId, startTicks);
 
+        bool drainBudgetExhausted = committedDrainRecord is not null
+            && committedDrainRecord.IsDrainBudgetExhausted(MaxDrainAttempts);
+
         // Story 4.4 (AC3): same retryability contract as the first-pass PublishFailed status.
         await WriteAdvisoryStatusAsync(
             command,
@@ -5120,8 +5134,10 @@ public partial class AggregateActor(
             failureReason,
             existingPipeline.EventCount,
             existingPipeline.RejectionEventType,
-            retryable: drainReminderArmed || recoveryEntryTracked,
-            recoveryReasonCode: DrainReasonCodes.PublishFailed,
+            retryable: !drainBudgetExhausted && (drainReminderArmed || recoveryEntryTracked),
+            recoveryReasonCode: drainBudgetExhausted
+                ? DrainReasonCodes.AttemptsExhausted
+                : DrainReasonCodes.PublishFailed,
             drainAttemptCount: drainAttemptCount).ConfigureAwait(false);
         LogCommandCompletedSummary(command, causationId, CommandStatus.PublishFailed, startTicks);
 

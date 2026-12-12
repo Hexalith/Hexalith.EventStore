@@ -110,11 +110,39 @@ public record UnpublishedEventsRecord(
     /// <returns>The reminder name in format "drain-unpublished-{trackingId}".</returns>
     public static string GetReminderName(string trackingId) => $"drain-unpublished-{trackingId}";
 
-    /// <summary>Returns a new record with incremented retry count and updated failure reason.</summary>
+    /// <summary>
+    /// Normalizes a persisted drain retry count, failing closed to <see cref="int.MaxValue"/>
+    /// when the persisted value is negative.
+    /// </summary>
+    /// <param name="retryCount">The persisted retry count.</param>
+    /// <returns><paramref name="retryCount"/> when non-negative; otherwise <see cref="int.MaxValue"/>.</returns>
+    public static int NormalizeRetryCount(int retryCount)
+        => retryCount < 0 ? int.MaxValue : retryCount;
+
+    /// <summary>
+    /// Determines whether this record has exhausted the bounded drain attempt budget.
+    /// Negative persisted retry counts fail closed and are treated as exhausted.
+    /// </summary>
+    /// <param name="maxDrainAttempts">The configured maximum number of drain attempts.</param>
+    /// <returns>
+    /// <c>true</c> when <see cref="RetryCount"/> is negative or has reached or exceeded
+    /// <paramref name="maxDrainAttempts"/>; otherwise <c>false</c>.
+    /// </returns>
+    public bool IsDrainBudgetExhausted(int maxDrainAttempts)
+        => RetryCount < 0 || RetryCount >= maxDrainAttempts;
+
+    /// <summary>
+    /// Returns a new record with a bounded, incremented retry count and updated failure reason.
+    /// Saturates at <see cref="int.MaxValue"/> instead of overflowing, and fails closed to
+    /// <see cref="int.MaxValue"/> when the persisted <see cref="RetryCount"/> is negative.
+    /// </summary>
     /// <param name="failureReason">The reason for the latest failure.</param>
-    /// <returns>A new record with RetryCount + 1 and updated LastFailureReason.</returns>
-    public UnpublishedEventsRecord IncrementRetry(string? failureReason) => this with {
-        RetryCount = RetryCount + 1,
+    /// <returns>A new record with the bounded next retry count and updated <see cref="LastFailureReason"/>.</returns>
+    public UnpublishedEventsRecord IncrementRetry(string? failureReason) => this with
+    {
+        RetryCount = RetryCount is < 0 or int.MaxValue
+            ? int.MaxValue
+            : RetryCount + 1,
         LastFailureReason = failureReason,
     };
 

@@ -112,6 +112,7 @@ public record DeadLetterMessage(
 
         // Fall back to the tracking id when the record predates message-keyed drain records.
         string messageId = record.GetTrackingIdentity(trackingId);
+        int effectiveDrainAttempts = UnpublishedEventsRecord.NormalizeRetryCount(drainAttempts);
 
         var reducedCommand = new CommandEnvelope(
             MessageId: messageId,
@@ -129,7 +130,7 @@ public record DeadLetterMessage(
             Command: reducedCommand,
             FailureStage: CommandStatus.PublishFailed.ToString(),
             ExceptionType: nameof(DrainPublishException),
-            ErrorMessage: $"Drain attempts exhausted after {drainAttempts} attempt(s); committed events were never published.",
+            ErrorMessage: $"Drain attempts exhausted after {effectiveDrainAttempts} attempt(s); committed events were never published.",
             CorrelationId: record.CorrelationId,
             CausationId: null,
             TenantId: identity.TenantId,
@@ -142,6 +143,6 @@ public record DeadLetterMessage(
             ReasonCode: DrainReasonCodes.AttemptsExhausted,
             StartSequence: record.StartSequence,
             EndSequence: record.EndSequence,
-            DrainAttempts: drainAttempts);
+            DrainAttempts: effectiveDrainAttempts);
     }
 }

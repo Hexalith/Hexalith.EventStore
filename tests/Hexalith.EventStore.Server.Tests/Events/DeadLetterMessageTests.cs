@@ -243,4 +243,16 @@ public class DeadLetterMessageTests {
 
         message.Command.MessageId.ShouldBe("msg-exhausted");
     }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(int.MinValue)]
+    public void FromDrainExhaustion_NegativeDrainAttempts_NormalizesToMaxValue(int corruptedAttempts)
+    {
+        DeadLetterMessage message = DeadLetterMessage.FromDrainExhaustion(
+            _identity, CreateExhaustedRecord("msg-exhausted"), "msg-exhausted", corruptedAttempts);
+
+        message.DrainAttempts.ShouldBe(int.MaxValue);
+        message.ErrorMessage.ShouldContain($"{int.MaxValue} attempt(s)");
+    }
 }
