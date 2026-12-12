@@ -495,7 +495,7 @@ public class CommandRecoveryIntegrityTests
         state.CommittedState["pending_command_count"].ShouldBe(0);
         var intent = (TerminalAdvisoryIntent)state.CommittedState[TerminalAdvisoryIntent.GetStateKey(command.MessageId)];
         intent.Status.CommittedEventSequence.ShouldBe(rejection ? null : 8);
-        intent.Status.DrainAttemptCount.ShouldBe(2);
+        intent.Status.DrainAttemptCount.ShouldBe(3);
         var statuses = new InMemoryCommandStatusStore();
         var recreated = CreateActor(state, statuses);
         await ActivateAsync(recreated.Actor);

@@ -136,6 +136,17 @@ public record UnpublishedEventsRecord(
         => RetryCount < 0 || RetryCount >= maxDrainAttempts;
 
     /// <summary>
+    /// Returns the bounded drain attempt count after executing the current drain attempt.
+    /// Saturates at <see cref="int.MaxValue"/> instead of overflowing, and fails closed to
+    /// <see cref="int.MaxValue"/> when the persisted <see cref="RetryCount"/> is negative.
+    /// </summary>
+    /// <returns>The saturated attempt count including the current drain attempt.</returns>
+    public int GetNextAttemptCount()
+        => RetryCount is < 0 or int.MaxValue
+            ? int.MaxValue
+            : RetryCount + 1;
+
+    /// <summary>
     /// Returns a new record with a bounded, incremented retry count and updated failure reason.
     /// Saturates at <see cref="int.MaxValue"/> instead of overflowing, and fails closed to
     /// <see cref="int.MaxValue"/> when the persisted <see cref="RetryCount"/> is negative.
@@ -144,9 +155,7 @@ public record UnpublishedEventsRecord(
     /// <returns>A new record with the bounded next retry count and updated <see cref="LastFailureReason"/>.</returns>
     public UnpublishedEventsRecord IncrementRetry(string? failureReason) => this with
     {
-        RetryCount = RetryCount is < 0 or int.MaxValue
-            ? int.MaxValue
-            : RetryCount + 1,
+        RetryCount = GetNextAttemptCount(),
         LastFailureReason = failureReason,
     };
 

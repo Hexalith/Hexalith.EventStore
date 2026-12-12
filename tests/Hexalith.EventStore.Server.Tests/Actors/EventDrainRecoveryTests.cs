@@ -2211,7 +2211,126 @@ public class EventDrainRecoveryTests {
                 r.Status == CommandStatus.Completed
                 && r.Retryable == false
                 && r.RecoveryReasonCode == null
-                && r.DrainAttemptCount == 4),
+                && r.DrainAttemptCount == 5),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(false, CommandStatus.Completed)]
+    [InlineData(true, CommandStatus.Rejected)]
+    public async Task ReceiveReminder_FirstDrainAttemptSucceeds_ReportsAttemptCountOneForCompletedAndRejected(
+        bool isRejection,
+        CommandStatus expectedStatus)
+    {
+        const string messageId = "msg-first-drain-success";
+        const string correlationId = "corr-first-drain-success";
+        const string causationId = "cause-first-drain-success";
+        string eventTypeName = isRejection ? "Orders.OrderRejected" : "Orders.OrderCreated";
+
+        var state = new InMemoryStateManager();
+        var statuses = new InMemoryCommandStatusStore();
+        (AggregateActor actor, _, _, _, _) = CreateInMemoryActor(statuses, state);
+
+        var initialRecord = new UnpublishedEventsRecord(
+            correlationId, 1, 1, 1, "CreateOrder", IsRejection: isRejection, DateTimeOffset.UtcNow,
+            RetryCount: 0, LastFailureReason: "Pub/sub unavailable", MessageId: messageId, CausationId: causationId)
+        {
+            RejectionEventType = isRejection ? eventTypeName : null,
+        };
+        await state.SetStateAsync(UnpublishedEventsRecord.GetStateKey(messageId), initialRecord).ConfigureAwait(true);
+        await state.SetStateAsync(
+            UnpublishedPublicationIndex.StateKey,
+            new UnpublishedPublicationIndex([new(messageId, correlationId, DateTimeOffset.UtcNow)])).ConfigureAwait(true);
+        await state.SetStateAsync("pending_command_count", 1).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:events:1", new EventEnvelope(
+            Guid.NewGuid().ToString(), "agg-001", "test-aggregate", "test-tenant", "test-domain", 1, 0,
+            DateTimeOffset.UtcNow, correlationId, causationId, "system", "1.0.0", eventTypeName, 1, "json", [1], null))
+            .ConfigureAwait(true);
+        await state.SaveStateAsync().ConfigureAwait(true);
+
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+
+        CommandStatusRecord finalStatus = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        finalStatus.Status.ShouldBe(expectedStatus);
+        finalStatus.Retryable.ShouldBe(false);
+        finalStatus.RecoveryReasonCode.ShouldBeNull();
+        finalStatus.DrainAttemptCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task ReceiveReminder_DrainSucceedsAfterPriorFailedAttempts_ReportsTotalExecutedAttempts()
+    {
+        const string messageId = "msg-third-drain-success";
+        const string correlationId = "corr-third-drain-success";
+        const string causationId = "cause-third-drain-success";
+
+        var state = new InMemoryStateManager();
+        var statuses = new InMemoryCommandStatusStore();
+        (AggregateActor actor, _, _, FakeEventPublisher publisher, _) = CreateInMemoryActor(statuses, state);
+
+        var initialRecord = new UnpublishedEventsRecord(
+            correlationId, 1, 1, 1, "CreateOrder", IsRejection: false, DateTimeOffset.UtcNow,
+            RetryCount: 0, LastFailureReason: "Pub/sub unavailable", MessageId: messageId, CausationId: causationId);
+        await state.SetStateAsync(UnpublishedEventsRecord.GetStateKey(messageId), initialRecord).ConfigureAwait(true);
+        await state.SetStateAsync(
+            UnpublishedPublicationIndex.StateKey,
+            new UnpublishedPublicationIndex([new(messageId, correlationId, DateTimeOffset.UtcNow)])).ConfigureAwait(true);
+        await state.SetStateAsync("pending_command_count", 1).ConfigureAwait(true);
+        await state.SetStateAsync("test-tenant:test-domain:agg-001:events:1", new EventEnvelope(
+            Guid.NewGuid().ToString(), "agg-001", "test-aggregate", "test-tenant", "test-domain", 1, 0,
+            DateTimeOffset.UtcNow, correlationId, causationId, "system", "1.0.0", "Orders.OrderCreated", 1, "json", [1], null))
+            .ConfigureAwait(true);
+        await state.SaveStateAsync().ConfigureAwait(true);
+
+        // Attempts 1 and 2 fail.
+        publisher.SetupFailure("Pub/sub unavailable");
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+        CommandStatusRecord afterAttempt1 = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        afterAttempt1.Status.ShouldBe(CommandStatus.PublishFailed);
+        afterAttempt1.DrainAttemptCount.ShouldBe(1);
+
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+        CommandStatusRecord afterAttempt2 = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        afterAttempt2.Status.ShouldBe(CommandStatus.PublishFailed);
+        afterAttempt2.DrainAttemptCount.ShouldBe(2);
+
+        // Attempt 3 succeeds after 2 prior failed attempts.
+        publisher.ClearFailure();
+        await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)
+            .ConfigureAwait(true);
+        CommandStatusRecord finalStatus = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
+        finalStatus.Status.ShouldBe(CommandStatus.Completed);
+        finalStatus.Retryable.ShouldBe(false);
+        finalStatus.RecoveryReasonCode.ShouldBeNull();
+        finalStatus.DrainAttemptCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task ReceiveReminder_MaxIntCapOneAttemptBelowSucceeds_ReportsMaxValueWithoutOverflow()
+    {
+        BoundedDrainContext ctx = CreateActorForBoundedDrain(new EventDrainOptions { MaxDrainAttempts = int.MaxValue });
+        _ = SeedExhaustedRecord(ctx, retryCount: int.MaxValue - 1);
+        _ = ctx.EventPublisher.PublishEventsAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Identity.AggregateIdentity>(),
+            Arg.Any<IReadOnlyList<EventEnvelope>>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>(),
+            Arg.Any<bool>())
+            .Returns(new EventPublishResult(true, 2, null));
+
+        await ctx.Actor.ReceiveReminderAsync($"drain-unpublished-{ExhaustedTrackingId}", [], TimeSpan.Zero, TimeSpan.Zero);
+
+        await ctx.StatusStore.Received(1).WriteStatusAsync(
+            "test-tenant",
+            ExhaustedTrackingId,
+            Arg.Is<CommandStatusRecord>(r =>
+                r.Status == CommandStatus.Completed
+                && r.Retryable == false
+                && r.RecoveryReasonCode == null
+                && r.DrainAttemptCount == int.MaxValue),
             Arg.Any<CancellationToken>());
     }
 

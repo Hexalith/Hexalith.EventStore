@@ -3382,12 +3382,13 @@ public partial class AggregateActor(
             if (publishResult.Success) {
                 CommandStatus drainStatus = record.IsRejection ? CommandStatus.Rejected : CommandStatus.Completed;
                 string drainedMessageId = record.GetTrackingIdentity(trackingId);
+                int drainAttemptCount = record.GetNextAttemptCount();
                 var terminalAdvisory = new TerminalAdvisoryIntent(identity.TenantId, identity.Domain,
                     identity.AggregateId, drainedMessageId, record.CorrelationId, committedCausationId!,
                     record.CommandType, record.EventCount, record.StartSequence, record.EndSequence,
                     new CommandStatusRecord(drainStatus, IdempotencyTimeProvider.GetUtcNow(), identity.AggregateId,
                         record.EventCount, rejectionEventType, null, null, drainedMessageId, record.CorrelationId,
-                        Retryable: false, DrainAttemptCount: record.RetryCount)
+                        Retryable: false, DrainAttemptCount: drainAttemptCount)
                     {
                         Domain = identity.Domain,
                         CommittedEventSequence = record.IsRejection ? null : record.EndSequence,
@@ -3468,9 +3469,10 @@ public partial class AggregateActor(
                     identity.TenantId,
                     identity.Domain,
                     identity.AggregateId,
-                    record.RetryCount,
+                    drainAttemptCount,
                     record.EventCount);
 
+                _ = (activity?.SetTag("eventstore.retry_count", drainAttemptCount));
                 _ = (activity?.SetStatus(ActivityStatusCode.Ok));
             }
             else {

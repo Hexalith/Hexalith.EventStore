@@ -96,4 +96,20 @@ public sealed class UnpublishedEventsRecordRetryBoundsTests
     [InlineData(int.MinValue, int.MaxValue)]
     public void NormalizeRetryCount_FailsClosedOnNegativeValues(int persistedCount, int expectedNormalized)
         => UnpublishedEventsRecord.NormalizeRetryCount(persistedCount).ShouldBe(expectedNormalized);
+
+    /// <summary>Checks next drain attempt count includes the current attempt and saturates without overflow (DW-274).</summary>
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 3)]
+    [InlineData(int.MaxValue - 1, int.MaxValue)]
+    [InlineData(int.MaxValue, int.MaxValue)]
+    [InlineData(-1, int.MaxValue)]
+    [InlineData(int.MinValue, int.MaxValue)]
+    public void GetNextAttemptCount_IncludesCurrentAttemptAndSaturates(int retryCount, int expectedAttemptCount)
+    {
+        UnpublishedEventsRecord record = CreateRecord(retryCount);
+
+        record.GetNextAttemptCount().ShouldBe(expectedAttemptCount);
+    }
 }

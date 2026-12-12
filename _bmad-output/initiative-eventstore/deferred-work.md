@@ -1872,7 +1872,8 @@ status: open
 origin: migrated from legacy ledger ("Deferred from: spec-gh-29567058321-fix-ci-cd review (2026-08-08)"), 2026-08-30
 location: n/a
 reason: source_spec: `_bmad-output/implementation-artifacts/spec-3-13-deployed-runtime-parity-closure.md` summary: A successful Story 4.4 drain reports one fewer attempt than was actually executed. evidence: The success status writes `DrainAttemptCount: record.RetryCount`; the current successful reminder attempt is not included.
-status: open
+status: done 2026-12-12
+resolution: Added `UnpublishedEventsRecord.GetNextAttemptCount()` (shared with `IncrementRetry` for saturated, fail-closed accounting), updated `AggregateActor.DrainUnpublishedEventsAsync` drain-success terminal advisory, structured log, and `eventstore.retry_count` activity tag to include the current succeeding attempt, clarified drain docs, and added regression tests covering first-attempt completion/rejection, multi-attempt success, and `int.MaxValue` saturation.
 
 ### DW-275: Story 4.4 defers exhaustion dead-lettering until the reminder after the retry count reaches its configured cap.
 
