@@ -425,8 +425,17 @@ class ManagedStageBoundaryTests(unittest.TestCase):
 
             commands = [call.args[0] for call in invoke.call_args_list]
             self.assertEqual(4, len(commands))
-            self.assertTrue(any("deploy/dapr/qualification/runtime-lock-1.19.1.json" in cmd for cmd in commands))
+            self.assertTrue(any("deploy/dapr/qualification/runtime-lock-1.19.2-kafka-only-v2.json" in cmd for cmd in commands))
             self.assertFalse(any("deploy/dapr/qualification/runtime-lock.json" in cmd for cmd in commands))
+            self.assertFalse(any("deploy/dapr/qualification/runtime-lock-1.19.1.json" in cmd for cmd in commands))
+            qualify_cmd = commands[1]
+            self.assertIn("--brokers", qualify_cmd)
+            self.assertEqual("kafka", qualify_cmd[qualify_cmd.index("--brokers") + 1])
+            self.assertIn("--platform-config", qualify_cmd)
+            self.assertTrue(qualify_cmd[qualify_cmd.index("--platform-config") + 1].endswith("docs/implementation/story-4-17-kafka-phase-a.json"))
+            for validate_cmd in commands[2:]:
+                self.assertIn("--platform-config", validate_cmd)
+                self.assertTrue(validate_cmd[validate_cmd.index("--platform-config") + 1].endswith("docs/implementation/story-4-17-kafka-phase-a.json"))
 
     def test_nightly_stage_runs_brokers_and_live_scale(self):
         with tempfile.TemporaryDirectory() as folder:
