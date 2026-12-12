@@ -7125,7 +7125,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Suppress `ETag` emission and `304 Not Modified` on `Cache-Control: no-store` identity-admitted queries in `QueriesController.Submit` (medium, pre-existing).
   evidence: `QueriesController.Submit` (`src/Hexalith.EventStore/Controllers/QueriesController.cs:336-353,393-458`) sets `Response.Headers.CacheControl = "no-store"` for identity-admitted queries, yet still emits `Response.Headers.ETag` (and `Metadata.ETag`) and can return `304 Not Modified` on empty or entity-id-only payloads when the routed response is `ProjectionBacked` with a valid strong producer validator. Pre-existing outside Story 2.18 scope (lines 336-353 were untouched by Story 2.18).
-  status: open
+  status: done 2026-12-12
+  resolution: `QueriesController.Submit` now suppresses `producerETag` whenever `Cache-Control: no-store` is set for identity-admitted queries so `Response.Headers.ETag` and `Metadata.ETag` are omitted and `304 Not Modified` is never returned even on matching `If-None-Match` with empty or entity-id-only payloads, while `QueriesController.SubmitBoundOwnerAuthorityAsync` also clears `Metadata.ETag` alongside `Cache-Control: no-store`. Non-identity `ProjectionBacked` queries retain existing `ETag` and `304 Not Modified` behavior. Regression tests added in `QueriesControllerTests` and `BoundOwnerQueryControllerTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-3-21-builds-v6-12-2-pin-alignment.md`
   summary: Archive the displaced pre-DW-714 `src/Hexalith.EventStore.Aspire/DevelopmentRouteCatalogTransport.cs` under `deploy/dapr/qualification/public-identities/1.19.1-original-inputs/` so the historical `1.19.1` qualification lock test suites pass on `HEAD`.

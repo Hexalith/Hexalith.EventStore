@@ -1983,6 +1983,142 @@ public partial class QueriesControllerTests {
             && entry.Message.Contains("ConditionalETagWildcardSkipped", StringComparison.Ordinal));
     }
 
+    /// <summary>Verifies that identity-admitted <c>Cache-Control: no-store</c> queries suppress ETag emission and 304 Not Modified responses.</summary>
+    /// <param name="payloadShape">The request payload shape.</param>
+    /// <param name="queryType">The identity-admitted query type.</param>
+    /// <param name="sendMatchingIfNoneMatch">Whether to send a matching <c>If-None-Match</c> header.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Theory]
+    [InlineData("null-payload", "ResolvePartyIdentity", false)]
+    [InlineData("null-payload", "ResolvePartyIdentity", true)]
+    [InlineData("empty-object", "ResolvePartyIdentity", false)]
+    [InlineData("empty-object", "ResolvePartyIdentity", true)]
+    [InlineData("entity-id-only", "ResolvePartyIdentity", false)]
+    [InlineData("entity-id-only", "ResolvePartyIdentity", true)]
+    [InlineData("entity-id-only", "CustomIdentityLookup", true)]
+    public async Task Submit_IdentityAdmittedProjectionBackedQuery_SuppressesETagAndNotModified(
+        string payloadShape,
+        string queryType,
+        bool sendMatchingIfNoneMatch)
+    {
+        string producerETag = GenerateTestETag("party");
+        JsonElement resultPayload = JsonSerializer.SerializeToElement(new { partyId = "party-1", active = true });
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(
+                payload: resultPayload,
+                projectionType: "party",
+                metadata: new QueryResponseMetadata(ETag: producerETag, ProjectionVersion: "v3")
+                {
+                    Lifecycle = ProjectionLifecycleState.Current,
+                }));
+
+        Hexalith.EventStore.Server.Identity.IIdentityGatewayAdmission admission =
+            Substitute.For<Hexalith.EventStore.Server.Identity.IIdentityGatewayAdmission>();
+        _ = admission.RequiresAdmission("party", queryType).Returns(true);
+        _ = admission.AdmitAsync(
+                Arg.Any<ClaimsPrincipal>(),
+                Arg.Any<Hexalith.EventStore.Contracts.Security.IdentityAdmissionScope>(),
+                Arg.Any<byte[]>(),
+                Arg.Any<CancellationToken>())
+            .Returns("identity-proof-1");
+
+        QueriesController controller = CreateController(mediator, identityAdmission: admission);
+        JsonElement? requestPayload = payloadShape switch
+        {
+            "null-payload" => null,
+            "empty-object" => JsonSerializer.SerializeToElement(new { }),
+            "entity-id-only" => JsonSerializer.SerializeToElement(new { id = "party-1" }),
+            _ => throw new ArgumentOutOfRangeException(nameof(payloadShape)),
+        };
+        var request = new SubmitQueryRequest(
+            Tenant: "test-tenant",
+            Domain: "party",
+            AggregateId: "party-1",
+            QueryType: queryType,
+            Payload: requestPayload);
+
+        string? ifNoneMatch = sendMatchingIfNoneMatch ? $"\"{producerETag}\"" : null;
+        if (sendMatchingIfNoneMatch)
+        {
+            controller.Request.Headers.IfNoneMatch = ifNoneMatch;
+        }
+
+        IActionResult actionResult = await controller.Submit(request, ifNoneMatch, TestContext.Current.CancellationToken);
+
+        OkObjectResult ok = actionResult.ShouldBeOfType<OkObjectResult>();
+        ok.StatusCode.ShouldBe(StatusCodes.Status200OK);
+        controller.Response.Headers.CacheControl.ToString().ShouldBe("no-store");
+        controller.Response.Headers.ETag.Count.ShouldBe(0);
+        controller.Response.Headers.ContainsKey("ETag").ShouldBeFalse();
+
+        SubmitQueryResponse response = ok.Value.ShouldBeOfType<SubmitQueryResponse>();
+        response.Payload.GetProperty("partyId").GetString().ShouldBe("party-1");
+        response.Payload.GetProperty("active").GetBoolean().ShouldBeTrue();
+        QueryResponseMetadata metadata = response.Metadata.ShouldNotBeNull();
+        metadata.ETag.ShouldBeNull();
+        metadata.IsNotModified.ShouldBe(false);
+        metadata.Provenance.ShouldBe(QueryResponseProvenance.ProjectionBacked);
+        metadata.ProjectionVersion.ShouldBe("v3");
+        _ = await mediator.Received(1).Send(
+            Arg.Is<SubmitQuery>(query => query.IdentityAdmissionProof == "identity-proof-1"),
+            Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>Verifies that ordinary non-identity <c>ProjectionBacked</c> queries continue emitting ETags and returning 304 Not Modified on matching <c>If-None-Match</c>.</summary>
+    /// <param name="payloadShape">The request payload shape.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Theory]
+    [InlineData("null-payload")]
+    [InlineData("empty-object")]
+    [InlineData("entity-id-only")]
+    public async Task Submit_NonIdentityProjectionBackedQuery_RetainsETagAndNotModifiedControl(string payloadShape)
+    {
+        string producerETag = GenerateTestETag("orders");
+        JsonElement resultPayload = JsonSerializer.SerializeToElement(new { orderId = "order-1", status = "open" });
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(
+                payload: resultPayload,
+                projectionType: "orders",
+                metadata: new QueryResponseMetadata(ETag: producerETag, ProjectionVersion: "v3")
+                {
+                    Lifecycle = ProjectionLifecycleState.Current,
+                }));
+
+        Hexalith.EventStore.Server.Identity.IIdentityGatewayAdmission admission =
+            Substitute.For<Hexalith.EventStore.Server.Identity.IIdentityGatewayAdmission>();
+        _ = admission.RequiresAdmission(Arg.Any<string>(), Arg.Any<string>()).Returns(false);
+
+        JsonElement? requestPayload = payloadShape switch
+        {
+            "null-payload" => null,
+            "empty-object" => JsonSerializer.SerializeToElement(new { }),
+            "entity-id-only" => JsonSerializer.SerializeToElement(new { id = "order-1" }),
+            _ => throw new ArgumentOutOfRangeException(nameof(payloadShape)),
+        };
+        SubmitQueryRequest request = CreateTestRequest(requestPayload);
+
+        QueriesController initialController = CreateController(mediator, identityAdmission: admission);
+        IActionResult initialResult = await initialController.Submit(request, null, TestContext.Current.CancellationToken);
+
+        OkObjectResult ok = initialResult.ShouldBeOfType<OkObjectResult>();
+        ok.StatusCode.ShouldBe(StatusCodes.Status200OK);
+        initialController.Response.Headers.CacheControl.ToString().ShouldBeEmpty();
+        initialController.Response.Headers.ETag.ToString().ShouldBe($"\"{producerETag}\"");
+        QueryResponseMetadata metadata = ok.Value.ShouldBeOfType<SubmitQueryResponse>().Metadata.ShouldNotBeNull();
+        metadata.ETag.ShouldBe(producerETag);
+        metadata.IsNotModified.ShouldBe(false);
+
+        QueriesController conditionalController = CreateController(mediator, identityAdmission: admission);
+        conditionalController.Request.Headers.IfNoneMatch = $"\"{producerETag}\"";
+        IActionResult conditionalResult = await conditionalController.Submit(request, $"\"{producerETag}\"", TestContext.Current.CancellationToken);
+
+        conditionalResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(StatusCodes.Status304NotModified);
+        conditionalController.Response.Headers.CacheControl.ToString().ShouldBeEmpty();
+        conditionalController.Response.Headers.ETag.ToString().ShouldBe($"\"{producerETag}\"");
+    }
+
     [Fact]
     public void Submit_DeclaresProblemDetailsProducesResponseTypesFor500And501() {
         ProducesResponseTypeAttribute[] attributes = typeof(QueriesController)

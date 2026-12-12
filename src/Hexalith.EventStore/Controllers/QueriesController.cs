@@ -226,7 +226,7 @@ public partial class QueriesController : ControllerBase {
         }
         Response.Headers.CacheControl = "no-store";
         return Ok(new SubmitQueryResponse(result.CorrelationId, result.Payload,
-            Metadata: NormalizeProducerMetadata(result.Metadata)));
+            Metadata: NormalizeProducerMetadata(result.Metadata) with { ETag = null }));
     }
 
     [HttpPost]
@@ -355,6 +355,7 @@ public partial class QueriesController : ControllerBase {
             : request.EntityId;
 
         string? identityProof = null;
+        bool isNoStore = false;
         if (IdentityOperationCatalog.RequiresAdmission(request.QueryType)
             || identityAdmission?.RequiresAdmission(request.Domain, request.QueryType) == true)
         {
@@ -372,6 +373,7 @@ public partial class QueriesController : ControllerBase {
             }
 
             Response.Headers.CacheControl = "no-store";
+            isNoStore = true;
         }
 
         if (protectedInternalIdentity && string.IsNullOrWhiteSpace(identityProof)) return Forbid();
@@ -413,7 +415,7 @@ public partial class QueriesController : ControllerBase {
         QueryResponseMetadata producerMetadata = NormalizeProducerMetadata(result.Metadata);
         bool projectionBacked = producerMetadata.Provenance == QueryResponseProvenance.ProjectionBacked;
         string? producerETag = null;
-        if (projectionBacked && !string.IsNullOrWhiteSpace(result.ProjectionType)) {
+        if (!isNoStore && projectionBacked && !string.IsNullOrWhiteSpace(result.ProjectionType)) {
             if (IsStrongETagToken(producerMetadata.ETag)) {
                 producerETag = producerMetadata.ETag;
             }
