@@ -7072,7 +7072,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Notify `IProjectionChangeNotifier` in `EventReplayProjectionActor.RollbackProjectionAsync` so `ETagActor` stamps rotate and SignalR subscribers refresh on rollback (medium, pre-existing).
   evidence: `EventReplayProjectionActor.RollbackProjectionAsync` (`src/Hexalith.EventStore.Server/Actors/EventReplayProjectionActor.cs:230-270`) persists the rollback and invalidates the local actor cache, but unlike `UpdateProjectionAsync`, `PromoteProjectionAsync`, and `PromoteReplayAsync`, never calls `NotifyProjectionHintsAsync` even though `ProjectionType` and `TenantId` are available from `receipt.Value.PreviousState ?? receipt.Value.PromotedState`. Pre-existing outside Story 2.18 scope.
-  status: open
+  status: done 2026-12-12
+  resolution: Invoke `NotifyProjectionHintsAsync` fail-open in `EventReplayProjectionActor.RollbackProjectionAsync` after `SaveRebuildStateAsync` succeeds, notifying the restored `PreviousState` (plus `PromotedState` when `ProjectionType` or `TenantId` differs) or `PromotedState` when `PreviousState` is null, while skipping notification on no-op/rejected rollbacks and preserving `OperationCanceledException` propagation. Added focused regression tests in `EventReplayProjectionActorTests`.
 
 ## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01, second pass)
 

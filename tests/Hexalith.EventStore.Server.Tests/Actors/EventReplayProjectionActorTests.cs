@@ -687,6 +687,237 @@ public partial class EventReplayProjectionActorTests {
     }
 
     [Fact]
+    public async Task RollbackProjectionAsync_RestoringPreviousState_PersistsRollbackBeforeNotifying()
+    {
+        (EventReplayProjectionActor actor, IActorStateManager stateManager, IProjectionChangeNotifier notifier, _) = CreateActor();
+        ProjectionState previous = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":1}"""u8.ToArray() };
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":2}"""u8.ToArray() };
+        var receipt = new ProjectionRebuildPromotionReceipt("op-rollback", previous, promoted);
+
+        _ = stateManager.TryGetStateAsync<ProjectionRebuildPromotionReceipt>(
+            EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionRebuildPromotionReceipt>(true, receipt));
+        _ = stateManager.TryGetStateAsync<ProjectionState>(
+            EventReplayProjectionActor.ProjectionStateKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionState>(true, promoted));
+
+        bool rolledBack = await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-rollback"));
+
+        rolledBack.ShouldBeTrue();
+        Received.InOrder(() =>
+        {
+            _ = stateManager.SetStateAsync(
+                EventReplayProjectionActor.ProjectionStateKey,
+                previous,
+                Arg.Any<CancellationToken>());
+            _ = stateManager.RemoveStateAsync(
+                EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey,
+                Arg.Any<CancellationToken>());
+            _ = stateManager.SaveStateAsync(Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync(
+                "counter",
+                TestTenantId,
+                null,
+                Arg.Any<CancellationToken>());
+        });
+        await notifier.Received(1).NotifyProjectionChangedAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<string?>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RollbackProjectionAsync_WithNullPreviousState_NotifiesUsingPromotedStateAfterSave()
+    {
+        (EventReplayProjectionActor actor, IActorStateManager stateManager, IProjectionChangeNotifier notifier, _) = CreateActor();
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with
+        {
+            StateBytes = """{"count":2}"""u8.ToArray(),
+            NotificationGroupScope = "counter-status",
+        };
+        var receipt = new ProjectionRebuildPromotionReceipt("op-rollback-null", null, promoted);
+
+        _ = stateManager.TryGetStateAsync<ProjectionRebuildPromotionReceipt>(
+            EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionRebuildPromotionReceipt>(true, receipt));
+        _ = stateManager.TryGetStateAsync<ProjectionState>(
+            EventReplayProjectionActor.ProjectionStateKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionState>(true, promoted));
+
+        bool rolledBack = await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-rollback-null"));
+
+        rolledBack.ShouldBeTrue();
+        Received.InOrder(() =>
+        {
+            _ = stateManager.RemoveStateAsync(
+                EventReplayProjectionActor.ProjectionStateKey,
+                Arg.Any<CancellationToken>());
+            _ = stateManager.RemoveStateAsync(
+                EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey,
+                Arg.Any<CancellationToken>());
+            _ = stateManager.SaveStateAsync(Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync(
+                "counter",
+                TestTenantId,
+                null,
+                Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Is<ProjectionChangedDetail>(detail =>
+                    detail.ProjectionType == "counter"
+                    && detail.TenantId == TestTenantId
+                    && detail.GroupScope == "counter-status"),
+                Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Fact]
+    public async Task RollbackProjectionAsync_WithDistinctPreviousAndPromotedIdentity_NotifiesBothAfterSave()
+    {
+        (EventReplayProjectionActor actor, IActorStateManager stateManager, IProjectionChangeNotifier notifier, _) = CreateActor();
+        ProjectionState previous = CreateTestState(projectionType: "counter-old", tenantId: "tenant-a") with { StateBytes = """{"count":1}"""u8.ToArray() };
+        ProjectionState promoted = CreateTestState(projectionType: "counter-new", tenantId: "tenant-a") with { StateBytes = """{"count":2}"""u8.ToArray() };
+        var receipt = new ProjectionRebuildPromotionReceipt("op-rollback-distinct", previous, promoted);
+
+        _ = stateManager.TryGetStateAsync<ProjectionRebuildPromotionReceipt>(
+            EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionRebuildPromotionReceipt>(true, receipt));
+        _ = stateManager.TryGetStateAsync<ProjectionState>(
+            EventReplayProjectionActor.ProjectionStateKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionState>(true, promoted));
+
+        bool rolledBack = await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-rollback-distinct"));
+
+        rolledBack.ShouldBeTrue();
+        Received.InOrder(() =>
+        {
+            _ = stateManager.SaveStateAsync(Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync("counter-old", "tenant-a", null, Arg.Any<CancellationToken>());
+            _ = notifier.NotifyProjectionChangedAsync("counter-new", "tenant-a", null, Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Fact]
+    public async Task RollbackProjectionAsync_NoReceipt_DoesNotNotify()
+    {
+        (EventReplayProjectionActor actor, IActorStateManager stateManager, IProjectionChangeNotifier notifier, _) = CreateActor();
+        _ = stateManager.TryGetStateAsync<ProjectionRebuildPromotionReceipt>(
+            EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionRebuildPromotionReceipt>(false, default!));
+
+        bool rolledBack = await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-missing"));
+
+        rolledBack.ShouldBeTrue();
+        await stateManager.DidNotReceiveWithAnyArgs().SaveStateAsync(default);
+        await notifier.DidNotReceiveWithAnyArgs().NotifyProjectionChangedAsync(default!, default!, default, default);
+        await notifier.DidNotReceiveWithAnyArgs().NotifyProjectionChangedAsync(default(ProjectionChangedDetail)!, default(CancellationToken));
+    }
+
+    [Fact]
+    public async Task RollbackProjectionAsync_MismatchedOperationId_DoesNotNotify()
+    {
+        (EventReplayProjectionActor actor, IActorStateManager stateManager, IProjectionChangeNotifier notifier, _) = CreateActor();
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":2}"""u8.ToArray() };
+        var receipt = new ProjectionRebuildPromotionReceipt("op-other", null, promoted);
+
+        _ = stateManager.TryGetStateAsync<ProjectionRebuildPromotionReceipt>(
+            EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey, Arg.Any<CancellationToken>())
+            .Returns(new ConditionalValue<ProjectionRebuildPromotionReceipt>(true, receipt));
+
+        bool rolledBack = await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-rollback"));
+
+        rolledBack.ShouldBeFalse();
+        await stateManager.DidNotReceiveWithAnyArgs().SaveStateAsync(default);
+        await notifier.DidNotReceiveWithAnyArgs().NotifyProjectionChangedAsync(default!, default!, default, default);
+        await notifier.DidNotReceiveWithAnyArgs().NotifyProjectionChangedAsync(default(ProjectionChangedDetail)!, default(CancellationToken));
+    }
+
+    [Fact]
+    public async Task RollbackProjectionAsync_NotificationFailure_IsFailOpenAndKeepsPersistedRollback()
+    {
+        var state = new FaultInjectingActorStateManager();
+        ILogger<EventReplayProjectionActor> logger = Substitute.For<ILogger<EventReplayProjectionActor>>();
+        _ = logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        IETagService eTagService = Substitute.For<IETagService>();
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => throw new InvalidOperationException("notifier unavailable"));
+
+        var host = ActorHost.CreateForTest<EventReplayProjectionActor>(
+            new ActorTestOptions { ActorId = new ActorId(ActorIdString) });
+        var actor = new EventReplayProjectionActor(host, eTagService, notifier, logger);
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState previous = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":1}"""u8.ToArray() };
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":2}"""u8.ToArray() };
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = promoted,
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt("op-rollback-fail-open", previous, promoted),
+        });
+
+        bool rolledBack = await actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-rollback-fail-open"));
+
+        rolledBack.ShouldBeTrue();
+        ProjectionState persisted = state.CommittedState[EventReplayProjectionActor.ProjectionStateKey].ShouldBeOfType<ProjectionState>();
+        persisted.StateBytes.ShouldBe(previous.StateBytes);
+        state.CommittedState.ContainsKey(EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey).ShouldBeFalse();
+        logger.Received(1).Log(
+            LogLevel.Warning,
+            Arg.Is<EventId>(id => id.Id == 1093),
+            Arg.Any<object?>(),
+            Arg.Any<Exception?>(),
+            Arg.Any<Func<object?, Exception?, string>>()!);
+    }
+
+    [Fact]
+    public async Task RollbackProjectionAsync_NotifierThrowsOperationCanceled_RethrowsAfterPersistingAndDoesNotLogFailOpen()
+    {
+        var state = new FaultInjectingActorStateManager();
+        ILogger<EventReplayProjectionActor> logger = Substitute.For<ILogger<EventReplayProjectionActor>>();
+        _ = logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        IETagService eTagService = Substitute.For<IETagService>();
+        IProjectionChangeNotifier notifier = Substitute.For<IProjectionChangeNotifier>();
+        _ = notifier.NotifyProjectionChangedAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(_ => throw new OperationCanceledException("notifier cancelled"));
+
+        var host = ActorHost.CreateForTest<EventReplayProjectionActor>(
+            new ActorTestOptions { ActorId = new ActorId(ActorIdString) });
+        var actor = new EventReplayProjectionActor(host, eTagService, notifier, logger);
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+
+        ProjectionState previous = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":1}"""u8.ToArray() };
+        ProjectionState promoted = CreateTestState(projectionType: "counter") with { StateBytes = """{"count":2}"""u8.ToArray() };
+        await state.SeedCommittedStateAsync(new Dictionary<string, object>
+        {
+            [EventReplayProjectionActor.ProjectionStateKey] = promoted,
+            [EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey] = new ProjectionRebuildPromotionReceipt("op-rollback-oce", previous, promoted),
+        });
+
+        OperationCanceledException exception = await Should.ThrowAsync<OperationCanceledException>(
+            () => actor.RollbackProjectionAsync(new ProjectionRebuildCandidateOperation("op-rollback-oce")));
+
+        _ = exception.ShouldBeAssignableTo<OperationCanceledException>();
+        ProjectionState persisted = state.CommittedState[EventReplayProjectionActor.ProjectionStateKey].ShouldBeOfType<ProjectionState>();
+        persisted.StateBytes.ShouldBe(previous.StateBytes);
+        state.CommittedState.ContainsKey(EventReplayProjectionActor.ProjectionRebuildPromotionReceiptKey).ShouldBeFalse();
+        logger.DidNotReceive().Log(
+            Arg.Any<LogLevel>(),
+            Arg.Is<EventId>(id => id.Id == 1093),
+            Arg.Any<object?>(),
+            Arg.Any<Exception?>(),
+            Arg.Any<Func<object?, Exception?, string>>()!);
+    }
+
+    [Fact]
     public async Task UpdateProjectionAsync_LostCommittedSave_InvalidatesWarmActorCache() {
         var state = new FaultInjectingActorStateManager();
         IETagService eTagService = Substitute.For<IETagService>();
