@@ -126,6 +126,25 @@ public static class EventStoreServerServiceCollectionExtensions {
         });
         services.TryAddSingleton<IIdempotencyAdmissionCoordinator, IdempotencyAdmissionCoordinator>();
         services.TryAddSingleton<IdempotencyTenantLifecyclePurger>();
+        _ = services.AddOptions<CommandPreAdmissionAuthorizationOptions>()
+            .BindConfiguration(CommandPreAdmissionAuthorizationOptions.SectionName)
+            .ValidateOnStart();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IValidateOptions<CommandPreAdmissionAuthorizationOptions>, ValidateCommandPreAdmissionAuthorizationOptions>());
+        services.TryAddTransient<ICommandPreAdmissionAuthorizer>(static provider =>
+        {
+            DaprClient? daprClient = provider.GetService<DaprClient>();
+            return new DaprCommandPreAdmissionAuthorizer(
+                daprClient,
+                provider.GetRequiredService<IHttpClientFactory>(),
+                daprClient is null ? null : provider.GetService<IDomainServiceResolver>(),
+                provider.GetRequiredService<IOptions<CommandPreAdmissionAuthorizationOptions>>(),
+                provider.GetRequiredService<IOptions<DomainServiceOptions>>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<ILogger<DaprCommandPreAdmissionAuthorizer>>(),
+                provider.GetService<IConfiguration>(),
+                provider.GetService<Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority>());
+        });
         services.TryAddScoped<IProjectionActorInvoker, DefaultProjectionActorInvoker>();
         services.TryAddScoped<QueryRouter>(provider => new QueryRouter(
             provider.GetRequiredService<Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority>(),
@@ -188,7 +207,8 @@ public static class EventStoreServerServiceCollectionExtensions {
             provider.GetRequiredService<ILogger<SubmitCommandHandler>>(), provider.GetService<ICommandCorrelationIndex>(),
             provider.GetService<IProjectionActivationOutbox>(), provider.GetService<IIdempotencyAdmissionCoordinator>(),
             provider.GetService<IConfiguration>(), provider.GetRequiredService<Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority>(),
-            provider.GetService<ProjectionActivationWorkerCapability>(), provider.GetService<GovernedCommandDomains>()));
+            provider.GetService<ProjectionActivationWorkerCapability>(), provider.GetService<GovernedCommandDomains>(),
+            provider.GetRequiredService<ICommandPreAdmissionAuthorizer>()));
         // MediatR's assembly scan may precede server registration. Replace only that
         // known default descriptor; consumer concrete and request-handler overrides win.
         foreach (ServiceDescriptor descriptor in services.Where(static descriptor =>

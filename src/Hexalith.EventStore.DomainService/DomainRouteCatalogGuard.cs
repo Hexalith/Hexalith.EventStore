@@ -136,7 +136,10 @@ internal sealed class DomainRouteCatalogGuard(IRouteCatalogAuthority authority, 
     private static string ValidateCommand(CommittedRouteCatalogSnapshot snapshot, string appId, string method, DomainServiceRequest request)
     {
         var command = snapshot.Resolve("command", request.Command.TenantId, request.Command.Domain, request.Command.CommandType);
-        if (command.Target.AppId != appId || command.Target.Method != method)
+        bool methodMatches = command.Target.Method == method
+            || (string.Equals(method, CommandPreAdmissionAuthorizationContract.MethodName, StringComparison.Ordinal)
+                && string.Equals(command.Target.Method, "process", StringComparison.Ordinal));
+        if (command.Target.AppId != appId || !methodMatches)
             throw new RouteCatalogUnavailableException("The command was sent to a different target.");
         if (DomainServiceVersion.Resolve(request.Command, command.Target.ContractVersion) != command.Target.ContractVersion)
             throw new RouteCatalogUnavailableException("A command version override disagrees with the committed target.");
