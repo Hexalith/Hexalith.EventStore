@@ -408,9 +408,8 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
             redirectCount++;
             if (redirectCount > _maxAutomaticRedirections) break;
             bool forceGet = RequiresForceGet(response.StatusCode, request.Method);
-            Uri? previous = request.RequestUri;
             response.Dispose();
-            if (ChangesHostOrScheme(previous, redirectUri)) ClearRedirectAuthentication(request);
+            ClearRedirectAuthentication(request);
             request.RequestUri = redirectUri;
             if (forceGet)
             {
@@ -470,10 +469,11 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
         return false;
     }
 
-    private static bool ChangesHostOrScheme(Uri? current, Uri next) =>
-        current is { IsAbsoluteUri: true } && (!current.Host.Equals(next.Host, StringComparison.OrdinalIgnoreCase)
-            || !current.Scheme.Equals(next.Scheme, StringComparison.OrdinalIgnoreCase));
-
+    /// <summary>
+    /// Mirrors native <see cref="SocketsHttpHandler"/> redirect handling by clearing request
+    /// authentication headers on every followed redirect (including same-host hops) and disabling
+    /// non-cache handler credentials.
+    /// </summary>
     private void ClearRedirectAuthentication(HttpRequestMessage request)
     {
         request.Headers.Authorization = null;

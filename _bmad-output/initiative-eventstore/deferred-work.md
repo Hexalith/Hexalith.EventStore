@@ -6350,6 +6350,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`
   summary: Preserve native Authorization clearing on same-host ordinary redirects in the route catalog HTTP guard.
   evidence: Parent reran the source harness /tmp/catalog-review-harness-k848cut_/bin/Debug/net10.0/harness.dll; native HttpClient removed the bearer on /same to /landing, while RouteCatalogInvocationHandler forwarded it. This separate routing implementation is unchanged from invocation HEAD 7b1df62102efb19da03553a890c62eb5ad6aeafe.
+  status: done 2026-12-13
+  resolution: Removed the `ChangesHostOrScheme` gate before `ClearRedirectAuthentication(request)` in `RouteCatalogInvocationHandler.SendOrdinaryAsync` (and deleted the unused `ChangesHostOrScheme` helper) to match native `System.Net.Http.RedirectHandler`, unconditionally clearing `Authorization` and `Proxy-Authorization` and disabling non-cache handler credentials (`DisableAuth`) on every followed redirect—including same-host, multi-hop, all 3xx redirect codes, and same-host redirects to declared Dapr invocations—while preserving `CredentialCache` re-authentication parity. Native-parity regression tests added in `CatalogTransportIsolationTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`
   summary: Preserve streaming or bounded replay admission for ordinary HTTP bodies wrapped by the route catalog filter.

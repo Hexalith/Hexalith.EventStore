@@ -1374,6 +1374,463 @@ public sealed class CatalogTransportIsolationTests
         authority.ReceivedCalls().ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData(false, false, "request")]
+    [InlineData(false, true, "request")]
+    [InlineData(true, false, "request")]
+    [InlineData(true, true, "request")]
+    [InlineData(false, false, "raw")]
+    [InlineData(false, false, "default")]
+    public async Task SameHostOrdinaryRedirectClearsAuthorizationAndProxyAuthorizationMatchingNativeHttpClient(
+        bool clientHandler,
+        bool synchronous,
+        string headerSource)
+    {
+        string expectedAuth = headerSource == "raw" ? "RawCustomScheme opaque-token-value" : "Bearer same-host-secret";
+        string expectedProxyAuth = "Basic " + Convert.ToBase64String("proxy-user:proxy-pass"u8);
+
+        var observations = new List<(string Label, string Path, bool HasAuth, string AuthValue, bool HasProxyAuth, string ProxyAuthValue)>();
+        string activeLabel = string.Empty;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapGet("/same", (HttpContext context) =>
+        {
+            observations.Add((
+                activeLabel,
+                "/same",
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Request.Headers.Authorization.ToString(),
+                context.Request.Headers.ContainsKey("Proxy-Authorization"),
+                context.Request.Headers.ProxyAuthorization.ToString()));
+            context.Response.StatusCode = (int)HttpStatusCode.Found;
+            context.Response.Headers.Location = "/landing";
+            return Results.Empty;
+        });
+        sink.MapGet("/landing", (HttpContext context) =>
+        {
+            observations.Add((
+                activeLabel,
+                "/landing",
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Request.Headers.Authorization.ToString(),
+                context.Request.Headers.ContainsKey("Proxy-Authorization"),
+                context.Request.Headers.ProxyAuthorization.ToString()));
+            return Results.Ok("landed");
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var baseAddress = new Uri(sink.Urls.Single());
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+
+        HttpStatusCode RunRequest(string label, HttpClient client)
+        {
+            activeLabel = label;
+            if (headerSource == "default")
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "same-host-secret");
+                client.DefaultRequestHeaders.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("proxy-user:proxy-pass"u8));
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/same");
+            if (headerSource == "request")
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "same-host-secret");
+                request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("proxy-user:proxy-pass"u8));
+            }
+            else if (headerSource == "raw")
+            {
+                request.Headers.TryAddWithoutValidation("Authorization", expectedAuth);
+                request.Headers.TryAddWithoutValidation("Proxy-Authorization", expectedProxyAuth);
+            }
+
+            using HttpResponseMessage response = synchronous
+                ? client.Send(request, TestContext.Current.CancellationToken)
+                : client.SendAsync(request, TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            return response.StatusCode;
+        }
+
+        HttpMessageHandler CreatePrimary() => clientHandler
+            ? new HttpClientHandler { AllowAutoRedirect = true }
+            : new SocketsHttpHandler { AllowAutoRedirect = true };
+
+        using var nativeClient = new HttpClient(CreatePrimary()) { BaseAddress = baseAddress };
+        HttpStatusCode nativeStatus = RunRequest("native", nativeClient);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", c => c.BaseAddress = baseAddress)
+            .ConfigurePrimaryHttpMessageHandler(CreatePrimary);
+        using var provider = services.BuildServiceProvider();
+        using var guardedClient = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+        HttpStatusCode guardedStatus = RunRequest("guarded", guardedClient);
+
+        nativeStatus.ShouldBe(HttpStatusCode.OK);
+        guardedStatus.ShouldBe(nativeStatus);
+
+        var nativeStart = observations.Single(entry => entry.Label == "native" && entry.Path == "/same");
+        var nativeLanding = observations.Single(entry => entry.Label == "native" && entry.Path == "/landing");
+        var guardedStart = observations.Single(entry => entry.Label == "guarded" && entry.Path == "/same");
+        var guardedLanding = observations.Single(entry => entry.Label == "guarded" && entry.Path == "/landing");
+
+        nativeStart.HasAuth.ShouldBeTrue();
+        nativeStart.AuthValue.ShouldBe(expectedAuth);
+        nativeStart.HasProxyAuth.ShouldBeTrue();
+        nativeStart.ProxyAuthValue.ShouldBe(expectedProxyAuth);
+        guardedStart.HasAuth.ShouldBe(nativeStart.HasAuth);
+        guardedStart.AuthValue.ShouldBe(nativeStart.AuthValue);
+        guardedStart.HasProxyAuth.ShouldBe(nativeStart.HasProxyAuth);
+        guardedStart.ProxyAuthValue.ShouldBe(nativeStart.ProxyAuthValue);
+
+        nativeLanding.HasAuth.ShouldBeFalse();
+        nativeLanding.HasProxyAuth.ShouldBeFalse();
+        guardedLanding.HasAuth.ShouldBe(nativeLanding.HasAuth);
+        guardedLanding.HasProxyAuth.ShouldBe(nativeLanding.HasProxyAuth);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.MultipleChoices)]
+    [InlineData(HttpStatusCode.Moved)]
+    [InlineData(HttpStatusCode.Found)]
+    [InlineData(HttpStatusCode.SeeOther)]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    [InlineData(HttpStatusCode.PermanentRedirect)]
+    public async Task SameHostOrdinaryRedirectClearsAuthorizationAcrossAllRedirectStatusCodes(HttpStatusCode redirectStatus)
+    {
+        var observations = new List<(string Label, string Path, string Method, bool HasAuth, bool HasProxyAuth)>();
+        string activeLabel = string.Empty;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapPost("/same", (HttpContext context) =>
+        {
+            observations.Add((
+                activeLabel,
+                "/same",
+                context.Request.Method,
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Request.Headers.ContainsKey("Proxy-Authorization")));
+            context.Response.StatusCode = (int)redirectStatus;
+            context.Response.Headers.Location = "/landing";
+            return Results.Empty;
+        });
+        sink.MapMethods("/landing", ["GET", "POST"], (HttpContext context) =>
+        {
+            observations.Add((
+                activeLabel,
+                "/landing",
+                context.Request.Method,
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Request.Headers.ContainsKey("Proxy-Authorization")));
+            return Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var baseAddress = new Uri(sink.Urls.Single());
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+
+        async Task<HttpStatusCode> SendAsync(string label, HttpClient client)
+        {
+            activeLabel = label;
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/same")
+            {
+                Content = new StringContent("payload", Encoding.UTF8, "text/plain"),
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "status-code-secret");
+            request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
+            using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            return response.StatusCode;
+        }
+
+        using var nativeClient = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = true }) { BaseAddress = baseAddress };
+        HttpStatusCode nativeStatus = await SendAsync("native", nativeClient);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", c => c.BaseAddress = baseAddress)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = true });
+        using var provider = services.BuildServiceProvider();
+        using var guardedClient = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+        HttpStatusCode guardedStatus = await SendAsync("guarded", guardedClient);
+
+        nativeStatus.ShouldBe(HttpStatusCode.NoContent);
+        guardedStatus.ShouldBe(nativeStatus);
+
+        var nativeStart = observations.Single(entry => entry.Label == "native" && entry.Path == "/same");
+        var nativeLanding = observations.Single(entry => entry.Label == "native" && entry.Path == "/landing");
+        var guardedStart = observations.Single(entry => entry.Label == "guarded" && entry.Path == "/same");
+        var guardedLanding = observations.Single(entry => entry.Label == "guarded" && entry.Path == "/landing");
+
+        nativeStart.HasAuth.ShouldBeTrue();
+        nativeStart.HasProxyAuth.ShouldBeTrue();
+        guardedStart.HasAuth.ShouldBe(nativeStart.HasAuth);
+        guardedStart.HasProxyAuth.ShouldBe(nativeStart.HasProxyAuth);
+
+        nativeLanding.HasAuth.ShouldBeFalse();
+        nativeLanding.HasProxyAuth.ShouldBeFalse();
+        guardedLanding.Method.ShouldBe(nativeLanding.Method);
+        guardedLanding.HasAuth.ShouldBe(nativeLanding.HasAuth);
+        guardedLanding.HasProxyAuth.ShouldBe(nativeLanding.HasProxyAuth);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task SameHostMultiHopOrdinaryRedirectClearsAuthorizationOnFirstHopMatchingNativeHttpClient()
+    {
+        var observations = new List<(string Label, string Path, bool HasAuth, bool HasProxyAuth)>();
+        string activeLabel = string.Empty;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapPost("/start", (HttpContext context) =>
+        {
+            observations.Add((
+                activeLabel,
+                "/start",
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Request.Headers.ContainsKey("Proxy-Authorization")));
+            context.Response.StatusCode = (int)HttpStatusCode.TemporaryRedirect;
+            context.Response.Headers.Location = "/middle";
+            return Results.Empty;
+        });
+        sink.MapPost("/middle", (HttpContext context) =>
+        {
+            observations.Add((
+                activeLabel,
+                "/middle",
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Request.Headers.ContainsKey("Proxy-Authorization")));
+            context.Response.StatusCode = (int)HttpStatusCode.Found;
+            context.Response.Headers.Location = "/landing";
+            return Results.Empty;
+        });
+        sink.MapGet("/landing", (HttpContext context) =>
+        {
+            observations.Add((
+                activeLabel,
+                "/landing",
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Request.Headers.ContainsKey("Proxy-Authorization")));
+            return Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var baseAddress = new Uri(sink.Urls.Single());
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+
+        async Task<HttpStatusCode> SendAsync(string label, HttpClient client)
+        {
+            activeLabel = label;
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/start");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "multi-hop-secret");
+            request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
+            using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            return response.StatusCode;
+        }
+
+        using var nativeClient = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = true }) { BaseAddress = baseAddress };
+        HttpStatusCode nativeStatus = await SendAsync("native", nativeClient);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", c => c.BaseAddress = baseAddress)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = true });
+        using var provider = services.BuildServiceProvider();
+        using var guardedClient = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+        HttpStatusCode guardedStatus = await SendAsync("guarded", guardedClient);
+
+        nativeStatus.ShouldBe(HttpStatusCode.NoContent);
+        guardedStatus.ShouldBe(nativeStatus);
+
+        var nativeHops = observations.Where(entry => entry.Label == "native").Select(entry => (entry.Path, entry.HasAuth, entry.HasProxyAuth)).ToArray();
+        var guardedHops = observations.Where(entry => entry.Label == "guarded").Select(entry => (entry.Path, entry.HasAuth, entry.HasProxyAuth)).ToArray();
+
+        nativeHops.ShouldBe(
+        [
+            ("/start", true, true),
+            ("/middle", false, false),
+            ("/landing", false, false),
+        ]);
+        guardedHops.ShouldBe(nativeHops);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameHostOrdinaryRedirectCredentialsBehaviorMatchesNativeSocketsHttpHandler(bool useCredentialCache)
+    {
+        string expectedBasic = "Basic " + Convert.ToBase64String("cred-user:cred-pass"u8);
+        var protectedAuthHeaders = new List<(string Label, string AuthHeader)>();
+        string activeLabel = string.Empty;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapGet("/same", (HttpContext context) =>
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.Found;
+            context.Response.Headers.Location = "/protected";
+            return Results.Empty;
+        });
+        sink.MapGet("/protected", (HttpContext context) =>
+        {
+            string auth = context.Request.Headers.Authorization.ToString();
+            protectedAuthHeaders.Add((activeLabel, auth));
+            if (string.Equals(auth, expectedBasic, StringComparison.Ordinal))
+            {
+                return Results.Ok("authenticated");
+            }
+
+            context.Response.Headers.WWWAuthenticate = "Basic realm=\"test\"";
+            return Results.Unauthorized();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var baseAddress = new Uri(sink.Urls.Single());
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+
+        ICredentials CreateCredentials()
+        {
+            var networkCredential = new NetworkCredential("cred-user", "cred-pass");
+            if (!useCredentialCache)
+            {
+                return networkCredential;
+            }
+
+            var cache = new CredentialCache();
+            cache.Add(baseAddress, "Basic", networkCredential);
+            return cache;
+        }
+
+        async Task<HttpStatusCode> SendAsync(string label, HttpClient client)
+        {
+            activeLabel = label;
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/same");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "initial-bearer-secret");
+            using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            return response.StatusCode;
+        }
+
+        using var nativeClient = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = true,
+            Credentials = CreateCredentials(),
+        })
+        {
+            BaseAddress = baseAddress,
+        };
+        HttpStatusCode nativeStatus = await SendAsync("native", nativeClient);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", c => c.BaseAddress = baseAddress)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = true,
+                Credentials = CreateCredentials(),
+            });
+        using var provider = services.BuildServiceProvider();
+        using var guardedClient = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+        HttpStatusCode guardedStatus = await SendAsync("guarded", guardedClient);
+
+        HttpStatusCode expectedStatus = useCredentialCache ? HttpStatusCode.OK : HttpStatusCode.Unauthorized;
+        nativeStatus.ShouldBe(expectedStatus);
+        guardedStatus.ShouldBe(nativeStatus);
+
+        string[] nativeProtected = protectedAuthHeaders.Where(entry => entry.Label == "native").Select(entry => entry.AuthHeader).ToArray();
+        string[] guardedProtected = protectedAuthHeaders.Where(entry => entry.Label == "guarded").Select(entry => entry.AuthHeader).ToArray();
+
+        if (useCredentialCache)
+        {
+            nativeProtected.ShouldBe([string.Empty, expectedBasic]);
+        }
+        else
+        {
+            nativeProtected.ShouldBe([string.Empty]);
+        }
+
+        guardedProtected.ShouldBe(nativeProtected);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task SameHostOrdinaryRedirectToDeclaredDaprInvocationStripsOriginAuthorization()
+    {
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        string declaredPath = $"/v1.0/invoke/{target.AppId}/method/{target.Method}";
+
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        string? startAuthorization = null;
+        string? declaredRootHeader = null;
+        bool declaredHadAuthorization = true;
+        bool declaredHadProxyAuthorization = true;
+        int declaredHits = 0;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapPost("/same", (HttpContext context) =>
+        {
+            startAuthorization = context.Request.Headers.Authorization.ToString();
+            context.Response.StatusCode = (int)HttpStatusCode.TemporaryRedirect;
+            context.Response.Headers.Location = declaredPath;
+            return Results.Empty;
+        });
+        sink.MapPost(declaredPath, (HttpContext context) =>
+        {
+            declaredHits++;
+            declaredRootHeader = context.Request.Headers[RouteCatalogInvocationHandler.RootHeader].ToString();
+            declaredHadAuthorization = context.Request.Headers.ContainsKey("Authorization");
+            declaredHadProxyAuthorization = context.Request.Headers.ContainsKey("Proxy-Authorization");
+            return Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", client => client.BaseAddress = new Uri(sink.Urls.Single()))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = true });
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/same");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "same-host-origin-secret");
+        request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, "caller-root");
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "999");
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        startAuthorization.ShouldBe("Bearer same-host-origin-secret");
+        declaredHits.ShouldBe(1);
+        declaredRootHeader.ShouldBe(fixture.Candidate().RootDigest);
+        declaredHadAuthorization.ShouldBeFalse();
+        declaredHadProxyAuthorization.ShouldBeFalse();
+        authority.ReceivedCalls().Count().ShouldBe(1);
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
+
     private static SocketsHttpHandler CreateLoopbackSocketsHandler(int port) => new()
     {
         AllowAutoRedirect = true,
