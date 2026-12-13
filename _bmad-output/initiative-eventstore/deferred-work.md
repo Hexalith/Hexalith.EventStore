@@ -6392,6 +6392,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`
   summary: Prevent discarded POST content from reappearing on a later GET redirect.
   evidence: Resumption B3, medium: RouteCatalogInvocationHandler clears request.Content on forceGet but retains replayable; a later 307 recreates the original POST bytes on GET. This routing implementation is independent of bounded captured identity.
+  status: done 2026-12-13
+  resolution: Updated `RouteCatalogInvocationHandler.SendOrdinaryAsync` to dispose `request.Content` and clear `replayable = null` whenever `forceGet` converts a redirecting request to `GET` (and dispose superseded replayable content on method-preserving redirects), preventing subsequent 307/308 redirects—including chains transitioning into a same-host catalog-fenced Dapr route—from recreating discarded body bytes or content headers while still preserving body and content headers across consecutive method-preserving 307/308 chains. Regression tests added in `CatalogTransportIsolationTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`
   summary: Qualify whether response-header completion releases catalog fences before remote work ends (unverified medium).

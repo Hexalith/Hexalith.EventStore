@@ -409,10 +409,16 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
             if (forceGet)
             {
                 request.Method = HttpMethod.Get;
+                request.Content?.Dispose();
                 request.Content = null;
+                replayable = null;
                 if (request.Headers.TransferEncodingChunked == true) request.Headers.TransferEncodingChunked = false;
             }
-            else if (replayable is { } captured) request.Content = CreateReplayableContent(captured.Bytes, captured.Headers);
+            else if (replayable is { } captured)
+            {
+                request.Content?.Dispose();
+                request.Content = CreateReplayableContent(captured.Bytes, captured.Headers);
+            }
             if (IsSameHost(previous, redirectUri) && RequiresCatalogFence(request))
                 return await SendAsync(request, cancellationToken).ConfigureAwait(false);
             response = await transport.SendAsync(request, cancellationToken).ConfigureAwait(false);

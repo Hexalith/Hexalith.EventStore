@@ -511,4 +511,321 @@ public sealed class CatalogTransportIsolationTests
 
         authority.ReceivedCalls().ShouldBeEmpty();
     }
+
+    [Theory]
+    [InlineData("POST", HttpStatusCode.SeeOther, HttpStatusCode.TemporaryRedirect)]
+    [InlineData("POST", HttpStatusCode.Found, HttpStatusCode.PermanentRedirect)]
+    [InlineData("POST", HttpStatusCode.Moved, HttpStatusCode.TemporaryRedirect)]
+    [InlineData("PUT", HttpStatusCode.SeeOther, HttpStatusCode.TemporaryRedirect)]
+    [InlineData("POST", HttpStatusCode.MultipleChoices, HttpStatusCode.PermanentRedirect)]
+    public async Task ForceGetRedirectDiscardsReplayableContentAcrossLaterPreservingRedirects(
+        string initialMethod,
+        HttpStatusCode forceGetStatus,
+        HttpStatusCode preservingStatus)
+    {
+        const string payload = "{\"secret\":\"drop-me\"}";
+        const string customHeaderName = "X-Original-Payload";
+        const string customHeaderValue = "orig-payload-tag";
+
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        string? hop1Method = null, hop1Body = null, hop1ContentType = null, hop1CustomHeader = null;
+        string? hop2Method = null, hop2Body = null, hop2ContentType = null;
+        bool hop2HasContentLength = true, hop2HasContentType = true, hop2HasCustomHeader = true, hop2HasTransferEncoding = true;
+        string? finalMethod = null, finalBody = null, finalContentType = null;
+        bool finalHasContentLength = true, finalHasContentType = true, finalHasCustomHeader = true, finalHasTransferEncoding = true;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapMethods("/start", [initialMethod], async (HttpContext context) =>
+        {
+            hop1Method = context.Request.Method;
+            using var reader = new StreamReader(context.Request.Body);
+            hop1Body = await reader.ReadToEndAsync(context.RequestAborted);
+            hop1ContentType = context.Request.ContentType;
+            hop1CustomHeader = context.Request.Headers[customHeaderName].ToString();
+            context.Response.StatusCode = (int)forceGetStatus;
+            context.Response.Headers.Location = "/hop-two";
+            return Results.Empty;
+        });
+        sink.MapGet("/hop-two", async (HttpContext context) =>
+        {
+            hop2Method = context.Request.Method;
+            using var reader = new StreamReader(context.Request.Body);
+            hop2Body = await reader.ReadToEndAsync(context.RequestAborted);
+            hop2ContentType = context.Request.ContentType;
+            hop2HasContentLength = context.Request.Headers.ContainsKey("Content-Length") || context.Request.ContentLength is not null;
+            hop2HasContentType = context.Request.Headers.ContainsKey("Content-Type");
+            hop2HasCustomHeader = context.Request.Headers.ContainsKey(customHeaderName);
+            hop2HasTransferEncoding = context.Request.Headers.ContainsKey("Transfer-Encoding");
+            context.Response.StatusCode = (int)preservingStatus;
+            context.Response.Headers.Location = "/final";
+            return Results.Empty;
+        });
+        sink.MapGet("/final", async (HttpContext context) =>
+        {
+            finalMethod = context.Request.Method;
+            using var reader = new StreamReader(context.Request.Body);
+            finalBody = await reader.ReadToEndAsync(context.RequestAborted);
+            finalContentType = context.Request.ContentType;
+            finalHasContentLength = context.Request.Headers.ContainsKey("Content-Length") || context.Request.ContentLength is not null;
+            finalHasContentType = context.Request.Headers.ContainsKey("Content-Type");
+            finalHasCustomHeader = context.Request.Headers.ContainsKey(customHeaderName);
+            finalHasTransferEncoding = context.Request.Headers.ContainsKey("Transfer-Encoding");
+            return Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", client => client.BaseAddress = new Uri(sink.Urls.Single()))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = true });
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+
+        using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+        content.Headers.TryAddWithoutValidation(customHeaderName, customHeaderValue);
+        using var request = new HttpRequestMessage(new HttpMethod(initialMethod), "/start") { Content = content };
+        request.Headers.TransferEncodingChunked = true;
+
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        hop1Method.ShouldBe(initialMethod);
+        hop1Body.ShouldBe(payload);
+        hop1ContentType.ShouldBe("application/json; charset=utf-8");
+        hop1CustomHeader.ShouldBe(customHeaderValue);
+
+        hop2Method.ShouldBe("GET");
+        hop2Body.ShouldBeEmpty();
+        hop2ContentType.ShouldBeNull();
+        hop2HasContentLength.ShouldBeFalse();
+        hop2HasContentType.ShouldBeFalse();
+        hop2HasCustomHeader.ShouldBeFalse();
+        hop2HasTransferEncoding.ShouldBeFalse();
+
+        finalMethod.ShouldBe("GET");
+        finalBody.ShouldBeEmpty();
+        finalContentType.ShouldBeNull();
+        finalHasContentLength.ShouldBeFalse();
+        finalHasContentType.ShouldBeFalse();
+        finalHasCustomHeader.ShouldBeFalse();
+        finalHasTransferEncoding.ShouldBeFalse();
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ConsecutiveMethodPreservingRedirectsPreserveBodyAndContentHeadersUntilForceGet()
+    {
+        const string payload = "{\"keep\":\"across-307-and-308\"}";
+        const string customHeaderName = "X-Payload-Tag";
+        const string customHeaderValue = "preserve-me";
+        long expectedLength = Encoding.UTF8.GetByteCount(payload);
+
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        var observedPosts = new List<(string Path, string Method, string Body, string? ContentType, long? ContentLength, string CustomHeader)>();
+        string? afterDropMethod = null, afterDropBody = null, afterDropContentType = null;
+        bool afterDropHasContentLength = true, afterDropHasCustomHeader = true;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapPost("/preserve-start", async (HttpContext context) =>
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            observedPosts.Add((
+                context.Request.Path.Value!,
+                context.Request.Method,
+                await reader.ReadToEndAsync(context.RequestAborted),
+                context.Request.ContentType,
+                context.Request.ContentLength,
+                context.Request.Headers[customHeaderName].ToString()));
+            context.Response.StatusCode = (int)HttpStatusCode.TemporaryRedirect;
+            context.Response.Headers.Location = "/preserve-hop-two";
+            return Results.Empty;
+        });
+        sink.MapPost("/preserve-hop-two", async (HttpContext context) =>
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            observedPosts.Add((
+                context.Request.Path.Value!,
+                context.Request.Method,
+                await reader.ReadToEndAsync(context.RequestAborted),
+                context.Request.ContentType,
+                context.Request.ContentLength,
+                context.Request.Headers[customHeaderName].ToString()));
+            context.Response.StatusCode = (int)HttpStatusCode.PermanentRedirect;
+            context.Response.Headers.Location = "/preserve-final";
+            return Results.Empty;
+        });
+        sink.MapPost("/preserve-final", async (HttpContext context) =>
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            observedPosts.Add((
+                context.Request.Path.Value!,
+                context.Request.Method,
+                await reader.ReadToEndAsync(context.RequestAborted),
+                context.Request.ContentType,
+                context.Request.ContentLength,
+                context.Request.Headers[customHeaderName].ToString()));
+            return Results.NoContent();
+        });
+        sink.MapPost("/mixed-start", () => Results.Redirect("/mixed-drop", preserveMethod: true));
+        sink.MapPost("/mixed-drop", async (HttpContext context) =>
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            observedPosts.Add((
+                context.Request.Path.Value!,
+                context.Request.Method,
+                await reader.ReadToEndAsync(context.RequestAborted),
+                context.Request.ContentType,
+                context.Request.ContentLength,
+                context.Request.Headers[customHeaderName].ToString()));
+            context.Response.StatusCode = (int)HttpStatusCode.SeeOther;
+            context.Response.Headers.Location = "/mixed-get-hop";
+            return Results.Empty;
+        });
+        sink.MapGet("/mixed-get-hop", (HttpContext context) =>
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.TemporaryRedirect;
+            context.Response.Headers.Location = "/mixed-final-get";
+            return Results.Empty;
+        });
+        sink.MapGet("/mixed-final-get", async (HttpContext context) =>
+        {
+            afterDropMethod = context.Request.Method;
+            using var reader = new StreamReader(context.Request.Body);
+            afterDropBody = await reader.ReadToEndAsync(context.RequestAborted);
+            afterDropContentType = context.Request.ContentType;
+            afterDropHasContentLength = context.Request.Headers.ContainsKey("Content-Length") || context.Request.ContentLength is not null;
+            afterDropHasCustomHeader = context.Request.Headers.ContainsKey(customHeaderName);
+            return Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", client => client.BaseAddress = new Uri(sink.Urls.Single()))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = true });
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+
+        using (var content = new StringContent(payload, Encoding.UTF8, "application/json"))
+        {
+            content.Headers.TryAddWithoutValidation(customHeaderName, customHeaderValue);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/preserve-start") { Content = content };
+            using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        }
+
+        using (var mixedContent = new StringContent(payload, Encoding.UTF8, "application/json"))
+        {
+            mixedContent.Headers.TryAddWithoutValidation(customHeaderName, customHeaderValue);
+            using var mixedRequest = new HttpRequestMessage(HttpMethod.Post, "/mixed-start") { Content = mixedContent };
+            using var mixedResponse = await client.SendAsync(mixedRequest, TestContext.Current.CancellationToken);
+            mixedResponse.StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        }
+
+        observedPosts.Count.ShouldBe(4);
+        observedPosts.Select(entry => entry.Path).ShouldBe(["/preserve-start", "/preserve-hop-two", "/preserve-final", "/mixed-drop"]);
+        foreach (var entry in observedPosts)
+        {
+            entry.Method.ShouldBe("POST");
+            entry.Body.ShouldBe(payload);
+            entry.ContentType.ShouldBe("application/json; charset=utf-8");
+            entry.ContentLength.ShouldBe(expectedLength);
+            entry.CustomHeader.ShouldBe(customHeaderValue);
+        }
+
+        afterDropMethod.ShouldBe("GET");
+        afterDropBody.ShouldBeEmpty();
+        afterDropContentType.ShouldBeNull();
+        afterDropHasContentLength.ShouldBeFalse();
+        afterDropHasCustomHeader.ShouldBeFalse();
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ForceGetFollowedByTemporaryRedirectToCatalogFencedRouteDoesNotRecreateBody()
+    {
+        const string payload = "{\"secret\":\"must-not-reappear-on-dapr-get\"}";
+        const string customHeaderName = "X-Original-Payload";
+
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        string declaredPath = $"/v1.0/invoke/{target.AppId}/method/{target.Method}";
+
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        int declaredHits = 0;
+        string? daprMethod = null, daprBody = null, daprContentType = null, daprRootHeader = null;
+        bool daprHasContentLength = true, daprHasContentType = true, daprHasCustomHeader = true, daprHasTransferEncoding = true;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapPost("/ordinary-start", (HttpContext context) =>
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.SeeOther;
+            context.Response.Headers.Location = "/ordinary-mid";
+            return Results.Empty;
+        });
+        sink.MapGet("/ordinary-mid", (HttpContext context) =>
+        {
+            context.Response.StatusCode = (int)HttpStatusCode.TemporaryRedirect;
+            context.Response.Headers.Location = declaredPath;
+            return Results.Empty;
+        });
+        sink.MapGet(declaredPath, async (HttpContext context) =>
+        {
+            declaredHits++;
+            daprMethod = context.Request.Method;
+            daprRootHeader = context.Request.Headers[RouteCatalogInvocationHandler.RootHeader].ToString();
+            using var reader = new StreamReader(context.Request.Body);
+            daprBody = await reader.ReadToEndAsync(context.RequestAborted);
+            daprContentType = context.Request.ContentType;
+            daprHasContentLength = context.Request.Headers.ContainsKey("Content-Length") || context.Request.ContentLength is not null;
+            daprHasContentType = context.Request.Headers.ContainsKey("Content-Type");
+            daprHasCustomHeader = context.Request.Headers.ContainsKey(customHeaderName);
+            daprHasTransferEncoding = context.Request.Headers.ContainsKey("Transfer-Encoding");
+            return Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation", client => client.BaseAddress = new Uri(sink.Urls.Single()))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = true });
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+
+        using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+        content.Headers.TryAddWithoutValidation(customHeaderName, "leak-check");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/ordinary-start") { Content = content };
+        request.Headers.TransferEncodingChunked = true;
+
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        declaredHits.ShouldBe(1);
+        daprMethod.ShouldBe("GET");
+        daprRootHeader.ShouldBe(fixture.Candidate().RootDigest);
+        daprBody.ShouldBeEmpty();
+        daprContentType.ShouldBeNull();
+        daprHasContentLength.ShouldBeFalse();
+        daprHasContentType.ShouldBeFalse();
+        daprHasCustomHeader.ShouldBeFalse();
+        daprHasTransferEncoding.ShouldBeFalse();
+        authority.ReceivedCalls().Count().ShouldBe(1);
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
 }
