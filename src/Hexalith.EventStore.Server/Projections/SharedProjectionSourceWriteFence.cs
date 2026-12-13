@@ -8,6 +8,9 @@ namespace Hexalith.EventStore.Server.Projections;
 /// <summary>Domains whose source writes are covered by the mandatory shared-rebuild roster.</summary>
 public sealed class SharedProjectionSourceCaptureOptions
 {
+    /// <summary>Gets the configuration section name for shared-projection source capture options.</summary>
+    public const string SectionName = "EventStore:SharedProjectionSourceCapture";
+
     /// <summary>Gets or sets exact domain names that require installed roster registration.</summary>
     public string[] EnabledDomains { get; set; } = [];
 

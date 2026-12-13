@@ -249,8 +249,15 @@ public static class EventStoreServerServiceCollectionExtensions {
         services.TryAddSingleton<IProjectionDeliveryCutover, ProjectionDeliveryCutover>();
         services.TryAddSingleton<IProjectionLifecycleGateway, DaprProjectionLifecycleGateway>();
         services.TryAddSingleton<IProjectionRebuildWriteGateway, DaprProjectionRebuildWriteGateway>();
+        IConfigurationSection sharedProjectionSourceCaptureSection =
+            configuration.GetSection(SharedProjectionSourceCaptureOptions.SectionName);
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IValidateOptions<SharedProjectionSourceCaptureOptions>, SharedProjectionSourceCaptureOptionsValidator>());
         _ = services.AddOptions<SharedProjectionSourceCaptureOptions>()
-            .Bind(configuration.GetSection("EventStore:SharedProjectionSourceCapture"))
+            .Bind(sharedProjectionSourceCaptureSection)
+            .Validate(
+                _ => IsValidSharedProjectionSourceCaptureSection(sharedProjectionSourceCaptureSection),
+                $"{SharedProjectionSourceCaptureOptions.SectionName} only supports {nameof(SharedProjectionSourceCaptureOptions.EnabledDomains)} as an array of scalar domain names.")
             .ValidateOnStart();
         services.TryAddSingleton<ISharedProjectionSourceWriteFence, DaprSharedProjectionSourceWriteFence>();
         services.TryAddSingleton<ISharedProjectionRebuildGateway, DaprSharedProjectionRebuildGateway>();
@@ -408,6 +415,36 @@ public static class EventStoreServerServiceCollectionExtensions {
         });
 
         return services;
+    }
+
+    private static bool IsValidSharedProjectionSourceCaptureSection(IConfigurationSection section) {
+        if (section.Value is not null) {
+            return false;
+        }
+
+        foreach (IConfigurationSection child in section.GetChildren()) {
+            if (!string.Equals(
+                child.Key,
+                nameof(SharedProjectionSourceCaptureOptions.EnabledDomains),
+                StringComparison.OrdinalIgnoreCase)) {
+                return false;
+            }
+
+            bool hasEntries = false;
+            foreach (IConfigurationSection entry in child.GetChildren()) {
+                hasEntries = true;
+                if (entry.Value is null || entry.GetChildren().Any()) {
+                    return false;
+                }
+            }
+
+            // JsonConfigurationProvider represents an empty JSON array ("EnabledDomains": []) as Value == "" with no children.
+            if (child.Value is not null && (hasEntries || child.Value.Length > 0)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 
