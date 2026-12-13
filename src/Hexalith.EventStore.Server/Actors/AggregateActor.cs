@@ -2439,171 +2439,187 @@ public partial class AggregateActor(
             await erasureFence.BeginWriteAsync(identity, erasureIntentId, isErasure: true).ConfigureAwait(false);
         }
 
-        ConditionalValue<TrustedEffectEvidenceIndex> savedIndex = await StateManager
-            .TryGetStateAsync<TrustedEffectEvidenceIndex>(TrustedEffectEvidenceIndex.StateName)
-            .ConfigureAwait(false);
-        TrustedEffectEvidenceIndex index = savedIndex.HasValue
-            ? savedIndex.Value : new TrustedEffectEvidenceIndex([], []);
-        string[] expectedReceiptKeys = request.EffectIds.Select(static effectId => "effect_receipt_" + effectId).ToArray();
-        if (index.ReceiptKeys.Except(expectedReceiptKeys, StringComparer.Ordinal).Any()
-            || index.CollisionKeys.Any(key => !request.EffectIds.Any(effectId =>
-                key.StartsWith("effect_collision_" + effectId + "_", StringComparison.Ordinal))))
+        try
         {
-            throw new InvalidOperationException("Trusted effect erasure inventory is incomplete.");
-        }
-
-        foreach (string receiptKey in expectedReceiptKeys.Except(index.ReceiptKeys, StringComparer.Ordinal))
-        {
-            if (await StateManager.ContainsStateAsync(receiptKey).ConfigureAwait(false))
+            ConditionalValue<TrustedEffectEvidenceIndex> savedIndex = await StateManager
+                .TryGetStateAsync<TrustedEffectEvidenceIndex>(TrustedEffectEvidenceIndex.StateName)
+                .ConfigureAwait(false);
+            TrustedEffectEvidenceIndex index = savedIndex.HasValue
+                ? savedIndex.Value : new TrustedEffectEvidenceIndex([], []);
+            string[] expectedReceiptKeys = request.EffectIds.Select(static effectId => "effect_receipt_" + effectId).ToArray();
+            if (index.ReceiptKeys.Except(expectedReceiptKeys, StringComparer.Ordinal).Any()
+                || index.CollisionKeys.Any(key => !request.EffectIds.Any(effectId =>
+                    key.StartsWith("effect_collision_" + effectId + "_", StringComparison.Ordinal))))
             {
-                throw new InvalidOperationException("Trusted effect receipt is missing from its durable index.");
+                throw new InvalidOperationException("Trusted effect erasure inventory is incomplete.");
             }
-        }
 
-        ConditionalValue<UnpublishedPublicationIndex> publication = await StateManager
-            .TryGetStateAsync<UnpublishedPublicationIndex>(UnpublishedPublicationIndex.StateKey)
-            .ConfigureAwait(false);
-        ConditionalValue<int> pending = await StateManager.TryGetStateAsync<int>(PendingCommandCountKey)
-            .ConfigureAwait(false);
-        if ((publication.HasValue && publication.Value.Entries.Count != 0)
-            || (pending.HasValue && pending.Value != 0))
-        {
-            throw new InvalidOperationException("Aggregate publication or command work remains pending.");
-        }
+            foreach (string receiptKey in expectedReceiptKeys.Except(index.ReceiptKeys, StringComparer.Ordinal))
+            {
+                if (await StateManager.ContainsStateAsync(receiptKey).ConfigureAwait(false))
+                {
+                    throw new InvalidOperationException("Trusted effect receipt is missing from its durable index.");
+                }
+            }
 
-        string sourceErasureOperation = SourceErasureOperation(identity);
-        ConditionalValue<AggregateMetadata> sourceMetadata = await StateManager
-            .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey).ConfigureAwait(false);
-        if (sourceMetadata.HasValue
-            && (sourceMetadata.Value.CurrentSequence < 0 || sourceMetadata.Value.StateRevision is < 0 or long.MaxValue))
-        {
-            throw new InvalidOperationException("Aggregate stream metadata is corrupt.");
-        }
+            ConditionalValue<UnpublishedPublicationIndex> publication = await StateManager
+                .TryGetStateAsync<UnpublishedPublicationIndex>(UnpublishedPublicationIndex.StateKey)
+                .ConfigureAwait(false);
+            ConditionalValue<int> pending = await StateManager.TryGetStateAsync<int>(PendingCommandCountKey)
+                .ConfigureAwait(false);
+            if ((publication.HasValue && publication.Value.Entries.Count != 0)
+                || (pending.HasValue && pending.Value != 0))
+            {
+                throw new InvalidOperationException("Aggregate publication or command work remains pending.");
+            }
 
-        TrustedEffectErasureProgress progress = savedProgress.HasValue
-            ? savedProgress.Value with { CapabilityNonce = request.Nonce }
-            : new TrustedEffectErasureProgress(0, 1, Completed: false, request.Nonce);
-        bool erasurePending = sourceMetadata.HasValue && sourceMetadata.Value.SourceErasurePending;
-        if (!erasurePending || !savedProgress.HasValue)
-        {
-            // Preparing progress does not freeze the head. If that first save committed but
-            // setting SourceErasurePending conflicted, bind the resumed cursor to the newer
-            // head before attempting the pending mark against the same metadata revision.
-            long lastSequence = sourceMetadata.HasValue ? sourceMetadata.Value.CurrentSequence : 0;
-            if (lastSequence < progress.LastSequence)
+            string sourceErasureOperation = SourceErasureOperation(identity);
+            ConditionalValue<AggregateMetadata> sourceMetadata = await StateManager
+                .TryGetStateAsync<AggregateMetadata>(identity.MetadataKey).ConfigureAwait(false);
+            if (sourceMetadata.HasValue
+                && (sourceMetadata.Value.CurrentSequence < 0 || sourceMetadata.Value.StateRevision is < 0 or long.MaxValue))
             {
                 throw new InvalidOperationException("Aggregate stream metadata is corrupt.");
             }
 
-            long lastGlobalPosition = progress.LastGlobalPosition;
-            if (lastSequence > 0 && erasureFence is not null
-                && (lastSequence != progress.LastSequence || lastGlobalPosition <= 0))
+            TrustedEffectErasureProgress progress = savedProgress.HasValue
+                ? savedProgress.Value with { CapabilityNonce = request.Nonce }
+                : new TrustedEffectErasureProgress(0, 1, Completed: false, request.Nonce);
+            bool erasurePending = sourceMetadata.HasValue && sourceMetadata.Value.SourceErasurePending;
+            if (!erasurePending || !savedProgress.HasValue)
             {
-                ConditionalValue<EventEnvelope> lastEvent = await StateManager
-                    .TryGetStateAsync<EventEnvelope>(identity.EventStreamKeyPrefix + lastSequence)
-                    .ConfigureAwait(false);
-                if (!lastEvent.HasValue || lastEvent.Value.Identity != identity
-                    || lastEvent.Value.SequenceNumber != lastSequence || lastEvent.Value.GlobalPosition <= 0)
-                    throw new InvalidOperationException("Aggregate erasure has no authoritative final event position.");
-                lastGlobalPosition = lastEvent.Value.GlobalPosition;
+                // Preparing progress does not freeze the head. If that first save committed but
+                // setting SourceErasurePending conflicted, bind the resumed cursor to the newer
+                // head before attempting the pending mark against the same metadata revision.
+                long lastSequence = sourceMetadata.HasValue ? sourceMetadata.Value.CurrentSequence : 0;
+                if (lastSequence < progress.LastSequence)
+                {
+                    throw new InvalidOperationException("Aggregate stream metadata is corrupt.");
+                }
+
+                long lastGlobalPosition = progress.LastGlobalPosition;
+                if (lastSequence > 0 && erasureFence is not null
+                    && (lastSequence != progress.LastSequence || lastGlobalPosition <= 0))
+                {
+                    ConditionalValue<EventEnvelope> lastEvent = await StateManager
+                        .TryGetStateAsync<EventEnvelope>(identity.EventStreamKeyPrefix + lastSequence)
+                        .ConfigureAwait(false);
+                    if (!lastEvent.HasValue || lastEvent.Value.Identity != identity
+                        || lastEvent.Value.SequenceNumber != lastSequence || lastEvent.Value.GlobalPosition <= 0)
+                    {
+                        throw new InvalidOperationException("Aggregate erasure has no authoritative final event position.");
+                    }
+
+                    lastGlobalPosition = lastEvent.Value.GlobalPosition;
+                }
+
+                progress = progress with { LastSequence = lastSequence, LastGlobalPosition = lastGlobalPosition };
+            }
+            else if (progress.LastSequence != sourceMetadata.Value.CurrentSequence)
+            {
+                throw new InvalidOperationException("Aggregate erasure progress disagrees with the frozen stream head.");
             }
 
-            progress = progress with { LastSequence = lastSequence, LastGlobalPosition = lastGlobalPosition };
-        }
-        else if (progress.LastSequence != sourceMetadata.Value.CurrentSequence)
-        {
-            throw new InvalidOperationException("Aggregate erasure progress disagrees with the frozen stream head.");
-        }
-
-        string[] sourceErasureRoutes = progress.SourceProjectionRoutes ?? SourceErasureRoutes(identity);
-        progress = progress with { SourceProjectionRoutes = sourceErasureRoutes };
-        if (!savedProgress.HasValue || sourceErasureRoutes.Length > 0)
-        {
-            // Persist the initial erasure progress and exact route inventory before the first
-            // cross-actor lease or SourceErasurePending update so effect_erasure_progress is
-            // durable before :metadata transitions to SourceErasurePending = true regardless of
-            // ActorStateManager key enumeration order.
-            await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress)
-                .ConfigureAwait(false);
-            await SaveErasureStateAsync().ConfigureAwait(false);
-        }
-        await AcquireSourceErasureFencesAsync(identity, sourceErasureOperation, sourceErasureRoutes).ConfigureAwait(false);
-        await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress).ConfigureAwait(false);
-        AggregateMetadata? currentMetadata = sourceMetadata.HasValue ? sourceMetadata.Value : null;
-        if (currentMetadata is not null)
-        {
-            currentMetadata = currentMetadata with
+            string[] sourceErasureRoutes = progress.SourceProjectionRoutes ?? SourceErasureRoutes(identity);
+            progress = progress with { SourceProjectionRoutes = sourceErasureRoutes };
+            if (!savedProgress.HasValue || sourceErasureRoutes.Length > 0)
             {
-                SourceErasurePending = true,
-                StateRevision = checked(currentMetadata.StateRevision + 1),
-            };
-            await StateManager.SetStateAsync(identity.MetadataKey, currentMetadata).ConfigureAwait(false);
-        }
-        await SaveErasureStateAsync().ConfigureAwait(false);
-
-        while (progress.NextSequence <= progress.LastSequence)
-        {
-            long upper = Math.Min(progress.LastSequence, progress.NextSequence + 63);
-            for (long sequence = progress.NextSequence; sequence <= upper; sequence++)
-            {
-                _ = await StateManager.TryRemoveStateAsync(identity.EventStreamKeyPrefix + sequence)
+                // Persist the initial erasure progress and exact route inventory before the first
+                // cross-actor lease or SourceErasurePending update so effect_erasure_progress is
+                // durable before :metadata transitions to SourceErasurePending = true regardless of
+                // ActorStateManager key enumeration order.
+                await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress)
                     .ConfigureAwait(false);
+                await SaveErasureStateAsync().ConfigureAwait(false);
             }
 
+            await AcquireSourceErasureFencesAsync(identity, sourceErasureOperation, sourceErasureRoutes).ConfigureAwait(false);
+            await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress).ConfigureAwait(false);
+            AggregateMetadata? currentMetadata = sourceMetadata.HasValue ? sourceMetadata.Value : null;
             if (currentMetadata is not null)
             {
                 currentMetadata = currentMetadata with
                 {
+                    SourceErasurePending = true,
                     StateRevision = checked(currentMetadata.StateRevision + 1),
                 };
                 await StateManager.SetStateAsync(identity.MetadataKey, currentMetadata).ConfigureAwait(false);
             }
 
-            progress = progress with { NextSequence = upper + 1 };
-            await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress)
-                .ConfigureAwait(false);
             await SaveErasureStateAsync().ConfigureAwait(false);
-        }
 
-        foreach (string key in index.ReceiptKeys.Concat(index.CollisionKeys))
-        {
-            _ = await StateManager.TryRemoveStateAsync(key).ConfigureAwait(false);
-        }
-
-        foreach (string effectId in request.EffectIds)
-        {
-            _ = await StateManager.TryRemoveStateAsync(IdempotencyChecker.GetRecordKey("wrk-" + effectId))
-                .ConfigureAwait(false);
-        }
-
-        _ = await StateManager.TryRemoveStateAsync(TrustedEffectEvidenceIndex.StateName).ConfigureAwait(false);
-        _ = await StateManager.TryRemoveStateAsync(TrustedEffectDeletionFence.StateName).ConfigureAwait(false);
-        _ = await StateManager.TryRemoveStateAsync(identity.MetadataKey).ConfigureAwait(false);
-        _ = await StateManager.TryRemoveStateAsync(identity.SnapshotKey).ConfigureAwait(false);
-        _ = await StateManager.TryRemoveStateAsync(UnpublishedPublicationIndex.StateKey).ConfigureAwait(false);
-        _ = await StateManager.TryRemoveStateAsync(PendingCommandCountKey).ConfigureAwait(false);
-        _ = await StateManager.TryRemoveStateAsync(EventBatchCommitWitnessKey).ConfigureAwait(false);
-        await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName,
-            progress with { Completed = true }).ConfigureAwait(false);
-        await SaveErasureStateAsync().ConfigureAwait(false);
-        if (await StateManager.ContainsStateAsync(identity.MetadataKey).ConfigureAwait(false)
-            || await StateManager.ContainsStateAsync(TrustedEffectEvidenceIndex.StateName).ConfigureAwait(false)
-            || await StateManager.ContainsStateAsync(TrustedEffectDeletionFence.StateName).ConfigureAwait(false))
-        {
-            throw new InvalidOperationException("Trusted effect erasure did not persist.");
-        }
-
-        foreach (string key in expectedReceiptKeys.Concat(index.CollisionKeys))
-        {
-            if (await StateManager.ContainsStateAsync(key).ConfigureAwait(false))
+            while (progress.NextSequence <= progress.LastSequence)
             {
-                throw new InvalidOperationException("Trusted effect erasure left receipt or collision evidence.");
+                long upper = Math.Min(progress.LastSequence, progress.NextSequence + 63);
+                for (long sequence = progress.NextSequence; sequence <= upper; sequence++)
+                {
+                    _ = await StateManager.TryRemoveStateAsync(identity.EventStreamKeyPrefix + sequence)
+                        .ConfigureAwait(false);
+                }
+
+                if (currentMetadata is not null)
+                {
+                    currentMetadata = currentMetadata with
+                    {
+                        StateRevision = checked(currentMetadata.StateRevision + 1),
+                    };
+                    await StateManager.SetStateAsync(identity.MetadataKey, currentMetadata).ConfigureAwait(false);
+                }
+
+                progress = progress with { NextSequence = upper + 1 };
+                await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName, progress)
+                    .ConfigureAwait(false);
+                await SaveErasureStateAsync().ConfigureAwait(false);
             }
+
+            foreach (string key in index.ReceiptKeys.Concat(index.CollisionKeys))
+            {
+                _ = await StateManager.TryRemoveStateAsync(key).ConfigureAwait(false);
+            }
+
+            foreach (string effectId in request.EffectIds)
+            {
+                _ = await StateManager.TryRemoveStateAsync(IdempotencyChecker.GetRecordKey("wrk-" + effectId))
+                    .ConfigureAwait(false);
+            }
+
+            _ = await StateManager.TryRemoveStateAsync(TrustedEffectEvidenceIndex.StateName).ConfigureAwait(false);
+            _ = await StateManager.TryRemoveStateAsync(TrustedEffectDeletionFence.StateName).ConfigureAwait(false);
+            _ = await StateManager.TryRemoveStateAsync(identity.MetadataKey).ConfigureAwait(false);
+            _ = await StateManager.TryRemoveStateAsync(identity.SnapshotKey).ConfigureAwait(false);
+            _ = await StateManager.TryRemoveStateAsync(UnpublishedPublicationIndex.StateKey).ConfigureAwait(false);
+            _ = await StateManager.TryRemoveStateAsync(PendingCommandCountKey).ConfigureAwait(false);
+            _ = await StateManager.TryRemoveStateAsync(EventBatchCommitWitnessKey).ConfigureAwait(false);
+            await StateManager.SetStateAsync(TrustedEffectErasureProgress.StateName,
+                progress with { Completed = true }).ConfigureAwait(false);
+            await SaveErasureStateAsync().ConfigureAwait(false);
+            if (await StateManager.ContainsStateAsync(identity.MetadataKey).ConfigureAwait(false)
+                || await StateManager.ContainsStateAsync(TrustedEffectEvidenceIndex.StateName).ConfigureAwait(false)
+                || await StateManager.ContainsStateAsync(TrustedEffectDeletionFence.StateName).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("Trusted effect erasure did not persist.");
+            }
+
+            foreach (string key in expectedReceiptKeys.Concat(index.CollisionKeys))
+            {
+                if (await StateManager.ContainsStateAsync(key).ConfigureAwait(false))
+                {
+                    throw new InvalidOperationException("Trusted effect erasure left receipt or collision evidence.");
+                }
+            }
+
+            await ReleaseSourceErasureFencesAsync(identity, sourceErasureOperation, sourceErasureRoutes).ConfigureAwait(false);
         }
-        await ReleaseSourceErasureFencesAsync(identity, sourceErasureOperation, sourceErasureRoutes).ConfigureAwait(false);
-        if (erasureFence is not null)
+        finally
         {
-            await erasureFence.CompleteWriteAsync(identity, erasureIntentId!).ConfigureAwait(false);
+            if (erasureFence is not null)
+            {
+                await TryCompleteSharedProjectionSourceWriteAsync(
+                    erasureFence,
+                    identity,
+                    erasureIntentId!,
+                    erasureIntentId!).ConfigureAwait(false);
+            }
         }
     }
 
