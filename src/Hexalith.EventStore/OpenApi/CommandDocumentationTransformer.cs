@@ -7,6 +7,10 @@ namespace Hexalith.EventStore.OpenApi;
 /// Restores command endpoint documentation in the runtime OpenAPI document.
 /// </summary>
 public sealed class CommandDocumentationTransformer : IOpenApiOperationTransformer {
+    private const string _tenantScopeHeaderName = "X-Hexalith-Tenant";
+    private const string _platformScopeHeaderName = "X-Hexalith-Scope";
+
+    /// <inheritdoc />
     public Task TransformAsync(OpenApiOperation operation, OpenApiOperationTransformerContext context, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(operation);
         ArgumentNullException.ThrowIfNull(context);
@@ -34,6 +38,11 @@ public sealed class CommandDocumentationTransformer : IOpenApiOperationTransform
                 "In-flight states continue polling with the Retry-After interval from the 202 response. " +
                 "Terminal states mean the command has reached its final outcome. In-flight states indicate " +
                 "the consumer should continue polling with the Retry-After interval.";
+            AddStatusScopeHeaderParameters(operation);
+            SetResponseDescription(
+                operation,
+                "403",
+                "Forbidden. Send exactly one authorized explicit scope header: X-Hexalith-Tenant or X-Hexalith-Scope.");
             SetResponseDescription(
                 operation,
                 "404",
@@ -48,6 +57,44 @@ public sealed class CommandDocumentationTransformer : IOpenApiOperationTransform
         }
 
         return Task.CompletedTask;
+    }
+
+    private static void AddStatusScopeHeaderParameters(OpenApiOperation operation) {
+        operation.Parameters ??= [];
+
+        AddHeaderParameterIfMissing(
+            operation.Parameters,
+            _tenantScopeHeaderName,
+            "Explicit tenant identifier for tenant-scoped command status lookup. " +
+            "Mutually exclusive with X-Hexalith-Scope; send exactly one authorized scope header (sending both or neither returns 403).");
+
+        AddHeaderParameterIfMissing(
+            operation.Parameters,
+            _platformScopeHeaderName,
+            "Explicit platform scope for platform-domain command status lookup (supported values include 'platform:tenants' and 'platform:global-administrators'). " +
+            "Mutually exclusive with X-Hexalith-Tenant; send exactly one authorized scope header (sending both or neither returns 403).");
+    }
+
+    private static void AddHeaderParameterIfMissing(
+        IList<IOpenApiParameter> parameters,
+        string name,
+        string description) {
+        bool alreadyPresent = parameters.Any(parameter =>
+            parameter.In == ParameterLocation.Header
+            && string.Equals(parameter.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (alreadyPresent) {
+            return;
+        }
+
+        parameters.Add(new OpenApiParameter {
+            Name = name,
+            In = ParameterLocation.Header,
+            Required = false,
+            Description = description,
+            Schema = new OpenApiSchema {
+                Type = JsonSchemaType.String,
+            },
+        });
     }
 
     private static void SetResponseDescription(OpenApiOperation operation, string statusCode, string description) {

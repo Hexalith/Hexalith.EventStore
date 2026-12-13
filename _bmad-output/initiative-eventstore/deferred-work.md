@@ -7190,6 +7190,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-20-retire-gateway-command-status-correlation-fallback.md`
   summary: Model the mutually exclusive tenant and platform scope headers in the gateway status OpenAPI operation.
   evidence: The mandatory explicit scope predates Story 2.20. `CommandDocumentationTransformer` now describes the two headers, but Swagger's form and generated clients still lack named parameters.
+  status: done 2026-12-13
+  resolution: Updated `CommandDocumentationTransformer` to add optional, string-typed `X-Hexalith-Tenant` and `X-Hexalith-Scope` header parameters (idempotently, with mutual-exclusion descriptions and supported platform scope guidance, plus aligned 403 description) to `GET api/v1/commands/status/{messageId}` without changing MVC runtime binding or 403 behavior. Added unit and runtime `/openapi/v1.json` regression tests in `CommandDocumentationTransformerTests` and `OpenApiSpecTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-20-retire-gateway-command-status-correlation-fallback.md`
   summary: Migrate existing live polling helpers to the accepted MessageId and the original explicit scope while keeping correlation for tracing.

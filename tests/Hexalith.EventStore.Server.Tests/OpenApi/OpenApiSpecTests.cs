@@ -145,8 +145,65 @@ public class OpenApiSpecTests : IClassFixture<OpenApiWebApplicationFactory> {
         statusDescription.ShouldContain("A correlation ID is diagnostic only and is not resolved for status lookup.");
         statusDescription.ShouldContain("Command Lifecycle States");
         statusDescription.ShouldContain("Terminal states mean the command has reached its final outcome");
+        statusOperation.GetProperty("responses").GetProperty("403").GetProperty("description").GetString()
+            .ShouldBe("Forbidden. Send exactly one authorized explicit scope header: X-Hexalith-Tenant or X-Hexalith-Scope.");
         statusOperation.GetProperty("responses").GetProperty("404").GetProperty("description").GetString()
             .ShouldBe("No command status found for the given message ID in the selected scope.");
+    }
+
+    [Fact]
+    public async Task OpenApiDocument_StatusOperation_ModelsMutuallyExclusiveScopeHeaderParameters() {
+        JsonElement doc = await GetOpenApiDocumentAsync();
+
+        JsonElement statusOperation = doc.GetProperty("paths")
+            .GetProperty("/api/v1/commands/status/{messageId}")
+            .GetProperty("get");
+
+        statusOperation.TryGetProperty("parameters", out JsonElement parametersElement)
+            .ShouldBeTrue(statusOperation.GetRawText());
+        JsonElement[] parameters = [.. parametersElement.EnumerateArray()];
+
+        parameters.ShouldContain(p =>
+            p.GetProperty("name").GetString() == "messageId"
+            && p.GetProperty("in").GetString() == "path");
+
+        JsonElement tenantHeader = parameters.Single(p =>
+            p.GetProperty("in").GetString() == "header"
+            && string.Equals(p.GetProperty("name").GetString(), "X-Hexalith-Tenant", StringComparison.OrdinalIgnoreCase));
+        tenantHeader.GetProperty("name").GetString().ShouldBe("X-Hexalith-Tenant");
+        (!tenantHeader.TryGetProperty("required", out JsonElement tenantRequired) || !tenantRequired.GetBoolean())
+            .ShouldBeTrue("X-Hexalith-Tenant must be optional because it is mutually exclusive with X-Hexalith-Scope.");
+        tenantHeader.GetProperty("schema").GetProperty("type").GetString().ShouldBe("string");
+        string? tenantDescription = tenantHeader.GetProperty("description").GetString();
+        _ = tenantDescription.ShouldNotBeNull();
+        tenantDescription.ShouldContain("Mutually exclusive with X-Hexalith-Scope");
+        tenantDescription.ShouldContain("exactly one");
+
+        JsonElement scopeHeader = parameters.Single(p =>
+            p.GetProperty("in").GetString() == "header"
+            && string.Equals(p.GetProperty("name").GetString(), "X-Hexalith-Scope", StringComparison.OrdinalIgnoreCase));
+        scopeHeader.GetProperty("name").GetString().ShouldBe("X-Hexalith-Scope");
+        (!scopeHeader.TryGetProperty("required", out JsonElement scopeRequired) || !scopeRequired.GetBoolean())
+            .ShouldBeTrue("X-Hexalith-Scope must be optional because it is mutually exclusive with X-Hexalith-Tenant.");
+        scopeHeader.GetProperty("schema").GetProperty("type").GetString().ShouldBe("string");
+        string? scopeDescription = scopeHeader.GetProperty("description").GetString();
+        _ = scopeDescription.ShouldNotBeNull();
+        scopeDescription.ShouldContain("Mutually exclusive with X-Hexalith-Tenant");
+        scopeDescription.ShouldContain("exactly one");
+        scopeDescription.ShouldContain("platform:tenants");
+        scopeDescription.ShouldContain("platform:global-administrators");
+    }
+
+    [Fact]
+    public async Task OpenApiDocument_NonStatusOperations_DoNotModelStatusScopeHeaderParameters() {
+        JsonElement doc = await GetOpenApiDocumentAsync();
+        JsonElement paths = doc.GetProperty("paths");
+
+        AssertNoStatusScopeHeaders(paths, "/api/v1/commands", "post");
+        AssertNoStatusScopeHeaders(paths, "/api/v1/commands/replay/{correlationId}", "post");
+        if (paths.TryGetProperty("/api/v1/commands/status/workload/{tenant}/{messageId}", out _)) {
+            AssertNoStatusScopeHeaders(paths, "/api/v1/commands/status/workload/{tenant}/{messageId}", "get");
+        }
     }
 
     [Fact]
@@ -195,5 +252,21 @@ public class OpenApiSpecTests : IClassFixture<OpenApiWebApplicationFactory> {
         return tags.EnumerateArray()
             .Select(tag => tag.GetString())
             .Any(tag => string.Equals(tag, expectedTag, StringComparison.Ordinal));
+    }
+
+    private static void AssertNoStatusScopeHeaders(JsonElement paths, string path, string method) {
+        JsonElement operation = paths.GetProperty(path).GetProperty(method);
+        if (!operation.TryGetProperty("parameters", out JsonElement parameters)) {
+            return;
+        }
+
+        foreach (JsonElement parameter in parameters.EnumerateArray()) {
+            string? location = parameter.TryGetProperty("in", out JsonElement inElement) ? inElement.GetString() : null;
+            string? name = parameter.TryGetProperty("name", out JsonElement nameElement) ? nameElement.GetString() : null;
+            if (string.Equals(location, "header", StringComparison.OrdinalIgnoreCase)) {
+                string.Equals(name, "X-Hexalith-Tenant", StringComparison.OrdinalIgnoreCase).ShouldBeFalse();
+                string.Equals(name, "X-Hexalith-Scope", StringComparison.OrdinalIgnoreCase).ShouldBeFalse();
+            }
+        }
     }
 }
