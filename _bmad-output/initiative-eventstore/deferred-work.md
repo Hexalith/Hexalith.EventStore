@@ -6085,6 +6085,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Validate reminder indexed-continuation components before persisting a failed candidate cursor.
   evidence: After actor identity mismatch the code still writes the original candidate.ActorId into indexedAfter. Empty/separator-bearing corrupt values can persist a cursor rejected on every later pass and starve healthy candidates.
+  status: done 2026-12-13
+  resolution: Validated indexed continuation components (non-null/non-whitespace, no `'\0'` separator, and no `"~"` tenant-end sentinel collision on candidate cursors) before constructing or persisting `indexedAfter` in `ReminderReconciler`, guarded `WriteOwnedAsync` against persisting invalid indexed cursors, skipped slice-attempt consumption for un-cursorable corrupt candidates and invalid tenant entries so healthy candidates and tenants are never starved across bounded passes, and reset already-persisted corrupt `:indexed` cursors fail-closed without blocking convergence. Added regression tests in `ReminderReconcilerTests` covering empty/whitespace/null/separator-bearing/sentinel candidate `ActorId`s, mid-tenant separator-bearing candidates, valid failed candidate resumption, already-persisted corrupt `:indexed` cursors, and corrupt tenant registry entries.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Contain reminder catalog scope and DI-resolution failures inside the hosted discovery boundary.

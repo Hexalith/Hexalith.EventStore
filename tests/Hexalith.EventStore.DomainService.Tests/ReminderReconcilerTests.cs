@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 
+using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Client.Reminders;
 using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.Contracts.Reminders;
@@ -696,6 +697,380 @@ public sealed class ReminderReconcilerTests
 
         harness.Source.Reads.ShouldBeGreaterThanOrEqualTo(expectedReads);
         harness.Status.Snapshot().IncompleteScans.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Corrupt candidate actor identifiers (empty, whitespace, null, separator-bearing, or sentinel) never
+    /// persist an invalid indexed continuation cursor and never starve healthy candidates across bounded passes.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(null)]
+    [InlineData("\0")]
+    [InlineData("wra-corrupt\0extra")]
+    [InlineData("~")]
+    public async Task CorruptCandidateActorIdNeverPersistsInvalidContinuationOrStarvesHealthyCandidates(string? corruptActorId)
+    {
+        var harness = new ReminderTestHarness();
+        harness.Options.CatalogPagesPerPass = 1;
+        harness.Options.CatalogPageSize = 1;
+        ReminderTarget healthyA1 = ReminderTestHarness.Target("healthy-a-1", "tenant-a");
+        ReminderTarget healthyA2 = ReminderTestHarness.Target("healthy-a-2", "tenant-a");
+        ReminderTarget healthyB = ReminderTestHarness.Target("healthy-b-1", "tenant-b");
+        string actorA1 = ReminderTestHarness.ActorId(healthyA1);
+        string actorA2 = ReminderTestHarness.ActorId(healthyA2);
+        string actorB = ReminderTestHarness.ActorId(healthyB);
+        foreach (ReminderTarget target in new[] { healthyA1, healthyA2, healthyB })
+        {
+            harness.Source.Set(target, ReminderTestHarness.Intent(target, harness.Time.Now.AddHours(1)));
+        }
+
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+            new ReminderTenantRegistry(["tenant-a", "tenant-b"]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, "tenant-a"),
+            new ReminderTenantCandidates("tenant-a", [
+                new ReminderCandidate("widget", "corrupt-item", corruptActorId!),
+                new ReminderCandidate(healthyA1.Domain, healthyA1.Aggregate, actorA1),
+                new ReminderCandidate(healthyA2.Domain, healthyA2.Aggregate, actorA2),
+            ]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, "tenant-b"),
+            new ReminderTenantCandidates("tenant-b", [
+                new ReminderCandidate(healthyB.Domain, healthyB.Aggregate, actorB),
+            ]));
+
+        List<ReminderCatalogDiscoveryState> persistedStates = [];
+        ReminderIntentIndex observingIndex = CreateObservingIndex(harness, persistedStates);
+        var logger = new ReminderDiagnosticLogger<ReminderReconciler>();
+        using var reconciler = new ReminderReconciler(
+            observingIndex,
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            harness.Time,
+            logger);
+
+        for (int passNumber = 0; passNumber < 4; passNumber++)
+        {
+            ReminderReconciliationPass pass = await reconciler.RunPassAsync(CancellationToken.None);
+            pass.Incomplete.ShouldBeGreaterThan(0);
+        }
+
+        persistedStates.ShouldNotBeEmpty();
+        persistedStates.ShouldAllBe(state => IsValidPersistedIndexedAfter(state.AfterKey));
+        harness.ItemState(actorA1).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+        harness.ItemState(actorA2).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+        harness.ItemState(actorB).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+        (await CheckAsync(harness)).Status.ShouldBe(HealthStatus.Degraded);
+        logger.Entries.ShouldNotContain(entry => entry.EventId.Id == 200212
+            && Equals(entry.Fields["Scope"], "tenant-registry"));
+    }
+
+    /// <summary>
+    /// A separator-bearing corrupt candidate sorting between two healthy candidates never poisons the cursor
+    /// or starves the trailing healthy candidate across bounded passes.
+    /// </summary>
+    [Fact]
+    public async Task SeparatorBearingCandidateBetweenHealthyCandidatesDoesNotStarveLaterCandidate()
+    {
+        var harness = new ReminderTestHarness();
+        harness.Options.CatalogPagesPerPass = 1;
+        harness.Options.CatalogPageSize = 1;
+        ReminderTarget[] ordered = [.. new[]
+        {
+            ReminderTestHarness.Target("item-1", "tenant-a"),
+            ReminderTestHarness.Target("item-2", "tenant-a"),
+        }.OrderBy(ReminderTestHarness.ActorId, StringComparer.Ordinal)];
+        ReminderTarget first = ordered[0];
+        ReminderTarget second = ordered[1];
+        string firstActorId = ReminderTestHarness.ActorId(first);
+        string secondActorId = ReminderTestHarness.ActorId(second);
+        string corruptBetweenActorId = firstActorId + "\0corrupt";
+        string.CompareOrdinal(corruptBetweenActorId, firstActorId).ShouldBeGreaterThan(0);
+        string.CompareOrdinal(corruptBetweenActorId, secondActorId).ShouldBeLessThan(0);
+
+        harness.Source.Set(first, ReminderTestHarness.Intent(first, harness.Time.Now.AddHours(1)));
+        harness.Source.Set(second, ReminderTestHarness.Intent(second, harness.Time.Now.AddHours(1)));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+            new ReminderTenantRegistry(["tenant-a"]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, "tenant-a"),
+            new ReminderTenantCandidates("tenant-a", [
+                new ReminderCandidate(first.Domain, first.Aggregate, firstActorId),
+                new ReminderCandidate("widget", "corrupt-between", corruptBetweenActorId),
+                new ReminderCandidate(second.Domain, second.Aggregate, secondActorId),
+            ]));
+
+        List<ReminderCatalogDiscoveryState> persistedStates = [];
+        ReminderIntentIndex observingIndex = CreateObservingIndex(harness, persistedStates);
+        using var reconciler = new ReminderReconciler(
+            observingIndex,
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            harness.Time,
+            NullLogger<ReminderReconciler>.Instance);
+
+        ReminderReconciliationPass pass1 = await reconciler.RunPassAsync(CancellationToken.None);
+        pass1.Armed.ShouldBe(1);
+        harness.ItemState(firstActorId).ShouldNotBeNull();
+        harness.ItemState(secondActorId).ShouldBeNull();
+        string indexedKey = ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":indexed";
+        harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, indexedKey)!
+            .AfterKey.ShouldBe("tenant-a\0" + firstActorId);
+
+        ReminderReconciliationPass pass2 = await reconciler.RunPassAsync(CancellationToken.None);
+        pass2.Armed.ShouldBe(1);
+        pass2.Incomplete.ShouldBeGreaterThan(0);
+        harness.ItemState(secondActorId).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+        persistedStates.ShouldAllBe(state => IsValidPersistedIndexedAfter(state.AfterKey));
+    }
+
+    /// <summary>
+    /// Valid failed candidates (both transient convergence failures and well-formed actor-mismatch entries)
+    /// still persist their valid continuation cursor and resume strictly after it on the next pass.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ValidFailedCandidatePersistsCursorAndResumesCleanlyOnNextPass(bool actorMismatch)
+    {
+        var harness = new ReminderTestHarness();
+        harness.Options.CatalogPagesPerPass = 1;
+        harness.Options.CatalogPageSize = 1;
+        ReminderTarget[] ordered = [.. new[]
+        {
+            ReminderTestHarness.Target("item-a", "tenant-a"),
+            ReminderTestHarness.Target("item-b", "tenant-a"),
+        }.OrderBy(ReminderTestHarness.ActorId, StringComparer.Ordinal)];
+        ReminderTarget first = ordered[0];
+        ReminderTarget second = ordered[1];
+        string firstActorId = actorMismatch ? "wra-0-MISMATCH" : ReminderTestHarness.ActorId(first);
+        string secondActorId = ReminderTestHarness.ActorId(second);
+        string.CompareOrdinal(firstActorId, secondActorId).ShouldBeLessThan(0);
+
+        harness.Source.Set(first, ReminderTestHarness.Intent(first, harness.Time.Now.AddHours(1)));
+        harness.Source.Set(second, ReminderTestHarness.Intent(second, harness.Time.Now.AddHours(1)));
+        if (!actorMismatch)
+        {
+            _ = harness.Source.Failing.Add(first);
+        }
+
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+            new ReminderTenantRegistry(["tenant-a"]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, "tenant-a"),
+            new ReminderTenantCandidates("tenant-a", [
+                new ReminderCandidate(first.Domain, first.Aggregate, firstActorId),
+                new ReminderCandidate(second.Domain, second.Aggregate, secondActorId),
+            ]));
+
+        var realRegistrar = harness.CreateRegistrar();
+        List<ReminderTarget> invokedTargets = [];
+        IReminderRegistrar registrar = Substitute.For<IReminderRegistrar>();
+        registrar.ConvergeAsync(Arg.Any<ReminderTarget>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            ReminderTarget target = call.Arg<ReminderTarget>();
+            invokedTargets.Add(target);
+            return realRegistrar.ConvergeAsync(target, call.Arg<CancellationToken>());
+        });
+
+        using var reconciler = new ReminderReconciler(
+            harness.CreateIndex(),
+            registrar,
+            harness.Status,
+            Options.Create(harness.Options),
+            harness.Time,
+            NullLogger<ReminderReconciler>.Instance);
+
+        string indexedKey = ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":indexed";
+        ReminderReconciliationPass pass1 = await reconciler.RunPassAsync(CancellationToken.None);
+        pass1.Candidates.ShouldBe(1);
+        pass1.Incomplete.ShouldBe(1);
+        ReminderCatalogDiscoveryState afterPass1 = harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, indexedKey).ShouldNotBeNull();
+        afterPass1.Complete.ShouldBeFalse();
+        afterPass1.IsIncomplete.ShouldBeTrue();
+        afterPass1.AfterKey.ShouldBe("tenant-a\0" + firstActorId);
+        invokedTargets.ShouldBe(actorMismatch ? [] : [first]);
+
+        invokedTargets.Clear();
+        ReminderReconciliationPass pass2 = await reconciler.RunPassAsync(CancellationToken.None);
+        pass2.Candidates.ShouldBe(1);
+        pass2.Armed.ShouldBe(1);
+        pass2.Incomplete.ShouldBe(1);
+        invokedTargets.ShouldBe([second]);
+        harness.ItemState(secondActorId).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+        ReminderCatalogDiscoveryState afterPass2 = harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, indexedKey).ShouldNotBeNull();
+        afterPass2.Complete.ShouldBeFalse();
+        afterPass2.IsIncomplete.ShouldBeTrue();
+        afterPass2.AfterKey.ShouldBeNull();
+    }
+
+    /// <summary>
+    /// An already-persisted corrupt indexed continuation cursor resets fail-closed without starving healthy
+    /// candidates, allowing the current pass to reconcile work and the next clean pass to restore readiness.
+    /// </summary>
+    [Theory]
+    [InlineData("tenant-a\0")]
+    [InlineData("tenant-a\0   ")]
+    [InlineData("tenant-a\0wra-a\0extra")]
+    [InlineData("\0~")]
+    [InlineData("no-separator")]
+    public async Task AlreadyPersistedCorruptIndexedContinuationRecoversWithoutStarvation(string corruptAfterKey)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        harness.Source.Set(Item, ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1)));
+        await harness.CreateIndex().EnsureCandidateAsync(Item, actorId, CancellationToken.None);
+        string indexedKey = ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":indexed";
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            indexedKey,
+            new ReminderCatalogDiscoveryState(false, corruptAfterKey, "catalog-unavailable") { IsIncomplete = true });
+
+        var logger = new ReminderDiagnosticLogger<ReminderReconciler>();
+        using var reconciler = new ReminderReconciler(
+            harness.CreateIndex(),
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            harness.Time,
+            logger);
+
+        ReminderReconciliationPass recoveryPass = await reconciler.RunPassAsync(CancellationToken.None);
+
+        recoveryPass.Armed.ShouldBe(1);
+        recoveryPass.Incomplete.ShouldBeGreaterThan(0);
+        harness.ItemState(actorId).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+        ReminderCatalogDiscoveryState afterRecovery = harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, indexedKey).ShouldNotBeNull();
+        afterRecovery.AfterKey.ShouldBeNull();
+        afterRecovery.Complete.ShouldBeFalse();
+        logger.Entries.ShouldContain(entry => entry.EventId.Id == 200212
+            && Equals(entry.Fields["Scope"], "indexed-continuation")
+            && Equals(entry.Fields["ReasonCode"], "continuation-invalid"));
+
+        ReminderReconciliationPass cleanPass = await reconciler.RunPassAsync(CancellationToken.None);
+
+        cleanPass.Incomplete.ShouldBe(0);
+        harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, indexedKey)!
+            .Complete.ShouldBeTrue();
+        (await CheckAsync(harness)).Status.ShouldBe(HealthStatus.Healthy);
+    }
+
+    /// <summary>
+    /// Corrupt tenant entries in the registry (null, empty, whitespace, or separator-bearing) never persist
+    /// an invalid continuation cursor and never starve healthy tenants across bounded passes.
+    /// </summary>
+    [Fact]
+    public async Task CorruptTenantRegistryEntriesNeverPersistInvalidContinuationOrStarveHealthyTenants()
+    {
+        var harness = new ReminderTestHarness();
+        harness.Options.CatalogPagesPerPass = 1;
+        harness.Options.CatalogPageSize = 1;
+        ReminderTarget healthyA = ReminderTestHarness.Target("item-a", "tenant-a");
+        ReminderTarget healthyB = ReminderTestHarness.Target("item-b", "tenant-b");
+        string actorA = ReminderTestHarness.ActorId(healthyA);
+        string actorB = ReminderTestHarness.ActorId(healthyB);
+        harness.Source.Set(healthyA, ReminderTestHarness.Intent(healthyA, harness.Time.Now.AddHours(1)));
+        harness.Source.Set(healthyB, ReminderTestHarness.Intent(healthyB, harness.Time.Now.AddHours(1)));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+            new ReminderTenantRegistry([null!, string.Empty, "   ", "tenant-a\0evil", "tenant-a", "tenant-b"]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, "tenant-a"),
+            new ReminderTenantCandidates("tenant-a", [new ReminderCandidate(healthyA.Domain, healthyA.Aggregate, actorA)]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, "tenant-b"),
+            new ReminderTenantCandidates("tenant-b", [new ReminderCandidate(healthyB.Domain, healthyB.Aggregate, actorB)]));
+
+        List<ReminderCatalogDiscoveryState> persistedStates = [];
+        ReminderIntentIndex observingIndex = CreateObservingIndex(harness, persistedStates);
+        using var reconciler = new ReminderReconciler(
+            observingIndex,
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            harness.Time,
+            NullLogger<ReminderReconciler>.Instance);
+
+        for (int passNumber = 0; passNumber < 3; passNumber++)
+        {
+            ReminderReconciliationPass pass = await reconciler.RunPassAsync(CancellationToken.None);
+            pass.Incomplete.ShouldBeGreaterThan(0);
+        }
+
+        persistedStates.ShouldNotBeEmpty();
+        persistedStates.ShouldAllBe(state => IsValidPersistedIndexedAfter(state.AfterKey));
+        harness.ItemState(actorA).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+        harness.ItemState(actorB).ShouldNotBeNull().Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+    }
+
+    private static ReminderIntentIndex CreateObservingIndex(
+        ReminderTestHarness harness,
+        List<ReminderCatalogDiscoveryState> persistedStates)
+    {
+        string indexedKey = ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":indexed";
+        IReadModelStore store = Substitute.For<IReadModelStore>();
+        store.GetAsync<ReminderCatalogDiscoveryState>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => harness.Store.GetAsync<ReminderCatalogDiscoveryState>(
+                call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        store.GetAsync<ReminderTenantRegistry>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => harness.Store.GetAsync<ReminderTenantRegistry>(
+                call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        store.GetAsync<ReminderTenantCandidates>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => harness.Store.GetAsync<ReminderTenantCandidates>(
+                call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        store.TrySaveAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<ReminderCatalogDiscoveryState>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                string key = call.ArgAt<string>(1);
+                ReminderCatalogDiscoveryState value = call.ArgAt<ReminderCatalogDiscoveryState>(2);
+                if (string.Equals(key, indexedKey, StringComparison.Ordinal))
+                {
+                    persistedStates.Add(value);
+                }
+
+                return harness.Store.TrySaveAsync(
+                    call.ArgAt<string>(0),
+                    key,
+                    value,
+                    call.ArgAt<string>(3),
+                    call.ArgAt<CancellationToken>(4));
+            });
+        return new ReminderIntentIndex(store, Options.Create(harness.Options));
+    }
+
+    private static bool IsValidPersistedIndexedAfter(string? afterKey)
+    {
+        if (afterKey is null)
+        {
+            return true;
+        }
+
+        string[] parts = afterKey.Split('\0');
+        return parts.Length == 2
+            && !string.IsNullOrWhiteSpace(parts[0])
+            && !string.IsNullOrWhiteSpace(parts[1]);
     }
 
     private static Task<HealthCheckResult> CheckAsync(

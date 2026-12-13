@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 using Hexalith.EventStore.Client.Reminders;
 using Hexalith.EventStore.Client.Processes;
 using Hexalith.EventStore.Contracts.Reminders;
@@ -25,6 +27,9 @@ internal sealed class ReminderReconciler(
     ILogger<ReminderReconciler> logger,
     IServiceScopeFactory? scopes = null) : BackgroundService
 {
+    private const char ContinuationSeparator = '\0';
+    private const string TenantEndSentinel = "~";
+
     private readonly ReminderIntentIndex _index = index ?? throw new ArgumentNullException(nameof(index));
     private readonly IReminderRegistrar _registrar = registrar ?? throw new ArgumentNullException(nameof(registrar));
     private readonly ReminderRuntimeStatus _status = status ?? throw new ArgumentNullException(nameof(status));
@@ -69,27 +74,42 @@ internal sealed class ReminderReconciler(
             indexed = await ProcessReadDeadline.RunControlAsync(ct => _index.ClaimDiscoveryAsync(true, ct),
                 IndexedRemaining(), cancellationToken).ConfigureAwait(false);
             indexedAfter = indexed.AfterKey;
-            _status.BeginIndexedSweep(indexed);
             indexedUnavailable = indexed.IsIncomplete;
             if (indexedUnavailable) indexedIssues++;
             string? afterTenant = null;
             string? afterActor = null;
-            if (indexedAfter is not null)
+            if (indexedAfter is not null && !TryParseIndexedContinuation(indexedAfter, out afterTenant, out afterActor))
             {
-                string[] parts = indexedAfter.Split('\0');
-                if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1]))
-                    throw new InvalidOperationException("Reminder indexed continuation is invalid.");
-                afterTenant = parts[0];
-                afterActor = parts[1];
+                indexedAfter = null;
+                indexedUnavailable = true;
+                indexedIssues++;
+                indexed = await WriteOwnedAsync(true, indexed, false, null, true,
+                    IndexedRemaining(), cancellationToken).ConfigureAwait(false);
+                ReminderLog.ScanFailed(_logger, "indexed-continuation", "continuation-invalid", string.Empty);
             }
+            _status.BeginIndexedSweep(indexed);
             IReadOnlyList<string> tenantList = await ProcessReadDeadline.RunControlAsync(ct => _index.ListTenantsAsync(ct),
                 IndexedRemaining(), cancellationToken).ConfigureAwait(false);
             int attempts = 0;
             bool yielded = false;
-            foreach (string tenant in tenantList.Order(StringComparer.Ordinal))
+            foreach (string? tenant in tenantList.Order(StringComparer.Ordinal))
             {
                 if (afterTenant is not null && string.CompareOrdinal(tenant, afterTenant) < 0) continue;
-                if (tenant == afterTenant && afterActor == "~") continue;
+                if (!IsValidContinuationComponent(tenant))
+                {
+                    indexedUnavailable = true;
+                    indexedIssues++;
+                    if (!indexed.IsIncomplete)
+                    {
+                        indexed = await WriteOwnedAsync(true, indexed, false, indexedAfter, true,
+                            IndexedRemaining(), cancellationToken).ConfigureAwait(false);
+                    }
+
+                    ReminderLog.ScanFailed(_logger, "tenant-candidates", "tenant-invalid", string.Empty);
+                    continue;
+                }
+
+                if (tenant == afterTenant && afterActor == TenantEndSentinel) continue;
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(indexedStarted) >= _options.CatalogServiceBudget) { yielded = true; break; }
                 tenants++;
                 IReadOnlyList<ReminderCandidate> tenantCandidates;
@@ -103,7 +123,11 @@ internal sealed class ReminderReconciler(
                 {
                     indexedUnavailable = true;
                     indexedIssues++;
-                    indexedAfter = tenant + "\0~";
+                    if (TryFormatTenantEndContinuation(tenant, out string? failedTenantEnd))
+                    {
+                        indexedAfter = failedTenantEnd;
+                    }
+
                     indexed = await WriteOwnedAsync(true, indexed, false, indexedAfter, true,
                         IndexedRemaining(), cancellationToken).ConfigureAwait(false);
                     ReminderLog.ScanFailed(_logger, "tenant-candidates", FailureReason(exception), exception.GetType().Name);
@@ -117,11 +141,12 @@ internal sealed class ReminderReconciler(
                 }
                 foreach (ReminderCandidate? candidate in tenantCandidates.OrderBy(candidate => candidate?.ActorId, StringComparer.Ordinal))
                 {
-                    if (candidate is not null && tenant == afterTenant && string.CompareOrdinal(candidate.ActorId, afterActor) <= 0) continue;
+                    if (tenant == afterTenant && string.CompareOrdinal(candidate?.ActorId, afterActor) <= 0) continue;
                     if (attempts >= _options.CatalogPagesPerPass * _options.CatalogPageSize
                         || System.Diagnostics.Stopwatch.GetElapsedTime(indexedStarted) >= _options.CatalogServiceBudget)
                     { yielded = true; break; }
-                    attempts++;
+                    bool canAdvanceCursor = TryFormatCandidateContinuation(tenant, candidate?.ActorId, out string? candidateAfter);
+                    if (canAdvanceCursor) attempts++;
                     candidates++;
                     string actor = "candidate-invalid";
                     try
@@ -149,17 +174,30 @@ internal sealed class ReminderReconciler(
                         ReminderLog.CandidateFailed(_logger, actor, FailureReason(exception),
                             exception is ReminderFailClosedException { ReasonCode: "actor-id-mismatch" or "candidate-missing" } ? string.Empty : exception.GetType().Name);
                     }
-                    if (candidate is not null) indexedAfter = tenant + "\0" + candidate.ActorId;
-                    indexed = await WriteOwnedAsync(true, indexed, false, indexedAfter, indexedUnavailable,
-                        IndexedRemaining(), cancellationToken).ConfigureAwait(false);
+                    if (canAdvanceCursor)
+                    {
+                        indexedAfter = candidateAfter;
+                        indexed = await WriteOwnedAsync(true, indexed, false, indexedAfter, indexedUnavailable,
+                            IndexedRemaining(), cancellationToken).ConfigureAwait(false);
+                    }
+                    else if (indexedUnavailable && !indexed.IsIncomplete)
+                    {
+                        indexed = await WriteOwnedAsync(true, indexed, false, indexedAfter, true,
+                            IndexedRemaining(), cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 if (yielded) break;
-                indexedAfter = tenant + "\0~";
+                if (TryFormatTenantEndContinuation(tenant, out string? completedTenantEnd))
+                {
+                    indexedAfter = completedTenantEnd;
+                }
+
                 indexed = await WriteOwnedAsync(true, indexed, false, indexedAfter, indexedUnavailable,
                     IndexedRemaining(), cancellationToken).ConfigureAwait(false);
             }
             indexedComplete = !yielded && !indexedUnavailable;
-            indexed = await WriteOwnedAsync(true, indexed, indexedComplete, yielded ? indexedAfter : null, indexedUnavailable,
+            string? finalAfter = yielded && TryParseIndexedContinuation(indexedAfter, out _, out _) ? indexedAfter : null;
+            indexed = await WriteOwnedAsync(true, indexed, indexedComplete, finalAfter, indexedUnavailable,
                 IndexedRemaining(), cancellationToken).ConfigureAwait(false);
             incomplete += indexedIssues;
             if (yielded && indexedIssues == 0) incomplete++;
@@ -172,7 +210,8 @@ internal sealed class ReminderReconciler(
             {
                 try
                 {
-                    await WriteOwnedAsync(true, indexed, false, indexedAfter, indexedUnavailable || !indexedBudgetYielded,
+                    string? safeAfter = TryParseIndexedContinuation(indexedAfter, out _, out _) ? indexedAfter : null;
+                    await WriteOwnedAsync(true, indexed, false, safeAfter, indexedUnavailable || !indexedBudgetYielded,
                         TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -365,8 +404,76 @@ internal sealed class ReminderReconciler(
 
     private Task<ReminderCatalogDiscoveryState> WriteOwnedAsync(bool indexed, ReminderCatalogDiscoveryState owned,
         bool complete, string? after, bool incomplete, TimeSpan timeout, CancellationToken cancellationToken)
-        => ProcessReadDeadline.RunControlAsync(ct => _index.UpdateDiscoveryAsync(indexed, owned, complete, after, incomplete, ct),
+    {
+        if (indexed && after is not null && !TryParseIndexedContinuation(after, out _, out _))
+        {
+            throw new InvalidOperationException("Reminder indexed continuation is invalid.");
+        }
+
+        return ProcessReadDeadline.RunControlAsync(ct => _index.UpdateDiscoveryAsync(indexed, owned, complete, after, incomplete, ct),
             timeout, cancellationToken);
+    }
+
+    private static bool IsValidContinuationComponent([NotNullWhen(true)] string? value)
+        => !string.IsNullOrWhiteSpace(value) && !value.Contains(ContinuationSeparator);
+
+    private static bool IsValidCandidateActorCursor([NotNullWhen(true)] string? actorId)
+        => IsValidContinuationComponent(actorId)
+            && !string.Equals(actorId, TenantEndSentinel, StringComparison.Ordinal);
+
+    private static bool TryParseIndexedContinuation(
+        string? continuation,
+        [NotNullWhen(true)] out string? tenant,
+        [NotNullWhen(true)] out string? actor)
+    {
+        tenant = null;
+        actor = null;
+        if (continuation is null)
+        {
+            return false;
+        }
+
+        string[] parts = continuation.Split(ContinuationSeparator);
+        if (parts.Length != 2
+            || !IsValidContinuationComponent(parts[0])
+            || !IsValidContinuationComponent(parts[1]))
+        {
+            return false;
+        }
+
+        tenant = parts[0];
+        actor = parts[1];
+        return true;
+    }
+
+    private static bool TryFormatTenantEndContinuation(
+        string? tenant,
+        [NotNullWhen(true)] out string? continuation)
+    {
+        if (!IsValidContinuationComponent(tenant))
+        {
+            continuation = null;
+            return false;
+        }
+
+        continuation = tenant + ContinuationSeparator + TenantEndSentinel;
+        return true;
+    }
+
+    private static bool TryFormatCandidateContinuation(
+        string? tenant,
+        string? actorId,
+        [NotNullWhen(true)] out string? continuation)
+    {
+        if (!IsValidContinuationComponent(tenant) || !IsValidCandidateActorCursor(actorId))
+        {
+            continuation = null;
+            return false;
+        }
+
+        continuation = tenant + ContinuationSeparator + actorId;
+        return true;
+    }
 
     private static string FailureReason(Exception exception)
         => exception is ReminderFailClosedException failure ? failure.ReasonCode : string.Empty;
