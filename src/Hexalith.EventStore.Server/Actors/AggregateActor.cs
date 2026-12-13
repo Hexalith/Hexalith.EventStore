@@ -1653,246 +1653,254 @@ public partial class AggregateActor(
                             await sourceFence.BeginWriteAsync(command.AggregateIdentity, sourceIntentId,
                                 cancellationToken: cancellationToken)
                                 .ConfigureAwait(false);
-                            try { await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false); }
-                            catch
-                            {
-                                await sourceFence.CompleteWriteAsync(command.AggregateIdentity, sourceIntentId,
-                                    cancellationToken).ConfigureAwait(false);
-                                throw;
-                            }
-                        }
-                        await CompareCompleteCommandSourceAsync(
-                            completeSource,
-                            completeSourceAuthority,
-                            cancellationToken,
-                            streamHead.HasValue ? streamHead.Value.StateRevision : null).ConfigureAwait(false);
-                        long expectedCommittedStateRevision = checked((streamHead.HasValue ? streamHead.Value.StateRevision : 0) + 1);
-                        persistResult = await eventPersister
-                            .PersistEventsAsync(
-                                identity: command.AggregateIdentity,
-                                aggregateType: aggregateType,
-                                command: command with { CausationId = commandIdentity.CausationId },
-                                domainResult: domainResult,
-                                domainServiceVersion: domainServiceVersion,
-                                expectedMetadata: streamHead.HasValue ? streamHead.Value : null,
-                                cancellationToken: cancellationToken)
-                            .ConfigureAwait(false);
-                        List<PayloadProtectionCompletionContext> batchProtectionCompletions = [.. persistResult.ProtectionCompletions];
-                        if (sourceFence is not null)
-                        {
-                            await sourceFence.CompleteWriteAsync(command.AggregateIdentity, sourceIntentId!,
-                                cancellationToken).ConfigureAwait(false);
                         }
 
-                        // Step 5b: Snapshot creation (Story 3.9)
                         string? committedReplacementReasonClass = null;
-                        JsonElement foldedState = default;
-                        string evidenceFailureClass = "SnapshotEvidenceAbsent";
-                        bool evidenceRequested = persistResult.NewSequenceNumber > 0 && snapshotRequestDue
-                            && !snapshotPolicyUnavailable && snapshotQualification is not null;
-                        bool evidenceReady = evidenceRequested
-                            && TryParseFoldedSnapshotEvidence(domainResult.PostCommandStateJson,
-                                snapshotQualification!.Limits, out foldedState, out evidenceFailureClass);
-                        if (evidenceRequested && !evidenceReady)
+                        try
                         {
-                            Log.SnapshotAdvisorySkip(logger, command.CorrelationId,
-                                command.TenantId, command.Domain, command.AggregateId,
-                                evidenceFailureClass);
-                        }
-                        if (evidenceReady && snapshotQualification is not null)
-                        {
-                            bool shouldSnapshot;
-                            try
-                            {
-                                shouldSnapshot = await snapshotManager.ShouldCreateSnapshotAsync(
-                                    command.TenantId, command.Domain, aggregateType,
-                                    persistResult.NewSequenceNumber, lastSnapshotSequence, cancellationToken)
-                                    .ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                            catch
-                            {
-                                shouldSnapshot = false;
-                                Log.SnapshotAdvisorySkip(logger, command.CorrelationId,
-                                    command.TenantId, command.Domain, command.AggregateId,
-                                    "SnapshotPolicyUnavailable");
-                            }
-                            if (shouldSnapshot)
+                            if (sourceFence is not null)
                             {
                                 await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false);
-                                string? replacementReasonClass = snapshotLoadResult switch
-                                {
-                                    { Outcome: SnapshotLoadOutcome.ProviderOpaque,
-                                        ReasonCode: "SnapshotEnvelopeVersionUnknown" } => "SnapshotEnvelopeVersionUnknown",
-                                    { Outcome: SnapshotLoadOutcome.ProviderOpaque } => "SnapshotProviderOpaque",
-                                    { Outcome: SnapshotLoadOutcome.UnreadableProtected } => "SnapshotUnreadableProtected",
-                                    { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "AddressMismatch" } => "AddressMismatch",
-                                    { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "SnapshotSequenceInvalid" } => "SnapshotSequenceInvalid",
-                                    { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "SnapshotStateInvalid" } => "SnapshotStateInvalid",
-                                    { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "SnapshotStateShapeCollision" } => "SnapshotStateShapeCollision",
-                                    { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "CorruptSnapshot" } => "CorruptSnapshot",
-                                    { Outcome: SnapshotLoadOutcome.InfrastructureFailure, ReasonCode: "SnapshotReadUnavailable" } => "SnapshotReadUnavailable",
-                                    { Outcome: SnapshotLoadOutcome.InfrastructureFailure, ReasonCode: "SnapshotUnprotectUnavailable" } => "SnapshotUnprotectUnavailable",
-                                    _ => null,
-                                };
-                                if (snapshotManager is SnapshotManager automaticManager
-                                    && replacementReasonClass is not null)
-                                {
-                                    bool staged = await automaticManager.CreateAutomaticReplacementAsync(
-                                        command.AggregateIdentity, persistResult.NewSequenceNumber,
-                                        foldedState, StateManager, ActorStateJsonSerializerOptions,
-                                        snapshotQualification.Limits, replacementReasonClass,
-                                        command.CorrelationId, cancellationToken, batchProtectionCompletions).ConfigureAwait(false);
-                                    if (staged) { committedReplacementReasonClass = replacementReasonClass; }
-                                }
-                                else if (snapshotManager is SnapshotManager occurrenceSnapshotManager)
-                                {
-                                    await occurrenceSnapshotManager.StageSnapshotAsync(command.AggregateIdentity,
-                                        persistResult.NewSequenceNumber, foldedState, StateManager,
-                                        ActorStateJsonSerializerOptions, snapshotQualification.Limits,
-                                        command.CorrelationId, cancellationToken, false, batchProtectionCompletions)
-                                        .ConfigureAwait(false);
-                                }
-                                else
-                                {
-                                    await snapshotManager.CreateSnapshotAsync(command.AggregateIdentity,
-                                        persistResult.NewSequenceNumber, foldedState, StateManager,
-                                        ActorStateJsonSerializerOptions, snapshotQualification.Limits,
-                                        command.CorrelationId, cancellationToken)
-                                        .ConfigureAwait(false);
-                                }
                             }
-                        }
 
-                        // Story 4.4: stage the publication-recovery entry into the SAME batch that
-                        // commits the events, so it becomes durable at exactly the instant they do.
-                        // FAIL CLOSED on any refusal: committing a range with no recovery entry
-                        // recreates the exact crash window this story exists to remove.
-                        PublicationIndexAddOutcome indexOutcome =
-                            await TryStagePublicationIndexEntryAsync(command.MessageId, command.CorrelationId)
+                            await CompareCompleteCommandSourceAsync(
+                                completeSource,
+                                completeSourceAuthority,
+                                cancellationToken,
+                                streamHead.HasValue ? streamHead.Value.StateRevision : null).ConfigureAwait(false);
+                            long expectedCommittedStateRevision = checked((streamHead.HasValue ? streamHead.Value.StateRevision : 0) + 1);
+                            persistResult = await eventPersister
+                                .PersistEventsAsync(
+                                    identity: command.AggregateIdentity,
+                                    aggregateType: aggregateType,
+                                    command: command with { CausationId = commandIdentity.CausationId },
+                                    domainResult: domainResult,
+                                    domainServiceVersion: domainServiceVersion,
+                                    expectedMetadata: streamHead.HasValue ? streamHead.Value : null,
+                                    cancellationToken: cancellationToken)
                                 .ConfigureAwait(false);
-                        if (indexOutcome != PublicationIndexAddOutcome.Added) {
-                            _ = (activity?.SetStatus(
-                                ActivityStatusCode.Error,
-                                indexOutcome == PublicationIndexAddOutcome.AtCapacity
-                                    ? "BackpressureExceeded"
-                                    : "PublicationIndexEntryInvalid"));
-                            return await RejectPublicationIndexRefusalAsync(
-                                command,
-                                causationId,
-                                indexOutcome,
-                                pipelineState,
-                                stateMachine,
-                                pipelineKeyPrefix,
-                                processActivity,
-                                startTicks).ConfigureAwait(false);
-                        }
+                            List<PayloadProtectionCompletionContext> batchProtectionCompletions = [.. persistResult.ProtectionCompletions];
 
-                        // Checkpoint EventsStored in SAME batch as events (AC #9)
-                        string? rejectionEventType = domainResult.IsRejection
-                            ? GetEventTypeName(domainResult.Events[0])
-                            : null;
-                        eventsStoredState = new PipelineState(
-                            command.CorrelationId,
-                            CommandStatus.EventsStored,
-                            command.CommandType,
-                            pipelineState.StartedAt,
-                            EventCount: domainResult.Events.Count,
-                            RejectionEventType: rejectionEventType,
-                            MessageId: commandIdentity.MessageId,
-                            CausationId: commandIdentity.CausationId,
-                            StartSequence: persistResult.NewSequenceNumber - domainResult.Events.Count + 1,
-                            EndSequence: persistResult.NewSequenceNumber);
-                        await stateMachine.CheckpointAsync(pipelineKeyPrefix, eventsStoredState).ConfigureAwait(false);
-
-                        // One actor-scoped opaque token proves which complete atomic event batch
-                        // committed without rereading every event after an ambiguous save.
-                        string eventBatchAttemptToken = Guid.NewGuid().ToString("N");
-                        await StateManager.SetStateAsync(
-                            EventBatchCommitWitnessKey,
-                            eventBatchAttemptToken).ConfigureAwait(false);
-                        await StagePayloadProtectionCompletionsAsync(command.AggregateIdentity,
-                            batchProtectionCompletions, cancellationToken).ConfigureAwait(false);
-
-                        if (effectAdmission is not null)
-                        {
-                            await StageEffectReceiptAsync(
-                                effectAdmission,
-                                domainResult.IsRejection
-                                    ? TrustedEffectDisposition.Rejection
-                                    : TrustedEffectDisposition.Success,
-                                domainResult.ResultPayload).ConfigureAwait(false);
-                        }
-
-                        // Atomic commit: events + snapshot + EventsStored checkpoint (AC #9)
-                        bool eventBatchSaveAttempted = false;
-                        try {
-                            await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false);
-                            foreach (PayloadProtectionCompletionContext completion in batchProtectionCompletions)
+                            // Step 5b: Snapshot creation (Story 3.9)
+                            JsonElement foldedState = default;
+                            string evidenceFailureClass = "SnapshotEvidenceAbsent";
+                            bool evidenceRequested = persistResult.NewSequenceNumber > 0 && snapshotRequestDue
+                                && !snapshotPolicyUnavailable && snapshotQualification is not null;
+                            bool evidenceReady = evidenceRequested
+                                && TryParseFoldedSnapshotEvidence(domainResult.PostCommandStateJson,
+                                    snapshotQualification!.Limits, out foldedState, out evidenceFailureClass);
+                            if (evidenceRequested && !evidenceReady)
                             {
-                                await payloadProtectionService.AcquirePayloadProtectionCompletionLeaseAsync(completion,
-                                    cancellationToken).ConfigureAwait(false);
+                                Log.SnapshotAdvisorySkip(logger, command.CorrelationId,
+                                    command.TenantId, command.Domain, command.AggregateId,
+                                    evidenceFailureClass);
                             }
-                            await ValidateCompleteCommandSourceAuthorityAsync(completeSource, completeSourceAuthority, cancellationToken).ConfigureAwait(false);
-                            cancellationToken.ThrowIfCancellationRequested();
-                            eventBatchSaveAttempted = true;
-                            await StateManager.SaveStateAsync().ConfigureAwait(false);
-                        }
-                        catch (Exception ex) {
-                            ConcurrencyConflictException? conflict = eventBatchSaveAttempted
-                                && IsRetryablePersistenceConflict(ex)
-                                ? new ConcurrencyConflictException(
-                                    command.CorrelationId,
-                                    command.AggregateId,
-                                    command.TenantId,
-                                    conflictSource: "StateStore",
-                                    innerException: ex,
-                                    messageId: command.MessageId)
-                                : null;
-
-                            bool eventBatchCommitted = await InspectEventBatchSaveFailureAsync(
-                                command,
-                                pipelineState,
-                                eventsStoredState,
-                                eventBatchAttemptToken,
-                                persistResult.NewSequenceNumber,
-                                expectedCommittedStateRevision,
-                                conflict ?? ex,
-                                conflict is null ? CommandStatus.EventsStored.ToString() : "PersistenceConflict",
-                                cancellationToken).ConfigureAwait(false);
-                            if (ex is OperationCanceledException)
+                            if (evidenceReady && snapshotQualification is not null)
                             {
-                                if (eventBatchCommitted)
+                                bool shouldSnapshot;
+                                try
                                 {
-                                    await RecoverPayloadProtectionCompletionsAsync(command.AggregateIdentity).ConfigureAwait(false);
+                                    shouldSnapshot = await snapshotManager.ShouldCreateSnapshotAsync(
+                                        command.TenantId, command.Domain, aggregateType,
+                                        persistResult.NewSequenceNumber, lastSnapshotSequence, cancellationToken)
+                                        .ConfigureAwait(false);
                                 }
-                                throw;
+                                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                                catch
+                                {
+                                    shouldSnapshot = false;
+                                    Log.SnapshotAdvisorySkip(logger, command.CorrelationId,
+                                        command.TenantId, command.Domain, command.AggregateId,
+                                        "SnapshotPolicyUnavailable");
+                                }
+                                if (shouldSnapshot)
+                                {
+                                    await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false);
+                                    string? replacementReasonClass = snapshotLoadResult switch
+                                    {
+                                        { Outcome: SnapshotLoadOutcome.ProviderOpaque,
+                                            ReasonCode: "SnapshotEnvelopeVersionUnknown" } => "SnapshotEnvelopeVersionUnknown",
+                                        { Outcome: SnapshotLoadOutcome.ProviderOpaque } => "SnapshotProviderOpaque",
+                                        { Outcome: SnapshotLoadOutcome.UnreadableProtected } => "SnapshotUnreadableProtected",
+                                        { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "AddressMismatch" } => "AddressMismatch",
+                                        { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "SnapshotSequenceInvalid" } => "SnapshotSequenceInvalid",
+                                        { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "SnapshotStateInvalid" } => "SnapshotStateInvalid",
+                                        { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "SnapshotStateShapeCollision" } => "SnapshotStateShapeCollision",
+                                        { Outcome: SnapshotLoadOutcome.Corrupt, ReasonCode: "CorruptSnapshot" } => "CorruptSnapshot",
+                                        { Outcome: SnapshotLoadOutcome.InfrastructureFailure, ReasonCode: "SnapshotReadUnavailable" } => "SnapshotReadUnavailable",
+                                        { Outcome: SnapshotLoadOutcome.InfrastructureFailure, ReasonCode: "SnapshotUnprotectUnavailable" } => "SnapshotUnprotectUnavailable",
+                                        _ => null,
+                                    };
+                                    if (snapshotManager is SnapshotManager automaticManager
+                                        && replacementReasonClass is not null)
+                                    {
+                                        bool staged = await automaticManager.CreateAutomaticReplacementAsync(
+                                            command.AggregateIdentity, persistResult.NewSequenceNumber,
+                                            foldedState, StateManager, ActorStateJsonSerializerOptions,
+                                            snapshotQualification.Limits, replacementReasonClass,
+                                            command.CorrelationId, cancellationToken, batchProtectionCompletions).ConfigureAwait(false);
+                                        if (staged) { committedReplacementReasonClass = replacementReasonClass; }
+                                    }
+                                    else if (snapshotManager is SnapshotManager occurrenceSnapshotManager)
+                                    {
+                                        await occurrenceSnapshotManager.StageSnapshotAsync(command.AggregateIdentity,
+                                            persistResult.NewSequenceNumber, foldedState, StateManager,
+                                            ActorStateJsonSerializerOptions, snapshotQualification.Limits,
+                                            command.CorrelationId, cancellationToken, false, batchProtectionCompletions)
+                                            .ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        await snapshotManager.CreateSnapshotAsync(command.AggregateIdentity,
+                                            persistResult.NewSequenceNumber, foldedState, StateManager,
+                                            ActorStateJsonSerializerOptions, snapshotQualification.Limits,
+                                            command.CorrelationId, cancellationToken)
+                                            .ConfigureAwait(false);
+                                    }
+                                }
                             }
 
-                            if (!eventBatchCommitted && conflict is null)
-                            {
-                                throw;
-                            }
-
-                            if (!eventBatchCommitted
-                                && persistenceConflictRetryCount < maxPersistenceConflictRetries) {
-                                await PreparePersistenceConflictRetryAsync(
-                                    command, causationId, conflict!, ++persistenceConflictRetryCount,
-                                    maxPersistenceConflictRetries, cancellationToken).ConfigureAwait(false);
-                                goto RetryAfterPersistenceConflict;
-                            }
-
-                            if (!eventBatchCommitted)
-                            {
-                                return await CompleteConcurrencyConflictAsync(
+                            // Story 4.4: stage the publication-recovery entry into the SAME batch that
+                            // commits the events, so it becomes durable at exactly the instant they do.
+                            // FAIL CLOSED on any refusal: committing a range with no recovery entry
+                            // recreates the exact crash window this story exists to remove.
+                            PublicationIndexAddOutcome indexOutcome =
+                                await TryStagePublicationIndexEntryAsync(command.MessageId, command.CorrelationId)
+                                    .ConfigureAwait(false);
+                            if (indexOutcome != PublicationIndexAddOutcome.Added) {
+                                _ = (activity?.SetStatus(
+                                    ActivityStatusCode.Error,
+                                    indexOutcome == PublicationIndexAddOutcome.AtCapacity
+                                        ? "BackpressureExceeded"
+                                        : "PublicationIndexEntryInvalid"));
+                                return await RejectPublicationIndexRefusalAsync(
                                     command,
                                     causationId,
-                                    conflict!,
+                                    indexOutcome,
+                                    pipelineState,
                                     stateMachine,
                                     pipelineKeyPrefix,
                                     processActivity,
-                                    startTicks,
-                                    maxPersistenceConflictRetries).ConfigureAwait(false);
+                                    startTicks).ConfigureAwait(false);
+                            }
+
+                            // Checkpoint EventsStored in SAME batch as events (AC #9)
+                            string? rejectionEventType = domainResult.IsRejection
+                                ? GetEventTypeName(domainResult.Events[0])
+                                : null;
+                            eventsStoredState = new PipelineState(
+                                command.CorrelationId,
+                                CommandStatus.EventsStored,
+                                command.CommandType,
+                                pipelineState.StartedAt,
+                                EventCount: domainResult.Events.Count,
+                                RejectionEventType: rejectionEventType,
+                                MessageId: commandIdentity.MessageId,
+                                CausationId: commandIdentity.CausationId,
+                                StartSequence: persistResult.NewSequenceNumber - domainResult.Events.Count + 1,
+                                EndSequence: persistResult.NewSequenceNumber);
+                            await stateMachine.CheckpointAsync(pipelineKeyPrefix, eventsStoredState).ConfigureAwait(false);
+
+                            // One actor-scoped opaque token proves which complete atomic event batch
+                            // committed without rereading every event after an ambiguous save.
+                            string eventBatchAttemptToken = Guid.NewGuid().ToString("N");
+                            await StateManager.SetStateAsync(
+                                EventBatchCommitWitnessKey,
+                                eventBatchAttemptToken).ConfigureAwait(false);
+                            await StagePayloadProtectionCompletionsAsync(command.AggregateIdentity,
+                                batchProtectionCompletions, cancellationToken).ConfigureAwait(false);
+
+                            if (effectAdmission is not null)
+                            {
+                                await StageEffectReceiptAsync(
+                                    effectAdmission,
+                                    domainResult.IsRejection
+                                        ? TrustedEffectDisposition.Rejection
+                                        : TrustedEffectDisposition.Success,
+                                    domainResult.ResultPayload).ConfigureAwait(false);
+                            }
+
+                            // Atomic commit: events + snapshot + EventsStored checkpoint (AC #9)
+                            bool eventBatchSaveAttempted = false;
+                            try {
+                                await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false);
+                                foreach (PayloadProtectionCompletionContext completion in batchProtectionCompletions)
+                                {
+                                    await payloadProtectionService.AcquirePayloadProtectionCompletionLeaseAsync(completion,
+                                        cancellationToken).ConfigureAwait(false);
+                                }
+                                await ValidateCompleteCommandSourceAuthorityAsync(completeSource, completeSourceAuthority, cancellationToken).ConfigureAwait(false);
+                                cancellationToken.ThrowIfCancellationRequested();
+                                eventBatchSaveAttempted = true;
+                                await StateManager.SaveStateAsync().ConfigureAwait(false);
+                            }
+                            catch (Exception ex) {
+                                ConcurrencyConflictException? conflict = eventBatchSaveAttempted
+                                    && IsRetryablePersistenceConflict(ex)
+                                    ? new ConcurrencyConflictException(
+                                        command.CorrelationId,
+                                        command.AggregateId,
+                                        command.TenantId,
+                                        conflictSource: "StateStore",
+                                        innerException: ex,
+                                        messageId: command.MessageId)
+                                    : null;
+
+                                bool eventBatchCommitted = await InspectEventBatchSaveFailureAsync(
+                                    command,
+                                    pipelineState,
+                                    eventsStoredState,
+                                    eventBatchAttemptToken,
+                                    persistResult.NewSequenceNumber,
+                                    expectedCommittedStateRevision,
+                                    conflict ?? ex,
+                                    conflict is null ? CommandStatus.EventsStored.ToString() : "PersistenceConflict",
+                                    cancellationToken).ConfigureAwait(false);
+                                if (ex is OperationCanceledException)
+                                {
+                                    if (eventBatchCommitted)
+                                    {
+                                        await RecoverPayloadProtectionCompletionsAsync(command.AggregateIdentity).ConfigureAwait(false);
+                                    }
+                                    throw;
+                                }
+
+                                if (!eventBatchCommitted && conflict is null)
+                                {
+                                    throw;
+                                }
+
+                                if (!eventBatchCommitted
+                                    && persistenceConflictRetryCount < maxPersistenceConflictRetries) {
+                                    await PreparePersistenceConflictRetryAsync(
+                                        command, causationId, conflict!, ++persistenceConflictRetryCount,
+                                        maxPersistenceConflictRetries, cancellationToken).ConfigureAwait(false);
+                                    goto RetryAfterPersistenceConflict;
+                                }
+
+                                if (!eventBatchCommitted)
+                                {
+                                    return await CompleteConcurrencyConflictAsync(
+                                        command,
+                                        causationId,
+                                        conflict!,
+                                        stateMachine,
+                                        pipelineKeyPrefix,
+                                        processActivity,
+                                        startTicks,
+                                        maxPersistenceConflictRetries).ConfigureAwait(false);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (sourceFence is not null)
+                            {
+                                await TryCompleteSharedProjectionSourceWriteAsync(
+                                    sourceFence,
+                                    command.AggregateIdentity,
+                                    sourceIntentId!,
+                                    command.CorrelationId).ConfigureAwait(false);
                             }
                         }
 
@@ -7296,7 +7304,45 @@ public partial class AggregateActor(
         }
     }
 
+    private async Task TryCompleteSharedProjectionSourceWriteAsync(
+        ISharedProjectionSourceWriteFence sourceFence,
+        AggregateIdentity identity,
+        string intentId,
+        string correlationId)
+    {
+        try
+        {
+            await sourceFence
+                .CompleteWriteAsync(identity, intentId, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.SharedProjectionSourceWriteSettlementFailed(
+                logger,
+                Host.Id.GetId(),
+                correlationId,
+                identity.TenantId,
+                identity.Domain,
+                identity.AggregateId,
+                ex.GetType().Name);
+        }
+    }
+
     private static partial class Log {
+        [LoggerMessage(
+            EventId = 2034,
+            Level = LogLevel.Warning,
+            Message = "Shared projection source write intent settlement failed: ActorId={ActorId}, CorrelationId={CorrelationId}, TenantId={TenantId}, Domain={Domain}, AggregateId={AggregateId}, ExceptionType={ExceptionType}")]
+        public static partial void SharedProjectionSourceWriteSettlementFailed(
+            ILogger logger,
+            string actorId,
+            string correlationId,
+            string tenantId,
+            string domain,
+            string aggregateId,
+            string exceptionType);
+
         [LoggerMessage(
             EventId = 2033,
             Level = LogLevel.Information,
