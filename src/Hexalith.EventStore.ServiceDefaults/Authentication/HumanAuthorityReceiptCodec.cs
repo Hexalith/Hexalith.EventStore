@@ -20,6 +20,7 @@ public static class HumanAuthorityReceiptCodec
     /// <summary>The maximum length of an encoded human authority receipt, in characters.</summary>
     public const int MaxReceiptLength = 16_384;
 
+    private const int MinKeyBytes = 32;
     private const int SignatureBytes = 32;
     private const int SignatureSegmentLength = 44;
     private const int MaxPayloadBytes = (MaxReceiptLength - SignatureSegmentLength) / 4 * 3;
@@ -33,10 +34,30 @@ public static class HumanAuthorityReceiptCodec
         string subject,
         IReadOnlyCollection<string> permissions,
         string base64SigningKey,
-        DateTimeOffset now)
+        DateTimeOffset now) =>
+        Issue(command, tenant, subject, permissions, base64SigningKey, now, static length => new byte[length]);
+
+    /// <summary>Signs a receipt using a caller-supplied signing-key buffer allocator.</summary>
+    /// <param name="command">The command envelope bound to the receipt.</param>
+    /// <param name="tenant">The authenticated tenant identifier.</param>
+    /// <param name="subject">The authenticated human subject identifier.</param>
+    /// <param name="permissions">The authenticated human permissions.</param>
+    /// <param name="base64SigningKey">The Base64-encoded HMAC signing key.</param>
+    /// <param name="now">The issuance timestamp.</param>
+    /// <param name="allocateKeyBuffer">Allocates the temporary buffer that holds the decoded signing key.</param>
+    /// <returns>The signed receipt string.</returns>
+    internal static string Issue(
+        CommandEnvelope command,
+        string tenant,
+        string subject,
+        IReadOnlyCollection<string> permissions,
+        string base64SigningKey,
+        DateTimeOffset now,
+        Func<int, byte[]> allocateKeyBuffer)
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(permissions);
+        ArgumentNullException.ThrowIfNull(allocateKeyBuffer);
         if (!string.Equals(command.Domain, Audience, StringComparison.OrdinalIgnoreCase)
             || tenant is null
             || subject is null)
@@ -63,7 +84,6 @@ public static class HumanAuthorityReceiptCodec
         remainingBudget -= tenant.Length + subject.Length;
         string[] normalizedPermissions = NormalizePermissions(permissions, remainingBudget);
 
-        byte[] key = ReadKey(base64SigningKey);
         var claims = new HumanAuthorityReceiptClaims(
             1,
             Issuer,
@@ -81,8 +101,18 @@ public static class HumanAuthorityReceiptCodec
             throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
         }
 
-        byte[] signature = HMACSHA256.HashData(key, payload);
-        string receipt = $"{Base64Url(payload)}.{Base64Url(signature)}";
+        Span<byte> signature = stackalloc byte[SignatureBytes];
+        string receipt;
+        try
+        {
+            ComputeHmac(base64SigningKey, payload, signature, allocateKeyBuffer);
+            receipt = $"{Base64Url(payload)}.{Base64Url(signature)}";
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(signature);
+        }
+
         if (receipt.Length > MaxReceiptLength)
         {
             throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
@@ -97,8 +127,26 @@ public static class HumanAuthorityReceiptCodec
         CommandEnvelope command,
         string base64SigningKey,
         DateTimeOffset now,
-        out HumanAuthorityReceiptClaims? claims)
+        out HumanAuthorityReceiptClaims? claims) =>
+        TryVerify(receipt, command, base64SigningKey, now, out claims, static length => new byte[length]);
+
+    /// <summary>Verifies a receipt using a caller-supplied signing-key buffer allocator.</summary>
+    /// <param name="receipt">The encoded receipt string.</param>
+    /// <param name="command">The command envelope expected to match the receipt.</param>
+    /// <param name="base64SigningKey">The Base64-encoded HMAC signing key.</param>
+    /// <param name="now">The verification timestamp.</param>
+    /// <param name="claims">When this method returns <see langword="true"/>, contains the verified receipt claims.</param>
+    /// <param name="allocateKeyBuffer">Allocates the temporary buffer that holds the decoded signing key.</param>
+    /// <returns><see langword="true"/> if the receipt is authentic and bound to <paramref name="command"/>; otherwise, <see langword="false"/>.</returns>
+    internal static bool TryVerify(
+        string? receipt,
+        CommandEnvelope command,
+        string base64SigningKey,
+        DateTimeOffset now,
+        out HumanAuthorityReceiptClaims? claims,
+        Func<int, byte[]> allocateKeyBuffer)
     {
+        ArgumentNullException.ThrowIfNull(allocateKeyBuffer);
         claims = null;
         if (command is null || receipt is null || receipt.Length > MaxReceiptLength || string.IsNullOrWhiteSpace(receipt))
         {
@@ -113,10 +161,26 @@ public static class HumanAuthorityReceiptCodec
 
         try
         {
-            byte[] key = ReadKey(base64SigningKey);
             byte[] payload = FromBase64Url(receipt[..separator]);
             byte[] signature = FromBase64Url(receipt[(separator + 1)..]);
-            if (signature.Length != SignatureBytes || !CryptographicOperations.FixedTimeEquals(signature, HMACSHA256.HashData(key, payload)))
+            if (signature.Length != SignatureBytes)
+            {
+                return false;
+            }
+
+            Span<byte> expectedSignature = stackalloc byte[SignatureBytes];
+            bool signatureValid;
+            try
+            {
+                ComputeHmac(base64SigningKey, payload, expectedSignature, allocateKeyBuffer);
+                signatureValid = CryptographicOperations.FixedTimeEquals(signature, expectedSignature);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(expectedSignature);
+            }
+
+            if (!signatureValid)
             {
                 return false;
             }
@@ -147,6 +211,43 @@ public static class HumanAuthorityReceiptCodec
         catch (Exception exception) when (exception is ArgumentException or FormatException or JsonException or InvalidOperationException)
         {
             return false;
+        }
+    }
+
+    /// <summary>Decodes the Base64 signing key into a temporary buffer, computes HMAC-SHA256, and zeroes the key buffer on every exit path.</summary>
+    /// <param name="base64SigningKey">The Base64-encoded HMAC signing key.</param>
+    /// <param name="payload">The UTF-8 receipt payload bytes.</param>
+    /// <param name="destination">The destination span receiving the 32-byte HMAC digest.</param>
+    /// <param name="allocateKeyBuffer">Allocates the temporary buffer that holds the decoded signing key.</param>
+    internal static void ComputeHmac(
+        string base64SigningKey,
+        ReadOnlySpan<byte> payload,
+        Span<byte> destination,
+        Func<int, byte[]> allocateKeyBuffer)
+    {
+        ArgumentNullException.ThrowIfNull(base64SigningKey);
+        ArgumentNullException.ThrowIfNull(allocateKeyBuffer);
+
+        int maxDecodedLength = base64SigningKey.Length / 4 * 3;
+        byte[] keyBuffer = allocateKeyBuffer(maxDecodedLength);
+        ArgumentNullException.ThrowIfNull(keyBuffer);
+        try
+        {
+            if (!Convert.TryFromBase64String(base64SigningKey, keyBuffer, out int bytesWritten))
+            {
+                throw new FormatException("Human authority receipt signing key is not valid Base64.");
+            }
+
+            if (bytesWritten < MinKeyBytes)
+            {
+                throw new InvalidOperationException("Human authority receipt signing key is too short.");
+            }
+
+            _ = HMACSHA256.HashData(keyBuffer.AsSpan(0, bytesWritten), payload, destination);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(keyBuffer);
         }
     }
 
@@ -210,17 +311,6 @@ public static class HumanAuthorityReceiptCodec
         return normalized;
     }
 
-    private static byte[] ReadKey(string base64SigningKey)
-    {
-        byte[] key = Convert.FromBase64String(base64SigningKey);
-        if (key.Length < 32)
-        {
-            throw new InvalidOperationException("Human authority receipt signing key is too short.");
-        }
-
-        return key;
-    }
-
     private static string Digest(CommandEnvelope command)
     {
         byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(new
@@ -242,7 +332,7 @@ public static class HumanAuthorityReceiptCodec
         return Convert.ToHexString(SHA256.HashData(canonical));
     }
 
-    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    private static string Base64Url(ReadOnlySpan<byte> bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     private static byte[] FromBase64Url(string value)
     {
