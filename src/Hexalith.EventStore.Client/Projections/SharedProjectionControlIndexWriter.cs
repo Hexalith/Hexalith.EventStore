@@ -324,15 +324,46 @@ internal sealed class SharedProjectionControlIndexWriter
         }
 
         // Encoded JSON needs at least one byte per UTF-16 code unit. Bound the input before
-        // the exact byte count so a malformed persisted string cannot drive an unbounded allocation.
+        // serializing into a bounded UTF-8 buffer so corrupt persisted strings cannot drive
+        // an unbounded allocation or serialize past MaxStateBytes.
         long textLength = (long)(state.IndexName?.Length ?? 0)
             + (state.OwnerDomain?.Length ?? 0)
-            + (state.OwnerFamily?.Length ?? 0)
-            + state.TenantIds.Sum(static tenantId => (long)(tenantId?.Length ?? 0))
-            + state.ScopeReceipts.Sum(static item => (long)item.Key.Length
+            + (state.OwnerFamily?.Length ?? 0);
+        if (textLength > MaxStateBytes)
+        {
+            return false;
+        }
+
+        foreach (string? tenantId in state.TenantIds)
+        {
+            textLength += tenantId?.Length ?? 0;
+            if (textLength > MaxStateBytes)
+            {
+                return false;
+            }
+        }
+
+        foreach (KeyValuePair<string, SharedProjectionControlIndexReceipt> item in state.ScopeReceipts)
+        {
+            textLength += (long)item.Key.Length
                 + (item.Value?.TenantId?.Length ?? 0)
-                + (item.Value?.Digest?.Length ?? 0));
-        return textLength <= MaxStateBytes && JsonSerializer.SerializeToUtf8Bytes(state).Length <= MaxStateBytes;
+                + (item.Value?.Digest?.Length ?? 0);
+            if (textLength > MaxStateBytes)
+            {
+                return false;
+            }
+        }
+
+        using var buffer = new BoundedUtf8Stream(MaxStateBytes);
+        try
+        {
+            JsonSerializer.Serialize(buffer, state);
+            return true;
+        }
+        catch (BoundedUtf8StreamLimitExceededException)
+        {
+            return false;
+        }
     }
 
     private static void ValidateDiscoveryState(SharedProjectionControlIndexState state, string indexName)

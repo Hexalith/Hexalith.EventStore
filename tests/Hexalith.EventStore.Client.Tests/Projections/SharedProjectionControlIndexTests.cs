@@ -498,6 +498,110 @@ public sealed class SharedProjectionControlIndexTests
         await store.DidNotReceive().GetAsync<SharedProjectionControlIndexTombstone>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>Exact tenant and receipt count limits succeed on both readers and complete tombstone discovery.</summary>
+    [Fact]
+    public async Task ExactTenantAndReceiptLimitsAllowBothReadersToCompleteDiscovery()
+    {
+        string[] tenants = [.. Enumerable.Range(0, SharedProjectionControlIndexWriter.MaxTenants).Select(number => $"t{number:00}")];
+        var receipts = new Dictionary<string, SharedProjectionControlIndexReceipt>(StringComparer.Ordinal);
+        for (int number = 0; number < SharedProjectionControlIndexWriter.MaxReceipts; number++)
+        {
+            receipts.Add($"s{number:000}", new SharedProjectionControlIndexReceipt(tenants[number % tenants.Length], "d"));
+        }
+
+        var persisted = new SharedProjectionControlIndexState(2, ControlIndexName, s_scope.Domain, s_scope.Family, tenants, receipts);
+        tenants.Length.ShouldBe(SharedProjectionControlIndexWriter.MaxTenants);
+        receipts.Count.ShouldBe(SharedProjectionControlIndexWriter.MaxReceipts);
+        JsonSerializer.SerializeToUtf8Bytes(persisted).Length.ShouldBeLessThanOrEqualTo(SharedProjectionControlIndexWriter.MaxStateBytes);
+
+        var store = new InMemoryReadModelStore();
+        store.SeedRaw(s_scope.StoreName, SharedProjectionControlIndexWriter.StateKey(ControlIndexName), persisted);
+        string tombstonedTenant = tenants[0];
+        store.SeedRaw(
+            s_scope.StoreName,
+            SharedProjectionControlIndexWriter.TombstoneKey(ControlIndexName, tombstonedTenant),
+            new SharedProjectionControlIndexTombstone(ControlIndexName, tombstonedTenant, "audit-boundary-001"));
+        var coordinator = new SharedProjectionEpochCoordinator(store, store);
+        string[] expectedLive = [.. tenants.Skip(1)];
+
+        IReadOnlyList<string> strictResult = await coordinator.GetControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName);
+        strictResult.ShouldBe(expectedLive);
+
+        SharedProjectionControlIndexReadResult availableResult = await coordinator
+            .GetAvailableControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName);
+        availableResult.IsIncomplete.ShouldBeFalse();
+        availableResult.Tenants.ShouldBe(expectedLive);
+    }
+
+    /// <summary>The exact serialized-state byte cap succeeds while one byte over fails closed before any tombstone read.</summary>
+    /// <param name="encodingCase">Whether the digest uses plain ASCII or escaped non-ASCII characters.</param>
+    [Theory]
+    [InlineData("ascii")]
+    [InlineData("escaped-utf8")]
+    public async Task ExactSerializedStateByteBoundaryAcceptsAtLimitAndRefusesOneByteOverBeforeTombstoneReads(string encodingCase)
+    {
+        SharedProjectionControlIndexState BuildState(string digest)
+            => new(
+                2,
+                ControlIndexName,
+                s_scope.Domain,
+                s_scope.Family,
+                [s_scope.TenantId],
+                new Dictionary<string, SharedProjectionControlIndexReceipt>(StringComparer.Ordinal)
+                {
+                    ["scope"] = new SharedProjectionControlIndexReceipt(s_scope.TenantId, digest),
+                });
+
+        int baseBytes = JsonSerializer.SerializeToUtf8Bytes(BuildState(string.Empty)).Length;
+        int remaining = SharedProjectionControlIndexWriter.MaxStateBytes - baseBytes;
+        remaining.ShouldBeGreaterThan(16);
+
+        string exactDigest = encodingCase == "escaped-utf8"
+            ? new string('\u00e9', remaining / 6) + new string('a', remaining % 6)
+            : new string('a', remaining);
+        string overByOneDigest = exactDigest + "a";
+
+        SharedProjectionControlIndexState exactState = BuildState(exactDigest);
+        SharedProjectionControlIndexState overByOneState = BuildState(overByOneDigest);
+        JsonSerializer.SerializeToUtf8Bytes(exactState).Length.ShouldBe(SharedProjectionControlIndexWriter.MaxStateBytes);
+        JsonSerializer.SerializeToUtf8Bytes(overByOneState).Length.ShouldBe(SharedProjectionControlIndexWriter.MaxStateBytes + 1);
+
+        string stateKey = SharedProjectionControlIndexWriter.StateKey(ControlIndexName);
+        string tombstoneKey = SharedProjectionControlIndexWriter.TombstoneKey(ControlIndexName, s_scope.TenantId);
+
+        var exactStore = Substitute.For<IReadModelStore>();
+        exactStore.GetAsync<SharedProjectionControlIndexState>(s_scope.StoreName, stateKey, Arg.Any<CancellationToken>())
+            .Returns(new ReadModelEntry<SharedProjectionControlIndexState>(exactState, "v1"));
+        exactStore.GetAsync<SharedProjectionControlIndexTombstone>(s_scope.StoreName, tombstoneKey, Arg.Any<CancellationToken>())
+            .Returns(new ReadModelEntry<SharedProjectionControlIndexTombstone>(null, null));
+        var exactCoordinator = new SharedProjectionEpochCoordinator(exactStore, new InMemoryReadModelStore());
+
+        (await exactCoordinator.GetControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName))
+            .ShouldBe([s_scope.TenantId]);
+        SharedProjectionControlIndexReadResult exactAvailable = await exactCoordinator
+            .GetAvailableControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName);
+        exactAvailable.IsIncomplete.ShouldBeFalse();
+        exactAvailable.Tenants.ShouldBe([s_scope.TenantId]);
+        await exactStore.Received(2).GetAsync<SharedProjectionControlIndexTombstone>(
+            s_scope.StoreName,
+            tombstoneKey,
+            Arg.Any<CancellationToken>());
+
+        var overStore = Substitute.For<IReadModelStore>();
+        overStore.GetAsync<SharedProjectionControlIndexState>(s_scope.StoreName, stateKey, Arg.Any<CancellationToken>())
+            .Returns(new ReadModelEntry<SharedProjectionControlIndexState>(overByOneState, "v1"));
+        overStore.GetAsync<SharedProjectionControlIndexTombstone>(s_scope.StoreName, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new ReadModelEntry<SharedProjectionControlIndexTombstone>(null, null));
+        var overCoordinator = new SharedProjectionEpochCoordinator(overStore, new InMemoryReadModelStore());
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => overCoordinator.GetControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName));
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => overCoordinator.GetAvailableControlIndexTenantsAsync(s_scope.StoreName, ControlIndexName));
+        await overStore.DidNotReceive().GetAsync<SharedProjectionControlIndexTombstone>(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+    }
+
     private static SharedProjectionDelivery Delivery(long position)
         => new(
             "widget-a",

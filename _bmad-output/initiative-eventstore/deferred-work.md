@@ -6069,6 +6069,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Enforce persisted shared projection control-index capacity before discovery fanout.
   evidence: ReadAvailableTenantsAsync uses structural ValidateState without MaxTenants, MaxReceipts or serialized-state limits, then schedules tombstone reads for every persisted tenant. Corrupt oversized registries bypass writer-only limits.
+  status: done 2026-12-13
+  resolution: Verified `ValidateDiscoveryState` (introduced in commit `2e538379`) enforces `MaxTenants`, `MaxReceipts`, and `MaxStateBytes` before tombstone discovery fanout on both `ReadTenantsAsync` and `ReadAvailableTenantsAsync`, hardened `SharedProjectionControlIndexWriter.FitsCapacity` to bound serialized UTF-8 byte counting via `BoundedUtf8Stream(MaxStateBytes)` with early text-length short-circuiting instead of allocating unbounded `JsonSerializer.SerializeToUtf8Bytes` buffers, and added exact-boundary acceptance (`== MaxTenants`, `== MaxReceipts`, `== MaxStateBytes`) and `MaxStateBytes + 1` fail-closed zero-tombstone-read regression tests (ASCII and escaped UTF-8) in `SharedProjectionControlIndexTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Add abandoned-provider and reconstructed-coordinator tests for discovery admission lifetime.
