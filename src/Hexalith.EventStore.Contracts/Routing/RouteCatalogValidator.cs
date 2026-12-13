@@ -314,6 +314,13 @@ public static partial class RouteCatalogValidator
                 Require(selectors.Distinct(StringComparer.Ordinal).Count() == selectors.Count,
                     selectorPath, "duplicate-compatibility-selector");
             }
+            if (execution.SupportsSafeDenial is { } supportsSafeDenial)
+            {
+                string safeDenialPath = path + ".execution.supportsSafeDenial";
+                Require(supportsSafeDenial, safeDenialPath, "invalid-safe-denial-value");
+                Require(declaration.Kind == "command" && execution.TargetKind == "domain-service",
+                    safeDenialPath, "invalid-safe-denial-target");
+            }
             Require(!execution.RequiresDelegatedContext || (declaration.Kind == "query" && execution.TargetKind == "domain-service"), path + ".execution.requiresDelegatedContext", "invalid-delegated-context");
             Require(execution.TargetKind != "projection-actor" || declaration.Kind == "query", path + ".execution.targetKind", "actor-requires-query");
             Require(execution.AliasPolicy == "exact" || (execution.AliasPolicy == "clr-short-name-v1" && declaration.Kind == "command"), path + ".execution.aliasPolicy", "unsupported-alias-policy");

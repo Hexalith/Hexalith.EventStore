@@ -14,4 +14,12 @@ public record DomainServiceRegistration(
     string MethodName,
     string TenantId,
     string Domain,
-    string? Version);
+    string? Version)
+{
+    /// <summary>
+    /// Gets a value indicating whether the domain service declares support for closed,
+    /// metadata-only authorization denials (<c>X-Hexalith-Authorization-Denial: v1</c>)
+    /// on command invocation responses. Defaults to <see langword="false"/> (fail-closed).
+    /// </summary>
+    public bool SupportsSafeDenial { get; init; }
+}

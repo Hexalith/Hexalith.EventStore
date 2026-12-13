@@ -80,11 +80,25 @@ public partial class DomainServiceResolver : IDomainServiceResolver {
                 .ConfigureAwait(false);
             await using var catalogRelease = lease.ConfigureAwait(false);
             var envelope = lease.Snapshot.Envelope;
-            var targets = envelope.Routes.Where(route => route.ContractVersion == version
-                && (route.ResolverTenantPattern is null or "*" || route.ResolverTenantPattern == tenantId)
-                && envelope.Declarations.Any(declaration => declaration.RouteId == route.RouteId
-                    && declaration.Domain == domain && declaration.Kind == "command"))
-                .Select(route => new DomainServiceRegistration(route.AppId, route.Method, tenantId, domain, route.ContractVersion)).Distinct().ToArray();
+            var targets = envelope.Routes
+                .Where(route => route.ContractVersion == version
+                    && (route.ResolverTenantPattern is null or "*" || route.ResolverTenantPattern == tenantId))
+                .Join(
+                    envelope.Declarations.Where(declaration => declaration.Domain == domain && declaration.Kind == "command"),
+                    route => route.RouteId,
+                    declaration => declaration.RouteId,
+                    (route, declaration) => (Route: route, Declaration: declaration))
+                .GroupBy(static match => (match.Route.AppId, match.Route.Method, match.Route.ContractVersion))
+                .Select(group => new DomainServiceRegistration(
+                    group.Key.AppId,
+                    group.Key.Method,
+                    tenantId,
+                    domain,
+                    group.Key.ContractVersion)
+                {
+                    SupportsSafeDenial = group.All(static match => match.Declaration.Execution?.SupportsSafeDenial == true),
+                })
+                .ToArray();
             return targets.Length == 1 ? targets[0]
                 : throw new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogUnavailableException("A domain-only lookup cannot select an undeclared or ambiguous committed target.");
         }

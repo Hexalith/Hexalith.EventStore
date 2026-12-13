@@ -22,4 +22,8 @@ public sealed record RouteExecutionDeclaration(
     /// <summary>Finite owner-enrolled legacy query selectors; assertions about this HTTP projection query, never executable actor targets.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? CompatibilityProjectionActorTypes { get; init; }
+
+    /// <summary>Gets whether a command route declares support for closed, metadata-only authorization denials (<c>X-Hexalith-Authorization-Denial: v1</c>); absent (<see langword="null"/>) when the route does not opt in.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SupportsSafeDenial { get; init; }
 }

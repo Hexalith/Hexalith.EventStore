@@ -133,8 +133,9 @@ public partial class DaprDomainServiceInvoker : IDomainServiceInvoker {
 
         var catalogLease = catalogAuthority is null ? null : await Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogAuthority.AcquireOrBorrowScopeAsync(catalogAuthority, cancellationToken).ConfigureAwait(false);
         await using var catalogRelease = new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogLeaseReleaser(catalogLease).ConfigureAwait(false);
-        Hexalith.EventStore.Contracts.Routing.RouteCatalogEntry? committedTarget = catalogLease?.Snapshot
-            .Resolve("command", command.TenantId, command.Domain, command.CommandType).Target;
+        (Hexalith.EventStore.Contracts.Routing.RouteContractDeclaration Declaration, Hexalith.EventStore.Contracts.Routing.RouteCatalogEntry Target)? committedRoute = catalogLease?.Snapshot
+            .Resolve("command", command.TenantId, command.Domain, command.CommandType);
+        Hexalith.EventStore.Contracts.Routing.RouteCatalogEntry? committedTarget = committedRoute?.Target;
 
         // Extract version from command extensions, default to "v1" (AC #7, ADR-4)
         bool explicitVersion = command.Extensions is not null
@@ -156,7 +157,15 @@ public partial class DaprDomainServiceInvoker : IDomainServiceInvoker {
             // Registration lookup can call the DAPR configuration store, so it shares the
             // configured operation budget with the subsequent service invocation.
             registration = committedTarget is not null
-                ? new DomainServiceRegistration(committedTarget.AppId, committedTarget.Method, command.TenantId, command.Domain, committedTarget.ContractVersion)
+                ? new DomainServiceRegistration(
+                    committedTarget.AppId,
+                    committedTarget.Method,
+                    command.TenantId,
+                    command.Domain,
+                    committedTarget.ContractVersion)
+                {
+                    SupportsSafeDenial = committedRoute!.Value.Declaration.Execution?.SupportsSafeDenial == true,
+                }
                 : await resolver
                 .ResolveAsync(command.TenantId, command.Domain, version, invocationCancellation.Token)
                 .ConfigureAwait(false)
@@ -202,14 +211,18 @@ public partial class DaprDomainServiceInvoker : IDomainServiceInvoker {
                 throw new DomainServiceAdmissionDeferredException();
 
             if (!httpResponse.IsSuccessStatusCode
-                && string.Equals(command.Domain, "folders", StringComparison.Ordinal)
+                && registration.SupportsSafeDenial
                 && (httpResponse.StatusCode is System.Net.HttpStatusCode.Unauthorized
                     or System.Net.HttpStatusCode.Forbidden
                     or System.Net.HttpStatusCode.NotFound
                     or System.Net.HttpStatusCode.ServiceUnavailable)
-                && httpResponse.Headers.TryGetValues("X-Hexalith-Authorization-Denial", out IEnumerable<string>? denialVersions)
+                && httpResponse.Headers.TryGetValues(
+                    CommandPreAdmissionAuthorizationContract.DenialHeaderName,
+                    out IEnumerable<string>? denialVersions)
                 && denialVersions is not null
-                && denialVersions.SequenceEqual(["v1"], StringComparer.Ordinal)) {
+                && denialVersions.SequenceEqual(
+                    [CommandPreAdmissionAuthorizationContract.DenialHeaderValue],
+                    StringComparer.Ordinal)) {
                 throw new DomainServiceSafeDenialException((int)httpResponse.StatusCode);
             }
 
