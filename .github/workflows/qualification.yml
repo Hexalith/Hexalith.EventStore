@@ -1,14 +1,12 @@
 name: Product qualification
 on:
-  schedule:
-    - cron: '37 2 * * *'
   workflow_dispatch:
     inputs:
       job:
-        description: Nightly lanes or one explicitly authorized manual qualification
+        description: One explicitly authorized manual qualification
         type: choice
-        options: ["nightly", "payload-azure"]
-        default: nightly
+        options: ["payload-azure"]
+        default: "payload-azure"
       parameters:
         description: Product qualification parameters as JSON; never credentials
         type: string
@@ -20,12 +18,12 @@ on:
         default: ''
 permissions: {}
 concurrency:
-  group: qualification-${{ inputs.job || 'nightly' }}
+  group: qualification-${{ inputs.job || 'payload-azure' }}
   cancel-in-progress: false
 jobs:
   "custom-payload-azure":
     environment: payload-protection-azure-conformance
-    if: ${{ github.ref == 'refs/heads/main' && needs.qualification-ci.result == 'success' && (github.event_name == 'workflow_dispatch' && contains(fromJSON('["payload-azure"]'), inputs.job)) }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.qualification-ci.result == 'success' && (github.event_name == 'workflow_dispatch' && inputs.authority-sha256 != '' && contains(fromJSON('["payload-azure"]'), inputs.job)) }}
     needs:
     - qualification-ci
     permissions:
@@ -55,7 +53,7 @@ jobs:
       uses: ./.github/actions/payload-azure
     timeout-minutes: 45
   "qualification-ci":
-    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["payload-azure"]'), inputs.job))) }}
+    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.authority-sha256 != '' && contains(fromJSON('["payload-azure"]'), inputs.job))) }}
     permissions:
       actions: write
       contents: write
