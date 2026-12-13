@@ -291,6 +291,10 @@ public static class EventStoreServerServiceCollectionExtensions {
                 static options => options.MaxEventsPerResult >= 0 && options.MaxEventSizeBytes >= 0,
                 $"{nameof(DomainServiceOptions.MaxEventsPerResult)} and {nameof(DomainServiceOptions.MaxEventSizeBytes)} "
                     + "must be nonnegative; zero admits only an empty boundary.")
+            .Validate(
+                static options => options.MaxReplayResponseBytes is >= 1 and <= DomainServiceOptions.MaximumReplayResponseBytes,
+                $"{nameof(DomainServiceOptions.MaxReplayResponseBytes)} must be between 1 and "
+                    + $"{DomainServiceOptions.MaximumReplayResponseBytes} bytes.")
             .ValidateOnStart();
         _ = services.AddOptions<ProjectionChangeNotifierOptions>()
             .Bind(configuration.GetSection("EventStore:ProjectionChanges"))

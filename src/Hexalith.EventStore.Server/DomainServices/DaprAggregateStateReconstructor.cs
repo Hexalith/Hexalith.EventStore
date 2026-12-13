@@ -1,15 +1,17 @@
+using System.Buffers;
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Client.Events;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Replay;
 using Hexalith.EventStore.Server.Events;
-using Hexalith.EventStore.Client.Events;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.Server.DomainServices;
 
@@ -20,15 +22,87 @@ namespace Hexalith.EventStore.Server.DomainServices;
 /// only entry point allowed for Admin aggregate state inspection per the
 /// admin-ui-aggregate-state-replay-correctness story.
 /// </summary>
-public sealed class DaprAggregateStateReconstructor(
-    DaprClient daprClient,
-    IHttpClientFactory httpClientFactory,
-    IDomainServiceResolver resolver,
-    ILogger<DaprAggregateStateReconstructor> logger) : IAggregateStateReconstructor {
+public sealed partial class DaprAggregateStateReconstructor : IAggregateStateReconstructor
+{
     /// <summary>The replay endpoint method name registered by domain services.</summary>
     public const string ReplayStateMethodName = "replay-state";
 
+    /// <summary>
+    /// The support-safe reason code emitted when a domain service replay HTTP response
+    /// exceeds the configured maximum response byte bound.
+    /// </summary>
+    public const string FinalResponseLimitReasonCode = "FinalResponseLimit";
+
     private const string DefaultReplayVersion = "v1";
+    private const int ReadBufferSize = 16 * 1024;
+
+    private readonly DaprClient _daprClient;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly IDomainServiceResolver _resolver;
+    private readonly ILogger<DaprAggregateStateReconstructor> _logger;
+    private readonly long _maxReplayResponseBytes;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DaprAggregateStateReconstructor"/> class
+    /// using default <see cref="DomainServiceOptions"/>.
+    /// </summary>
+    /// <param name="daprClient">The DAPR client used to build invocation requests.</param>
+    /// <param name="httpClientFactory">The HTTP client factory used to send replay requests.</param>
+    /// <param name="resolver">The domain service registration resolver.</param>
+    /// <param name="logger">The logger instance.</param>
+    public DaprAggregateStateReconstructor(
+        DaprClient daprClient,
+        IHttpClientFactory httpClientFactory,
+        IDomainServiceResolver resolver,
+        ILogger<DaprAggregateStateReconstructor> logger)
+        : this(daprClient, httpClientFactory, resolver, Options.Create(new DomainServiceOptions()), logger)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="DaprAggregateStateReconstructor"/> class
+    /// with explicit domain service options.
+    /// </summary>
+    /// <param name="daprClient">The DAPR client used to build invocation requests.</param>
+    /// <param name="httpClientFactory">The HTTP client factory used to send replay requests.</param>
+    /// <param name="resolver">The domain service registration resolver.</param>
+    /// <param name="options">The domain service options providing replay response bounds.</param>
+    /// <param name="logger">The logger instance.</param>
+    [ActivatorUtilitiesConstructor]
+    public DaprAggregateStateReconstructor(
+        DaprClient daprClient,
+        IHttpClientFactory httpClientFactory,
+        IDomainServiceResolver resolver,
+        IOptions<DomainServiceOptions> options,
+        ILogger<DaprAggregateStateReconstructor> logger)
+    {
+        ArgumentNullException.ThrowIfNull(daprClient);
+        ArgumentNullException.ThrowIfNull(httpClientFactory);
+        ArgumentNullException.ThrowIfNull(resolver);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        DomainServiceOptions value = options.Value
+            ?? throw new OptionsValidationException(
+                Options.DefaultName,
+                typeof(DomainServiceOptions),
+                ["DomainServiceOptions value cannot be null."]);
+
+        if (value.MaxReplayResponseBytes is < 1 or > DomainServiceOptions.MaximumReplayResponseBytes)
+        {
+            throw new OptionsValidationException(
+                Options.DefaultName,
+                typeof(DomainServiceOptions),
+                [$"{nameof(DomainServiceOptions.MaxReplayResponseBytes)} must be between 1 and "
+                    + $"{DomainServiceOptions.MaximumReplayResponseBytes} bytes."]);
+        }
+
+        _daprClient = daprClient;
+        _httpClientFactory = httpClientFactory;
+        _resolver = resolver;
+        _logger = logger;
+        _maxReplayResponseBytes = value.MaxReplayResponseBytes;
+    }
 
     /// <inheritdoc/>
     public async Task<AggregateReconstructionResult> ReconstructAsync(
@@ -74,12 +148,12 @@ public sealed class DaprAggregateStateReconstructor(
 
         DomainServiceRegistration? registration;
         try {
-            registration = await resolver
+            registration = await _resolver
                 .ResolveAsync(identity.TenantId, identity.Domain, replayVersion, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (DomainServiceException ex) {
-            logger.LogWarning(
+            _logger.LogWarning(
                 ex,
                 "Domain service registration lookup failed during replay: Tenant={TenantId}, Domain={Domain}, AggregateId={AggregateId}",
                 identity.TenantId,
@@ -127,13 +201,13 @@ public sealed class DaprAggregateStateReconstructor(
             RequestId: requestId);
 
         try {
-            using HttpRequestMessage httpRequest = daprClient.CreateInvokeMethodRequest(
+            using HttpRequestMessage httpRequest = _daprClient.CreateInvokeMethodRequest(
                 registration.AppId,
                 ReplayStateMethodName,
                 request);
-            HttpClient httpClient = httpClientFactory.CreateClient();
+            HttpClient httpClient = _httpClientFactory.CreateClient();
             using HttpResponseMessage httpResponse = await httpClient
-                .SendAsync(httpRequest, cancellationToken)
+                .SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
 
             if (httpResponse.StatusCode == HttpStatusCode.NotFound) {
@@ -144,7 +218,7 @@ public sealed class DaprAggregateStateReconstructor(
 
             if (!httpResponse.IsSuccessStatusCode) {
                 long? contentLength = httpResponse.Content.Headers.ContentLength;
-                logger.LogWarning(
+                _logger.LogWarning(
                     "Replay invocation returned non-success: AppId={AppId}, Status={StatusCode}, Tenant={TenantId}, Domain={Domain}, RequestId={RequestId}, ContentLength={ContentLength}",
                     registration.AppId,
                     (int)httpResponse.StatusCode,
@@ -157,20 +231,28 @@ public sealed class DaprAggregateStateReconstructor(
                     $"Replay invocation returned HTTP {(int)httpResponse.StatusCode}.");
             }
 
-            AggregateReconstructionResult? result = await httpResponse.Content
-                .ReadFromJsonAsync<AggregateReconstructionResult>(cancellationToken)
-                .ConfigureAwait(false);
-
-            if (result is null) {
-                return AggregateReconstructionResult.Failed(
-                    AggregateReconstructionErrorCategory.Unexpected,
-                    $"Replay endpoint returned an empty response (Tenant '{identity.TenantId}', Domain '{identity.Domain}').");
+            long? declaredContentLength = httpResponse.Content.Headers.ContentLength;
+            if (declaredContentLength is long declaredLength && declaredLength > _maxReplayResponseBytes) {
+                Log.ReplayResponseContentLengthExceeded(
+                    _logger,
+                    registration.AppId,
+                    identity.TenantId,
+                    identity.Domain,
+                    requestId,
+                    declaredLength,
+                    _maxReplayResponseBytes);
+                return CreateResponseLimitExceededResult(_maxReplayResponseBytes);
             }
 
-            return result;
+            return await ReadAndDeserializeBoundedResponseAsync(
+                httpResponse,
+                registration.AppId,
+                identity,
+                requestId,
+                cancellationToken).ConfigureAwait(false);
         }
         catch (JsonException ex) {
-            logger.LogWarning(
+            _logger.LogWarning(
                 ex,
                 "Replay response could not be deserialized: AppId={AppId}, Tenant={TenantId}, Domain={Domain}, RequestId={RequestId}",
                 registration.AppId,
@@ -185,7 +267,7 @@ public sealed class DaprAggregateStateReconstructor(
             throw;
         }
         catch (Exception ex) {
-            logger.LogWarning(
+            _logger.LogWarning(
                 ex,
                 "Replay invocation failed: AppId={AppId}, Tenant={TenantId}, Domain={Domain}, RequestId={RequestId}",
                 registration.AppId,
@@ -284,5 +366,110 @@ public sealed class DaprAggregateStateReconstructor(
         string normalized = version.ToLowerInvariant();
         DaprDomainServiceInvoker.ValidateVersionFormat(normalized);
         return normalized;
+    }
+
+    private async Task<AggregateReconstructionResult> ReadAndDeserializeBoundedResponseAsync(
+        HttpResponseMessage httpResponse,
+        string appId,
+        AggregateIdentity identity,
+        string? requestId,
+        CancellationToken cancellationToken)
+    {
+        using Stream responseStream = await httpResponse.Content
+            .ReadAsStreamAsync(cancellationToken)
+            .ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        int chunkLength = (int)Math.Min(ReadBufferSize, _maxReplayResponseBytes + 1);
+        byte[] chunk = ArrayPool<byte>.Shared.Rent(chunkLength);
+        try
+        {
+            while (true)
+            {
+                long remainingBudgetPlusOne = _maxReplayResponseBytes - buffer.Length + 1;
+                int toRead = (int)Math.Min(chunkLength, remainingBudgetPlusOne);
+                int bytesRead = await responseStream
+                    .ReadAsync(chunk.AsMemory(0, toRead), cancellationToken)
+                    .ConfigureAwait(false);
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                if (bytesRead > _maxReplayResponseBytes - buffer.Length)
+                {
+                    long observedBytes = buffer.Length + bytesRead;
+                    Log.ReplayResponseStreamLimitExceeded(
+                        _logger,
+                        appId,
+                        identity.TenantId,
+                        identity.Domain,
+                        requestId,
+                        observedBytes,
+                        _maxReplayResponseBytes);
+                    return CreateResponseLimitExceededResult(_maxReplayResponseBytes);
+                }
+
+                buffer.Write(chunk, 0, bytesRead);
+            }
+
+            buffer.Position = 0;
+            AggregateReconstructionResult? result = JsonSerializer.Deserialize<AggregateReconstructionResult>(
+                buffer,
+                JsonSerializerOptions.Web);
+
+            if (result is null)
+            {
+                return AggregateReconstructionResult.Failed(
+                    AggregateReconstructionErrorCategory.Unexpected,
+                    $"Replay endpoint returned an empty response (Tenant '{identity.TenantId}', Domain '{identity.Domain}').");
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk, clearArray: true);
+            if (buffer.TryGetBuffer(out ArraySegment<byte> segment) && segment.Array is not null)
+            {
+                Array.Clear(segment.Array, segment.Offset, segment.Count);
+            }
+        }
+    }
+
+    private static AggregateReconstructionResult CreateResponseLimitExceededResult(long maxResponseBytes) =>
+        AggregateReconstructionResult.Failed(
+            AggregateReconstructionErrorCategory.Limit,
+            $"Replay response exceeded the configured maximum size of {maxResponseBytes} bytes.") with
+        {
+            ReasonCode = FinalResponseLimitReasonCode,
+        };
+
+    private static partial class Log
+    {
+        [LoggerMessage(
+            EventId = 3101,
+            Level = LogLevel.Warning,
+            Message = "Replay response exceeded maximum allowed size via Content-Length header: AppId={AppId}, Tenant={TenantId}, Domain={Domain}, RequestId={RequestId}, ContentLength={ContentLength}, MaxResponseBytes={MaxResponseBytes}")]
+        public static partial void ReplayResponseContentLengthExceeded(
+            ILogger logger,
+            string appId,
+            string tenantId,
+            string domain,
+            string? requestId,
+            long contentLength,
+            long maxResponseBytes);
+
+        [LoggerMessage(
+            EventId = 3102,
+            Level = LogLevel.Warning,
+            Message = "Replay response body exceeded maximum allowed size while streaming: AppId={AppId}, Tenant={TenantId}, Domain={Domain}, RequestId={RequestId}, ObservedBytes={ObservedBytes}, MaxResponseBytes={MaxResponseBytes}")]
+        public static partial void ReplayResponseStreamLimitExceeded(
+            ILogger logger,
+            string appId,
+            string tenantId,
+            string domain,
+            string? requestId,
+            long observedBytes,
+            long maxResponseBytes);
     }
 }

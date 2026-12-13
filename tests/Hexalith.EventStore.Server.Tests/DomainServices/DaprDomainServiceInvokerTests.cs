@@ -317,6 +317,7 @@ public partial class DaprDomainServiceInvokerTests {
         options.InvocationTimeoutSeconds.ShouldBe(5);
         options.MaxEventsPerResult.ShouldBe(1000);
         options.MaxEventSizeBytes.ShouldBe(1_048_576);
+        options.MaxReplayResponseBytes.ShouldBe(DomainServiceOptions.DefaultMaxReplayResponseBytes);
     }
 
     [Fact]

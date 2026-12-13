@@ -1,7 +1,10 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
 
 using Dapr.Actors;
 using Dapr.Actors.Runtime;
+using Dapr.Client;
 
 using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Client.Events;
@@ -15,6 +18,7 @@ using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.DomainServices;
 using Hexalith.EventStore.Server.Events;
+using Hexalith.EventStore.Server.Tests.DomainServices;
 using Hexalith.EventStore.Server.Tests.Events;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 
@@ -984,6 +988,57 @@ public class AggregateActorManualSnapshotTests {
             Arg.Any<EventStorePayloadProtectionMetadata>(), Arg.Any<CancellationToken>());
         stored.All(e => e.Payload.SequenceEqual(new byte[] { 9, (byte)e.SequenceNumber })).ShouldBeTrue();
         await stateManager.Received(1).SaveStateAsync();
+    }
+
+    [Fact]
+    public async Task CreateManualSnapshotAsync_OversizedReplayResponseIsAbortedBeforeDeserialization()
+    {
+        const long maxResponseBytes = 128;
+        var identity = new AggregateIdentity("tenant-a", "orders", "order-1");
+        var stateManager = new FaultInjectingActorStateManager();
+        await SeedStreamAsync(stateManager, identity);
+        var snapshots = new SnapshotManager(
+            Options.Create(new SnapshotOptions()),
+            NullLogger<SnapshotManager>.Instance,
+            new NoOpEventPayloadProtectionService());
+
+        TrackingReplayStream? trackedStream = null;
+        StreamingReplayHttpContent? content = null;
+        using var handler = new DelegateReplayHttpHandler((_, _) =>
+        {
+            trackedStream = new TrackingReplayStream(
+                Encoding.UTF8.GetBytes("{\"status\":0,\"stateJson\":\"oversized\"}"),
+                maxChunkSize: 64);
+            content = new StreamingReplayHttpContent(() => trackedStream, declaredContentLength: null, failOnBuffer: true);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        using var httpClient = new HttpClient(handler);
+        IHttpClientFactory factory = Substitute.For<IHttpClientFactory>();
+        _ = factory.CreateClient().Returns(httpClient);
+        IDomainServiceResolver resolver = Substitute.For<IDomainServiceResolver>();
+        _ = resolver.ResolveAsync(identity.TenantId, identity.Domain, "v1", Arg.Any<CancellationToken>())
+            .Returns(new DomainServiceRegistration("orders-app", "process", identity.TenantId, identity.Domain, "v1"));
+        using DaprClient daprClient = new DaprClientBuilder().Build();
+        var reconstructor = new DaprAggregateStateReconstructor(
+            daprClient,
+            factory,
+            resolver,
+            Options.Create(new DomainServiceOptions { MaxReplayResponseBytes = maxResponseBytes }),
+            NullLogger<DaprAggregateStateReconstructor>.Instance);
+
+        AggregateActor actor = CreateActor(identity, stateManager, snapshots, reconstructor);
+
+        ManualSnapshotResult result = await actor.CreateManualSnapshotAsync("corr-oversized");
+
+        result.Outcome.ShouldBe(ManualSnapshotOutcome.InfrastructureFailure);
+        stateManager.CommittedState.ContainsKey(identity.SnapshotKey).ShouldBeFalse();
+        stateManager.Trace.ShouldNotContain($"SetState:{identity.SnapshotKey}");
+        stateManager.Trace.ShouldNotContain("SaveState");
+        content.ShouldNotBeNull();
+        content.SerializeToStreamCalled.ShouldBeFalse();
+        trackedStream.ShouldNotBeNull();
+        trackedStream.TotalBytesRead.ShouldBe(maxResponseBytes + 1);
+        trackedStream.IsDisposed.ShouldBeTrue();
     }
 
     private static Task SeedStreamAsync(

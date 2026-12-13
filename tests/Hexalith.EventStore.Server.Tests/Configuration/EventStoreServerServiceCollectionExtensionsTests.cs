@@ -415,6 +415,25 @@ public class EventStoreServerServiceCollectionExtensionsTests {
             failure.Contains(nameof(DomainServiceOptions.InvocationTimeoutSeconds), StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("134217729")]
+    public async Task AddEventStoreServerRejectsInvalidMaxReplayResponseBytesAtHostStartAsync(string invalidLimit) {
+        HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        _ = builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
+            ["EventStore:DomainServices:MaxReplayResponseBytes"] = invalidLimit,
+        });
+        _ = builder.Services.AddEventStoreServer(builder.Configuration);
+        using IHost host = builder.Build();
+
+        OptionsValidationException exception = await Should.ThrowAsync<OptionsValidationException>(
+            () => host.StartAsync()).ConfigureAwait(true);
+        exception.OptionsType.ShouldBe(typeof(DomainServiceOptions));
+        exception.Failures.ShouldContain(failure =>
+            failure.Contains(nameof(DomainServiceOptions.MaxReplayResponseBytes), StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task AddEventStoreServerRejectsInvalidIdempotencyAdmissionAtHostStartAsync() {
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
