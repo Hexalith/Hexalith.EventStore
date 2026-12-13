@@ -74,6 +74,9 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
     [Theory]
     [InlineData("binding")]
     [InlineData("origin")]
+    [InlineData("malformed-sequence")]
+    [InlineData("malformed-ordinal")]
+    [InlineData("malformed-kind")]
     [InlineData("audit")]
     public async Task DirectOriginDenialRequiresDurableAuditBeforeAcknowledgment(string failure)
     {
@@ -91,8 +94,15 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
         if (failure != "audit") batchStore.ShouldBeSameAs(store);
         using HttpRequestMessage request = ProcessRequest(Assertion([EventStoreWorkloadOperations.DomainServiceProcess]));
         DomainServiceRequest original = (await request.Content!.ReadFromJsonAsync<DomainServiceRequest>(TestContext.Current.CancellationToken))!;
-        var identity = new EffectIdentity("tenant-a", "widget", "source", 3, EffectKindCatalog.CascadeExpire, "widget", "widget-1", 0);
-        string messageId = EffectIdentityCodec.ComputeMessageId(identity);
+        var validIdentity = new EffectIdentity("tenant-a", "widget", "source", 3, EffectKindCatalog.CascadeExpire, "widget", "widget-1", 0);
+        string messageId = EffectIdentityCodec.ComputeMessageId(validIdentity);
+        EffectIdentity identity = failure switch
+        {
+            "malformed-sequence" => validIdentity with { SourceEnvelopeSequence = 0 },
+            "malformed-ordinal" => validIdentity with { Ordinal = -1 },
+            "malformed-kind" => validIdentity with { EffectKind = "works.unknown.v1" },
+            _ => validIdentity,
+        };
         CommandEnvelope command = original.Command with { MessageId = messageId, CausationId = "source-message", UserId = "reactor" };
         var origin = new TrustedEffectOrigin(identity, "reactor", "cascade-expire", "source-message", command.CommandType,
             failure == "binding" || failure == "audit" ? "wrong-digest" : EffectIdentityCodec.RenderDigest(SHA256.HashData(command.Payload)));

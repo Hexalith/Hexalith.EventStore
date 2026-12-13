@@ -6087,6 +6087,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Audit malformed trusted-effect identity denials before the identity codec can throw.
   evidence: An authenticated scoped request with invalid sequence, ordinal or kind reaches ComputeMessageId inside the denial predicate. Its exception occurs before RecordDenialAsync and before the router adapter-denial catch, so rejection lacks the required audit.
+  status: done 2026-12-13
+  resolution: Guarded `EffectIdentityCodec.ComputeMessageId` in `DomainServiceTrustedEffectOrigin.ValidateAsync` with a non-throwing `TryComputeMessageId` helper (catching `ArgumentException` subtypes from malformed sequence, ordinal, kind, tenant, domain, aggregate, or Unicode inputs) and hardened transport identity/workload-claim/payload resolution so every malformed origin rejection audits via `RecordDenialAsync` (`origin-binding-denied`) before throwing `UnauthorizedAccessException` (or `DomainServiceTrustedEffectAuditUnavailableException` when audit is unavailable). Added regression tests in `TrustedEffectOriginTests` (covering `ProcessAsync`, `AuthorizeAsync`, unavailable audit, and ambiguous transport identities) and `DomainServiceTrustBoundaryTests` (end-to-end HTTP `/process` 403 + durable audit).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Test bounded partial tenant discovery when a tombstone provider stalls.

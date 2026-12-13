@@ -1,8 +1,8 @@
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 using Hexalith.EventStore.Client.Projections;
-
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
@@ -23,19 +23,27 @@ internal static class DomainServiceTrustedEffectOrigin
     internal static async Task<TrustedEffectOrigin?> ValidateAsync(IServiceProvider services, DomainServiceRequest request, CancellationToken cancellationToken)
     {
         TrustedEffectOrigin? origin = request.TrustedEffectOrigin;
-        if (origin is null) return null;
+        if (origin is null)
+        {
+            return null;
+        }
+
         HttpContext? http = services.GetService<IHttpContextAccessor>()?.HttpContext;
         string expected = services.GetService<IConfiguration>()?["EventStore:TrustedEffectOrigin:EventStoreWorkloadId"] ?? "eventstore";
-        System.Security.Claims.ClaimsIdentity? transport = http?.User.Identities.SingleOrDefault(identity => identity.IsAuthenticated
-            && identity.AuthenticationType == EventStoreWorkloadAuthenticationDefaults.WorkloadScheme);
-        string? workload = transport?.FindFirst(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)?.Value;
-        CommandEnvelope command = request.Command;
-        string digest = EffectIdentityCodec.RenderDigest(SHA256.HashData(command.Payload));
-        if (transport is null || string.IsNullOrWhiteSpace(expected)
+        ClaimsIdentity? transport = ResolveTransportIdentity(http);
+        string? workload = ResolveWorkloadClaim(transport);
+        CommandEnvelope? command = request.Command;
+        string digest = ComputePayloadDigest(command);
+        if (transport is null
+            || command is null
+            || string.IsNullOrWhiteSpace(expected)
             || !string.Equals(workload, expected, StringComparison.Ordinal)
-            || origin.Identity is null || string.IsNullOrWhiteSpace(origin.Purpose)
-            || string.IsNullOrWhiteSpace(origin.Workload) || string.IsNullOrWhiteSpace(origin.CausationId)
-            || !string.Equals(command.MessageId, EffectIdentityCodec.ComputeMessageId(origin.Identity), StringComparison.Ordinal)
+            || origin.Identity is null
+            || string.IsNullOrWhiteSpace(origin.Purpose)
+            || string.IsNullOrWhiteSpace(origin.Workload)
+            || string.IsNullOrWhiteSpace(origin.CausationId)
+            || !TryComputeMessageId(origin.Identity, out string? expectedMessageId)
+            || !string.Equals(command.MessageId, expectedMessageId, StringComparison.Ordinal)
             || !string.Equals(command.TenantId, origin.Identity.Tenant, StringComparison.Ordinal)
             || !string.Equals(command.Domain, origin.Identity.TargetDomain, StringComparison.Ordinal)
             || !string.Equals(command.AggregateId, origin.Identity.TargetAggregate, StringComparison.Ordinal)
@@ -50,12 +58,87 @@ internal static class DomainServiceTrustedEffectOrigin
 
         return origin;
     }
+
     /// <summary>Retains a safe disposition before acknowledging a domain-adapter authorization denial.</summary>
     internal static Task RecordAdapterDenialAsync(IServiceProvider services, DomainServiceRequest request, CancellationToken cancellationToken)
-        => RecordDenialAsync(services, request.Command, request.TrustedEffectOrigin,
-            EffectIdentityCodec.RenderDigest(SHA256.HashData(request.Command.Payload)), "adapter-authorization-denied", cancellationToken);
+        => RecordDenialAsync(
+            services,
+            request.Command,
+            request.TrustedEffectOrigin,
+            ComputePayloadDigest(request.Command),
+            "adapter-authorization-denied",
+            cancellationToken);
 
-    private static async Task RecordDenialAsync(IServiceProvider services, CommandEnvelope command,
+    private static ClaimsIdentity? ResolveTransportIdentity(HttpContext? http)
+    {
+        if (http?.User is null)
+        {
+            return null;
+        }
+
+        ClaimsIdentity? matched = null;
+        foreach (ClaimsIdentity identity in http.User.Identities)
+        {
+            if (identity.IsAuthenticated
+                && string.Equals(identity.AuthenticationType, EventStoreWorkloadAuthenticationDefaults.WorkloadScheme, StringComparison.Ordinal))
+            {
+                if (matched is not null)
+                {
+                    return null;
+                }
+
+                matched = identity;
+            }
+        }
+
+        return matched;
+    }
+
+    private static string? ResolveWorkloadClaim(ClaimsIdentity? transport)
+    {
+        if (transport is null)
+        {
+            return null;
+        }
+
+        Claim? matched = null;
+        foreach (Claim claim in transport.FindAll(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType))
+        {
+            if (matched is not null)
+            {
+                return null;
+            }
+
+            matched = claim;
+        }
+
+        return matched?.Value;
+    }
+
+    private static bool TryComputeMessageId(EffectIdentity? identity, out string? messageId)
+    {
+        if (identity is null)
+        {
+            messageId = null;
+            return false;
+        }
+
+        try
+        {
+            messageId = EffectIdentityCodec.ComputeMessageId(identity);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            messageId = null;
+            return false;
+        }
+    }
+
+    private static string ComputePayloadDigest(CommandEnvelope? command)
+        => EffectIdentityCodec.RenderDigest(SHA256.HashData(command?.Payload ?? []));
+
+    private static async Task RecordDenialAsync(IServiceProvider services, CommandEnvelope? command,
         TrustedEffectOrigin? origin, string payloadDigest, string reason, CancellationToken cancellationToken)
     {
         try
@@ -64,12 +147,23 @@ internal static class DomainServiceTrustedEffectOrigin
             string storeName = services.GetService<IConfiguration>()?["EventStore:TrustedEffectOrigin:StateStoreName"] ?? "statestore";
             string commandBinding = Digest(new
             {
-                command.TenantId, command.Domain, command.AggregateId, command.MessageId, command.CommandType,
-                command.CausationId, command.UserId, PayloadDigest = payloadDigest,
+                command?.TenantId,
+                command?.Domain,
+                command?.AggregateId,
+                command?.MessageId,
+                command?.CommandType,
+                command?.CausationId,
+                command?.UserId,
+                PayloadDigest = payloadDigest,
             });
             string originBinding = Digest(new
             {
-                origin?.Identity, origin?.Workload, origin?.Purpose, origin?.CausationId, origin?.CommandType, origin?.CommandDigest,
+                origin?.Identity,
+                origin?.Workload,
+                origin?.Purpose,
+                origin?.CausationId,
+                origin?.CommandType,
+                origin?.CommandDigest,
             });
             // Reuse SDK bounded control-worker admission. Noncooperative providers retain their
             // finite worker slot until actual completion; unavailable audit never admits domain work.
@@ -84,16 +178,25 @@ internal static class DomainServiceTrustedEffectOrigin
                     var next = new TrustedEffectOriginDenialRecord(reason, commandBinding, originBinding,
                         count >= long.MaxValue ? long.MaxValue : Math.Max(count, 0) + 1, DateTimeOffset.UtcNow);
                     ct.ThrowIfCancellationRequested();
-                    if (await store.TrySaveAsync(storeName, DenialKey, next, current.ETag ?? string.Empty, ct).ConfigureAwait(false)) return true;
+                    if (await store.TrySaveAsync(storeName, DenialKey, next, current.ETag ?? string.Empty, ct).ConfigureAwait(false))
+                    {
+                        return true;
+                    }
                 }
+
                 throw new DomainServiceTrustedEffectAuditUnavailableException();
             }, TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception) { throw new DomainServiceTrustedEffectAuditUnavailableException(); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            throw new DomainServiceTrustedEffectAuditUnavailableException();
+        }
     }
 
     private static string Digest<T>(T metadata)
         => EffectIdentityCodec.RenderDigest(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(metadata)));
-
 }

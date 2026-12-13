@@ -74,6 +74,165 @@ public sealed class TrustedEffectOriginTests
         json.ShouldNotContain("tenant-a");
     }
 
+    /// <summary>
+    /// Authenticated scoped requests carrying malformed trusted-effect identities must record the denial audit
+    /// and fail closed with <see cref="UnauthorizedAccessException"/> instead of leaking codec exceptions before auditing.
+    /// </summary>
+    /// <param name="malformation">The malformed identity scenario.</param>
+    /// <param name="authorizeOnly">Whether to invoke pre-admission authorization instead of command processing.</param>
+    [Theory]
+    [InlineData("sequence-zero", false)]
+    [InlineData("sequence-zero", true)]
+    [InlineData("sequence-negative", false)]
+    [InlineData("ordinal-negative", false)]
+    [InlineData("ordinal-negative", true)]
+    [InlineData("kind-empty", false)]
+    [InlineData("kind-unknown", false)]
+    [InlineData("kind-unknown", true)]
+    [InlineData("kind-null", false)]
+    [InlineData("tenant-blank", false)]
+    [InlineData("tenant-uppercase", false)]
+    [InlineData("tenant-non-nfc", false)]
+    [InlineData("tenant-colon", false)]
+    [InlineData("source-domain-blank", false)]
+    [InlineData("source-domain-uppercase", false)]
+    [InlineData("source-aggregate-blank", false)]
+    [InlineData("source-aggregate-colon", false)]
+    [InlineData("target-domain-uppercase", false)]
+    [InlineData("target-aggregate-blank", false)]
+    [InlineData("unpaired-surrogate", false)]
+    public async Task MalformedIdentityAuditsDenialBeforeRejecting(string malformation, bool authorizeOnly)
+    {
+        DomainServiceRequest request = Request("item");
+        EffectIdentity malformedIdentity = malformation switch
+        {
+            "sequence-zero" => request.TrustedEffectOrigin!.Identity with { SourceEnvelopeSequence = 0 },
+            "sequence-negative" => request.TrustedEffectOrigin!.Identity with { SourceEnvelopeSequence = -7 },
+            "ordinal-negative" => request.TrustedEffectOrigin!.Identity with { Ordinal = -1 },
+            "kind-empty" => request.TrustedEffectOrigin!.Identity with { EffectKind = string.Empty },
+            "kind-unknown" => request.TrustedEffectOrigin!.Identity with { EffectKind = "works.unknown.v1" },
+            "kind-null" => request.TrustedEffectOrigin!.Identity with { EffectKind = null! },
+            "tenant-blank" => request.TrustedEffectOrigin!.Identity with { Tenant = string.Empty },
+            "tenant-uppercase" => request.TrustedEffectOrigin!.Identity with { Tenant = "Tenant-a" },
+            "tenant-non-nfc" => request.TrustedEffectOrigin!.Identity with { Tenant = "e\u0301" },
+            "tenant-colon" => request.TrustedEffectOrigin!.Identity with { Tenant = "tenant:a" },
+            "source-domain-blank" => request.TrustedEffectOrigin!.Identity with { SourceDomain = " " },
+            "source-domain-uppercase" => request.TrustedEffectOrigin!.Identity with { SourceDomain = "Sample" },
+            "source-aggregate-blank" => request.TrustedEffectOrigin!.Identity with { SourceAggregate = string.Empty },
+            "source-aggregate-colon" => request.TrustedEffectOrigin!.Identity with { SourceAggregate = "source:1" },
+            "target-domain-uppercase" => request.TrustedEffectOrigin!.Identity with { TargetDomain = "Sample" },
+            "target-aggregate-blank" => request.TrustedEffectOrigin!.Identity with { TargetAggregate = string.Empty },
+            "unpaired-surrogate" => request.TrustedEffectOrigin!.Identity with { SourceAggregate = "bad\uD800id" },
+            _ => throw new ArgumentOutOfRangeException(nameof(malformation), malformation, null),
+        };
+        DomainServiceRequest malformedRequest = request with
+        {
+            TrustedEffectOrigin = request.TrustedEffectOrigin! with { Identity = malformedIdentity },
+        };
+        IAsyncDomainProcessor processor = Substitute.For<IAsyncDomainProcessor>();
+        IDomainServiceAdmissionStage stage = Substitute.For<IDomainServiceAdmissionStage>();
+        using ServiceProvider services = Services(
+            "eventstore",
+            processor,
+            scopedBindings: true,
+            admissionStage: stage);
+
+        if (authorizeOnly)
+        {
+            await Should.ThrowAsync<UnauthorizedAccessException>(() => DomainServiceRequestRouter.AuthorizeAsync(
+                services, malformedRequest));
+        }
+        else
+        {
+            await Should.ThrowAsync<UnauthorizedAccessException>(() => DomainServiceRequestRouter.ProcessAsync(
+                services, malformedRequest));
+        }
+
+        await processor.DidNotReceive().ProcessAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>(), Arg.Any<CancellationToken>());
+        await stage.DidNotReceive().EvaluateAsync(Arg.Any<DomainServiceAdmissionContext>(), Arg.Any<CancellationToken>());
+        TrustedEffectOriginScope.Current.ShouldBeNull();
+        var store = (InMemoryReadModelStore)services.GetRequiredService<IReadModelStore>();
+        TrustedEffectOriginDenialRecord record = store.Snapshot<TrustedEffectOriginDenialRecord>(
+            "statestore", DomainServiceTrustedEffectOrigin.DenialKey).ShouldNotBeNull(malformation);
+        record.ReasonCode.ShouldBe("origin-binding-denied");
+        record.Count.ShouldBe(1);
+        record.CommandBindingDigest.Length.ShouldBe(52);
+        record.OriginBindingDigest.Length.ShouldBe(52);
+        string json = System.Text.Json.JsonSerializer.Serialize(record);
+        json.ShouldNotContain("reactor");
+        json.ShouldNotContain("source-message");
+        json.ShouldNotContain("tenant-a");
+        json.ShouldNotContain("works.unknown.v1");
+    }
+
+    /// <summary>Malformed identity with an unavailable audit store fails closed with the bounded audit-unavailable exception.</summary>
+    [Fact]
+    public async Task MalformedIdentityWithUnavailableAuditFailsClosed()
+    {
+        DomainServiceRequest request = Request("item");
+        DomainServiceRequest malformedRequest = request with
+        {
+            TrustedEffectOrigin = request.TrustedEffectOrigin! with
+            {
+                Identity = request.TrustedEffectOrigin!.Identity with { SourceEnvelopeSequence = 0 },
+            },
+        };
+        IAsyncDomainProcessor processor = Substitute.For<IAsyncDomainProcessor>();
+        IReadModelStore store = Substitute.For<IReadModelStore>();
+        store.GetAsync<TrustedEffectOriginDenialRecord>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<ReadModelEntry<TrustedEffectOriginDenialRecord>>(new InvalidOperationException("audit-down")));
+        using ServiceProvider services = Services("eventstore", processor, store: store, scopedBindings: true);
+
+        DomainServiceTrustedEffectAuditUnavailableException failure =
+            await Should.ThrowAsync<DomainServiceTrustedEffectAuditUnavailableException>(() =>
+                DomainServiceRequestRouter.ProcessAsync(services, malformedRequest));
+
+        failure.Message.ShouldBe("trusted-effect-origin-audit-unavailable");
+        failure.InnerException.ShouldBeNull();
+        processor.ReceivedCalls().ShouldBeEmpty();
+        TrustedEffectOriginScope.Current.ShouldBeNull();
+    }
+
+    /// <summary>Ambiguous workload transport identities or claims fail closed with a recorded denial audit.</summary>
+    [Theory]
+    [InlineData("duplicate-identities")]
+    [InlineData("duplicate-workload-claims")]
+    public async Task AmbiguousTransportIdentityAuditsDenialBeforeRejecting(string scenario)
+    {
+        IAsyncDomainProcessor processor = Substitute.For<IAsyncDomainProcessor>();
+        var store = new InMemoryReadModelStore();
+        ClaimsPrincipal principal = scenario == "duplicate-identities"
+            ? new ClaimsPrincipal(
+                [
+                    new ClaimsIdentity([new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "eventstore")], EventStoreWorkloadAuthenticationDefaults.WorkloadScheme),
+                    new ClaimsIdentity([new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "eventstore")], EventStoreWorkloadAuthenticationDefaults.WorkloadScheme),
+                ])
+            : new ClaimsPrincipal(
+                new ClaimsIdentity(
+                    [
+                        new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "eventstore"),
+                        new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "foreign"),
+                    ],
+                    EventStoreWorkloadAuthenticationDefaults.WorkloadScheme));
+        var services = new ServiceCollection();
+        services.AddSingleton<IReadModelStore>(store);
+        services.AddSingleton<IHttpContextAccessor>(new HttpContextAccessor
+        {
+            HttpContext = new DefaultHttpContext { User = principal },
+        });
+        services.AddKeyedSingleton<IAsyncDomainProcessor>("sample", processor);
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        await Should.ThrowAsync<UnauthorizedAccessException>(() =>
+            DomainServiceRequestRouter.ProcessAsync(provider, Request("item")));
+
+        await processor.DidNotReceive().ProcessAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>(), Arg.Any<CancellationToken>());
+        TrustedEffectOriginDenialRecord record = store.Snapshot<TrustedEffectOriginDenialRecord>(
+            "statestore", DomainServiceTrustedEffectOrigin.DenialKey).ShouldNotBeNull(scenario);
+        record.ReasonCode.ShouldBe("origin-binding-denied");
+        record.Count.ShouldBe(1);
+    }
+
     /// <summary>Unavailable audit fails closed before domain invocation and exposes only a bounded retryable reason.</summary>
     [Fact]
     public async Task AuditFailureDoesNotAcknowledgeAnUnauditedDenial()
@@ -192,19 +351,47 @@ public sealed class TrustedEffectOriginTests
         };
     }
 
-    private static ServiceProvider Services(string? workload, IAsyncDomainProcessor processor, string scheme = EventStoreWorkloadAuthenticationDefaults.WorkloadScheme, IReadModelStore? store = null)
+    private static ServiceProvider Services(
+        string? workload,
+        IAsyncDomainProcessor processor,
+        string scheme = EventStoreWorkloadAuthenticationDefaults.WorkloadScheme,
+        IReadModelStore? store = null,
+        bool scopedBindings = false,
+        IDomainServiceAdmissionStage? admissionStage = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IReadModelStore>(store ?? new InMemoryReadModelStore());
+        ClaimsIdentity identity;
+        if (workload is null)
+        {
+            identity = new ClaimsIdentity();
+        }
+        else
+        {
+            List<Claim> claims = [new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, workload)];
+            if (scopedBindings)
+            {
+                claims.Add(new Claim(EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType, "tenant-a"));
+                claims.Add(new Claim(EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType, "sample"));
+                claims.Add(new Claim(EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType, "reactor"));
+            }
+
+            identity = new ClaimsIdentity(claims, scheme);
+        }
+
         services.AddSingleton<IHttpContextAccessor>(new HttpContextAccessor
         {
             HttpContext = new DefaultHttpContext
             {
-                User = new ClaimsPrincipal(workload is null ? new ClaimsIdentity()
-                    : new ClaimsIdentity([new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, workload)], scheme)),
+                User = new ClaimsPrincipal(identity),
             },
         });
         services.AddKeyedSingleton<IAsyncDomainProcessor>("sample", processor);
+        if (admissionStage is not null)
+        {
+            services.AddSingleton(admissionStage);
+        }
+
         return services.BuildServiceProvider();
     }
 }
