@@ -622,6 +622,191 @@ public class TrustedEffectReceiptTests
             .ShouldBe(2);
     }
 
+    /// <summary>
+    /// A trusted-effect command receiving a safe authorization denial commits a
+    /// <see cref="TrustedEffectDisposition.Denied"/> receipt (never <see cref="TrustedEffectDisposition.NoOp"/>),
+    /// records a terminal non-accepted idempotency outcome with <see cref="DomainServiceSafeDenialException.SafeResultCode"/>,
+    /// and replays as denied without invoking the domain service again.
+    /// </summary>
+    [Theory]
+    [InlineData(401, "domain_service_safe_denial_401")]
+    [InlineData(403, "domain_service_safe_denial_403")]
+    [InlineData(404, "domain_service_safe_denial_404")]
+    [InlineData(503, "domain_service_safe_denial_503")]
+    public async Task SafeDenialOutcomeCommitsDeniedReceiptAndReplaysDenied(int statusCode, string expectedSafeCode)
+    {
+        var state = new FaultInjectingActorStateManager();
+        ITrustedEffectAdmissionPolicy policy = Substitute.For<ITrustedEffectAdmissionPolicy>();
+        (TrustedEffectSubmission submission, TrustedEffectContext context, TrustedEffectAdmission admission) = CreateEffect();
+        _ = policy.PrepareAsync(submission, context, Arg.Any<CancellationToken>()).Returns(admission);
+        IDomainServiceInvoker invoker = Substitute.For<IDomainServiceInvoker>();
+        _ = invoker.InvokeAsync(
+                Arg.Any<Hexalith.EventStore.Contracts.Commands.CommandEnvelope>(),
+                Arg.Any<object?>(),
+                Arg.Any<bool>(), Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<DomainResult>>(_ =>
+                Task.FromException<DomainResult>(new DomainServiceSafeDenialException(statusCode)));
+        ActorTestContext actor = AggregateActorTestHelper.CreateActor(
+            stateManager: state,
+            invoker: invoker,
+            configureTrustedInvokerSubstitute: true,
+            trustedEffectAdmissionPolicy: policy);
+
+        TrustedEffectResult first = await actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+        TrustedEffectResult replay = await actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+
+        first.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        first.Disposition.ShouldNotBe(TrustedEffectDisposition.NoOp);
+        first.Replayed.ShouldBeFalse();
+        first.ResultPayload.ShouldBeNull();
+        replay.EffectId.ShouldBe(first.EffectId);
+        replay.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        replay.Replayed.ShouldBeTrue();
+        replay.ResultPayload.ShouldBeNull();
+
+        IReadOnlyDictionary<string, object> committed = state.CreateCommittedView();
+        string receiptKey = "effect_receipt_" + first.EffectId;
+        committed.ShouldContainKey(receiptKey);
+        EffectReceipt receipt = committed[receiptKey].ShouldBeOfType<EffectReceipt>();
+        receipt.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        receipt.ResultPayload.ShouldBeNull();
+        receipt.Identity.ShouldBe(submission.Identity);
+        receipt.SemanticDigest.ShouldBe(admission.SemanticDigest);
+        receipt.Workload.ShouldBe(context.Workload);
+        receipt.Purpose.ShouldBe(context.Purpose);
+        receipt.CausationId.ShouldBe(context.CausationId);
+
+        TrustedEffectEvidenceIndex index = committed[TrustedEffectEvidenceIndex.StateName]
+            .ShouldBeOfType<TrustedEffectEvidenceIndex>();
+        index.ReceiptKeys.ShouldContain(receiptKey);
+
+        string idempotencyKey = IdempotencyChecker.GetRecordKey(submission.MessageId);
+        committed.ShouldContainKey(idempotencyKey);
+        IdempotencyRecord idempotencyRecord = committed[idempotencyKey].ShouldBeOfType<IdempotencyRecord>();
+        idempotencyRecord.Accepted.ShouldBeFalse();
+        idempotencyRecord.EventCount.ShouldBe(0);
+        idempotencyRecord.ErrorMessage.ShouldBe(expectedSafeCode);
+        idempotencyRecord.FailureReason.ShouldBe("DomainRejected");
+        idempotencyRecord.ResultPayload.ShouldBeNull();
+        idempotencyRecord.ResultPayloadWithheld.ShouldBeTrue();
+        idempotencyRecord.Disposition.ShouldBe(IdempotencyRecordDisposition.Terminal);
+
+        CommandProcessingResult terminalResult = idempotencyRecord.ToResult();
+        terminalResult.Accepted.ShouldBeFalse();
+        terminalResult.EventCount.ShouldBe(0);
+        terminalResult.ErrorMessage.ShouldBe(expectedSafeCode);
+        terminalResult.ResultPayload.ShouldBeNull();
+        terminalResult.ResultPayloadWithheld.ShouldBeTrue();
+
+        committed.Keys.ShouldNotContain(key => key.Contains(":events:", StringComparison.Ordinal));
+        committed.Keys.ShouldNotContain(key => key.Contains(":pipeline:", StringComparison.Ordinal));
+        _ = await invoker.Received(1).InvokeAsync(
+            Arg.Any<Hexalith.EventStore.Contracts.Commands.CommandEnvelope>(),
+            Arg.Any<object?>(),
+            Arg.Any<bool>(), Arg.Any<string?>(),
+            Arg.Any<CancellationToken>());
+
+        // Replay after actor restore and idempotency TTL expiry still returns the Denied receipt.
+        Dictionary<string, object> restoredView = committed
+            .Where(static entry => !entry.Key.StartsWith("idempotency:", StringComparison.Ordinal))
+            .ToDictionary(static entry => entry.Key, static entry => entry.Value, StringComparer.Ordinal);
+        var restoredState = new FaultInjectingActorStateManager();
+        await restoredState.SeedCommittedStateAsync(restoredView);
+        IDomainServiceInvoker restoredInvoker = Substitute.For<IDomainServiceInvoker>();
+        ActorTestContext restored = AggregateActorTestHelper.CreateActor(
+            stateManager: restoredState,
+            invoker: restoredInvoker,
+            trustedEffectAdmissionPolicy: policy);
+
+        TrustedEffectResult restoredReplay = await restored.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+
+        restoredReplay.EffectId.ShouldBe(first.EffectId);
+        restoredReplay.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        restoredReplay.Replayed.ShouldBeTrue();
+        restoredReplay.ResultPayload.ShouldBeNull();
+        _ = await restoredInvoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, default, default, default, default);
+        restoredState.CreateCommittedView()[receiptKey].ShouldBeOfType<EffectReceipt>()
+            .Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+    }
+
+    /// <summary>A lost acknowledgement after committing a safe-denial receipt still recovers as Denied.</summary>
+    [Fact]
+    public async Task SafeDenialAcknowledgementLossPreservesDeniedReceipt()
+    {
+        var state = new FaultInjectingActorStateManager();
+        ITrustedEffectAdmissionPolicy policy = Substitute.For<ITrustedEffectAdmissionPolicy>();
+        (TrustedEffectSubmission submission, TrustedEffectContext context, TrustedEffectAdmission admission) = CreateEffect();
+        _ = policy.PrepareAsync(submission, context, Arg.Any<CancellationToken>()).Returns(admission);
+        IDomainServiceInvoker invoker = Substitute.For<IDomainServiceInvoker>();
+        _ = invoker.InvokeAsync(
+                Arg.Any<Hexalith.EventStore.Contracts.Commands.CommandEnvelope>(),
+                Arg.Any<object?>(),
+                Arg.Any<bool>(), Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<DomainResult>>(_ =>
+                Task.FromException<DomainResult>(new DomainServiceSafeDenialException(403)));
+        ActorTestContext actor = AggregateActorTestHelper.CreateActor(
+            stateManager: state,
+            invoker: invoker,
+            configureTrustedInvokerSubstitute: true,
+            trustedEffectAdmissionPolicy: policy);
+        state.FaultAfterCall("SaveState", 2, new IOException("acknowledgement lost"));
+
+        TrustedEffectResult first = await actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+
+        first.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        first.Replayed.ShouldBeFalse();
+        string receiptKey = "effect_receipt_" + first.EffectId;
+        state.CreateCommittedView()[receiptKey].ShouldBeOfType<EffectReceipt>()
+            .Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+
+        var restoredState = new FaultInjectingActorStateManager();
+        await restoredState.SeedCommittedStateAsync(state.CreateCommittedView());
+        IDomainServiceInvoker restoredInvoker = Substitute.For<IDomainServiceInvoker>();
+        ActorTestContext restored = AggregateActorTestHelper.CreateActor(
+            stateManager: restoredState,
+            invoker: restoredInvoker,
+            trustedEffectAdmissionPolicy: policy);
+
+        TrustedEffectResult replay = await restored.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+
+        replay.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        replay.Replayed.ShouldBeTrue();
+        replay.ResultPayload.ShouldBeNull();
+        _ = await restoredInvoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, default, default, default, default);
+    }
+
+    /// <summary>A genuine <see cref="DomainResult.NoOp"/> trusted-effect command still records NoOp and Accepted.</summary>
+    [Fact]
+    public async Task GenuineNoOpOutcomeStillCommitsNoOpReceiptAndAcceptedIdempotencyRecord()
+    {
+        var state = new FaultInjectingActorStateManager();
+        ITrustedEffectAdmissionPolicy policy = Substitute.For<ITrustedEffectAdmissionPolicy>();
+        (TrustedEffectSubmission submission, TrustedEffectContext context, TrustedEffectAdmission admission) = CreateEffect();
+        _ = policy.PrepareAsync(submission, context, Arg.Any<CancellationToken>()).Returns(admission);
+        ActorTestContext actor = AggregateActorTestHelper.CreateActor(
+            stateManager: state,
+            trustedEffectAdmissionPolicy: policy);
+
+        TrustedEffectResult first = await actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+        TrustedEffectResult replay = await actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+
+        first.Disposition.ShouldBe(TrustedEffectDisposition.NoOp);
+        first.Replayed.ShouldBeFalse();
+        replay.Disposition.ShouldBe(TrustedEffectDisposition.NoOp);
+        replay.Replayed.ShouldBeTrue();
+
+        IReadOnlyDictionary<string, object> committed = state.CreateCommittedView();
+        committed["effect_receipt_" + first.EffectId].ShouldBeOfType<EffectReceipt>()
+            .Disposition.ShouldBe(TrustedEffectDisposition.NoOp);
+        IdempotencyRecord idempotencyRecord = committed[IdempotencyChecker.GetRecordKey(submission.MessageId)]
+            .ShouldBeOfType<IdempotencyRecord>();
+        idempotencyRecord.Accepted.ShouldBeTrue();
+        idempotencyRecord.ErrorMessage.ShouldBeNull();
+        idempotencyRecord.Disposition.ShouldBe(IdempotencyRecordDisposition.Terminal);
+    }
+
     private static (TrustedEffectSubmission, TrustedEffectContext, TrustedEffectAdmission) CreateEffect()
     {
         var identity = new EffectIdentity(

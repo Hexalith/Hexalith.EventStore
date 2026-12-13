@@ -96,7 +96,7 @@ router asks the lifecycle to complete the registered turn. This ordering avoids
 a cycle when tenant purge waits for the target actor to erase its evidence.
 An invalid proof cannot mutate lifecycle evidence from the target actor or read a receipt. The
 private receipt is staged in the same actor state batch as the first target
-event range or no-op terminal outcome. Exact replay returns that receipt without
+event range, no-op, or denied terminal outcome. Exact replay returns that receipt without
 calling the domain handler. A collision records target-scoped quarantine
 evidence and stops. Gateway status records and their expiry do not authorize
 effect replay. Ordinary command submission rejects the `wrk-` namespace.

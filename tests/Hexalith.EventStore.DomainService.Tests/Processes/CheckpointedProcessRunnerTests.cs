@@ -691,6 +691,37 @@ public sealed class CheckpointedProcessRunnerTests
         (await checkpoints.GetAsync(Source)).Checkpoint.ShouldBe(3);
     }
 
+    /// <summary>A durable target denial receipt is a valid terminal outcome and advances the checkpoint.</summary>
+    [Fact]
+    public async Task DeniedReceiptAdvancesCheckpointWithoutQuarantine()
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new();
+        ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+        IEventStoreGatewayClient gateway = Substitute.For<IEventStoreGatewayClient>();
+        gateway.ReadWorkloadStreamAsync(Arg.Any<StreamReadRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(Page(call.Arg<StreamReadRequest>().FromSequence, true)));
+        IProcessTranslator translator = Substitute.For<IProcessTranslator>();
+        translator.TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyList<ProcessEffect>>([
+                new(EffectKindCatalog.Registry, "sample", "target-denied", 0, "DoDenied", [1]),
+            ]));
+        ITrustedEffectSubmitter submitter = Substitute.For<ITrustedEffectSubmitter>();
+        submitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult(new TrustedEffectResult(
+                EffectIdentityCodec.ComputeEffectId(call.Arg<TrustedEffectSubmission>().Identity),
+                TrustedEffectDisposition.Denied,
+                false,
+                null)));
+        CheckpointedProcessRunner runner = new(gateway, translator, Delegation(), submitter, checkpoints, Options.Create(options));
+
+        (await runner.RunAsync(Source)).Status.ShouldBe(ProcessSourceStatus.Active);
+        ProcessSourceState state = await checkpoints.GetAsync(Source);
+        state.Status.ShouldBe(ProcessSourceStatus.Active);
+        state.ReasonCode.ShouldBeNull();
+        state.Checkpoint.ShouldBe(1);
+    }
+
     private static IProcessDelegationProvider Delegation()
     {
         IProcessDelegationProvider provider = Substitute.For<IProcessDelegationProvider>();

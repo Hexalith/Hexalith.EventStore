@@ -30,6 +30,8 @@ public sealed class TrustedEffectRouterProjectionTests
     [InlineData(TrustedEffectDisposition.Rejection, true)]
     [InlineData(TrustedEffectDisposition.NoOp, false)]
     [InlineData(TrustedEffectDisposition.NoOp, true)]
+    [InlineData(TrustedEffectDisposition.Denied, false)]
+    [InlineData(TrustedEffectDisposition.Denied, true)]
     public async Task EveryReceiptKeepsDurableTargetActivationAndPostTurnDelivery(TrustedEffectDisposition disposition, bool replayed)
     {
         using var fixture = new Fixture(disposition, replayed);

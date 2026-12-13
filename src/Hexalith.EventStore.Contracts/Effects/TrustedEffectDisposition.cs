@@ -11,4 +11,7 @@ public enum TrustedEffectDisposition
 
     /// <summary>The target accepted without emitting events.</summary>
     NoOp,
+
+    /// <summary>The target denied authorization without emitting events.</summary>
+    Denied,
 }

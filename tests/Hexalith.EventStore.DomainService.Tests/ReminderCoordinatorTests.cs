@@ -1786,6 +1786,7 @@ public sealed class ReminderCoordinatorTests
     [InlineData(TrustedEffectDisposition.Success)]
     [InlineData(TrustedEffectDisposition.Rejection)]
     [InlineData(TrustedEffectDisposition.NoOp)]
+    [InlineData(TrustedEffectDisposition.Denied)]
     public async Task EveryDurableTargetDispositionReleases(TrustedEffectDisposition targetDisposition)
     {
         var harness = new ReminderTestHarness();

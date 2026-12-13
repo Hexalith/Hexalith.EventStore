@@ -1579,7 +1579,9 @@ public partial class AggregateActor(
                             command, causationId, idempotencyChecker, stateMachine, pipelineKeyPrefix,
                             accepted: false, eventCount: 0, errorMessage: denial.SafeResultCode,
                             expectedPreCommitPipeline: pipelineState, intermediatePipeline: null,
-                            processActivity, startTicks, effectAdmission: effectAdmission).ConfigureAwait(false);
+                            processActivity, startTicks,
+                            effectAdmission: effectAdmission,
+                            effectDisposition: TrustedEffectDisposition.Denied).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException) {
                         ProtectedDataDiagnosticRedactor.RecordActivityException(activity, ex, "domain-service-invoke");
@@ -1611,7 +1613,8 @@ public partial class AggregateActor(
                         // and the domain-service invoker both preserve ResultPayload for IsNoOp, so dropping it here
                         // was the one link that withheld it from the caller.
                         resultPayload: domainResult.ResultPayload,
-                        effectAdmission: effectAdmission).ConfigureAwait(false);
+                        effectAdmission: effectAdmission,
+                        effectDisposition: TrustedEffectDisposition.NoOp).ConfigureAwait(false);
                 }
 
                 // Step 5: Event persistence (Story 3.7)
@@ -7057,6 +7060,7 @@ public partial class AggregateActor(
         string? rejectionEventType = null,
         string? resultPayload = null,
         TrustedEffectAdmission? effectAdmission = null,
+        TrustedEffectDisposition? effectDisposition = null,
         bool rangeProofVerified = false) {
         var result = new CommandProcessingResult(
             Accepted: accepted,
@@ -7089,10 +7093,32 @@ public partial class AggregateActor(
         {
             if (effectAdmission is not null)
             {
+                TrustedEffectDisposition disposition = effectDisposition
+                    ?? (accepted ? TrustedEffectDisposition.NoOp : TrustedEffectDisposition.Denied);
+                if (!Enum.IsDefined(disposition))
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(effectDisposition),
+                        disposition,
+                        "Effect disposition must be a defined TrustedEffectDisposition value.");
+                }
+
+                if (!accepted && disposition == TrustedEffectDisposition.NoOp)
+                {
+                    throw new InvalidOperationException(
+                        "A non-accepted terminal completion cannot record TrustedEffectDisposition.NoOp.");
+                }
+
+                if (accepted && disposition == TrustedEffectDisposition.Denied)
+                {
+                    throw new InvalidOperationException(
+                        "An accepted terminal completion cannot record TrustedEffectDisposition.Denied.");
+                }
+
                 await StageEffectReceiptAsync(
                     effectAdmission,
-                    TrustedEffectDisposition.NoOp,
-                    resultPayload).ConfigureAwait(false);
+                    disposition,
+                    accepted ? resultPayload : null).ConfigureAwait(false);
             }
 
             if (intermediatePipeline is not null)
