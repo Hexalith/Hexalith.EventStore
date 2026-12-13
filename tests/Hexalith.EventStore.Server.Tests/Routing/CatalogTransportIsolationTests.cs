@@ -828,4 +828,249 @@ public sealed class CatalogTransportIsolationTests
         authority.ReceivedCalls().Count().ShouldBe(1);
         (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
     }
+
+    [Theory]
+    [InlineData("/process", false)]
+    [InlineData("/process", true)]
+    [InlineData("process", false)]
+    [InlineData("process", true)]
+    [InlineData("/query?tenant=a#frag", false)]
+    [InlineData("query?tenant=a#frag", false)]
+    [InlineData("", false)]
+    [InlineData("?query=1", false)]
+    [InlineData("/internal/routing/catalog-generation", false)]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    public async Task RelativeOrNullUriWithDaprAppIdFailsClosedBeforeAuthorityOrTransport(string? relativePath, bool synchronous)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        int ordinaryCalls = 0, invocationCalls = 0;
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            ControlPlaneAppIds = [target.AppId],
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(_ =>
+            {
+                invocationCalls++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }),
+        });
+
+        using var handler = new RouteCatalogInvocationHandler(
+            authority,
+            new MockHttpMessageHandler(_ =>
+            {
+                ordinaryCalls++;
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }),
+            options);
+        using var invoker = new HttpMessageInvoker(handler);
+        using var request = new HttpRequestMessage(HttpMethod.Get, relativePath is null ? null : new Uri(relativePath, UriKind.Relative));
+        request.Headers.TryAddWithoutValidation("dapr-app-id", target.AppId);
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, "forged-root");
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "999");
+
+        RouteCatalogUnavailableException exception = synchronous
+            ? Should.Throw<RouteCatalogUnavailableException>(() => invoker.Send(request, TestContext.Current.CancellationToken))
+            : await Should.ThrowAsync<RouteCatalogUnavailableException>(() => invoker.SendAsync(request, TestContext.Current.CancellationToken));
+
+        exception.Category.ShouldBe(RouteCatalogRefusalReason.Disagreement);
+        exception.Message.ShouldContain("absolute request URI");
+        ordinaryCalls.ShouldBe(0);
+        invocationCalls.ShouldBe(0);
+        authority.ReceivedCalls().ShouldBeEmpty();
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("/v1.0/invoke/{app}/method/{method}", "absolute request URI", false)]
+    [InlineData("/v1.0/invoke/{app}/method/{method}", "absolute request URI", true)]
+    [InlineData("v1.0/invoke/{app}/method/{method}", "absolute request URI", false)]
+    [InlineData("/v1.0/invoke/{app}/method/{method}?foo=bar#frag", "absolute request URI", false)]
+    [InlineData("./v1.0/invoke/{app}/method/{method}", "absolute request URI", false)]
+    [InlineData("//127.0.0.1:3500/v1.0/invoke/{app}/method/{method}", "absolute request URI", false)]
+    [InlineData("/v1.0/actors/OrderActor/123/method/Run", "Raw actor invocation", false)]
+    [InlineData("/v1.0/actors/OrderActor/123/method/Run", "Raw actor invocation", true)]
+    [InlineData("v1.0/actors/OrderActor/123/method/Run", "Raw actor invocation", false)]
+    [InlineData("/%761.0/actors/OrderActor/123/method/Run?k=v#frag", "Raw actor invocation", false)]
+    [InlineData("../v1.0/actors/OrderActor/123/method/Run", "Raw actor invocation", false)]
+    [InlineData("//[::1", "cannot be resolved safely", false)]
+    public async Task RelativeDaprInvokeActorAndMalformedUrisFailClosedWithoutDaprAppIdHeader(
+        string relativeTemplate,
+        string expectedMessageFragment,
+        bool synchronous)
+    {
+        ArgumentNullException.ThrowIfNull(relativeTemplate);
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        string relativeUriText = relativeTemplate
+            .Replace("{app}", target.AppId, StringComparison.Ordinal)
+            .Replace("{method}", target.Method, StringComparison.Ordinal);
+
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        int ordinaryCalls = 0, invocationCalls = 0;
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(_ =>
+            {
+                invocationCalls++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }),
+        });
+
+        using var handler = new RouteCatalogInvocationHandler(
+            authority,
+            new MockHttpMessageHandler(_ =>
+            {
+                ordinaryCalls++;
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }),
+            options);
+        using var invoker = new HttpMessageInvoker(handler);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(relativeUriText, UriKind.Relative));
+
+        RouteCatalogUnavailableException exception = synchronous
+            ? Should.Throw<RouteCatalogUnavailableException>(() => invoker.Send(request, TestContext.Current.CancellationToken))
+            : await Should.ThrowAsync<RouteCatalogUnavailableException>(() => invoker.SendAsync(request, TestContext.Current.CancellationToken));
+
+        exception.Category.ShouldBe(RouteCatalogRefusalReason.Disagreement);
+        exception.Message.ShouldContain(expectedMessageFragment);
+        ordinaryCalls.ShouldBe(0);
+        invocationCalls.ShouldBe(0);
+        authority.ReceivedCalls().ShouldBeEmpty();
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("/prefix/v1.0/invoke/app/method/query")]
+    [InlineData("prefix/v1.0/invoke/app/method/query?foo=bar")]
+    public async Task RelativeNestedInvokePathFailsClosedWhenTechnicalHttpBindingIsRequired(string relativeUriText)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        int ordinaryCalls = 0, invocationCalls = 0;
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            RequireTechnicalHttpBinding = true,
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(_ =>
+            {
+                invocationCalls++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }),
+        });
+
+        using var handler = new RouteCatalogInvocationHandler(
+            authority,
+            new MockHttpMessageHandler(_ =>
+            {
+                ordinaryCalls++;
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }),
+            options);
+        using var invoker = new HttpMessageInvoker(handler);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(relativeUriText, UriKind.Relative));
+
+        RouteCatalogUnavailableException exception = await Should.ThrowAsync<RouteCatalogUnavailableException>(
+            () => invoker.SendAsync(request, TestContext.Current.CancellationToken));
+
+        exception.Category.ShouldBe(RouteCatalogRefusalReason.Configuration);
+        ordinaryCalls.ShouldBe(0);
+        invocationCalls.ShouldBe(0);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("/ordinary/health")]
+    [InlineData("ordinary/health?probe=1#top")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task OrdinaryNonDaprRelativeAndNullUriRequestsReachOrdinaryTransportWithoutAbsolutePathError(string? relativePath)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        int ordinaryCalls = 0, invocationCalls = 0;
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(_ =>
+            {
+                invocationCalls++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }),
+        });
+
+        using var handler = new RouteCatalogInvocationHandler(
+            authority,
+            new MockHttpMessageHandler(_ =>
+            {
+                ordinaryCalls++;
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }),
+            options);
+        using var invoker = new HttpMessageInvoker(handler);
+        using var request = new HttpRequestMessage(HttpMethod.Get, relativePath is null ? null : new Uri(relativePath, UriKind.Relative));
+
+        using HttpResponseMessage response = await invoker.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        ordinaryCalls.ShouldBe(1);
+        invocationCalls.ShouldBe(0);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DelegatingHandlerRewritingRequestToRelativeDaprAppIdUriFailsClosedUnderHttpClient(bool synchronous)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        int ordinaryCalls = 0, invocationCalls = 0;
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(_ =>
+            {
+                invocationCalls++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }),
+        });
+
+        using var primary = new RouteCatalogInvocationHandler(
+            authority,
+            new MockHttpMessageHandler(_ =>
+            {
+                ordinaryCalls++;
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
+            }),
+            options);
+        using var rewriter = new RelativeUriRewritingDelegatingHandler(new Uri("/" + target.Method, UriKind.Relative), primary);
+        using var client = new HttpClient(rewriter)
+        {
+            BaseAddress = new Uri("http://127.0.0.1:3500/"),
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/" + target.Method);
+        request.Headers.TryAddWithoutValidation("dapr-app-id", target.AppId);
+
+        RouteCatalogUnavailableException exception = synchronous
+            ? Should.Throw<RouteCatalogUnavailableException>(() => client.Send(request, TestContext.Current.CancellationToken))
+            : await Should.ThrowAsync<RouteCatalogUnavailableException>(() => client.SendAsync(request, TestContext.Current.CancellationToken));
+
+        exception.Category.ShouldBe(RouteCatalogRefusalReason.Disagreement);
+        exception.Message.ShouldContain("absolute request URI");
+        ordinaryCalls.ShouldBe(0);
+        invocationCalls.ShouldBe(0);
+        authority.ReceivedCalls().ShouldBeEmpty();
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
 }

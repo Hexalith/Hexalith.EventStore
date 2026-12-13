@@ -6260,6 +6260,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-13-route-catalog-activation-and-topology-binding.md`
   summary: Confirm whether a relative dapr-app-id request can reach the catalog guard before HttpClient makes the URI absolute.
   evidence: R5-E03 is unverified medium. AbsolutePath on a relative URI throws InvalidOperationException before catalog refusal. HttpClient normally resolves BaseAddress first. A handler-level relative request with dapr-app-id would settle it.
+  status: done 2026-12-13
+  resolution: Replaced raw `request.RequestUri?.AbsolutePath` accesses in `RouteCatalogInvocationHandler.SendAsync` and `RequiresCatalogFence` with `TryGetRequestPath`, guarded `OwnedEndpoint` on `IsAbsoluteUri`, and required an absolute `RequestUri` for all Dapr invocations (`dapr-app-id` header or `/v1.0/invoke/` path) so relative, malformed relative, and null-URI Dapr requests—including handler-level `HttpMessageInvoker` calls and `DelegatingHandler`-rewritten requests—fail closed with `RouteCatalogUnavailableException` before authority acquisition or inner transport dispatch while preserving ordinary non-Dapr requests. Regression tests added in `CatalogTransportIsolationTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-13-route-catalog-activation-and-topology-binding.md`
   summary: Align exact message-id status lookup with cross-tenant correlation replay conflicts.

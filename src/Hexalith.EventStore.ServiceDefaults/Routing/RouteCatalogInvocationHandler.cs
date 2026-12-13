@@ -9,6 +9,7 @@ namespace Hexalith.EventStore.ServiceDefaults.Routing;
 public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
 {
     private const string InvokePrefix = "/v1.0/invoke/";
+    private static readonly Uri RelativeProbeBaseUri = new("http://relative.invalid/", UriKind.Absolute);
     private static readonly MethodInfo? DisableAuthenticationOnRedirect = typeof(HttpRequestMessage).GetMethod(
         "DisableAuth", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -185,7 +186,8 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
             return await SendOwnerReadAsync(request, owner, cancellationToken).ConfigureAwait(false);
         if (IsUnsupportedBasicInvocation(request))
             throw new RouteCatalogUnavailableException("The Basic Dapr invocation form is unsupported.");
-        string? path = request.RequestUri?.AbsolutePath;
+        if (!TryGetRequestPath(request.RequestUri, out string? path))
+            throw new RouteCatalogUnavailableException("The relative request URI cannot be resolved safely.");
         if (path is not null && Uri.UnescapeDataString(path).StartsWith("/v1.0/actors/", StringComparison.OrdinalIgnoreCase))
             throw new RouteCatalogUnavailableException("Raw actor invocation has no proven typed catalog scope.");
         bool pathInvocation = path?.StartsWith(InvokePrefix, StringComparison.Ordinal) == true;
@@ -195,11 +197,15 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
         string[] targets = request.Headers.TryGetValues("dapr-app-id", out var headerTargets) ? headerTargets.ToArray() : [];
         if (!pathInvocation && targets.Length == 0)
             return await SendOrdinaryAsync(request, cancellationToken).ConfigureAwait(false);
+        if (request.RequestUri is not { IsAbsoluteUri: true } || path is null)
+            throw new RouteCatalogUnavailableException("Dapr invocation requires an absolute request URI.");
         if (targets.Length > 1) throw new RouteCatalogUnavailableException("Ambiguous Dapr invocation target.");
-        int separator = pathInvocation ? path!.IndexOf("/method/", InvokePrefix.Length, StringComparison.Ordinal) : -1;
+        int separator = pathInvocation ? path.IndexOf("/method/", InvokePrefix.Length, StringComparison.Ordinal) : -1;
         if (pathInvocation && separator < 0) throw new RouteCatalogUnavailableException("Malformed Dapr invocation target.");
-        string appId = pathInvocation ? Uri.UnescapeDataString(path![InvokePrefix.Length..separator]) : targets.Single();
-        string rawMethod = pathInvocation ? path![(separator + 8)..] : path![1..];
+        if (!pathInvocation && (path.Length == 0 || path[0] != '/'))
+            throw new RouteCatalogUnavailableException("Malformed Dapr invocation target.");
+        string appId = pathInvocation ? Uri.UnescapeDataString(path[InvokePrefix.Length..separator]) : targets.Single();
+        string rawMethod = pathInvocation ? path[(separator + 8)..] : path[1..];
         if (!DevelopmentTechnicalHttpTransport.CanonicalPath(rawMethod)) throw new RouteCatalogUnavailableException("The invocation method contains ambiguous escaped path structure.");
         string method = Uri.UnescapeDataString(rawMethod);
         if (pathInvocation && targets.Length == 1 && targets[0] != appId)
@@ -367,7 +373,7 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
 
     private static bool OwnedEndpoint(CommittedRouteCatalogSnapshot snapshot, Uri request)
     {
-        if (snapshot.AuthorityCoordinates is null || snapshot.ActivationBindingDigest is null) return false;
+        if (!request.IsAbsoluteUri || snapshot.AuthorityCoordinates is null || snapshot.ActivationBindingDigest is null) return false;
         var owned = new Uri(snapshot.AuthorityCoordinates.HttpEndpoint, UriKind.Absolute);
         return request.Scheme == owned.Scheme && request.IdnHost.Equals(owned.IdnHost, StringComparison.OrdinalIgnoreCase)
             && request.Port == owned.Port && request.UserInfo.Length == 0 && request.Fragment.Length == 0
@@ -431,13 +437,37 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
     private bool RequiresCatalogFence(HttpRequestMessage request)
     {
         if (IsUnsupportedBasicInvocation(request)) return true;
-        string? path = request.RequestUri?.AbsolutePath;
+        if (!TryGetRequestPath(request.RequestUri, out string? path)) return true;
         if (path is not null && Uri.UnescapeDataString(path).StartsWith("/v1.0/actors/", StringComparison.OrdinalIgnoreCase))
             return true;
         if (path?.StartsWith(InvokePrefix, StringComparison.Ordinal) == true) return true;
         if (_requireTechnicalHttpBinding && path?.Contains(InvokePrefix, StringComparison.OrdinalIgnoreCase) == true)
             return true;
         return request.Headers.TryGetValues("dapr-app-id", out IEnumerable<string>? targets) && targets.Any();
+    }
+
+    private static bool TryGetRequestPath(Uri? requestUri, out string? path)
+    {
+        if (requestUri is null)
+        {
+            path = null;
+            return true;
+        }
+
+        if (requestUri.IsAbsoluteUri)
+        {
+            path = requestUri.AbsolutePath;
+            return true;
+        }
+
+        if (Uri.TryCreate(RelativeProbeBaseUri, requestUri, out Uri? resolved))
+        {
+            path = resolved.AbsolutePath;
+            return true;
+        }
+
+        path = null;
+        return false;
     }
 
     private static bool IsSameHost(Uri? current, Uri next) =>
