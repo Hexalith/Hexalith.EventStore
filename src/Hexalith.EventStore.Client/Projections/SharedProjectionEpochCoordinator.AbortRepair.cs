@@ -160,10 +160,32 @@ public sealed partial class SharedProjectionEpochCoordinator
                 || (guard.ExpectedETag.Length == 0) != (guard.ContentDigest is null)
                 || guard.ContentDigest is not null && (guard.ContentDigest.Length != 64 || !guard.ContentDigest.All(Uri.IsHexDigit))
                 || guard.SourceGeneration < 0 || guard.SourceGeneration > request.ActiveGeneration
-                || guard.PointerETag is not null && (!ETag(guard.PointerETag) || guard.PointerETag.Length == 0))
-            || request.Values.Select(value => value.LogicalKey).Distinct(StringComparer.Ordinal).Count() != request.Values.Length
-            || request.SourceGuards.Select(value => value.LogicalKey).Distinct(StringComparer.Ordinal).Count() != request.SourceGuards.Length
-            || JsonSerializer.SerializeToUtf8Bytes(request).Length > 256 * 1024) return false;
+                || guard.PointerETag is not null && (!ETag(guard.PointerETag) || guard.PointerETag.Length == 0)))
+        {
+            return false;
+        }
+
+        var logicalKeys = new HashSet<string>(request.Values.Length + request.SourceGuards.Length, StringComparer.Ordinal);
+        foreach (SharedProjectionAbortRepairValue value in request.Values)
+        {
+            if (!logicalKeys.Add(value.LogicalKey))
+            {
+                return false;
+            }
+        }
+
+        foreach (SharedProjectionAbortRepairGuard guard in request.SourceGuards)
+        {
+            if (!logicalKeys.Add(guard.LogicalKey))
+            {
+                return false;
+            }
+        }
+
+        if (JsonSerializer.SerializeToUtf8Bytes(request).Length > 256 * 1024)
+        {
+            return false;
+        }
         try
         {
             foreach (SharedProjectionAbortRepairValue value in request.Values)

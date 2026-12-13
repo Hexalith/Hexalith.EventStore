@@ -6240,6 +6240,8 @@ status: open
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Reject overlap between certified abort-repair Values and SourceGuards before reserving the epoch.
   evidence: Final review R6B1/R6E3: SharedProjectionEpochCoordinator.AbortRepair.cs validates uniqueness only within each list; a present guarded value can be deleted, then every later source check fails. Independently authored c613e55ae is outside the catalog/bounded-replay intent; test rejection without epoch mutation.
+  status: done 2026-12-13
+  resolution: Enforced ordinal disjointness (alongside intra-list uniqueness) across `Values` and `SourceGuards` `LogicalKey`s in `SharedProjectionEpochCoordinator.IsValidAbortRepairRequest`, rejecting overlapping requests with `ArgumentException` before any epoch reservation, state-store write, or batch execution, and failing closed on tampered persisted receipts. Added regression tests in `SharedProjectionAbortRepairTests` (`OverlappingValuesAndSourceGuardsAreRejectedBeforeEpochReservation`, `OrdinalDistinctCaseKeysBetweenValuesAndSourceGuardsSucceed`, and `CorruptPersistedRepairStateFailsClosed("overlap")`).
 
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Require successful immutable abort-repair certificate retention before deleting certified metadata.

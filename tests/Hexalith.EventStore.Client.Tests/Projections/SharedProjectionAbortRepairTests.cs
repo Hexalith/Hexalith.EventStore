@@ -127,6 +127,7 @@ public sealed class SharedProjectionAbortRepairTests
     [InlineData("epoch")]
     [InlineData("bounds")]
     [InlineData("source")]
+    [InlineData("overlap")]
     [InlineData("completed-without-receipt")]
     [InlineData("reserved-open")]
     public async Task CorruptPersistedRepairStateFailsClosed(string corruption)
@@ -145,6 +146,17 @@ public sealed class SharedProjectionAbortRepairTests
             "epoch" => request with { Epoch = epoch + 1 },
             "bounds" => request with { Values = Enumerable.Repeat(request.Values[0], 9).ToArray() },
             "source" => request with { SourceGuards = [request.SourceGuards[0] with { ContentDigest = "bad" }] },
+            "overlap" => request with
+            {
+                SourceGuards =
+                [
+                    .. request.SourceGuards,
+                    new(
+                        request.Values[0].LogicalKey,
+                        request.Values[0].ExpectedETag,
+                        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Values[0].OriginalJson!)))),
+                ],
+            },
             _ => request
         };
         receipt = new(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(altered))), altered);
@@ -158,6 +170,134 @@ public sealed class SharedProjectionAbortRepairTests
         await Should.ThrowAsync<InvalidOperationException>(() => coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "index"));
         await Should.ThrowAsync<InvalidOperationException>(() => coordinator.BeginAsync(s_scope, "other", "other", new Dictionary<string, long>()));
         (await store.GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey)).ETag.ShouldBe(etag);
+    }
+
+    /// <summary>Overlap between certified repair values and source guards is rejected before epoch reservation.</summary>
+    /// <param name="scenario">The overlap configuration between Values and SourceGuards.</param>
+    [Theory]
+    [InlineData("present-present")]
+    [InlineData("absent-absent")]
+    [InlineData("present-absent")]
+    [InlineData("absent-present")]
+    [InlineData("non-first-ordinal")]
+    public async Task OverlappingValuesAndSourceGuardsAreRejectedBeforeEpochReservation(string scenario)
+    {
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata-2"), Value(100));
+
+        SharedProjectionAbortRepairRequest validRequest = await RequestAsync(coordinator, s_scope, epoch, 0);
+        ReadModelEntry<JsonNode> metadata = await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata");
+        ReadModelEntry<JsonNode> metadata2 = await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata-2");
+        string metadataJson = metadata.Value!.ToJsonString();
+        string metadataDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(metadataJson)));
+        string metadata2Json = metadata2.Value!.ToJsonString();
+        string metadata2Digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(metadata2Json)));
+
+        SharedProjectionAbortRepairRequest overlapping = scenario switch
+        {
+            "present-present" => validRequest with
+            {
+                SourceGuards =
+                [
+                    .. validRequest.SourceGuards,
+                    new("metadata", metadata.ETag!, metadataDigest),
+                ],
+            },
+            "absent-absent" => validRequest with
+            {
+                Values = [new("absent-meta", string.Empty, null)],
+                SourceGuards = [.. validRequest.SourceGuards, new("absent-meta", string.Empty, null)],
+            },
+            "present-absent" => validRequest with
+            {
+                SourceGuards = [.. validRequest.SourceGuards, new("metadata", string.Empty, null)],
+            },
+            "absent-present" => validRequest with
+            {
+                Values = [new("metadata", string.Empty, null)],
+                SourceGuards = [.. validRequest.SourceGuards, new("metadata", metadata.ETag!, metadataDigest)],
+            },
+            "non-first-ordinal" => validRequest with
+            {
+                Values =
+                [
+                    validRequest.Values[0],
+                    new("metadata-2", metadata2.ETag!, metadata2Json),
+                ],
+                SourceGuards =
+                [
+                    .. validRequest.SourceGuards,
+                    new("metadata-2", metadata2.ETag!, metadata2Digest),
+                ],
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
+        };
+
+        ReadModelEntry<SharedProjectionEpochState> beforeEpoch = await store.GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey);
+        beforeEpoch.Value.ShouldNotBeNull();
+        beforeEpoch.Value.AbortRepair.ShouldBeNull();
+        beforeEpoch.Value.AbortRepairCompleted.ShouldBeFalse();
+        string? indexETagBefore = (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "index")).ETag;
+        int savesBefore = states.SaveCount;
+        int batchesBefore = batches.ExecuteCount;
+
+        ArgumentException ex = await Should.ThrowAsync<ArgumentException>(
+            () => coordinator.RepairAbortMetadataAsync(s_scope, overlapping));
+        ex.ParamName.ShouldBe("request");
+
+        states.SaveCount.ShouldBe(savesBefore);
+        batches.ExecuteCount.ShouldBe(batchesBefore);
+
+        ReadModelEntry<SharedProjectionEpochState> afterEpoch = await store.GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey);
+        afterEpoch.ETag.ShouldBe(beforeEpoch.ETag);
+        afterEpoch.Value.ShouldNotBeNull().AbortRepair.ShouldBeNull();
+        afterEpoch.Value.AbortRepairCompleted.ShouldBeFalse();
+        afterEpoch.Value.Phase.ShouldBe(SharedProjectionEpochPhase.Aborting);
+        (await store.GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, s_scope.StateKey + ":abort-repair:" + epoch)).Value.ShouldBeNull();
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBe(metadata.ETag);
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata-2")).ETag.ShouldBe(metadata2.ETag);
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "index")).ETag.ShouldBe(indexETagBefore);
+
+        // A valid non-overlapping request for the same unmutated epoch still succeeds and finishes abort cleanly.
+        _ = await coordinator.RepairAbortMetadataAsync(s_scope, validRequest);
+        await coordinator.AbortAsync(s_scope, "repair", Fold(coordinator, s_scope));
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+        (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "index")).Value!["value"].ShouldBe(8);
+    }
+
+    /// <summary>Distinct ordinal logical keys (including case-differing keys) between values and source guards succeed.</summary>
+    [Fact]
+    public async Task OrdinalDistinctCaseKeysBetweenValuesAndSourceGuardsSucceed()
+    {
+        var store = new InMemoryReadModelStore();
+        var coordinator = new SharedProjectionEpochCoordinator(store, store);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "Metadata"), Value(42));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest baseRequest = await RequestAsync(coordinator, s_scope, epoch, 0);
+        ReadModelEntry<JsonNode> upperMetadata = await coordinator.ReadGenerationJsonAsync(s_scope, 0, "Metadata");
+        string upperDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(upperMetadata.Value!.ToJsonString())));
+        SharedProjectionAbortRepairRequest request = baseRequest with
+        {
+            SourceGuards = [.. baseRequest.SourceGuards, new("Metadata", upperMetadata.ETag!, upperDigest)],
+        };
+
+        _ = await coordinator.RepairAbortMetadataAsync(s_scope, request);
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBeNull();
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "Metadata")).ETag.ShouldBe(upperMetadata.ETag);
+
+        await coordinator.AbortAsync(s_scope, "repair", Fold(coordinator, s_scope));
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+        (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "index")).Value!["value"].ShouldBe(8);
+        (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "Metadata")).Value!["value"].ShouldBe(42);
     }
 
     private static async IAsyncEnumerable<ReadModelBatchOperation> Stream(IEnumerable<ReadModelBatchOperation> operations)

@@ -13,9 +13,13 @@ internal sealed class AbortRepairBatchFaultStore(InMemoryReadModelStore inner) :
     /// <summary>Gets or sets an observer invoked after durable batch execution.</summary>
     public Action<ReadModelBatch>? AfterExecute { get; set; }
 
+    /// <summary>Gets the number of batch execution attempts made against the store.</summary>
+    public int ExecuteCount { get; private set; }
+
     /// <inheritdoc />
     public async Task<ReadModelBatchResult> ExecuteAsync(ReadModelBatch batch, CancellationToken cancellationToken = default)
     {
+        ExecuteCount++;
         ReadModelBatchResult result = await inner.ExecuteAsync(batch, cancellationToken);
         AfterExecute?.Invoke(batch);
         if (FailRepair && batch.Operations.Any(operation => operation.Kind == ReadModelBatchOperationKind.Delete))

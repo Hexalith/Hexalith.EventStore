@@ -13,17 +13,24 @@ internal sealed class AbortRepairFaultStore(InMemoryReadModelStore inner) : IRea
     /// <summary>Gets or sets the predicate selecting a committed state write to interrupt.</summary>
     public Func<object, bool>? InterruptAfterSave { get; set; }
 
+    /// <summary>Gets the number of write attempts made against the store.</summary>
+    public int SaveCount { get; private set; }
+
     /// <inheritdoc />
     public Task<ReadModelEntry<T>> GetAsync<T>(string storeName, string key, CancellationToken cancellationToken = default) where T : class
         => inner.GetAsync<T>(storeName, key, cancellationToken);
 
     /// <inheritdoc />
     public Task SaveAsync<T>(string storeName, string key, T value, CancellationToken cancellationToken = default) where T : class
-        => inner.SaveAsync(storeName, key, value, cancellationToken);
+    {
+        SaveCount++;
+        return inner.SaveAsync(storeName, key, value, cancellationToken);
+    }
 
     /// <inheritdoc />
     public async Task<bool> TrySaveAsync<T>(string storeName, string key, T value, string etag, CancellationToken cancellationToken = default) where T : class
     {
+        SaveCount++;
         if (FailEvidence && key.Contains(":abort-repair:", StringComparison.Ordinal))
         {
             throw new IOException("Interrupted repair evidence write");
