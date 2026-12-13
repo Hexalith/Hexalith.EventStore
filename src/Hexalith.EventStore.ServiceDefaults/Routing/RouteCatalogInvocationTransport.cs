@@ -36,8 +36,9 @@ internal static class RouteCatalogInvocationTransport
         catch
         {
             guarded.Dispose();
-            // Failure to reproduce effective settings closes invocation only. Ordinary HTTP
-            // retains the exact owner-configured transport and continues to function.
+            // Failure to reproduce effective settings leaves invocation (and redirecting ordinary
+            // transports without an owner-supplied isolated factory) fail-closed; non-redirecting
+            // ordinary HTTP retains the exact owner-configured transport.
             return null;
         }
     }

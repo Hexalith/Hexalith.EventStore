@@ -260,4 +260,255 @@ public sealed class CatalogTransportIsolationTests
         keepResponse.StatusCode.ShouldBe(HttpStatusCode.NoContent); landedMethod.ShouldBe("POST"); landedBody.ShouldBe("replay-me");
         authority.ReceivedCalls().ShouldBeEmpty();
     }
+
+    [Theory]
+    [InlineData("unlisted-invoke", false)]
+    [InlineData("unlisted-invoke", true)]
+    [InlineData("raw-actor", false)]
+    [InlineData("same-instance-factory", false)]
+    [InlineData("failing-factory", false)]
+    [InlineData("post-construction-enable", false)]
+    public async Task DerivedHttpClientHandlerWithAutoRedirectFailsClosedWithoutIsolatedTransport(string scenario, bool synchronous)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        int ordinaryHits = 0, unlistedHits = 0, actorHits = 0;
+        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders(); builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapGet("/ordinary-invoke", () => { ordinaryHits++; return Results.Redirect("/v1.0/invoke/unlisted/method/unknown"); });
+        sink.MapGet("/ordinary-actor", () => { ordinaryHits++; return Results.Redirect("/v1.0/actors/UndeclaredActor/id/method/Unknown"); });
+        sink.MapGet("/v1.0/invoke/unlisted/method/unknown", () => { unlistedHits++; return Results.Ok("bypassed"); });
+        sink.MapGet("/v1.0/actors/UndeclaredActor/id/method/Unknown", () => { actorHits++; return Results.Ok("bypassed"); });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var primary = new DerivedRedirectHttpClientHandler
+        {
+            AllowAutoRedirect = scenario != "post-construction-enable",
+        };
+        RouteCatalogInvocationTransport.Create(primary).ShouldBeNull();
+        IOptions<RouteCatalogHostOptions>? options = scenario switch
+        {
+            "same-instance-factory" => Options.Create(new RouteCatalogHostOptions { InvocationTransportFactory = _ => primary }),
+            "failing-factory" => Options.Create(new RouteCatalogHostOptions
+            {
+                InvocationTransportFactory = _ => throw new InvalidOperationException("owner factory failed locally"),
+            }),
+            _ => null,
+        };
+
+        using (var client = new HttpClient(new RouteCatalogInvocationHandler(authority, primary, options))
+        {
+            BaseAddress = new Uri(sink.Urls.Single()),
+        })
+        {
+            if (scenario == "post-construction-enable")
+            {
+                primary.AllowAutoRedirect = true;
+            }
+
+            string path = scenario == "raw-actor" ? "/ordinary-actor" : "/ordinary-invoke";
+            RouteCatalogUnavailableException exception;
+            if (synchronous)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, path);
+                exception = Should.Throw<RouteCatalogUnavailableException>(() => client.Send(request, TestContext.Current.CancellationToken));
+            }
+            else
+            {
+                exception = await Should.ThrowAsync<RouteCatalogUnavailableException>(() => client.GetAsync(path, TestContext.Current.CancellationToken));
+            }
+
+            exception.Category.ShouldBe(RouteCatalogRefusalReason.Configuration);
+            primary.AllowAutoRedirect.ShouldBeTrue();
+        }
+
+        ordinaryHits.ShouldBe(0);
+        unlistedHits.ShouldBe(0);
+        actorHits.ShouldBe(0);
+        primary.SendCalls.ShouldBe(0);
+        primary.DisposeCalls.ShouldBe(1);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task DerivedHttpClientHandlerWithDisabledRedirectsKeepsOrdinaryHttpAndDoesNotFollowDaprRedirect()
+    {
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>()).Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+        int ordinaryHits = 0, redirectHits = 0, unlistedHits = 0;
+        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders(); builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapGet("/ordinary-ok", () => { ordinaryHits++; return Results.Ok("ok"); });
+        sink.MapGet("/ordinary-redirect", () => { redirectHits++; return Results.Redirect("/v1.0/invoke/unlisted/method/unknown"); });
+        sink.MapGet("/v1.0/invoke/unlisted/method/unknown", () => { unlistedHits++; return Results.Ok("bypassed"); });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var primary = new DerivedRedirectHttpClientHandler { AllowAutoRedirect = false };
+        using (var client = new HttpClient(new RouteCatalogInvocationHandler(authority, primary))
+        {
+            BaseAddress = new Uri(sink.Urls.Single()),
+        })
+        {
+            using var okResponse = await client.GetAsync("/ordinary-ok", TestContext.Current.CancellationToken);
+            okResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
+            using var redirectResponse = await client.GetAsync("/ordinary-redirect", TestContext.Current.CancellationToken);
+            redirectResponse.StatusCode.ShouldBe(HttpStatusCode.Redirect);
+            RouteCatalogUnavailableException invocationException = await Should.ThrowAsync<RouteCatalogUnavailableException>(
+                () => client.PostAsync($"/v1.0/invoke/{target.AppId}/method/{target.Method}", null, TestContext.Current.CancellationToken));
+            invocationException.Category.ShouldBe(RouteCatalogRefusalReason.Configuration);
+            primary.AllowAutoRedirect.ShouldBeFalse();
+        }
+
+        ordinaryHits.ShouldBe(1);
+        redirectHits.ShouldBe(1);
+        unlistedHits.ShouldBe(0);
+        primary.SendCalls.ShouldBe(2);
+        primary.DisposeCalls.ShouldBe(1);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("ordinary")]
+    [InlineData("unlisted-invoke")]
+    [InlineData("raw-actor")]
+    [InlineData("declared-invoke")]
+    [InlineData("declared-then-foreign")]
+    public async Task DerivedHttpClientHandlerWithAutoRedirectAndOwnerFactoryObservesOrdinaryRedirectsAndFencesDaprHops(string scenario)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        string declaredPath = $"/v1.0/invoke/{target.AppId}/method/{target.Method}";
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>()).Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+        int ordinaryComplete = 0, unlisted = 0, actors = 0, declared = 0, foreign = 0;
+        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders(); builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapPost("/ordinary", () => Results.Redirect("/ordinary-complete", preserveMethod: true));
+        sink.MapPost("/ordinary-complete", () => { ordinaryComplete++; return Results.NoContent(); });
+        sink.MapPost("/ordinary-unlisted", () => Results.Redirect("/v1.0/invoke/unlisted/method/unknown", preserveMethod: true));
+        sink.MapPost("/ordinary-actor", () => Results.Redirect("/v1.0/actors/UndeclaredActor/id/method/Unknown", preserveMethod: true));
+        sink.MapPost("/ordinary-declared", () => Results.Redirect(declaredPath, preserveMethod: true));
+        sink.MapPost("/ordinary-foreign", () => Results.Redirect(declaredPath + "?redirect=true", preserveMethod: true));
+        sink.MapPost("/v1.0/invoke/unlisted/method/unknown", () => { unlisted++; return Results.Ok("bypassed"); });
+        sink.MapPost("/v1.0/actors/UndeclaredActor/id/method/Unknown", () => { actors++; return Results.Ok("bypassed"); });
+        sink.MapPost("/v1.0/invoke/foreign/method/unknown", () => { foreign++; return Results.Ok("bypassed"); });
+        sink.MapPost(declaredPath, (HttpContext context) =>
+        {
+            context.Request.Headers[RouteCatalogInvocationHandler.RootHeader].ToString().ShouldBe(fixture.Candidate().RootDigest);
+            context.Request.Headers[RouteCatalogInvocationHandler.RootHeader].ToString().ShouldNotBe("caller-root");
+            declared++;
+            return context.Request.Query.ContainsKey("redirect")
+                ? Results.Redirect("/v1.0/invoke/foreign/method/unknown", preserveMethod: true)
+                : Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var primary = new DerivedRedirectHttpClientHandler { AllowAutoRedirect = true };
+        var isolated = new DerivedRedirectHttpClientHandler { AllowAutoRedirect = true };
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            InvocationTransportFactory = _ => isolated,
+        });
+
+        using (var client = new HttpClient(new RouteCatalogInvocationHandler(authority, primary, options))
+        {
+            BaseAddress = new Uri(sink.Urls.Single()),
+        })
+        {
+            string path = scenario switch
+            {
+                "ordinary" => "/ordinary",
+                "raw-actor" => "/ordinary-actor",
+                "declared-invoke" => "/ordinary-declared",
+                "declared-then-foreign" => "/ordinary-foreign",
+                _ => "/ordinary-unlisted",
+            };
+            using var request = new HttpRequestMessage(HttpMethod.Post, path);
+            request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, "caller-root");
+            request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "999");
+
+            if (scenario == "ordinary")
+            {
+                using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+                response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
+            }
+            else if (scenario is "declared-invoke" or "declared-then-foreign")
+            {
+                using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+                response.StatusCode.ShouldBe(scenario == "declared-invoke" ? HttpStatusCode.NoContent : HttpStatusCode.TemporaryRedirect);
+            }
+            else
+            {
+                var exception = await Should.ThrowAsync<RouteCatalogUnavailableException>(() => client.SendAsync(request, TestContext.Current.CancellationToken));
+                exception.Message.ShouldContain(scenario == "raw-actor" ? "Raw actor invocation" : "outside the committed catalog");
+            }
+
+            primary.AllowAutoRedirect.ShouldBeTrue();
+            isolated.AllowAutoRedirect.ShouldBeFalse();
+        }
+
+        ordinaryComplete.ShouldBe(scenario == "ordinary" ? 1 : 0);
+        unlisted.ShouldBe(0);
+        actors.ShouldBe(0);
+        foreign.ShouldBe(0);
+        declared.ShouldBe(scenario is "declared-invoke" or "declared-then-foreign" ? 1 : 0);
+        primary.SendCalls.ShouldBe(0);
+        isolated.SendCalls.ShouldBeGreaterThan(0);
+        primary.DisposeCalls.ShouldBe(1);
+        isolated.DisposeCalls.ShouldBe(1);
+        authority.ReceivedCalls().Count().ShouldBe(scenario is "ordinary" or "raw-actor" ? 0 : 1);
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RedirectingDelegatingHandlerWrapperFailsClosedWithoutRedirectDisabledFactory(bool factoryReturnsRedirectingWrapper)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        int ordinaryHits = 0, unlistedHits = 0;
+        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders(); builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        sink.MapGet("/ordinary", () => { ordinaryHits++; return Results.Redirect("/v1.0/invoke/unlisted/method/unknown"); });
+        sink.MapGet("/v1.0/invoke/unlisted/method/unknown", () => { unlistedHits++; return Results.Ok("bypassed"); });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+
+        var primaryInner = new DerivedRedirectHttpClientHandler { AllowAutoRedirect = true };
+        var primary = new RedirectWrappingDelegatingHandler(primaryInner);
+        DerivedRedirectHttpClientHandler? factoryInner = factoryReturnsRedirectingWrapper
+            ? new DerivedRedirectHttpClientHandler { AllowAutoRedirect = true }
+            : null;
+        IOptions<RouteCatalogHostOptions>? options = factoryReturnsRedirectingWrapper
+            ? Options.Create(new RouteCatalogHostOptions
+            {
+                InvocationTransportFactory = _ => new RedirectWrappingDelegatingHandler(factoryInner!),
+            })
+            : null;
+
+        using (var client = new HttpClient(new RouteCatalogInvocationHandler(authority, primary, options))
+        {
+            BaseAddress = new Uri(sink.Urls.Single()),
+        })
+        {
+            RouteCatalogUnavailableException exception = await Should.ThrowAsync<RouteCatalogUnavailableException>(
+                () => client.GetAsync("/ordinary", TestContext.Current.CancellationToken));
+            exception.Category.ShouldBe(RouteCatalogRefusalReason.Configuration);
+            primaryInner.AllowAutoRedirect.ShouldBeTrue();
+        }
+
+        ordinaryHits.ShouldBe(0);
+        unlistedHits.ShouldBe(0);
+        primaryInner.SendCalls.ShouldBe(0);
+        primaryInner.DisposeCalls.ShouldBe(1);
+        if (factoryInner is not null)
+        {
+            factoryInner.SendCalls.ShouldBe(0);
+            factoryInner.DisposeCalls.ShouldBe(1);
+        }
+
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
 }

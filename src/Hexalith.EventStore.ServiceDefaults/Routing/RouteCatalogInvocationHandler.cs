@@ -51,57 +51,111 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
         {
             guarded = options?.Value.InvocationTransportFactory is { } factory
                 ? factory(transport) : RouteCatalogInvocationTransport.Create(transport);
-            if (guarded is null || ReferenceEquals(guarded, transport)) _invocationTransport = null;
+            if (guarded is null || ReferencesTransport(guarded, transport)) _invocationTransport = null;
             else
             {
                 // This is the separate owned transport, so enforcing native redirect refusal
                 // cannot change ordinary HTTP even when an owner factory supplied it.
                 if (guarded is SocketsHttpHandler sockets) sockets.AllowAutoRedirect = false;
                 if (guarded is HttpClientHandler client) client.AllowAutoRedirect = false;
-                _invocationTransport = new(guarded);
+                if (AllowsNativeAutoRedirect(guarded))
+                {
+                    guarded.Dispose();
+                    _invocationTransport = null;
+                }
+                else
+                {
+                    _invocationTransport = new(guarded);
+                }
             }
         }
         catch (Exception)
         {
             // A custom invocation factory cannot prevent unrelated ordinary HTTP client creation.
-            if (guarded is not null && !ReferenceEquals(guarded, transport)) guarded.Dispose();
+            if (guarded is not null && !ReferencesTransport(guarded, transport)) guarded.Dispose();
             _invocationTransport = null;
         }
 
         // Snapshot the owner's redirect policy without writing AllowAutoRedirect back onto that handler.
-        _followOrdinaryRedirects = transport is SocketsHttpHandler { AllowAutoRedirect: true }
-            || transport is HttpClientHandler { AllowAutoRedirect: true };
-        _maxAutomaticRedirections = transport switch
+        HttpMessageHandler? nativeTransport = FindNativeTransport(transport);
+        _followOrdinaryRedirects = AllowsNativeAutoRedirect(transport);
+        _maxAutomaticRedirections = nativeTransport switch
         {
             SocketsHttpHandler sockets => sockets.MaxAutomaticRedirections,
             HttpClientHandler client => client.MaxAutomaticRedirections,
             _ => 50,
         };
-        _disableRedirectAuthentication = transport switch
+        _disableRedirectAuthentication = nativeTransport switch
         {
             SocketsHttpHandler sockets => sockets.Credentials is not CredentialCache,
             HttpClientHandler client => client.Credentials is not CredentialCache,
             _ => true,
         };
-        _ordinaryRedirectTransport = CreateOrdinaryRedirectTransport(transport, _followOrdinaryRedirects);
+        _ordinaryRedirectTransport = CreateOrdinaryRedirectTransport(transport, _followOrdinaryRedirects, _invocationTransport);
     }
 
     /// <summary>Copies native settings onto a redirect-disabled transport used only to observe ordinary hops.</summary>
-    private static HttpMessageInvoker? CreateOrdinaryRedirectTransport(HttpMessageHandler transport, bool followRedirects)
+    private static HttpMessageInvoker? CreateOrdinaryRedirectTransport(
+        HttpMessageHandler transport,
+        bool followRedirects,
+        HttpMessageInvoker? invocationTransport)
     {
         if (!followRedirects) return null;
         HttpMessageHandler? copy = null;
         try
         {
             copy = RouteCatalogInvocationTransport.Create(transport);
-            if (copy is null || ReferenceEquals(copy, transport)) return null;
-            return new HttpMessageInvoker(copy);
+            if (copy is not null && !ReferenceEquals(copy, transport)) return new HttpMessageInvoker(copy);
         }
         catch (Exception)
         {
             if (copy is not null && !ReferenceEquals(copy, transport)) copy.Dispose();
-            return null;
         }
+
+        // When native cloning cannot reproduce a derived or wrapped redirecting handler, reuse the
+        // owner-configured redirect-disabled invocation transport if available; otherwise fail closed.
+        return invocationTransport;
+    }
+
+    private static HttpMessageHandler? FindNativeTransport(HttpMessageHandler? transport)
+    {
+        HttpMessageHandler? current = transport;
+        for (int depth = 0; current is not null && depth < 16; depth++)
+        {
+            if (current is SocketsHttpHandler or HttpClientHandler) return current;
+            if (current is not DelegatingHandler delegating) return null;
+            current = delegating.InnerHandler;
+        }
+
+        return null;
+    }
+
+    private static bool AllowsNativeAutoRedirect(HttpMessageHandler? transport)
+    {
+        HttpMessageHandler? current = transport;
+        for (int depth = 0; current is not null && depth < 16; depth++)
+        {
+            if (current is SocketsHttpHandler { AllowAutoRedirect: true }
+                || current is HttpClientHandler { AllowAutoRedirect: true })
+                return true;
+            if (current is not DelegatingHandler delegating) return false;
+            current = delegating.InnerHandler;
+        }
+
+        return current is not null;
+    }
+
+    private static bool ReferencesTransport(HttpMessageHandler candidate, HttpMessageHandler transport)
+    {
+        HttpMessageHandler? current = candidate;
+        for (int depth = 0; current is not null && depth < 16; depth++)
+        {
+            if (ReferenceEquals(current, transport)) return true;
+            if (current is not DelegatingHandler delegating) return false;
+            current = delegating.InnerHandler;
+        }
+
+        return current is not null;
     }
 
     /// <summary>Header binding a downstream call to exact retained bytes.</summary>
@@ -326,16 +380,19 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
 
     /// <summary>
     /// Follows configured ordinary redirects itself so a later Dapr hop cannot run beneath this guard.
-    /// Disabled redirects and the authoritative state client keep their existing direct transports.
+    /// Disabled redirects and the authoritative state client keep their existing direct transports,
+    /// while redirecting transports without an isolated redirect-disabled copy fail closed.
     /// </summary>
     private async Task<HttpResponseMessage> SendOrdinaryAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (_authorityStateClient)
             return await InvocationTransport().SendAsync(request, cancellationToken).ConfigureAwait(false);
-        // A missing isolated copy keeps the owner's configured redirect behavior. Invocation remains fail-closed.
-        if (!_followOrdinaryRedirects || _ordinaryRedirectTransport is null)
+        if (!_followOrdinaryRedirects && !AllowsNativeAutoRedirect(Transport))
             return await _transport.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        HttpMessageInvoker transport = _ordinaryRedirectTransport;
+        HttpMessageInvoker transport = _ordinaryRedirectTransport
+            ?? throw new RouteCatalogUnavailableException(
+                "A configured redirect-disabled transport is required to observe ordinary redirects.",
+                RouteCatalogRefusalReason.Configuration);
         (byte[] Bytes, KeyValuePair<string, string[]>[] Headers)? replayable =
             await CaptureReplayableContentAsync(request, cancellationToken).ConfigureAwait(false);
         HttpResponseMessage response = await transport.SendAsync(request, cancellationToken).ConfigureAwait(false);
@@ -365,13 +422,15 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
     }
 
     /// <summary>Matches the ordinary-branch exclusions above, including Basic app-id and raw actor forms.</summary>
-    private static bool RequiresCatalogFence(HttpRequestMessage request)
+    private bool RequiresCatalogFence(HttpRequestMessage request)
     {
         if (IsUnsupportedBasicInvocation(request)) return true;
         string? path = request.RequestUri?.AbsolutePath;
         if (path is not null && Uri.UnescapeDataString(path).StartsWith("/v1.0/actors/", StringComparison.OrdinalIgnoreCase))
             return true;
         if (path?.StartsWith(InvokePrefix, StringComparison.Ordinal) == true) return true;
+        if (_requireTechnicalHttpBinding && path?.Contains(InvokePrefix, StringComparison.OrdinalIgnoreCase) == true)
+            return true;
         return request.Headers.TryGetValues("dapr-app-id", out IEnumerable<string>? targets) && targets.Any();
     }
 
@@ -454,7 +513,15 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
     /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _transport.Dispose(); _invocationTransport?.Dispose(); _ordinaryRedirectTransport?.Dispose(); }
+        if (disposing)
+        {
+            _transport.Dispose();
+            _invocationTransport?.Dispose();
+            if (!ReferenceEquals(_ordinaryRedirectTransport, _invocationTransport))
+            {
+                _ordinaryRedirectTransport?.Dispose();
+            }
+        }
         base.Dispose(disposing);
     }
 }
