@@ -540,4 +540,92 @@ public sealed class DomainPartitionedSharedProjectionBoundedIdentityTests : Doma
         JsonSerializer.Serialize(await coordinator.GetCheckpointAsync(scope, "owner-a")).ShouldBe(checkpoint);
         JsonSerializer.Serialize((await coordinator.ReadAsync<PayloadRow>(scope, "row:owner-a")).Value).ShouldBe(selectedValue);
     }
+
+    /// <summary>Rejects null event elements in AccumulatePart and Accumulate before dereferencing or mutating state, while preserving valid part accumulation.</summary>
+    [Fact]
+    public async Task AccumulatePartRejectsNullEventElementsBeforeMutatingSessionOrScratch()
+    {
+        var store = new InMemoryReadModelStore();
+        var handler = NewOutputOnlyPartitionedHandler();
+        var coordinator = new SharedProjectionEpochCoordinator(store, store);
+        using var provider = Provider(store, store, coordinator, handler);
+        var scope = handler.CreateScope("tenant-a");
+        _ = await coordinator.RegisterWriterAsync(scope, handler.OrdinaryWriterId);
+        var identity = Identity("null-event-element-rejection");
+        ProjectionEventDto validEvent = BoundedHistory(1)[0];
+        string history = DomainSharedProjectionRebuildFingerprint.ComputeHistory("owner-a", false, [validEvent]);
+        string inventory = DomainSharedProjectionRebuildFingerprint.AppendInventory(
+            DomainSharedProjectionRebuildFingerprint.EmptyInventory, 0, history);
+        (await BoundedRebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version, DomainSharedProjectionRebuildAction.Begin,
+            identity, CaptureInventoryFingerprint: inventory,
+            SourceHighWatermarks: new Dictionary<string, long> { ["owner-a"] = validEvent.GlobalPosition })))
+            .Status.ShouldBe(ProjectionDispatchStatus.Completed);
+
+        string sessionKey = DomainSharedProjectionRebuildSessionKey.Compute(identity);
+        int storeCountBefore = store.Count;
+        string? sessionEtagBefore = (await store.GetAsync<DomainSharedProjectionRebuildSessionState>(StoreName, sessionKey)).ETag;
+        byte[] sessionRawBefore = store.SnapshotRaw(StoreName, sessionKey).ShouldNotBeNull();
+
+        ProjectionEventDto[][] malformedEventBatches =
+        [
+            [null!],
+            [validEvent, null!],
+            [null!, validEvent],
+        ];
+        IServiceProvider isolatedProvider = Substitute.For<IServiceProvider>();
+        foreach (ProjectionEventDto[] batch in malformedEventBatches)
+        {
+            var accumulatePartRequest = new DomainSharedProjectionRebuildRequest(
+                DomainSharedProjectionRebuildProtocol.Version,
+                DomainSharedProjectionRebuildAction.AccumulatePart,
+                identity,
+                AggregateOrdinal: 0,
+                AggregateId: "owner-a",
+                Events: batch,
+                PartOrdinal: 0);
+            (await Should.ThrowAsync<ProjectionDispatchValidationException>(() => BoundedRebuildAsync(provider, accumulatePartRequest)))
+                .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+            (await Should.ThrowAsync<ProjectionDispatchValidationException>(() => BoundedRebuildAsync(isolatedProvider, accumulatePartRequest)))
+                .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+            var accumulateRequest = new DomainSharedProjectionRebuildRequest(
+                DomainSharedProjectionRebuildProtocol.Version,
+                DomainSharedProjectionRebuildAction.Accumulate,
+                identity,
+                AggregateOrdinal: 0,
+                AggregateId: "owner-a",
+                Events: batch);
+            (await Should.ThrowAsync<ProjectionDispatchValidationException>(() => BoundedRebuildAsync(provider, accumulateRequest)))
+                .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+            (await Should.ThrowAsync<ProjectionDispatchValidationException>(() => BoundedRebuildAsync(isolatedProvider, accumulateRequest)))
+                .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
+        // Preserve RequireLegacyEvents precedence when an evolved event accompanies a null element.
+        var evolvedWithNull = new DomainSharedProjectionRebuildRequest(
+            DomainSharedProjectionRebuildProtocol.Version,
+            DomainSharedProjectionRebuildAction.AccumulatePart,
+            identity,
+            AggregateOrdinal: 0,
+            AggregateId: "owner-a",
+            Events: [null!, validEvent with { MetadataVersion = 2 }],
+            PartOrdinal: 0);
+        (await Should.ThrowAsync<ProjectionDispatchValidationException>(() => BoundedRebuildAsync(isolatedProvider, evolvedWithNull)))
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.UnsupportedCapability);
+
+        isolatedProvider.ReceivedCalls().ShouldBeEmpty();
+        store.Count.ShouldBe(storeCountBefore);
+        (await store.GetAsync<DomainSharedProjectionRebuildSessionState>(StoreName, sessionKey)).ETag.ShouldBe(sessionEtagBefore);
+        store.SnapshotRaw(StoreName, sessionKey).ShouldBe(sessionRawBefore);
+        (await store.GetAsync<DomainSharedProjectionTransportPart>(StoreName, sessionKey + ":transport:0:0")).Value.ShouldBeNull();
+        (await store.GetAsync<DomainSharedProjectionTransportFragment>(StoreName, sessionKey + ":transport:0:0:fragment:0")).Value.ShouldBeNull();
+
+        // Positive control: valid AccumulatePart events still pass validation and complete cleanly.
+        (await BoundedRebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version, DomainSharedProjectionRebuildAction.AccumulatePart,
+            identity, AggregateOrdinal: 0, AggregateId: "owner-a", Events: [validEvent], PartOrdinal: 0)))
+            .Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        (await BoundedRebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version, DomainSharedProjectionRebuildAction.AccumulateComplete,
+            identity, AggregateOrdinal: 0, AggregateId: "owner-a", PartCount: 1, ExpectedHistoryFingerprint: history)))
+            .Status.ShouldBe(ProjectionDispatchStatus.Completed);
+    }
 }

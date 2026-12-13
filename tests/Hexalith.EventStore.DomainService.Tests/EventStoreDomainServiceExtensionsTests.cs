@@ -1589,6 +1589,30 @@ public sealed class EventStoreDomainServiceExtensionsTests {
         body.ShouldContain(ProjectionDispatchReasonCodes.UnsupportedCapability);
     }
 
+    /// <summary>Verifies <c>POST /project/rebuild/shared/v1</c> returns 400 Bad Request with <see cref="ProjectionDispatchReasonCodes.MalformedOutcome"/> when JSON events contain null elements.</summary>
+    [Theory]
+    [InlineData("""{"version":1,"action":7,"identity":{"tenantId":"tenant-a","domain":"widget","projectionType":"widget-shared","operationId":"op-1","catalogFingerprint":"fp-1"},"aggregateOrdinal":0,"aggregateId":"owner-a","events":[null],"partOrdinal":0}""")]
+    [InlineData("""{"version":1,"action":7,"identity":{"tenantId":"tenant-a","domain":"widget","projectionType":"widget-shared","operationId":"op-1","catalogFingerprint":"fp-1"},"aggregateOrdinal":0,"aggregateId":"owner-a","events":[{"eventTypeName":"widget-changed","payload":"e30=","serializationFormat":"json","sequenceNumber":1,"timestamp":"1970-01-01T00:00:00Z","correlationId":"corr-1","messageId":"msg-1","globalPosition":1},null],"partOrdinal":0}""")]
+    [InlineData("""{"version":1,"action":7,"identity":{"tenantId":"tenant-a","domain":"widget","projectionType":"widget-shared","operationId":"op-1","catalogFingerprint":"fp-1"},"aggregateOrdinal":0,"aggregateId":"owner-a","events":[null,{"eventTypeName":"widget-changed","payload":"e30=","serializationFormat":"json","sequenceNumber":1,"timestamp":"1970-01-01T00:00:00Z","correlationId":"corr-1","messageId":"msg-1","globalPosition":1}],"partOrdinal":0}""")]
+    [InlineData("""{"version":1,"action":1,"identity":{"tenantId":"tenant-a","domain":"widget","projectionType":"widget-shared","operationId":"op-1","catalogFingerprint":"fp-1"},"aggregateOrdinal":0,"aggregateId":"owner-a","events":[null]}""")]
+    public async Task SharedProjectionRebuildEndpoint_NullEventElement_ReturnsBadRequestMalformedOutcome(string json) {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.Configuration["EventStore:DomainService:AppId"] = "authoritative-app";
+        builder.Configuration["EventStore:DomainService:ServiceVersion"] = "v1";
+        _ = builder.AddEventStoreDomainService();
+        WebApplication app = builder.Build();
+        _ = app.UseEventStoreDomainService();
+        using JsonDocument request = JsonDocument.Parse(json);
+
+        (int status, string body) = await InvokeEndpointAsync(
+            app,
+            "/project/rebuild/shared/v1",
+            request.RootElement);
+
+        status.ShouldBe(StatusCodes.Status400BadRequest, body);
+        body.ShouldContain(ProjectionDispatchReasonCodes.MalformedOutcome);
+    }
+
     [Fact]
     public void UseEventStoreDomainService_InvokesDuplicateNamedRouteValidationAtStartup() {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();

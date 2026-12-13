@@ -2492,7 +2492,7 @@ public static class DomainSharedProjectionRebuildDispatcher {
 
                 ValidateComponent(request.AggregateId);
                 DomainProjectionEvolutionAdmission.RequireLegacyEvents(request.Events);
-                if (request.Events.Any(static item => item.SequenceNumber <= 0 || item.GlobalPosition <= 0)) {
+                if (request.Events.Any(static item => item is null || item.SequenceNumber <= 0 || item.GlobalPosition <= 0)) {
                     throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
                 }
 
