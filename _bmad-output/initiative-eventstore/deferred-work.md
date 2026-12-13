@@ -6258,6 +6258,8 @@ status: open
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Validate persisted content task seals and quiesced fences before accepting a loaded ledger.
   evidence: Final review R6B9: DaprAuthoritativeContentStore.ReadLedgerAsync checks only null/count for SealedTasks and QuiescedTaskFences; invalid task IDs/nonpositive fences survive, and a malformed released fence can permit an older positive preparation. Independent content storage owner should add malformed-ledger no-write controls.
+  status: done 2026-12-13
+  resolution: Added `HasValidTaskSealsAndQuiescedFences` and `IsValidTaskId` validation in `DaprAuthoritativeContentStore.ReadLedgerAsync` (with matching task-ID validation in `SealTaskAsync`) to reject null/empty/whitespace/untrimmed/control-character/over-128-character task IDs in `SealedTasks` and `QuiescedTaskFences` and non-positive (`< 1`) fences in `QuiescedTaskFences`, failing closed with `ContentUnavailableException` before any state-store write. Added malformed-ledger no-write and boundary lifecycle regression tests in `AuthoritativeContentStoreTests` (`MalformedQuiescedFenceFailsClosedWithoutWrites`, `MalformedQuiescedTaskIdFailsClosedWithoutWrites`, `MalformedSealedTaskIdFailsClosedWithoutWrites`, `NullSealedTasksOrQuiescedFencesFailsClosedWithoutWrites`, and `ValidSealedTasksAndQuiescedFencesPreserveBoundariesAndLifecycle`).
 
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Move independently committed reserved-manifest raw test dumps to scratch and retain concise test/CI provenance.

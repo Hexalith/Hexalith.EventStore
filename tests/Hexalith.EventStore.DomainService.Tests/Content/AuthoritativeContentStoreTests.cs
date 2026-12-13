@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using Hexalith.EventStore.Client.Tests.Projections;
 using Hexalith.EventStore.DomainService.Content;
@@ -534,6 +535,195 @@ public sealed class AuthoritativeContentStoreTests
         clock.Now = clock.Now.AddDays(7);
         (await Store(dapr, authority, clock).ApplyDispositionAsync(_principal, _scope, receipt.Id)).ShouldBeTrue();
     }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(-1L)]
+    [InlineData(long.MinValue)]
+    public async Task MalformedQuiescedFenceFailsClosedWithoutWrites(long invalidFence)
+    {
+        using var dapr = new RecordingDaprClient { PersistTypedState = true };
+        var authority = new ContentTestAuthority();
+        var store = Store(dapr, authority);
+        ContentReceipt receipt = await UploadAsync(store);
+        string ledgerKey = LedgerKey(_scope);
+        byte[] tampered = MutatePersistedLedgerJson(dapr, ledgerKey, root =>
+        {
+            root["quiescedTaskFences"] = new JsonObject
+            {
+                ["task-valid"] = 2,
+                ["task-a"] = invalidFence,
+            };
+        });
+
+        await AssertMalformedLedgerFailsClosedWithoutWritesAsync(store, dapr, ledgerKey, tampered, receipt);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("\t")]
+    [InlineData(" task-a")]
+    [InlineData("task-a ")]
+    [InlineData("task\0a")]
+    [InlineData("task\na")]
+    [InlineData("overlong")]
+    public async Task MalformedQuiescedTaskIdFailsClosedWithoutWrites(string invalidTaskIdToken)
+    {
+        string invalidTaskId = invalidTaskIdToken == "overlong" ? new string('t', 129) : invalidTaskIdToken;
+        using var dapr = new RecordingDaprClient { PersistTypedState = true };
+        var authority = new ContentTestAuthority();
+        var store = Store(dapr, authority);
+        ContentReceipt receipt = await UploadAsync(store);
+        string ledgerKey = LedgerKey(_scope);
+        byte[] tampered = MutatePersistedLedgerJson(dapr, ledgerKey, root =>
+        {
+            root["quiescedTaskFences"] = new JsonObject
+            {
+                ["task-valid"] = 2,
+                [invalidTaskId] = 1,
+            };
+        });
+
+        await AssertMalformedLedgerFailsClosedWithoutWritesAsync(store, dapr, ledgerKey, tampered, receipt);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("\t")]
+    [InlineData(" task-a")]
+    [InlineData("task-a ")]
+    [InlineData("task\0a")]
+    [InlineData("task\na")]
+    [InlineData("overlong")]
+    public async Task MalformedSealedTaskIdFailsClosedWithoutWrites(string? invalidTaskIdToken)
+    {
+        string? invalidTaskId = invalidTaskIdToken == "overlong" ? new string('t', 129) : invalidTaskIdToken;
+        using var dapr = new RecordingDaprClient { PersistTypedState = true };
+        var authority = new ContentTestAuthority();
+        var store = Store(dapr, authority);
+        ContentReceipt receipt = await UploadAsync(store);
+        string ledgerKey = LedgerKey(_scope);
+        byte[] tampered = MutatePersistedLedgerJson(dapr, ledgerKey, root =>
+        {
+            root["sealedTasks"] = new JsonArray("task-valid", invalidTaskId);
+        });
+
+        await AssertMalformedLedgerFailsClosedWithoutWritesAsync(store, dapr, ledgerKey, tampered, receipt);
+    }
+
+    [Theory]
+    [InlineData("sealedTasks")]
+    [InlineData("quiescedTaskFences")]
+    public async Task NullSealedTasksOrQuiescedFencesFailsClosedWithoutWrites(string propertyName)
+    {
+        using var dapr = new RecordingDaprClient { PersistTypedState = true };
+        var authority = new ContentTestAuthority();
+        var store = Store(dapr, authority);
+        ContentReceipt receipt = await UploadAsync(store);
+        string ledgerKey = LedgerKey(_scope);
+        byte[] tampered = MutatePersistedLedgerJson(dapr, ledgerKey, root =>
+        {
+            root[propertyName] = null;
+        });
+
+        await AssertMalformedLedgerFailsClosedWithoutWritesAsync(store, dapr, ledgerKey, tampered, receipt);
+    }
+
+    [Fact]
+    public async Task ValidSealedTasksAndQuiescedFencesPreserveBoundariesAndLifecycle()
+    {
+        string maxLengthTaskId = new('t', 128);
+        using var dapr = new RecordingDaprClient { PersistTypedState = true };
+        var authority = new ContentTestAuthority();
+        var store = Store(dapr, authority);
+        string ledgerKey = LedgerKey(_scope);
+
+        await Should.ThrowAsync<ArgumentException>(() => store.TryQuiesceTaskLeaseAsync(_principal, _scope, " task-a", 1));
+        await Should.ThrowAsync<ArgumentException>(() => store.TrySealTaskForCompletionAsync(_principal, _scope, "task\0a", 1));
+        dapr.TrySaveByteOperations.ShouldBeEmpty();
+
+        (await store.TryQuiesceTaskLeaseAsync(_principal, _scope, maxLengthTaskId, 1)).ShouldBeTrue();
+        ContentReceipt receipt = await store.UploadAsync(
+            _principal,
+            UploadRequest(_bytes) with { TaskId = maxLengthTaskId, LeaseFence = 2 },
+            new MemoryStream(_bytes));
+
+        int writesBeforeStale = dapr.TrySaveByteOperations.Count;
+        byte[] ledgerBeforeStale = dapr.ByteStoreValue(ledgerKey).ToArray();
+        await Should.ThrowAsync<ContentConflictException>(() => store.PrepareAsync(
+            _principal,
+            Publication("stale-fence", receipt) with { TaskId = maxLengthTaskId, LockFence = 1 }));
+        await Should.ThrowAsync<ContentConflictException>(() => store.UploadAsync(
+            _principal,
+            UploadRequest(_bytes) with { TaskId = maxLengthTaskId, LeaseFence = 1 },
+            new MemoryStream(_bytes)));
+        dapr.TrySaveByteOperations.Count.ShouldBe(writesBeforeStale);
+        dapr.ByteStoreValue(ledgerKey).ShouldBe(ledgerBeforeStale);
+
+        await store.PrepareAsync(
+            _principal,
+            Publication("higher-fence", receipt) with { TaskId = maxLengthTaskId, LockFence = 2 });
+        authority.Outcome = ContentPublicationOutcome.Accepted;
+        (await store.TrySealTaskForCompletionAsync(_principal, _scope, maxLengthTaskId, long.MaxValue)).ShouldBeTrue();
+
+        int writesAfterSeal = dapr.TrySaveByteOperations.Count;
+        byte[] ledgerAfterSeal = dapr.ByteStoreValue(ledgerKey).ToArray();
+        await Should.ThrowAsync<ContentConflictException>(() => store.UploadAsync(
+            _principal,
+            UploadRequest(_bytes) with { TaskId = maxLengthTaskId, LeaseFence = long.MaxValue },
+            new MemoryStream(_bytes)));
+        await Should.ThrowAsync<ContentConflictException>(() => store.PrepareAsync(
+            _principal,
+            Publication("after-seal", receipt) with { TaskId = maxLengthTaskId, LockFence = long.MaxValue, Changes = [Change(receipt) with { Version = 2 }] }));
+        dapr.TrySaveByteOperations.Count.ShouldBe(writesAfterSeal);
+        dapr.ByteStoreValue(ledgerKey).ShouldBe(ledgerAfterSeal);
+        (await store.ReadAsync(_principal, Read())).Bytes.ShouldBe(_bytes);
+    }
+
+    private static async Task AssertMalformedLedgerFailsClosedWithoutWritesAsync(
+        DaprAuthoritativeContentStore store,
+        RecordingDaprClient dapr,
+        string ledgerKey,
+        byte[] expectedPersistedLedger,
+        ContentReceipt receipt)
+    {
+        int writesBefore = dapr.TrySaveByteOperations.Count;
+        int deletesBefore = dapr.TryDeleteByteOperations.Count;
+
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.PrepareAsync(_principal, Publication("prepare-malformed", receipt) with { LockFence = 1 }));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.UploadAsync(_principal, UploadRequest([1, 2, 3]) with { LeaseFence = 1 }, new MemoryStream([1, 2, 3])));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.UploadAsync(_principal, UploadRequest([1, 2, 3]), new MemoryStream([1, 2, 3])));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.TryQuiesceTaskLeaseAsync(_principal, _scope, "task-a", 2));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.TrySealTaskForCompletionAsync(_principal, _scope, "task-a", 2));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.VerifyUploadAsync(_principal, new(_scope, "task-a", receipt.Id)));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.InspectUploadAsync(_principal, new(_scope, "task-a", receipt.Id)));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.ReadAsync(_principal, Read()));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.ListAsync(_principal, _scope));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.ListUploadsAsync(_principal, _scope));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.RecoverAsync(_principal, _scope, "missing-command"));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.SetHoldAsync(_principal, _scope, receipt.Id, true));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.AbandonUploadAsync(_principal, _scope, receipt.Id));
+        await Should.ThrowAsync<ContentUnavailableException>(() => store.ApplyDispositionAsync(_principal, _scope, receipt.Id));
+
+        dapr.TrySaveByteOperations.Count.ShouldBe(writesBefore);
+        dapr.TryDeleteByteOperations.Count.ShouldBe(deletesBefore);
+        dapr.ByteStoreValue(ledgerKey).ShouldBe(expectedPersistedLedger);
+    }
+
+    private static byte[] MutatePersistedLedgerJson(RecordingDaprClient dapr, string ledgerKey, Action<JsonObject> mutate)
+    {
+        JsonObject root = JsonNode.Parse(dapr.ByteStoreValue(ledgerKey))!.AsObject();
+        mutate(root);
+        byte[] bytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+        dapr.SeedByteStore(ledgerKey, bytes);
+        return bytes;
+    }
+
+    private static string LedgerKey(ContentScope scope)
+        => "authoritative-content:metadata:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(scope)));
 
     private static DaprAuthoritativeContentStore Store(RecordingDaprClient dapr, ContentTestAuthority authority, TimeProvider? clock = null)
         => new(dapr, authority, Options.Create(new AuthoritativeContentOptions()), clock ?? TimeProvider.System);

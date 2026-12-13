@@ -248,7 +248,16 @@ public sealed class DaprAuthoritativeContentStore : IAuthoritativeContentStore
         => RunAsync(async token =>
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
-            if (taskId.Length > 128) throw new ArgumentOutOfRangeException(nameof(taskId));
+            if (taskId.Length > 128)
+            {
+                throw new ArgumentOutOfRangeException(nameof(taskId));
+            }
+
+            if (!IsValidTaskId(taskId))
+            {
+                throw new ArgumentException("Invalid task identity.", nameof(taskId));
+            }
+
             await AuthorizeAsync(principal, scope, ContentOperation.Prepare, new ContentTaskSealRequest(taskId, leaseFence, completion), token).ConfigureAwait(false);
             await RecoverPendingAsync(scope, token).ConfigureAwait(false);
             await AuthorizeAsync(principal, scope, ContentOperation.Prepare, new ContentTaskSealRequest(taskId, leaseFence, completion), token).ConfigureAwait(false);
@@ -510,9 +519,54 @@ public sealed class DaprAuthoritativeContentStore : IAuthoritativeContentStore
         ContentLedger ledger = value ?? ContentLedger.Empty();
         if (ledger.Schema != 1 || ledger.Uploads is null || ledger.Publications is null || ledger.Bindings is null || ledger.Tombstones is null
             || ledger.Uploads.Count > _options.MaximumEntries || ledger.Publications.Count > _options.MaximumEntries
-            || ledger.Bindings.Count > _options.MaximumEntries || ledger.SealedTasks is null || ledger.SealedTasks.Count > _options.MaximumEntries || ledger.QuiescedTaskFences is null || ledger.QuiescedTaskFences.Count > _options.MaximumEntries)
+            || ledger.Bindings.Count > _options.MaximumEntries || ledger.SealedTasks is null || ledger.SealedTasks.Count > _options.MaximumEntries
+            || ledger.QuiescedTaskFences is null || ledger.QuiescedTaskFences.Count > _options.MaximumEntries
+            || !HasValidTaskSealsAndQuiescedFences(ledger))
+        {
             throw new ContentUnavailableException();
+        }
+
         return (ledger, etag);
+    }
+
+    private static bool HasValidTaskSealsAndQuiescedFences(ContentLedger ledger)
+    {
+        foreach (string taskId in ledger.SealedTasks)
+        {
+            if (!IsValidTaskId(taskId))
+            {
+                return false;
+            }
+        }
+
+        foreach (KeyValuePair<string, long> entry in ledger.QuiescedTaskFences)
+        {
+            if (!IsValidTaskId(entry.Key) || entry.Value < 1)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsValidTaskId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 128
+            || char.IsWhiteSpace(value[0]) || char.IsWhiteSpace(value[^1]))
+        {
+            return false;
+        }
+
+        foreach (char ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async Task<(T? Value, string ETag)> ReadAsync<T>(string key, CancellationToken token)
