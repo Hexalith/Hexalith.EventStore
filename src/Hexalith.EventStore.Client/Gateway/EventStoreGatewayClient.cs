@@ -12,6 +12,7 @@ using Hexalith.EventStore.Contracts.Problems;
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Contracts.Streams;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.Client.Gateway;
@@ -40,8 +41,26 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     private readonly TimeProvider _clock;
 
     /// <summary>
+    /// Preserves the published three-argument constructor signature for existing compiled consumers.
+    /// </summary>
+    /// <param name="httpClient">The HTTP client used to communicate with the EventStore gateway.</param>
+    /// <param name="options">The gateway client options.</param>
+    /// <param name="workloadAssertions">Optional workload assertion source for workload transport requests.</param>
+    public EventStoreGatewayClient(
+        HttpClient httpClient,
+        IOptions<EventStoreGatewayClientOptions> options,
+        IEventStoreGatewayWorkloadAssertionSource? workloadAssertions)
+        : this(httpClient, options, workloadAssertions, streamReadProofs: null, TimeProvider.System)
+    {
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="EventStoreGatewayClient"/> class.
     /// </summary>
+    /// <param name="httpClient">The HTTP client used to communicate with the EventStore gateway.</param>
+    /// <param name="options">The gateway client options.</param>
+    /// <param name="workloadAssertions">Optional workload assertion source for workload transport requests.</param>
+    /// <param name="streamReadProofs">Optional stream read proof source for bound workload stream reads.</param>
     /// <remarks>
     /// DEC6: this constructor mutates <see cref="HttpClient.MaxResponseContentBufferSize"/> on
     /// the supplied <paramref name="httpClient"/>. Because <see cref="IHttpClientFactory"/>
@@ -65,12 +84,14 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     /// but not optimal under multi-tenant DI configuration.
     /// </para>
     /// </remarks>
+    [ActivatorUtilitiesConstructor]
     public EventStoreGatewayClient(
         HttpClient httpClient,
         IOptions<EventStoreGatewayClientOptions> options,
         IEventStoreGatewayWorkloadAssertionSource? workloadAssertions = null,
         IEventStoreGatewayStreamReadProofSource? streamReadProofs = null)
-        : this(httpClient, options, workloadAssertions, streamReadProofs, TimeProvider.System) {
+        : this(httpClient, options, workloadAssertions, streamReadProofs, TimeProvider.System)
+    {
     }
 
     /// <summary>Initializes the gateway with a monotonic clock for query body deadlines.</summary>

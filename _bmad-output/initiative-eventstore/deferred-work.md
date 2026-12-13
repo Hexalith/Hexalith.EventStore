@@ -5926,6 +5926,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Preserve the published three-argument EventStoreGatewayClient constructor.
   evidence: R3-VG4/R4-BH1: replacing it with four optional arguments removes the former CLR signature and can throw MissingMethodException in existing compiled consumers.
+  status: done 2026-12-13
+  resolution: Restored the published public three-argument CLR constructor `EventStoreGatewayClient(HttpClient, IOptions<EventStoreGatewayClientOptions>, IEventStoreGatewayWorkloadAssertionSource?)` delegating to the internal five-argument constructor with `streamReadProofs: null` and `TimeProvider.System`, while retaining the four-argument constructor annotated with `[ActivatorUtilitiesConstructor]` and optional `= null` defaults on both `workloadAssertions` and `streamReadProofs`. This preserves binary CLR compatibility for compiled consumers, unambiguous source overload resolution across 2-, 3-, and 4-argument positional and named calls, and DI/`ActivatorUtilities`/direct `IServiceProvider` resolution across all four optional dependency registration combinations. Added 11 regression tests in `EventStoreGatewayClientConstructorCompatibilityTests`.
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Preserve the original FencedCommandEnvelope positional constructor and deconstruction.
   evidence: R4-BH2: a third positional receipt member replaces the old two-argument constructor and two-output Deconstruct in separate signed-authority work.
