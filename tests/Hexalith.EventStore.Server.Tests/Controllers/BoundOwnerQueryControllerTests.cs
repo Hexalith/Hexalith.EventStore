@@ -34,7 +34,7 @@ public sealed class BoundOwnerQueryControllerTests
         IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:BoundStreamRead:PublicKeys:chatbot"] = publicKey,
-            ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] = "ResolveTenantOwnerAuthority",
+            ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] = "tenants:ResolveTenantOwnerAuthority",
         }).Build();
         IMediator mediator = Substitute.For<IMediator>();
         mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
@@ -90,7 +90,7 @@ public sealed class BoundOwnerQueryControllerTests
         IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:BoundStreamRead:PublicKeys:chatbot"] = publicKey,
-            ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] = "ResolveTenantOwnerAuthority",
+            ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] = "tenants:ResolveTenantOwnerAuthority",
         }).Build();
 
         string producerETag = SelfRoutingETag.GenerateNew("tenants");
@@ -153,4 +153,161 @@ public sealed class BoundOwnerQueryControllerTests
         metadata.Provenance.ShouldBe(QueryResponseProvenance.ProjectionBacked);
         metadata.ProjectionVersion.ShouldBe("v1");
     }
+
+    /// <summary>
+    /// Verifies that <c>SubmitBoundOwnerAuthorityAsync</c> binds privileged owner-query authorization to the
+    /// exact <c>(domain, queryType)</c> pair and denies cross-domain, cross-query, and cross-pair requests
+    /// without installing prevalidated authorization or dispatching to MediatR.
+    /// </summary>
+    /// <param name="requestDomain">The signed request domain.</param>
+    /// <param name="requestQueryType">The signed request query type.</param>
+    /// <param name="expectedAllowed">Whether the exact pair is authorized.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Theory]
+    [InlineData("tenants", "ResolveTenantOwnerAuthority", true)]
+    [InlineData("folders", "AuthorizeFolderRead", true)]
+    [InlineData("other-domain", "ResolveTenantOwnerAuthority", false)]
+    [InlineData("folders", "ResolveTenantOwnerAuthority", false)]
+    [InlineData("tenants", "AuthorizeFolderRead", false)]
+    [InlineData("tenants", "OtherQuery", false)]
+    [InlineData("TENANTS", "ResolveTenantOwnerAuthority", false)]
+    [InlineData("tenants", "resolvetenantownerauthority", false)]
+    public async Task SubmitBoundOwnerAuthorityAsync_EnforcesExactDomainAndQueryTypePairAsync(
+        string requestDomain,
+        string requestQueryType,
+        bool expectedAllowed)
+    {
+        using RSA key = RSA.Create(2048);
+        string privateKey = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
+        string publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Authentication:BoundStreamRead:PublicKeys:chatbot"] = publicKey,
+            ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] =
+                "tenants:ResolveTenantOwnerAuthority, folders:AuthorizeFolderRead",
+        }).Build();
+
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(new SubmitQueryResult("corr-1", JsonSerializer.SerializeToElement(new { allowed = true }), null, null));
+
+        QueriesController controller = CreateBoundController(mediator, config, "chatbot");
+        var request = new BoundOwnerQueryRequest(
+            new SubmitQueryRequest(
+                "tenant-a",
+                requestDomain,
+                "aggregate-a",
+                requestQueryType,
+                Payload: JsonSerializer.SerializeToElement(new { tenantId = "tenant-a" })),
+            "user-a");
+        controller.Request.Headers[BoundOwnerQueryProof.HeaderName] =
+            BoundOwnerQueryProof.Issue(request, "chatbot", privateKey, DateTimeOffset.UtcNow);
+
+        IActionResult result = await controller.SubmitBoundOwnerAuthorityAsync(request, TestContext.Current.CancellationToken);
+
+        if (expectedAllowed)
+        {
+            _ = result.ShouldBeOfType<OkObjectResult>();
+            _ = await mediator.Received(1).Send(
+                Arg.Is<SubmitQuery>(q => q.Domain == requestDomain && q.QueryType == requestQueryType),
+                Arg.Any<CancellationToken>());
+        }
+        else
+        {
+            _ = result.ShouldBeOfType<ForbidResult>();
+            _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+            controller.HttpContext.Items.ContainsKey(
+                Hexalith.EventStore.Pipeline.AuthorizationBehavior<SubmitQuery, SubmitQueryResult>.PrevalidatedAuthorizationContextKey)
+                .ShouldBeFalse();
+        }
+    }
+
+    /// <summary>
+    /// Verifies that unbound bare query types and malformed <c>AllowedQueries</c> configuration values
+    /// fail closed with <c>403 Forbid</c> without installing prevalidated authorization or dispatching.
+    /// </summary>
+    /// <param name="configuredAllowlist">The malformed or unbound allowlist configuration string.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("ResolveTenantOwnerAuthority")]
+    [InlineData(":ResolveTenantOwnerAuthority")]
+    [InlineData("tenants:")]
+    [InlineData(":")]
+    [InlineData("tenants:ResolveTenantOwnerAuthority:extra")]
+    [InlineData("tenants::ResolveTenantOwnerAuthority")]
+    [InlineData("tenants :ResolveTenantOwnerAuthority")]
+    [InlineData("tenants: ResolveTenantOwnerAuthority")]
+    [InlineData("tenants : ResolveTenantOwnerAuthority")]
+    [InlineData("tenants:\tResolveTenantOwnerAuthority")]
+    [InlineData("tenants:Resolve TenantOwnerAuthority")]
+    [InlineData("ten ants:ResolveTenantOwnerAuthority")]
+    [InlineData("Tenants:ResolveTenantOwnerAuthority")]
+    [InlineData("-tenants:ResolveTenantOwnerAuthority")]
+    [InlineData("tenants-:ResolveTenantOwnerAuthority")]
+    [InlineData("tenants/ResolveTenantOwnerAuthority")]
+    [InlineData("*:ResolveTenantOwnerAuthority")]
+    [InlineData("tenants:*")]
+    [InlineData("tenants:ResolveTenantOwnerAuthority,")]
+    [InlineData(",tenants:ResolveTenantOwnerAuthority")]
+    [InlineData("tenants:ResolveTenantOwnerAuthority,,folders:AuthorizeFolderRead")]
+    [InlineData("tenants:ResolveTenantOwnerAuthority, ")]
+    [InlineData("tenants:ResolveTenantOwnerAuthority,ResolveTenantOwnerAuthority")]
+    [InlineData("tenants:ResolveTenantOwnerAuthority,:BadQuery")]
+    public async Task SubmitBoundOwnerAuthorityAsync_MalformedOrBareAllowlist_FailsClosedAsync(string? configuredAllowlist)
+    {
+        using RSA key = RSA.Create(2048);
+        string privateKey = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
+        string publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Authentication:BoundStreamRead:PublicKeys:chatbot"] = publicKey,
+            ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] = configuredAllowlist,
+        }).Build();
+
+        IMediator mediator = Substitute.For<IMediator>();
+        QueriesController controller = CreateBoundController(mediator, config, "chatbot");
+        var request = new BoundOwnerQueryRequest(
+            new SubmitQueryRequest(
+                "tenant-a",
+                "tenants",
+                "tenant-a",
+                "ResolveTenantOwnerAuthority",
+                Payload: JsonSerializer.SerializeToElement(new { tenantId = "tenant-a" })),
+            "user-a");
+        controller.Request.Headers[BoundOwnerQueryProof.HeaderName] =
+            BoundOwnerQueryProof.Issue(request, "chatbot", privateKey, DateTimeOffset.UtcNow);
+
+        IActionResult result = await controller.SubmitBoundOwnerAuthorityAsync(request, TestContext.Current.CancellationToken);
+
+        _ = result.ShouldBeOfType<ForbidResult>();
+        _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        controller.HttpContext.Items.ContainsKey(
+            Hexalith.EventStore.Pipeline.AuthorizationBehavior<SubmitQuery, SubmitQueryResult>.PrevalidatedAuthorizationContextKey)
+            .ShouldBeFalse();
+    }
+
+    private static QueriesController CreateBoundController(IMediator mediator, IConfiguration configuration, string caller)
+        => new(
+            mediator,
+            Substitute.For<IETagService>(),
+            Substitute.For<ITenantValidator>(),
+            Substitute.For<IRbacValidator>(),
+            NullLogger<QueriesController>.Instance,
+            configuration: configuration)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [
+                        new Claim(ClaimTypes.NameIdentifier, "workload:" + caller),
+                        new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, caller),
+                    ], "workload")),
+                },
+            },
+        };
 }

@@ -72,7 +72,7 @@ public sealed class BoundOwnerCatalogAdmissionTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:BoundStreamRead:PublicKeys:owner"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
-            ["Authentication:BoundOwnerQuery:AllowedQueries:owner"] = declaration.MessageType,
+            ["Authentication:BoundOwnerQuery:AllowedQueries:owner"] = $"{declaration.Domain}:{declaration.MessageType}",
         }).Build();
         int leases = 0;
         long epoch = 1;

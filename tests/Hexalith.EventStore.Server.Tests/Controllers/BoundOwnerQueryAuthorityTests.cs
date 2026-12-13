@@ -65,7 +65,7 @@ public sealed class BoundOwnerQueryAuthorityTests
             ["Authentication:JwtBearer:Audience"] = "human-gateway", ["Authentication:JwtBearer:SigningKey"] = AuthenticationTestEnvironment.SigningKey,
             ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256", ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             ["Authentication:BoundStreamRead:PublicKeys:projects"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
-            ["Authentication:BoundOwnerQuery:AllowedQueries:projects"] = "OwnerRead",
+            ["Authentication:BoundOwnerQuery:AllowedQueries:projects"] = "folders:OwnerRead",
         });
         builder.Services.AddAuthentication().AddEventStoreWorkloadScheme(DaprInternalAuthenticationOptions.SchemeName, "Authentication:DaprInternal",
             (options, _) => { options.Audience = "  custom-owner-gateway  "; options.AllowedCallers.Add("projects"); });

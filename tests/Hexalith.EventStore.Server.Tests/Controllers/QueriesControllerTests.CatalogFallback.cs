@@ -157,7 +157,7 @@ public partial class QueriesControllerTests
         IConfiguration configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:BoundStreamRead:PublicKeys:projects"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
-            ["Authentication:BoundOwnerQuery:AllowedQueries:projects"] = ResolveTenantOwnerAuthority.QueryType,
+            ["Authentication:BoundOwnerQuery:AllowedQueries:projects"] = $"tenants:{ResolveTenantOwnerAuthority.QueryType}",
         }).Build();
         IMediator mediator = Substitute.For<IMediator>();
         mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())

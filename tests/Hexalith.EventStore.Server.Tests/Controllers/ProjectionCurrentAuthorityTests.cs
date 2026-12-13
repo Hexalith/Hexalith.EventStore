@@ -78,7 +78,7 @@ public sealed class ProjectionCurrentAuthorityTests
             ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             ["Authentication:BoundStreamRead:PublicKeys:conversations"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
-            ["Authentication:BoundOwnerQuery:AllowedQueries:conversations"] = InspectProjectionCurrentQuery.QueryType,
+            ["Authentication:BoundOwnerQuery:AllowedQueries:conversations"] = $"{fixture.Identity.Domain}:{InspectProjectionCurrentQuery.QueryType}",
             ["Authentication:BoundOwnerQuery:AllowedProjectionDomains:conversations"] = scenario == "missing-domain-enrollment" ? null : fixture.Identity.Domain,
         });
         builder.Services.AddAuthentication().AddEventStoreWorkloadScheme(DaprInternalAuthenticationOptions.SchemeName, "Authentication:DaprInternal",

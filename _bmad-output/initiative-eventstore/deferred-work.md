@@ -5933,6 +5933,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Bind privileged owner-query permissions to both domain and query type.
   evidence: R4-BH5: QueriesController matches AllowedQueries by QueryType only, then installs prevalidated authorization for the signed requested domain; a different domain exposing that name can receive the privileged route.
+  status: done 2026-12-13
+  resolution: Added `BoundOwnerQueryAllowlist` (`src/Hexalith.EventStore/Authentication/BoundOwnerQueryAllowlist.cs`) and wired `QueriesController.SubmitBoundOwnerAuthorityAsync` to require exact canonical `{domain}:{queryType}` pairs in `Authentication:BoundOwnerQuery:AllowedQueries:{caller}`, failing closed on bare query types, cross-domain/cross-pair mismatches, non-canonical domains, wildcards, empty segments, and malformed delimiters/whitespace before installing prevalidated authorization or dispatching. Updated all in-repo test configurations and added regression tests in `BoundOwnerQueryControllerTests` and `BoundOwnerQueryAllowlistTests`.
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Domain-separate bound stream, query and command proof signatures.
   evidence: R4-BH6: query and command helpers reuse BoundStreamReadProof with a request digest as aggregate ID and no purpose discriminator; a stream proof for the same digest matches their verification schema.

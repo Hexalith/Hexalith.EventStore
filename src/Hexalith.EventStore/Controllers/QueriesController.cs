@@ -135,9 +135,7 @@ public partial class QueriesController : ControllerBase {
 
         string? caller = User.FindFirst(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)?.Value;
         string? workloadSubject = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        string? allowed = caller is null ? null : configuration?[$"Authentication:BoundOwnerQuery:AllowedQueries:{caller}"];
-        string[] permitted = allowed?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [];
-        bool allowedQuery = permitted.Contains(query.QueryType, StringComparer.Ordinal);
+        bool allowedQuery = BoundOwnerQueryAllowlist.IsAllowed(configuration, caller, query.Domain, query.QueryType);
         bool signed = Request.Headers.TryGetValue(BoundOwnerQueryProof.HeaderName, out var proof)
             && proof.Count == 1 && caller is not null
             && BoundOwnerQueryProof.Verify(request, proof[0], caller,

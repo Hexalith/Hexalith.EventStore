@@ -104,7 +104,9 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
             {
                 [ForwardedOwnerQueryCaller.AudienceKey] = ForwardedAudience,
                 [$"Authentication:BoundOwnerQuery:ForwardedHumanQueries:{AllowedCaller}:{OwnerDomain}:{OwnerQuery}"] = "tenant",
-                [$"Authentication:BoundOwnerQuery:AllowedQueries:{AllowedCaller}"] = OwnerQuery,
+                [$"Authentication:BoundOwnerQuery:AllowedQueries:{AllowedCaller}"] = scenario == "unconfigured-domain"
+                    ? $"{OwnerDomain}:{OwnerQuery},other-owner:{OwnerQuery}"
+                    : $"{OwnerDomain}:{OwnerQuery}",
                 [$"Authentication:BoundStreamRead:PublicKeys:{AllowedCaller}"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
             }));
             _ = builder.ConfigureTestServices(services => services.Replace(ServiceDescriptor.Singleton(mediator)));
@@ -179,7 +181,7 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
             {
                 [ForwardedOwnerQueryCaller.AudienceKey] = ForwardedAudience,
                 [$"Authentication:BoundOwnerQuery:ForwardedHumanQueries:{AllowedCaller}:{OwnerDomain}:{OwnerQuery}"] = "tenant",
-                [$"Authentication:BoundOwnerQuery:AllowedQueries:{AllowedCaller}"] = OwnerQuery,
+                [$"Authentication:BoundOwnerQuery:AllowedQueries:{AllowedCaller}"] = $"{OwnerDomain}:{OwnerQuery}",
                 [$"Authentication:BoundStreamRead:PublicKeys:{AllowedCaller}"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
             }));
             _ = builder.ConfigureLogging(logging => logging.AddProvider(logs));
