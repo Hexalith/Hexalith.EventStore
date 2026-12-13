@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Hexalith.EventStore.DomainService;
 
 /// <summary>
@@ -8,8 +10,12 @@ namespace Hexalith.EventStore.DomainService;
 /// <param name="ReasonCode">The bounded quarantine reason code.</param>
 /// <param name="ReminderName">The affected reminder name, when the evidence produced one.</param>
 /// <param name="RecordedAt">When the evidence was first quarantined.</param>
+/// <param name="DispositionAudited">Whether the quarantined disposition audit has been durably recorded.</param>
+/// <param name="SchedulerCancelled">Whether any orphaned scheduler reminder for <see cref="ReminderName"/> has been cancelled.</param>
 internal sealed record ReminderQuarantineRecord(
     string EvidenceDigest,
     string ReasonCode,
     string? ReminderName,
-    DateTimeOffset RecordedAt);
+    DateTimeOffset RecordedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DispositionAudited = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SchedulerCancelled = false);

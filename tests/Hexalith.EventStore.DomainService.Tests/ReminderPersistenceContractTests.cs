@@ -64,7 +64,27 @@ public sealed class ReminderPersistenceContractTests
         restored.Version.ShouldBe(7);
         restored.Entries.ShouldBe([entry]);
         restored.Quarantine.ShouldBe([quarantine]);
+        restored.Quarantine.Single().DispositionAudited.ShouldBeFalse();
+        restored.Quarantine.Single().SchedulerCancelled.ShouldBeFalse();
         JsonSerializer.Deserialize<ReminderDispositionRecord>(DispositionJson, SerializerOptions).ShouldBe(disposition);
+    }
+
+    /// <summary>Reconciled quarantine completion flags round-trip through the configured JSON serializer.</summary>
+    [Fact]
+    public void PersistedQuarantineCompletionFlagsRoundTrip()
+    {
+        var auditedOnly = new ReminderQuarantineRecord(Digest, "payload-invalid", null, Instant, DispositionAudited: true);
+        var auditedAndCancelled = new ReminderQuarantineRecord(Digest, "stored-entry-invalid", Name, Instant, DispositionAudited: true, SchedulerCancelled: true);
+
+        string auditedOnlyJson = JsonSerializer.Serialize(auditedOnly, SerializerOptions);
+        auditedOnlyJson.ShouldContain("\"dispositionAudited\":true");
+        auditedOnlyJson.ShouldNotContain("schedulerCancelled");
+        JsonSerializer.Deserialize<ReminderQuarantineRecord>(auditedOnlyJson, SerializerOptions).ShouldBe(auditedOnly);
+
+        string completedJson = JsonSerializer.Serialize(auditedAndCancelled, SerializerOptions);
+        completedJson.ShouldContain("\"dispositionAudited\":true");
+        completedJson.ShouldContain("\"schedulerCancelled\":true");
+        JsonSerializer.Deserialize<ReminderQuarantineRecord>(completedJson, SerializerOptions).ShouldBe(auditedAndCancelled);
     }
 
     /// <summary>Discovery registry and candidate documents retain their literal configured Dapr JSON contracts.</summary>

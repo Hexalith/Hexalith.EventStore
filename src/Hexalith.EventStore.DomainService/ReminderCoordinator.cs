@@ -788,7 +788,8 @@ internal sealed class ReminderCoordinator
         // Audit before releasing witnesses. Obsolete witnesses are retained until both the audit and
         // Scheduler cancellation succeed. Quarantine transitions do not cancel the reminder when audit is
         // unavailable, so the next convergence can retry without losing evidence. Quarantine records are
-        // persisted independently of audit success and audited again on every convergence.
+        // persisted independently of audit success; each record is audited and any orphaned scheduler
+        // reminder cancelled once, retrying only incomplete steps on later convergences.
         var entryUpdates = new Dictionary<string, ReminderEntry?>(StringComparer.Ordinal);
         int cancelled = 0;
         foreach (ReminderEntry entry in obsolete)
@@ -841,26 +842,47 @@ internal sealed class ReminderCoordinator
             }
         }
 
-        foreach (ReminderQuarantineRecord record in quarantine)
+        bool quarantineUpdated = false;
+        var cancelledQuarantineNames = new HashSet<string>(StringComparer.Ordinal);
+        var failedCancelQuarantineNames = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < quarantine.Count; i++)
         {
-            ReminderLog.Quarantined(_logger, actorId, record.EvidenceDigest, record.ReasonCode);
-            bool audited = await TryWriteDispositionAsync(
-                state,
-                actorId,
-                record.EvidenceDigest,
-                ReminderDisposition.Quarantined,
-                record.ReasonCode,
-                null,
-                null,
-                0,
-                now,
-                cancellationToken).ConfigureAwait(false);
+            ReminderQuarantineRecord record = quarantine[i];
+            bool audited = record.DispositionAudited;
+            if (!audited)
+            {
+                audited = await TryEnsureQuarantineDispositionAsync(
+                    state,
+                    actorId,
+                    record,
+                    cancellationToken).ConfigureAwait(false);
+                if (audited)
+                {
+                    record = record with { DispositionAudited = true };
+                    quarantine[i] = record;
+                    quarantineUpdated = true;
+                }
+            }
+
             if (audited
                 && record.ReminderName is not null
+                && !record.SchedulerCancelled
                 && !entries.Exists(entry => string.Equals(entry.ReminderName, record.ReminderName, StringComparison.Ordinal)))
             {
-                _ = await TryCancelAsync(scheduler, actorId, record.ReminderName, record.ReminderName, cancellationToken)
-                    .ConfigureAwait(false);
+                bool reminderCancelled = cancelledQuarantineNames.Contains(record.ReminderName);
+                if (!reminderCancelled && !failedCancelQuarantineNames.Contains(record.ReminderName))
+                {
+                    reminderCancelled = await TryCancelAsync(
+                        scheduler, actorId, record.ReminderName, record.ReminderName, cancellationToken)
+                        .ConfigureAwait(false);
+                    _ = (reminderCancelled ? cancelledQuarantineNames : failedCancelQuarantineNames).Add(record.ReminderName);
+                }
+
+                if (reminderCancelled)
+                {
+                    quarantine[i] = record with { SchedulerCancelled = true };
+                    quarantineUpdated = true;
+                }
             }
         }
 
@@ -870,6 +892,7 @@ internal sealed class ReminderCoordinator
         next = WithEntries(state, entries, quarantine);
         bool changed = added
             || entryUpdates.Count > 0
+            || quarantineUpdated
             || quarantine.Count != state.Quarantine.Count
             || (stored is not null && !HasWork(next));
 
@@ -1037,26 +1060,25 @@ internal sealed class ReminderCoordinator
         // target's evidence is retained by digest for operator disposition.
         var quarantine = new List<ReminderQuarantineRecord>(stored.Quarantine);
         string digest = EvidenceDigest(target);
-        ReminderItemState persisted = stored;
-        if (AddQuarantine(quarantine, digest, "actor-collision", null, now))
+        bool added = AddQuarantine(quarantine, digest, "actor-collision", null, now);
+        int index = quarantine.FindIndex(record => string.Equals(record.EvidenceDigest, digest, StringComparison.Ordinal));
+        ReminderQuarantineRecord record = quarantine[index];
+        bool updated = false;
+        if (!record.DispositionAudited
+            && await TryEnsureQuarantineDispositionAsync(stored, actorId, record, cancellationToken)
+                .ConfigureAwait(false))
         {
-            ReminderLog.Quarantined(_logger, actorId, digest, "actor-collision");
+            quarantine[index] = record with { DispositionAudited = true };
+            updated = true;
+        }
+
+        ReminderItemState persisted = stored;
+        if (added || updated)
+        {
             (ReminderItemState? saved, _) = await PersistAsync(key, WithEntries(stored, stored.Entries, quarantine), etag, cancellationToken)
                 .ConfigureAwait(false);
             persisted = saved ?? stored;
         }
-
-        _ = await TryWriteDispositionAsync(
-            persisted,
-            actorId,
-            digest,
-            ReminderDisposition.Quarantined,
-            "actor-collision",
-            null,
-            null,
-            0,
-            now,
-            cancellationToken).ConfigureAwait(false);
 
         if (HasWork(persisted))
         {
@@ -1091,29 +1113,50 @@ internal sealed class ReminderCoordinator
             if (state is not null && repaired.Count > 0)
             {
                 await EnsureDiscoveryAsync(state, actorId, cancellationToken).ConfigureAwait(false);
+                var repairedQuarantine = new List<ReminderQuarantineRecord>(state.Quarantine);
                 bool audited = true;
-                DateTimeOffset repairedNow = _time.GetUtcNow();
-                foreach (ReminderQuarantineRecord record in repaired)
+                bool updated = false;
+                for (int i = 0; i < repairedQuarantine.Count; i++)
                 {
-                    if (!await TryWriteDispositionAsync(
-                        state,
-                        actorId,
-                        record.EvidenceDigest,
-                        ReminderDisposition.Quarantined,
-                        record.ReasonCode,
-                        null,
-                        null,
-                        0,
-                        repairedNow,
-                        cancellationToken).ConfigureAwait(false))
+                    ReminderQuarantineRecord record = repairedQuarantine[i];
+                    if (!string.Equals(record.ReminderName, reminderName, StringComparison.Ordinal)
+                        || record.DispositionAudited)
+                    {
+                        continue;
+                    }
+
+                    if (await TryEnsureQuarantineDispositionAsync(state, actorId, record, cancellationToken)
+                        .ConfigureAwait(false))
+                    {
+                        repairedQuarantine[i] = record with { DispositionAudited = true };
+                        updated = true;
+                    }
+                    else
                     {
                         audited = false;
                     }
                 }
 
-                if (audited)
+                if (audited
+                    && await TryCancelAsync(scheduler, actorId, reminderName, loggedName, cancellationToken).ConfigureAwait(false))
                 {
-                    _ = await TryCancelAsync(scheduler, actorId, reminderName, loggedName, cancellationToken).ConfigureAwait(false);
+                    for (int i = 0; i < repairedQuarantine.Count; i++)
+                    {
+                        ReminderQuarantineRecord record = repairedQuarantine[i];
+                        if (string.Equals(record.ReminderName, reminderName, StringComparison.Ordinal)
+                            && !record.SchedulerCancelled)
+                        {
+                            repairedQuarantine[i] = record with { SchedulerCancelled = true };
+                            updated = true;
+                        }
+                    }
+                }
+
+                if (updated)
+                {
+                    (ReminderItemState? saved, _) = await PersistAsync(
+                        key, WithEntries(state, state.Entries, repairedQuarantine), etag, cancellationToken).ConfigureAwait(false);
+                    state = saved ?? state;
                 }
 
                 _status.RecordItem(
@@ -1195,7 +1238,7 @@ internal sealed class ReminderCoordinator
 
         var valid = new List<ReminderIntent>();
         var quarantine = new List<ReminderQuarantineRecord>(state.Quarantine);
-        var malformed = new List<ReminderQuarantineRecord>();
+        var observedMalformed = new HashSet<string>(StringComparer.Ordinal);
         foreach (ReminderIntent? intent in current)
         {
             string? reason = ValidateIntent(intent, target);
@@ -1207,27 +1250,40 @@ internal sealed class ReminderCoordinator
 
             string digest = EvidenceDigest(intent);
             _ = AddQuarantine(quarantine, digest, reason, null, _time.GetUtcNow());
-            malformed.Add(quarantine.First(record => string.Equals(record.EvidenceDigest, digest, StringComparison.Ordinal)));
+            _ = observedMalformed.Add(digest);
         }
 
         // Capture every observed malformed sibling before a valid effect can change the source or release
         // its witness. As in convergence, quarantine capture survives an audit outage; CAS failure prevents submission.
-        if (malformed.Count > 0)
+        if (observedMalformed.Count > 0)
         {
             await _index.EnsureCandidateAsync(target, actorId, cancellationToken).ConfigureAwait(false);
-            if (quarantine.Count != state.Quarantine.Count)
+            bool quarantineUpdated = false;
+            for (int i = 0; i < quarantine.Count; i++)
+            {
+                ReminderQuarantineRecord record = quarantine[i];
+                if (!observedMalformed.Contains(record.EvidenceDigest) || record.DispositionAudited)
+                {
+                    continue;
+                }
+
+                if (await TryEnsureQuarantineDispositionAsync(
+                    state,
+                    actorId,
+                    record,
+                    cancellationToken).ConfigureAwait(false))
+                {
+                    quarantine[i] = record with { DispositionAudited = true };
+                    quarantineUpdated = true;
+                }
+            }
+
+            if (quarantine.Count != state.Quarantine.Count || quarantineUpdated)
             {
                 (ReminderItemState? captured, string? capturedETag) = await PersistAsync(
                     key, WithEntries(state, state.Entries, quarantine), etag, cancellationToken).ConfigureAwait(false);
                 state = captured!;
                 etag = capturedETag;
-            }
-
-            foreach (ReminderQuarantineRecord record in malformed)
-            {
-                ReminderLog.Quarantined(_logger, actorId, record.EvidenceDigest, record.ReasonCode);
-                _ = await TryWriteDispositionAsync(state, actorId, record.EvidenceDigest, ReminderDisposition.Quarantined,
-                    record.ReasonCode, null, null, 0, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -1788,6 +1844,82 @@ internal sealed class ReminderCoordinator
         }
 
         return (versioned, reread.ETag);
+    }
+
+    private async Task<bool> TryEnsureQuarantineDispositionAsync(
+        ReminderItemState state,
+        string actorId,
+        ReminderQuarantineRecord record,
+        CancellationToken cancellationToken)
+    {
+        if (record.DispositionAudited)
+        {
+            return true;
+        }
+
+        bool? existing = await TryHasExistingQuarantineDispositionAsync(state, actorId, record, cancellationToken)
+            .ConfigureAwait(false);
+        if (existing is null)
+        {
+            return false;
+        }
+
+        if (existing.Value)
+        {
+            return true;
+        }
+
+        bool audited = await TryWriteDispositionAsync(
+            state,
+            actorId,
+            record.EvidenceDigest,
+            ReminderDisposition.Quarantined,
+            record.ReasonCode,
+            null,
+            null,
+            0,
+            record.RecordedAt,
+            cancellationToken).ConfigureAwait(false);
+        if (audited)
+        {
+            ReminderLog.Quarantined(_logger, actorId, record.EvidenceDigest, record.ReasonCode);
+        }
+
+        return audited;
+    }
+
+    private async Task<bool?> TryHasExistingQuarantineDispositionAsync(
+        ReminderItemState state,
+        string actorId,
+        ReminderQuarantineRecord record,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            ReadModelEntry<ReminderDispositionRecord> existing = await _store
+                .GetAsync<ReminderDispositionRecord>(
+                    _options.StateStoreName,
+                    ReminderStateKeys.Disposition(_options.ActorTypeName, actorId, record.EvidenceDigest),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return existing.Value is
+            {
+                Disposition: ReminderDisposition.Quarantined,
+            } disposition
+                && string.Equals(disposition.Tenant, state.Tenant, StringComparison.Ordinal)
+                && string.Equals(disposition.ActorId, actorId, StringComparison.Ordinal)
+                && string.Equals(disposition.Subject, record.EvidenceDigest, StringComparison.Ordinal)
+                && string.Equals(disposition.ReasonCode, record.ReasonCode, StringComparison.Ordinal);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            ReminderLog.AuditWriteFailed(_logger, actorId, record.EvidenceDigest, exception.GetType().Name);
+            return null;
+        }
     }
 
     private async Task<bool> TryWriteDispositionAsync(

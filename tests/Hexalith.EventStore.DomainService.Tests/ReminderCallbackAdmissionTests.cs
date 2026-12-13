@@ -6,6 +6,7 @@ using Hexalith.EventStore.DomainService.Tests.Fixtures;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -1055,6 +1056,145 @@ public sealed class ReminderCallbackAdmissionTests
 
         context.Response.StatusCode.ShouldBe(StatusCodes.Status401Unauthorized);
     }
+
+    /// <summary>
+    /// A repaired quarantine record handled during a callback preserves its original disposition timestamp and
+    /// does not re-audit, re-log Error, or re-cancel on subsequent convergence passes.
+    /// </summary>
+    [Fact]
+    public async Task RepairedQuarantineCallbackPreservesOriginalDispositionAcrossSubsequentCallbacksAndConvergence()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry original = stored.Entries.ShouldHaveSingleItem();
+        harness.SeedItemState(actorId, stored with { Entries = [original with { DueUtc = original.DueUtc.AddDays(1) }] });
+        harness.Time.Advance(TimeSpan.FromHours(1));
+        DateTimeOffset repairedAt = harness.Time.Now;
+
+        int dispositionSaves = 0;
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (key.Contains(":disposition:", StringComparison.Ordinal))
+            {
+                dispositionSaves++;
+            }
+        };
+        int cancelAttempts = 0;
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.OnCancel = () => cancelAttempts++;
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        ReminderDisposition? first = await CreateLoggedCoordinator(harness, logger)
+            .HandleCallbackAsync(actorId, name, scheduler, CancellationToken.None);
+
+        first.ShouldBe(ReminderDisposition.Quarantined);
+        ReminderQuarantineRecord record = harness.ItemState(actorId).ShouldNotBeNull().Quarantine.ShouldHaveSingleItem();
+        record.DispositionAudited.ShouldBeTrue();
+        record.SchedulerCancelled.ShouldBeTrue();
+        dispositionSaves.ShouldBe(1);
+        cancelAttempts.ShouldBe(1);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(repairedAt);
+
+        // A later duplicate callback does not re-audit or re-log Error.
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        ReminderDisposition? secondCallback = await CreateLoggedCoordinator(harness, logger)
+            .HandleCallbackAsync(actorId, name, scheduler, CancellationToken.None);
+        secondCallback.ShouldBe(ReminderDisposition.Quarantined);
+        dispositionSaves.ShouldBe(1);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(repairedAt);
+
+        // A subsequent convergence pass does not re-audit, re-log Error, or re-cancel.
+        int cancelsBeforeConverge = cancelAttempts;
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        _ = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        dispositionSaves.ShouldBe(1);
+        cancelAttempts.ShouldBe(cancelsBeforeConverge);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(repairedAt);
+    }
+
+    /// <summary>
+    /// A malformed sibling captured during a callback is audited and logged at Error once, and subsequent
+    /// callbacks and convergence passes preserve its original disposition timestamp.
+    /// </summary>
+    [Fact]
+    public async Task MalformedSiblingCapturedDuringCallbackIsNotReauditedOnLaterCallbacksOrConvergence()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderIntent malformed = intent with { Kind = "unsupported-sibling", SourceSequence = 4 };
+        harness.Source.Set(Item, intent, malformed);
+        harness.Submitter.FailuresRemaining = 1;
+        harness.Time.Advance(TimeSpan.FromHours(1));
+        DateTimeOffset firstObservedAt = harness.Time.Now;
+
+        int quarantineDispositionSaves = 0;
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+
+        // Callback 1: submission retries, malformed sibling is captured and audited once.
+        ReminderDisposition? first = await CreateLoggedCoordinator(harness, logger)
+            .HandleCallbackAsync(actorId, name, scheduler, CancellationToken.None);
+        first.ShouldBe(ReminderDisposition.Retrying);
+        ReminderQuarantineRecord record = harness.ItemState(actorId).ShouldNotBeNull().Quarantine.ShouldHaveSingleItem();
+        record.DispositionAudited.ShouldBeTrue();
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(firstObservedAt);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+
+        string quarantineDispositionKey = ReminderStateKeys.Disposition(harness.Options.ActorTypeName, actorId, record.EvidenceDigest);
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (string.Equals(key, quarantineDispositionKey, StringComparison.Ordinal))
+            {
+                quarantineDispositionSaves++;
+            }
+        };
+
+        // Callback 2 after backoff: submission succeeds, malformed sibling is NOT re-audited or re-logged.
+        harness.Time.Advance(TimeSpan.FromMinutes(2));
+        ReminderDisposition? second = await CreateLoggedCoordinator(harness, logger)
+            .HandleCallbackAsync(actorId, name, scheduler, CancellationToken.None);
+        second.ShouldBe(ReminderDisposition.Submitted);
+
+        // Subsequent convergence: malformed sibling is STILL NOT re-audited or re-logged.
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        _ = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        quarantineDispositionSaves.ShouldBe(0);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(firstObservedAt);
+    }
+
+    private static ReminderCoordinator CreateLoggedCoordinator(
+        ReminderTestHarness harness,
+        ReminderDiagnosticLogger<ReminderCoordinator> logger)
+        => new(
+            harness.Source,
+            harness.CreateIndex(),
+            harness.CoordinatorStore,
+            harness.CoordinatorStore,
+            Options.Create(harness.Options),
+            harness.Status,
+            harness.Time,
+            logger,
+            harness.WithSubmitter ? harness.Submitter : null,
+            harness.WithTokens ? harness.Tokens : null);
 
     private static ReminderCallbackTokenFilter CreateFilter(string environmentName, string? token)
     {

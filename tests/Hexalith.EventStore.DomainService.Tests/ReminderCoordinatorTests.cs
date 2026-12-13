@@ -5,6 +5,9 @@ using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.Contracts.Reminders;
 using Hexalith.EventStore.DomainService.Tests.Fixtures;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
 using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
@@ -2004,4 +2007,477 @@ public sealed class ReminderCoordinatorTests
                 break;
         }
     }
+
+    /// <summary>
+    /// A convergence-created quarantine record is logged at Error, audited with its original timestamp,
+    /// and cancelled in the Scheduler once; subsequent convergence passes do not repeat any of those actions.
+    /// </summary>
+    /// <param name="withReminderName">Whether the quarantined record carries an orphaned reminder name.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoredQuarantineRecordIsNotReauditedReloggedOrRecancelledAcrossConvergences(bool withReminderName)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        DateTimeOffset initialTime = harness.Time.Now;
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, initialTime.AddHours(1));
+        string? affectedName = null;
+        if (withReminderName)
+        {
+            affectedName = ReminderTestHarness.Name(intent);
+            harness.Source.Set(Item, intent, intent with { Payload = [1] });
+            await harness.SchedulerFor(actorId).ArmAsync(affectedName, TimeSpan.FromHours(1), harness.Options.RetryMaxDelay, CancellationToken.None);
+        }
+        else
+        {
+            harness.Source.Set(Item, intent with { Payload = null! });
+        }
+
+        int dispositionSaves = 0;
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (key.Contains(":disposition:", StringComparison.Ordinal))
+            {
+                dispositionSaves++;
+            }
+        };
+        int cancelAttempts = 0;
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.OnCancel = () => cancelAttempts++;
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+        ReminderCoordinator coordinator = CreateLoggedCoordinator(harness, logger);
+
+        ReminderConvergenceResult first = await coordinator.ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        int expectedRecords = withReminderName ? 2 : 1;
+        first.Quarantined.ShouldBe(expectedRecords);
+        ReminderItemState afterFirst = harness.ItemState(actorId).ShouldNotBeNull();
+        afterFirst.Quarantine.Count.ShouldBe(expectedRecords);
+        afterFirst.Quarantine.ShouldAllBe(record => record.DispositionAudited);
+        afterFirst.Quarantine.ShouldAllBe(record => record.SchedulerCancelled == withReminderName);
+        dispositionSaves.ShouldBe(expectedRecords);
+        logger.Entries.Count(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldBe(expectedRecords);
+        cancelAttempts.ShouldBe(withReminderName ? 1 : 0);
+        if (affectedName is not null)
+        {
+            scheduler.Armed.ShouldNotContainKey(affectedName);
+        }
+
+        foreach (ReminderQuarantineRecord record in afterFirst.Quarantine)
+        {
+            ReminderDispositionRecord audit = harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull();
+            audit.Disposition.ShouldBe(ReminderDisposition.Quarantined);
+            audit.RecordedAt.ShouldBe(initialTime);
+        }
+
+        long versionAfterFirst = afterFirst.Version;
+
+        // Advance time across multiple reconciliation passes and verify complete idempotency.
+        for (int pass = 0; pass < 3; pass++)
+        {
+            harness.Time.Advance(TimeSpan.FromMinutes(5));
+            ReminderConvergenceResult next = await CreateLoggedCoordinator(harness, logger)
+                .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+            next.Quarantined.ShouldBe(expectedRecords);
+        }
+
+        dispositionSaves.ShouldBe(expectedRecords);
+        logger.Entries.Count(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldBe(expectedRecords);
+        cancelAttempts.ShouldBe(withReminderName ? 1 : 0);
+        ReminderItemState afterSubsequent = harness.ItemState(actorId).ShouldNotBeNull();
+        afterSubsequent.Version.ShouldBe(versionAfterFirst);
+        foreach (ReminderQuarantineRecord record in afterSubsequent.Quarantine)
+        {
+            harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(initialTime);
+        }
+    }
+
+    /// <summary>
+    /// A quarantine record created by <c>LoadAsync</c> repair is audited, logged at Error, and cancelled once
+    /// on the first convergence pass, and skipped on subsequent passes with its original timestamp preserved.
+    /// </summary>
+    [Fact]
+    public async Task LoadRepairQuarantineRecordIsReconciledOnceAcrossConvergences()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        // Corrupt the stored entry so LoadAsync repairs it into stored-entry-invalid on the next turn.
+        ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry original = stored.Entries.ShouldHaveSingleItem();
+        harness.SeedItemState(actorId, stored with { Entries = [original with { DueUtc = original.DueUtc.AddDays(1) }] });
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        DateTimeOffset repairTime = harness.Time.Now;
+
+        int dispositionSaves = 0;
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (key.Contains(":disposition:", StringComparison.Ordinal))
+            {
+                dispositionSaves++;
+            }
+        };
+        int cancelAttempts = 0;
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.OnCancel = () => cancelAttempts++;
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        ReminderConvergenceResult first = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        first.Quarantined.ShouldBe(1);
+        ReminderItemState afterFirst = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderQuarantineRecord record = afterFirst.Quarantine.ShouldHaveSingleItem();
+        record.ReasonCode.ShouldBe("stored-entry-invalid");
+        record.ReminderName.ShouldBe(name);
+        record.RecordedAt.ShouldBe(repairTime);
+        record.DispositionAudited.ShouldBeTrue();
+        record.SchedulerCancelled.ShouldBeTrue();
+        dispositionSaves.ShouldBe(1);
+        cancelAttempts.ShouldBe(1);
+        scheduler.Armed.ShouldNotContainKey(name);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(repairTime);
+
+        long versionAfterFirst = afterFirst.Version;
+
+        harness.Time.Advance(TimeSpan.FromMinutes(15));
+        ReminderConvergenceResult second = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        second.Quarantined.ShouldBe(1);
+        dispositionSaves.ShouldBe(1);
+        cancelAttempts.ShouldBe(1);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.ItemState(actorId).ShouldNotBeNull().Version.ShouldBe(versionAfterFirst);
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(repairTime);
+    }
+
+    /// <summary>
+    /// When the audit store fails on pass 1 and recovers on pass 2, pass 2 retries auditing with the record's
+    /// original quarantine timestamp and cancels the orphaned reminder; pass 3 repeats neither.
+    /// </summary>
+    [Fact]
+    public async Task QuarantineAuditFailureRetriesWithOriginalTimestampAndStopsOnceAudited()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        // Corrupt the stored entry so LoadAsync creates an unaudited quarantine record with ReminderName.
+        ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry original = stored.Entries.ShouldHaveSingleItem();
+        harness.SeedItemState(actorId, stored with { Entries = [original with { DueUtc = original.DueUtc.AddDays(1) }] });
+        harness.Time.Advance(TimeSpan.FromMinutes(5));
+        DateTimeOffset originalQuarantineTime = harness.Time.Now;
+
+        int dispositionSaves = 0;
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (key.Contains(":disposition:", StringComparison.Ordinal))
+            {
+                dispositionSaves++;
+            }
+        };
+        int cancelAttempts = 0;
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.OnCancel = () => cancelAttempts++;
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        // Pass 1: audit store is unavailable.
+        harness.CoordinatorStore.FailDispositionWrites = true;
+        ReminderConvergenceResult pass1 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass1.Quarantined.ShouldBe(1);
+        ReminderQuarantineRecord afterPass1 = harness.ItemState(actorId).ShouldNotBeNull().Quarantine.ShouldHaveSingleItem();
+        afterPass1.RecordedAt.ShouldBe(originalQuarantineTime);
+        afterPass1.DispositionAudited.ShouldBeFalse();
+        afterPass1.SchedulerCancelled.ShouldBeFalse();
+        harness.Disposition(actorId, afterPass1.EvidenceDigest).ShouldBeNull();
+        logger.Entries.ShouldNotContain(static entry => entry.EventId.Id == 200207);
+        logger.Entries.ShouldContain(static entry => entry.EventId.Id == 200217 && entry.Level == LogLevel.Warning);
+        cancelAttempts.ShouldBe(0);
+        scheduler.Armed.ShouldContainKey(name);
+
+        // Pass 2: audit store recovers later; original RecordedAt must be preserved.
+        harness.CoordinatorStore.FailDispositionWrites = false;
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        ReminderConvergenceResult pass2 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass2.Quarantined.ShouldBe(1);
+        ReminderItemState afterPass2 = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderQuarantineRecord reconciled = afterPass2.Quarantine.ShouldHaveSingleItem();
+        reconciled.RecordedAt.ShouldBe(originalQuarantineTime);
+        reconciled.DispositionAudited.ShouldBeTrue();
+        reconciled.SchedulerCancelled.ShouldBeTrue();
+        ReminderDispositionRecord audit = harness.Disposition(actorId, reconciled.EvidenceDigest).ShouldNotBeNull();
+        audit.Disposition.ShouldBe(ReminderDisposition.Quarantined);
+        audit.RecordedAt.ShouldBe(originalQuarantineTime);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        cancelAttempts.ShouldBe(1);
+        scheduler.Armed.ShouldNotContainKey(name);
+
+        int savesAfterPass2 = dispositionSaves;
+        long versionAfterPass2 = afterPass2.Version;
+
+        // Pass 3: already audited and cancelled; nothing is repeated.
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        ReminderConvergenceResult pass3 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass3.Quarantined.ShouldBe(1);
+        dispositionSaves.ShouldBe(savesAfterPass2);
+        cancelAttempts.ShouldBe(1);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.ItemState(actorId).ShouldNotBeNull().Version.ShouldBe(versionAfterPass2);
+        harness.Disposition(actorId, reconciled.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(originalQuarantineTime);
+    }
+
+    /// <summary>
+    /// When audit succeeds on pass 1 but Scheduler cancellation fails, pass 2 retries cancellation without
+    /// overwriting the original disposition timestamp or re-logging Error; pass 3 does neither.
+    /// </summary>
+    [Fact]
+    public async Task QuarantineCancelFailureRetriesCancellationWithoutReauditingOrRelogging()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry original = stored.Entries.ShouldHaveSingleItem();
+        harness.SeedItemState(actorId, stored with { Entries = [original with { DueUtc = original.DueUtc.AddDays(1) }] });
+        harness.Time.Advance(TimeSpan.FromMinutes(5));
+        DateTimeOffset originalQuarantineTime = harness.Time.Now;
+
+        int dispositionSaves = 0;
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (key.Contains(":disposition:", StringComparison.Ordinal))
+            {
+                dispositionSaves++;
+            }
+        };
+        int cancelAttempts = 0;
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.OnCancel = () => cancelAttempts++;
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        // Pass 1: audit succeeds, but Scheduler cancellation fails.
+        scheduler.CancelFailure = new InvalidOperationException("Synthetic Scheduler outage.");
+        ReminderConvergenceResult pass1 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass1.Quarantined.ShouldBe(1);
+        ReminderQuarantineRecord afterPass1 = harness.ItemState(actorId).ShouldNotBeNull().Quarantine.ShouldHaveSingleItem();
+        afterPass1.DispositionAudited.ShouldBeTrue();
+        afterPass1.SchedulerCancelled.ShouldBeFalse();
+        dispositionSaves.ShouldBe(1);
+        cancelAttempts.ShouldBe(1);
+        scheduler.Armed.ShouldContainKey(name);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        logger.Entries.ShouldContain(static entry => entry.EventId.Id == 200215 && entry.Level == LogLevel.Warning);
+        harness.Disposition(actorId, afterPass1.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(originalQuarantineTime);
+
+        // Pass 2: Scheduler recovers; cancellation retries without re-auditing or re-logging Error.
+        scheduler.CancelFailure = null;
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        ReminderConvergenceResult pass2 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass2.Quarantined.ShouldBe(1);
+        ReminderItemState afterPass2 = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderQuarantineRecord completed = afterPass2.Quarantine.ShouldHaveSingleItem();
+        completed.DispositionAudited.ShouldBeTrue();
+        completed.SchedulerCancelled.ShouldBeTrue();
+        dispositionSaves.ShouldBe(1);
+        cancelAttempts.ShouldBe(2);
+        scheduler.Armed.ShouldNotContainKey(name);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.Disposition(actorId, completed.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(originalQuarantineTime);
+
+        long versionAfterPass2 = afterPass2.Version;
+
+        // Pass 3: neither audit nor cancellation repeats.
+        harness.Time.Advance(TimeSpan.FromMinutes(10));
+        ReminderConvergenceResult pass3 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass3.Quarantined.ShouldBe(1);
+        dispositionSaves.ShouldBe(1);
+        cancelAttempts.ShouldBe(2);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.ItemState(actorId).ShouldNotBeNull().Version.ShouldBe(versionAfterPass2);
+        harness.Disposition(actorId, completed.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(originalQuarantineTime);
+    }
+
+    /// <summary>
+    /// A legacy persisted quarantine record deserialized from version-one JSON without completion flags passes
+    /// validation, preserves any existing disposition timestamp without re-logging Error, and reconciles cleanly.
+    /// </summary>
+    /// <param name="existingDisposition">Whether an audit disposition already exists in the store before convergence.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LegacyPersistedQuarantineRecordReconcilesCleanlyWithoutOverwritingOriginalTimestamp(bool existingDisposition)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        DateTimeOffset legacyRecordedAt = harness.Time.Now;
+        DateTimeOffset existingDispositionAt = legacyRecordedAt.AddMinutes(1);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, legacyRecordedAt.AddHours(2));
+        string name = ReminderTestHarness.Name(intent);
+        string digest = actorId[4..];
+
+        // Deserialize a version-one JSON document that omits dispositionAudited and schedulerCancelled.
+        string legacyJson = $$"""
+            {"tenant":"{{Item.Tenant}}","domain":"{{Item.Domain}}","aggregate":"{{Item.Aggregate}}","version":3,"entries":[],"quarantine":[{"evidenceDigest":"{{digest}}","reasonCode":"witness-collision","reminderName":"{{name}}","recordedAt":"{{legacyRecordedAt:O}}"}]}
+            """;
+        ReminderItemState legacyState = JsonSerializer.Deserialize<ReminderItemState>(legacyJson, JsonSerializerOptions.Web).ShouldNotBeNull();
+        legacyState.Quarantine.ShouldHaveSingleItem().DispositionAudited.ShouldBeFalse();
+        legacyState.Quarantine.ShouldHaveSingleItem().SchedulerCancelled.ShouldBeFalse();
+
+        harness.SeedItemState(actorId, legacyState);
+        harness.Source.Set(Item);
+        await harness.SchedulerFor(actorId).ArmAsync(name, TimeSpan.FromHours(2), harness.Options.RetryMaxDelay, CancellationToken.None);
+        if (existingDisposition)
+        {
+            harness.Store.SeedRaw(
+                harness.Options.StateStoreName,
+                ReminderStateKeys.Disposition(harness.Options.ActorTypeName, actorId, digest),
+                new ReminderDispositionRecord(
+                    Item.Tenant,
+                    actorId,
+                    digest,
+                    ReminderDisposition.Quarantined,
+                    "witness-collision",
+                    null,
+                    null,
+                    false,
+                    0,
+                    existingDispositionAt));
+        }
+
+        int dispositionSaves = 0;
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (key.Contains(":disposition:", StringComparison.Ordinal))
+            {
+                dispositionSaves++;
+            }
+        };
+        int cancelAttempts = 0;
+        FakeReminderScheduler scheduler = harness.SchedulerFor(actorId);
+        scheduler.OnCancel = () => cancelAttempts++;
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        // Pass 1 after upgrade.
+        harness.Time.Advance(TimeSpan.FromHours(1));
+        ReminderConvergenceResult pass1 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass1.Quarantined.ShouldBe(1);
+        ReminderItemState afterPass1 = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderQuarantineRecord upgraded = afterPass1.Quarantine.ShouldHaveSingleItem();
+        upgraded.EvidenceDigest.ShouldBe(digest);
+        upgraded.ReasonCode.ShouldBe("witness-collision");
+        upgraded.RecordedAt.ShouldBe(legacyRecordedAt);
+        upgraded.DispositionAudited.ShouldBeTrue();
+        upgraded.SchedulerCancelled.ShouldBeTrue();
+
+        DateTimeOffset expectedTimestamp = existingDisposition ? existingDispositionAt : legacyRecordedAt;
+        harness.Disposition(actorId, digest).ShouldNotBeNull().RecordedAt.ShouldBe(expectedTimestamp);
+        dispositionSaves.ShouldBe(existingDisposition ? 0 : 1);
+        logger.Entries.Count(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldBe(existingDisposition ? 0 : 1);
+        cancelAttempts.ShouldBe(1);
+        scheduler.Armed.ShouldNotContainKey(name);
+
+        long versionAfterPass1 = afterPass1.Version;
+
+        // Pass 2 after upgrade: completely quiet.
+        harness.Time.Advance(TimeSpan.FromHours(1));
+        ReminderConvergenceResult pass2 = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, scheduler, CancellationToken.None);
+
+        pass2.Quarantined.ShouldBe(1);
+        dispositionSaves.ShouldBe(existingDisposition ? 0 : 1);
+        logger.Entries.Count(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldBe(existingDisposition ? 0 : 1);
+        cancelAttempts.ShouldBe(1);
+        harness.ItemState(actorId).ShouldNotBeNull().Version.ShouldBe(versionAfterPass1);
+        harness.Disposition(actorId, digest).ShouldNotBeNull().RecordedAt.ShouldBe(expectedTimestamp);
+    }
+
+    /// <summary>Repeated actor-collision convergences do not re-audit, re-log Error, or overwrite the original disposition time.</summary>
+    [Fact]
+    public async Task ActorCollisionQuarantineIsNotReauditedOrReloggedAcrossConvergences()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        DateTimeOffset initialTime = harness.Time.Now;
+        var foreign = new ReminderItemState(Item.Tenant, "other-domain", Item.Aggregate, 3, [], []);
+        harness.SeedItemState(actorId, foreign);
+        harness.Source.Set(Item, ReminderTestHarness.Intent(Item, initialTime.AddHours(2)));
+
+        int dispositionSaves = 0;
+        harness.CoordinatorStore.BeforeSave = key =>
+        {
+            if (key.Contains(":disposition:", StringComparison.Ordinal))
+            {
+                dispositionSaves++;
+            }
+        };
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        ReminderConvergenceResult first = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, harness.SchedulerFor(actorId), CancellationToken.None);
+
+        first.Quarantined.ShouldBe(1);
+        ReminderItemState afterFirst = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderQuarantineRecord record = afterFirst.Quarantine.ShouldHaveSingleItem();
+        record.ReasonCode.ShouldBe("actor-collision");
+        record.DispositionAudited.ShouldBeTrue();
+        dispositionSaves.ShouldBe(1);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(initialTime);
+
+        long versionAfterFirst = afterFirst.Version;
+
+        harness.Time.Advance(TimeSpan.FromMinutes(15));
+        ReminderConvergenceResult second = await CreateLoggedCoordinator(harness, logger)
+            .ConvergeAsync(actorId, Item, harness.SchedulerFor(actorId), CancellationToken.None);
+
+        second.Quarantined.ShouldBe(1);
+        dispositionSaves.ShouldBe(1);
+        logger.Entries.Where(static entry => entry.EventId.Id == 200207 && entry.Level == LogLevel.Error).ShouldHaveSingleItem();
+        harness.ItemState(actorId).ShouldNotBeNull().Version.ShouldBe(versionAfterFirst);
+        harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(initialTime);
+    }
+
+    private static ReminderCoordinator CreateLoggedCoordinator(
+        ReminderTestHarness harness,
+        ReminderDiagnosticLogger<ReminderCoordinator> logger)
+        => new(
+            harness.Source,
+            harness.CreateIndex(),
+            harness.CoordinatorStore,
+            harness.CoordinatorStore,
+            Options.Create(harness.Options),
+            harness.Status,
+            harness.Time,
+            logger,
+            harness.WithSubmitter ? harness.Submitter : null,
+            harness.WithTokens ? harness.Tokens : null);
 }
