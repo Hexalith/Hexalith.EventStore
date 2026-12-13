@@ -89,7 +89,8 @@ internal sealed record ProjectionReplayTransportContext(int Version, string Head
             || (OwnerGenerations is null) != (OwnerIdentities is null)
             || OwnerGenerations is not null && (OwnerGenerations.Count != request.ProjectionTypes.Count
                 || OwnerIdentities!.Count != request.ProjectionTypes.Count
-                || request.ProjectionTypes.Any(route => !OwnerGenerations.TryGetValue(route, out string? generation)
+                || request.ProjectionTypes.Any(route => string.IsNullOrWhiteSpace(route)
+                    || !OwnerGenerations.TryGetValue(route, out string? generation)
                     || string.IsNullOrWhiteSpace(generation) || !OwnerIdentities.TryGetValue(route, out string? owner)
                     || string.IsNullOrWhiteSpace(owner)))) throw new JsonException();
         return request with { Request = request.Request with { RebuildSourceHeadMessageId = HeadMessageId,

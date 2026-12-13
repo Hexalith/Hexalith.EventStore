@@ -12,12 +12,29 @@ internal static class DomainProjectionReplayContext
 {
     internal static ProjectionDispatchRequest Bind(ProjectionDispatchRequest request, IHeaderDictionary headers)
     {
-        if (!headers.TryGetValue(ProjectionReplayTransportContext.HeaderName, out var header)) return request;
+        ArgumentNullException.ThrowIfNull(headers);
+        if (request is null || request.Request is null || request.ProjectionTypes is null)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
+        if (!headers.TryGetValue(ProjectionReplayTransportContext.HeaderName, out var header))
+        {
+            return request;
+        }
+
         try
         {
-            if (header.Count != 1 || string.IsNullOrEmpty(header[0])) throw new JsonException();
+            if (header.Count != 1 || string.IsNullOrEmpty(header[0]))
+            {
+                throw new JsonException();
+            }
+
             return ProjectionReplayTransportContext.Bind(request, header[0]);
         }
-        catch (JsonException) { throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability); }
+        catch (JsonException)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
+        }
     }
 }

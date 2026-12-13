@@ -6,6 +6,7 @@ using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Contracts.Projections;
 using Hexalith.EventStore.Testing.Fakes;
 
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
 using Shouldly;
@@ -689,6 +690,244 @@ public sealed class DomainProjectionRebuildTransportTests
         tracking.GetKeys.ShouldBe([DomainProjectionRebuildTransport.Key(header, 0)]);
     }
 
+    /// <summary>
+    /// Verifies that <see cref="DomainProjectionRebuildTransport.StoreAsync"/> rejects every malformed transport
+    /// part shape with <see cref="ProjectionDispatchReasonCodes.MalformedOutcome"/> before any dereference,
+    /// collection construction, or read-model storage access.
+    /// </summary>
+    /// <param name="scenario">The malformed transport part scenario under test.</param>
+    [Theory]
+    [InlineData("null-part")]
+    [InlineData("null-header")]
+    [InlineData("null-request")]
+    [InlineData("blank-tenant")]
+    [InlineData("blank-domain")]
+    [InlineData("blank-aggregate-id")]
+    [InlineData("invalid-aggregate-identity")]
+    [InlineData("null-events")]
+    [InlineData("non-empty-events")]
+    [InlineData("null-projection-types")]
+    [InlineData("empty-projection-types")]
+    [InlineData("null-projection-type-element")]
+    [InlineData("blank-projection-type-element")]
+    [InlineData("whitespace-projection-type-element")]
+    [InlineData("mixed-null-projection-type-element")]
+    [InlineData("too-many-projection-types")]
+    [InlineData("null-rebuild-transport")]
+    [InlineData("zero-part-count")]
+    [InlineData("invalid-digest")]
+    [InlineData("blank-dispatch-id")]
+    [InlineData("blank-catalog-fingerprint")]
+    [InlineData("null-data")]
+    [InlineData("empty-data")]
+    [InlineData("negative-ordinal")]
+    [InlineData("out-of-range-ordinal")]
+    public async Task StoreAsync_MalformedTransportPart_ThrowsMalformedOutcomeWithZeroStoreAccess(string scenario)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var inner = new InMemoryReadModelStore();
+        var tracking = new TrackingReadModelStore(inner);
+        var handler = new NonStreamedRebuildHandler();
+        using ServiceProvider services = BuildProvider(tracking, handler);
+        var options = new ProjectionDispatchOptions { MaxHandlersPerDomain = 2, MaxOutcomes = 2 };
+
+        byte[] validData = "[]"u8.ToArray();
+        string validDigest = Convert.ToHexString(SHA256.HashData(validData));
+        ProjectionDispatchRequest validHeader = new(
+            new ProjectionRequest("tenant-a", "widget", "owner", [])
+            {
+                RebuildSourceHeadSequence = 0,
+                RebuildSourceErased = true,
+            },
+            ["detail"],
+            "transport-malformed",
+            s_fingerprint)
+        {
+            RebuildTransport = new ProjectionRebuildTransportReference(1, validDigest),
+        };
+
+        ProjectionRebuildTransportPartRequest part = scenario switch
+        {
+            "null-part" => null!,
+            "null-header" => new ProjectionRebuildTransportPartRequest(null!, 0, validData),
+            "null-request" => new ProjectionRebuildTransportPartRequest(validHeader with { Request = null! }, 0, validData),
+            "blank-tenant" => new ProjectionRebuildTransportPartRequest(validHeader with { Request = validHeader.Request with { TenantId = " " } }, 0, validData),
+            "blank-domain" => new ProjectionRebuildTransportPartRequest(validHeader with { Request = validHeader.Request with { Domain = string.Empty } }, 0, validData),
+            "blank-aggregate-id" => new ProjectionRebuildTransportPartRequest(validHeader with { Request = validHeader.Request with { AggregateId = " " } }, 0, validData),
+            "invalid-aggregate-identity" => new ProjectionRebuildTransportPartRequest(validHeader with { Request = validHeader.Request with { TenantId = "BAD TENANT!" } }, 0, validData),
+            "null-events" => new ProjectionRebuildTransportPartRequest(validHeader with { Request = validHeader.Request with { Events = null! } }, 0, validData),
+            "non-empty-events" => new ProjectionRebuildTransportPartRequest(validHeader with { Request = validHeader.Request with { Events = [CreateEvent(1, [1])] } }, 0, validData),
+            "null-projection-types" => new ProjectionRebuildTransportPartRequest(validHeader with { ProjectionTypes = null! }, 0, validData),
+            "empty-projection-types" => new ProjectionRebuildTransportPartRequest(validHeader with { ProjectionTypes = [] }, 0, validData),
+            "null-projection-type-element" => new ProjectionRebuildTransportPartRequest(validHeader with { ProjectionTypes = [null!] }, 0, validData),
+            "blank-projection-type-element" => new ProjectionRebuildTransportPartRequest(validHeader with { ProjectionTypes = [string.Empty] }, 0, validData),
+            "whitespace-projection-type-element" => new ProjectionRebuildTransportPartRequest(validHeader with { ProjectionTypes = ["   "] }, 0, validData),
+            "mixed-null-projection-type-element" => new ProjectionRebuildTransportPartRequest(validHeader with { ProjectionTypes = ["detail", null!] }, 0, validData),
+            "too-many-projection-types" => new ProjectionRebuildTransportPartRequest(validHeader with { ProjectionTypes = ["a", "b", "c"] }, 0, validData),
+            "null-rebuild-transport" => new ProjectionRebuildTransportPartRequest(validHeader with { RebuildTransport = null }, 0, validData),
+            "zero-part-count" => new ProjectionRebuildTransportPartRequest(validHeader with { RebuildTransport = new ProjectionRebuildTransportReference(0, validDigest) }, 0, validData),
+            "invalid-digest" => new ProjectionRebuildTransportPartRequest(validHeader with { RebuildTransport = new ProjectionRebuildTransportReference(1, "not-hex") }, 0, validData),
+            "blank-dispatch-id" => new ProjectionRebuildTransportPartRequest(validHeader with { DispatchId = " " }, 0, validData),
+            "blank-catalog-fingerprint" => new ProjectionRebuildTransportPartRequest(validHeader with { CatalogFingerprint = string.Empty }, 0, validData),
+            "null-data" => new ProjectionRebuildTransportPartRequest(validHeader, 0, null!),
+            "empty-data" => new ProjectionRebuildTransportPartRequest(validHeader, 0, []),
+            "negative-ordinal" => new ProjectionRebuildTransportPartRequest(validHeader, -1, validData),
+            "out-of-range-ordinal" => new ProjectionRebuildTransportPartRequest(validHeader, 1, validData),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
+        };
+
+        ProjectionDispatchValidationException exception = await Should.ThrowAsync<ProjectionDispatchValidationException>(
+            () => DomainProjectionRebuildTransport.StoreAsync(services, part, options, s_identity, ct));
+
+        exception.ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+        tracking.GetKeys.ShouldBeEmpty();
+        tracking.WriteKeys.ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// Verifies that <see cref="DomainProjectionRebuildTransport.ResolveAsync"/> and
+    /// <see cref="DomainProjectionRebuildTransport.ReclaimAsync"/> reject null headers with
+    /// <see cref="ProjectionDispatchReasonCodes.MalformedOutcome"/> and zero storage calls.
+    /// </summary>
+    [Fact]
+    public async Task ResolveAndReclaimAsync_NullHeader_ThrowsMalformedOutcomeWithZeroStoreAccess()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var inner = new InMemoryReadModelStore();
+        var tracking = new TrackingReadModelStore(inner);
+        var handler = new NonStreamedRebuildHandler();
+        using ServiceProvider services = BuildProvider(tracking, handler);
+        var options = new ProjectionDispatchOptions();
+
+        ProjectionDispatchValidationException resolveFailure = await Should.ThrowAsync<ProjectionDispatchValidationException>(
+            () => DomainProjectionRebuildTransport.ResolveAsync(services, null!, options, s_identity, ct));
+        resolveFailure.ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+        ProjectionDispatchValidationException reclaimFailure = await Should.ThrowAsync<ProjectionDispatchValidationException>(
+            () => DomainProjectionRebuildTransport.ReclaimAsync(services, null!, options, s_identity, ct));
+        reclaimFailure.ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+        tracking.GetKeys.ShouldBeEmpty();
+        tracking.WriteKeys.ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// Verifies that <see cref="DomainProjectionReplayContext.Bind"/> fails closed on null headers,
+    /// null requests, null projection types, and v1 replay context with null projection-type elements.
+    /// </summary>
+    [Fact]
+    public void ReplayContextBind_MalformedDispatchRequests_FailClosedWithoutUnhandledExceptions()
+    {
+        var emptyHeaders = new HeaderDictionary();
+        var v1Headers = new HeaderDictionary
+        {
+            ["x-hexalith-projection-replay-context"] = JsonSerializer.Serialize(new
+            {
+                version = 1,
+                headMessageId = "dispatch-1",
+                ownerGenerations = new Dictionary<string, string> { ["detail"] = "gen-1" },
+                ownerIdentities = new Dictionary<string, string> { ["detail"] = "owner-1" },
+            }),
+        };
+
+        ProjectionDispatchValidationException nullHeader = Should.Throw<ProjectionDispatchValidationException>(
+            () => DomainProjectionReplayContext.Bind(null!, emptyHeaders));
+        nullHeader.ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+        ProjectionDispatchValidationException nullHeaderWithContext = Should.Throw<ProjectionDispatchValidationException>(
+            () => DomainProjectionReplayContext.Bind(null!, v1Headers));
+        nullHeaderWithContext.ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+        var nullRequest = new ProjectionDispatchRequest(null!, ["detail"], "dispatch-1", s_fingerprint);
+        Should.Throw<ProjectionDispatchValidationException>(
+            () => DomainProjectionReplayContext.Bind(nullRequest, emptyHeaders))
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+        var nullProjectionTypes = new ProjectionDispatchRequest(
+            new ProjectionRequest("tenant-a", "widget", "owner", []),
+            null!,
+            "dispatch-1",
+            s_fingerprint);
+        Should.Throw<ProjectionDispatchValidationException>(
+            () => DomainProjectionReplayContext.Bind(nullProjectionTypes, emptyHeaders))
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+        var nullProjectionTypeElement = new ProjectionDispatchRequest(
+            new ProjectionRequest("tenant-a", "widget", "owner", []),
+            [null!],
+            "dispatch-1",
+            s_fingerprint);
+        Should.Throw<ProjectionDispatchValidationException>(
+            () => DomainProjectionReplayContext.Bind(nullProjectionTypeElement, v1Headers))
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.UnsupportedCapability);
+    }
+
+    /// <summary>
+    /// Verifies that <see cref="DomainProjectionStoredReplayPart.Restore"/> rejects corrupt stored parts
+    /// with null header, request, projection types, or data using <see cref="ProjectionDispatchValidationException"/>.
+    /// </summary>
+    [Fact]
+    public void StoredReplayPartRestore_CorruptNullFields_ThrowsDeliveryIdentityConflict()
+    {
+        var validRequest = new ProjectionDispatchRequest(
+            new ProjectionRequest("tenant-a", "widget", "owner", []),
+            ["detail"],
+            "dispatch-1",
+            s_fingerprint);
+
+        Should.Throw<ProjectionDispatchValidationException>(
+            () => new DomainProjectionStoredReplayPart(null!, 0, "[]"u8.ToArray()).Restore())
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+
+        Should.Throw<ProjectionDispatchValidationException>(
+            () => new DomainProjectionStoredReplayPart(validRequest with { Request = null! }, 0, "[]"u8.ToArray()).Restore())
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+
+        Should.Throw<ProjectionDispatchValidationException>(
+            () => new DomainProjectionStoredReplayPart(validRequest with { ProjectionTypes = null! }, 0, "[]"u8.ToArray()).Restore())
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+
+        Should.Throw<ProjectionDispatchValidationException>(
+            () => new DomainProjectionStoredReplayPart(validRequest, 0, null!).Restore())
+            .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+    }
+
+    /// <summary>
+    /// Verifies that staged rebuild dispatch and guarded reclaim reject malformed requests with
+    /// null <see cref="ProjectionDispatchRequest.Request"/> or null <see cref="ProjectionDispatchRequest.ProjectionTypes"/>
+    /// before touching storage.
+    /// </summary>
+    [Fact]
+    public async Task StagedRebuildAndGuardedReclaim_MalformedRequests_ThrowMalformedOutcomeWithZeroStoreAccess()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var inner = new InMemoryReadModelStore();
+        var tracking = new TrackingReadModelStore(inner);
+        var handler = new NonStreamedRebuildHandler();
+        using ServiceProvider services = BuildProvider(tracking, handler);
+        var options = new ProjectionDispatchOptions();
+
+        ProjectionDispatchRequest[] malformed =
+        [
+            new(null!, ["detail"], "dispatch-1", s_fingerprint),
+            new(new ProjectionRequest("tenant-a", "widget", "owner", []), null!, "dispatch-1", s_fingerprint),
+        ];
+
+        foreach (ProjectionDispatchRequest request in malformed)
+        {
+            (await Should.ThrowAsync<ProjectionDispatchValidationException>(
+                () => DomainProjectionDispatcher.StageRebuildAsync(services, request, options, s_identity, ct)))
+                .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+
+            (await Should.ThrowAsync<ProjectionDispatchValidationException>(
+                () => DomainProjectionGuardedReplay.ReclaimAsync(services, request, options, s_identity, ct)))
+                .ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
+        tracking.GetKeys.ShouldBeEmpty();
+        tracking.WriteKeys.ShouldBeEmpty();
+    }
+
     private static ServiceProvider BuildProvider(IReadModelStore store, IAsyncDomainProjectionHandler handler)
     {
         var services = new ServiceCollection();
@@ -765,8 +1004,11 @@ public sealed class DomainProjectionRebuildTransportTests
     private sealed class TrackingReadModelStore(InMemoryReadModelStore inner) : IReadModelStore
     {
         private readonly List<string> _getKeys = [];
+        private readonly List<string> _writeKeys = [];
 
         internal IReadOnlyList<string> GetKeys => _getKeys;
+
+        internal IReadOnlyList<string> WriteKeys => _writeKeys;
 
         internal void ResetReads() => _getKeys.Clear();
 
@@ -786,7 +1028,10 @@ public sealed class DomainProjectionRebuildTransportTests
             TValue value,
             CancellationToken cancellationToken = default)
             where TValue : class
-            => inner.SaveAsync(storeName, key, value, cancellationToken);
+        {
+            _writeKeys.Add(key);
+            return inner.SaveAsync(storeName, key, value, cancellationToken);
+        }
 
         public Task<bool> TrySaveAsync<TValue>(
             string storeName,
@@ -795,7 +1040,10 @@ public sealed class DomainProjectionRebuildTransportTests
             string etag,
             CancellationToken cancellationToken = default)
             where TValue : class
-            => inner.TrySaveAsync(storeName, key, value, etag, cancellationToken);
+        {
+            _writeKeys.Add(key);
+            return inner.TrySaveAsync(storeName, key, value, etag, cancellationToken);
+        }
     }
 
     private sealed class NonStreamedRebuildHandler : IAsyncDomainProjectionRebuildHandler, IAsyncDomainProjectionRebuildTransportHandler

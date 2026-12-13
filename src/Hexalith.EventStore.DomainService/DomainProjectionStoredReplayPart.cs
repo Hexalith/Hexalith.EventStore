@@ -14,7 +14,11 @@ internal sealed record DomainProjectionStoredReplayPart(ProjectionDispatchReques
 
     internal ProjectionRebuildTransportPartRequest Restore()
     {
-        if (Header?.Request is null) throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+        if (Header?.Request is null || Header.ProjectionTypes is null || Data is null)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+        }
+
         try { return new(ReplayContext?.Apply(Header) ?? Header, Ordinal, Data); }
         catch (JsonException) { throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict); }
     }

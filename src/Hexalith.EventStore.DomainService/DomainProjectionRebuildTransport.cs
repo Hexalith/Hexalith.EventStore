@@ -26,12 +26,26 @@ internal static class DomainProjectionRebuildTransport
         ProjectionRebuildTransportPartRequest part, ProjectionDispatchOptions options,
         DomainProjectionIdentityOptions identity, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(part);
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(identity);
+        options.Validate();
+        identity.Validate();
+        if (part is null
+            || part.Ordinal < 0
+            || part.Data is null
+            || part.Data.Length == 0
+            || part.Data.Length > PartBytes)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
         string storeName = ValidateAndGetStore(services, part.Header, options, identity);
         ProjectionRebuildTransportReference reference = part.Header.RebuildTransport!;
-        if (part.Ordinal < 0 || part.Ordinal >= reference.PartCount
-            || part.Data is null || part.Data.Length == 0 || part.Data.Length > PartBytes)
+        if (part.Ordinal >= reference.PartCount)
+        {
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
 
         IReadModelStore store = services.GetRequiredService<IReadModelStore>();
         string key = Key(part.Header, part.Ordinal);
@@ -49,6 +63,7 @@ internal static class DomainProjectionRebuildTransport
             .ConfigureAwait(false)).Value?.Restore();
         if (existing is null || existing.Ordinal != part.Ordinal
             || !HeaderMatches(existing.Header, part.Header)
+            || existing.Data is null
             || !existing.Data.AsSpan().SequenceEqual(part.Data))
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
     }
@@ -57,6 +72,14 @@ internal static class DomainProjectionRebuildTransport
         ProjectionDispatchRequest header, ProjectionDispatchOptions options,
         DomainProjectionIdentityOptions identity, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(identity);
+        if (header is null)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
         if (header.RebuildTransport is null)
         {
             return header;
@@ -226,6 +249,14 @@ internal static class DomainProjectionRebuildTransport
         ProjectionDispatchOptions options, DomainProjectionIdentityOptions identity,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(identity);
+        if (header is null)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
         if (header.RebuildTransport is null) return;
         string storeName = ValidateAndGetStore(services, header, options, identity);
         IReadModelStore store = services.GetRequiredService<IReadModelStore>();
@@ -295,15 +326,38 @@ internal static class DomainProjectionRebuildTransport
     internal static string ValidateAndGetStore(IServiceProvider services, ProjectionDispatchRequest header,
         ProjectionDispatchOptions options, DomainProjectionIdentityOptions identity)
     {
+        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(identity);
         options.Validate();
-        if (header.Request is null || header.Request.Events is not { Length: 0 }
+        identity.Validate();
+        if (header is null
+            || header.Request is null
+            || string.IsNullOrWhiteSpace(header.Request.TenantId)
+            || string.IsNullOrWhiteSpace(header.Request.Domain)
+            || string.IsNullOrWhiteSpace(header.Request.AggregateId)
+            || header.Request.Events is not { Length: 0 }
+            || header.ProjectionTypes is not { Count: > 0 }
+            || header.ProjectionTypes.Count > options.MaxOutcomes
+            || header.ProjectionTypes.Any(string.IsNullOrWhiteSpace)
             || header.RebuildTransport is not { PartCount: > 0 and <= MaximumParts } reference
             || reference.Digest is not { Length: 64 }
             || !reference.Digest.All(static character => char.IsAsciiHexDigit(character))
-            || string.IsNullOrWhiteSpace(header.DispatchId))
+            || string.IsNullOrWhiteSpace(header.DispatchId)
+            || string.IsNullOrWhiteSpace(header.CatalogFingerprint))
+        {
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
-        _ = new AggregateIdentity(header.Request.TenantId, header.Request.Domain, header.Request.AggregateId);
+        }
+
+        try
+        {
+            _ = new AggregateIdentity(header.Request.TenantId, header.Request.Domain, header.Request.AggregateId);
+        }
+        catch (ArgumentException)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
         DomainProjectionEvolutionAdmission.RequireLegacy(header.Request);
         IAsyncDomainProjectionHandler[] allHandlers = [.. DomainProjectionHandlerRouteValidator
             .MaterializeAndValidateNamed(services.GetServices<IAsyncDomainProjectionHandler>(), options)];
@@ -317,7 +371,7 @@ internal static class DomainProjectionRebuildTransport
             header.CatalogFingerprint))
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
         HashSet<string> types = new(header.ProjectionTypes, StringComparer.Ordinal);
-        if (types.Count == 0 || types.Count != header.ProjectionTypes.Count)
+        if (types.Count != header.ProjectionTypes.Count)
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedRoute);
         IAsyncDomainProjectionHandler[] selected = [.. allHandlers.Where(handler =>
             StringComparer.Ordinal.Equals(handler.Domain, header.Request.Domain)
@@ -345,8 +399,10 @@ internal static class DomainProjectionRebuildTransport
             + ":" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static bool HeaderMatches(ProjectionDispatchRequest left, ProjectionDispatchRequest right)
-        => left.Request is { Events: { Length: 0 } } && right.Request is { Events: { Length: 0 } }
+    private static bool HeaderMatches(ProjectionDispatchRequest? left, ProjectionDispatchRequest? right)
+        => left is not null && right is not null
+            && left.Request is { Events: { Length: 0 } } && right.Request is { Events: { Length: 0 } }
+            && left.ProjectionTypes is not null && right.ProjectionTypes is not null
             && StringComparer.Ordinal.Equals(left.Request.TenantId, right.Request.TenantId)
             && StringComparer.Ordinal.Equals(left.Request.Domain, right.Request.Domain)
             && StringComparer.Ordinal.Equals(left.Request.AggregateId, right.Request.AggregateId)

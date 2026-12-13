@@ -35,6 +35,23 @@ internal static class DomainProjectionGuardedReplay
     internal static (IAsyncDomainProjectionHandler[] Handlers, string Store)? Resolve(IServiceProvider services,
         ProjectionDispatchRequest request, ProjectionDispatchOptions options, DomainProjectionIdentityOptions identity)
     {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(identity);
+        if (request is null
+            || request.Request is null
+            || request.Request.Events is null
+            || string.IsNullOrWhiteSpace(request.Request.TenantId)
+            || string.IsNullOrWhiteSpace(request.Request.Domain)
+            || string.IsNullOrWhiteSpace(request.Request.AggregateId)
+            || request.ProjectionTypes is not { Count: > 0 }
+            || request.ProjectionTypes.Any(string.IsNullOrWhiteSpace)
+            || string.IsNullOrWhiteSpace(request.DispatchId)
+            || string.IsNullOrWhiteSpace(request.CatalogFingerprint))
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
         if (request.Request.RebuildSourceHeadSequence == 0) return null;
         DomainProjectionEvolutionAdmission.RequireLegacy(request.Request);
         DomainProjectionOwnerProofRegistration[] enrolled = [.. services.GetServices<DomainProjectionOwnerProofRegistration>()
@@ -42,7 +59,14 @@ internal static class DomainProjectionGuardedReplay
         if (enrolled.Length == 0) return null;
         options.Validate();
         identity.Validate();
-        _ = new AggregateIdentity(request.Request.TenantId, request.Request.Domain, request.Request.AggregateId);
+        try
+        {
+            _ = new AggregateIdentity(request.Request.TenantId, request.Request.Domain, request.Request.AggregateId);
+        }
+        catch (ArgumentException)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
         IAsyncDomainProjectionHandler[] all = DomainProjectionHandlerRouteValidator.MaterializeAndValidateNamed(
             services.GetServices<IAsyncDomainProjectionHandler>(), options);
         IAsyncDomainProjectionHandler[] selected = [.. all.Where(handler => handler.Domain == request.Request.Domain

@@ -106,6 +106,8 @@ internal sealed class DomainRouteCatalogGuard(IRouteCatalogAuthority authority, 
                     ValidateDispatch(snapshot, appId, method, part.Header);
                     break;
                 case DomainSharedProjectionRebuildRequest shared:
+                    if (shared.Identity is null)
+                        throw new RouteCatalogUnavailableException("The named projection capability is not committed for this domain and generation.");
                     ValidateProjectionScope(snapshot, appId, method, shared.Identity.TenantId, shared.Identity.Domain,
                         shared.Identity.CatalogFingerprint, [shared.Identity.ProjectionType]);
                     break;
@@ -237,20 +239,29 @@ internal sealed class DomainRouteCatalogGuard(IRouteCatalogAuthority authority, 
             throw new RouteCatalogUnavailableException("Step-up operations are unavailable in this catalog protocol.");
     }
 
-    private static void ValidateDispatch(CommittedRouteCatalogSnapshot snapshot, string appId, string method, ProjectionDispatchRequest dispatch)
+    private static void ValidateDispatch(CommittedRouteCatalogSnapshot snapshot, string appId, string method, ProjectionDispatchRequest? dispatch)
     {
+        if (dispatch is null || dispatch.Request is null)
+            throw new RouteCatalogUnavailableException("The named projection capability is not committed for this domain and generation.");
         ValidateProjectionScope(snapshot, appId, method, dispatch.Request.TenantId, dispatch.Request.Domain,
             dispatch.CatalogFingerprint, dispatch.ProjectionTypes);
     }
 
-    private static void ValidateOwnerScope(CommittedRouteCatalogSnapshot snapshot, string appId, string method, ProjectionOwnerProofRequest scope)
-        => ValidateProjectionScope(snapshot, appId, method, scope.TenantId, scope.Domain, scope.CatalogFingerprint, [scope.ProjectionName]);
+    private static void ValidateOwnerScope(CommittedRouteCatalogSnapshot snapshot, string appId, string method, ProjectionOwnerProofRequest? scope)
+    {
+        if (scope is null)
+            throw new RouteCatalogUnavailableException("The named projection capability is not committed for this domain and generation.");
+        ValidateProjectionScope(snapshot, appId, method, scope.TenantId, scope.Domain, scope.CatalogFingerprint, [scope.ProjectionName]);
+    }
 
     private static void ValidateProjectionScope(CommittedRouteCatalogSnapshot snapshot, string appId, string method,
-        string tenant, string domain, string fingerprint, IReadOnlyList<string> projections)
+        string? tenant, string? domain, string? fingerprint, IReadOnlyList<string>? projections)
     {
-        if (!snapshot.ProjectionCapabilities.Any(c => c.AppId == appId && c.Domain == domain
-            && c.Fingerprint == fingerprint && projections.All(t => c.ProjectionTypes.Contains(t, StringComparer.Ordinal))))
+        if (string.IsNullOrWhiteSpace(tenant) || string.IsNullOrWhiteSpace(domain)
+            || string.IsNullOrWhiteSpace(fingerprint) || projections is not { Count: > 0 }
+            || projections.Any(string.IsNullOrWhiteSpace)
+            || !snapshot.ProjectionCapabilities.Any(c => c.AppId == appId && c.Domain == domain
+                && c.Fingerprint == fingerprint && projections.All(t => c.ProjectionTypes.Contains(t, StringComparer.Ordinal))))
             throw new RouteCatalogUnavailableException("The named projection capability is not committed for this domain and generation.");
         // Auxiliary projection protocols still select the exact callable handlers and partition scope.
         _ = RouteCatalogProjectionPolicy.Outputs(snapshot, tenant, domain, appId, "project/v2", projections);

@@ -686,6 +686,11 @@ public static class EventStoreDomainServiceExtensions {
                 {
                     try
                     {
+                        if (part is null)
+                        {
+                            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                        }
+
                         part = part with { Header = DomainProjectionReplayContext.Bind(part.Header, context.Request.Headers) };
                         await DomainProjectionRebuildTransport.StoreAsync(serviceProvider, part,
                             projectionDispatchOptions.Value, projectionIdentityOptions.Value,

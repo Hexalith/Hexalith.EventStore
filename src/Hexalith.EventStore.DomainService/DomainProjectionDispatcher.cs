@@ -363,8 +363,13 @@ public static class DomainProjectionDispatcher {
         DomainProjectionIdentityOptions identityOptions,
         DomainProjectionRebuildBatchAction action,
         CancellationToken cancellationToken) {
+        ArgumentNullException.ThrowIfNull(serviceProvider);
         ArgumentNullException.ThrowIfNull(dispatchRequest);
-        DomainProjectionEvolutionAdmission.RequireLegacy(dispatchRequest.Request);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(identityOptions);
+        options.Validate();
+        identityOptions.Validate();
+        ValidateRequest(dispatchRequest, options);
         ProjectionDispatchRequest transportHeader = dispatchRequest;
         var guarded = DomainProjectionGuardedReplay.Resolve(serviceProvider, transportHeader, options, identityOptions);
         if (guarded is { } completedRoute && action is DomainProjectionRebuildBatchAction.Commit or DomainProjectionRebuildBatchAction.Verify
