@@ -31,26 +31,31 @@ public sealed class BoundProofDomainSeparationTests
         BoundOwnerQueryRequest ownerQuery = CreateOwnerQueryRequest();
         BoundWorkloadCommandRequest workloadCommand = CreateWorkloadCommandRequest();
         GovernedCommandRequest governedCommand = CreateGovernedCommandRequest();
+        const string statusMessageId = "msg-1";
 
         StreamReadRequest ownerQueryDigestScope = new(Tenant, Domain, ComputeDigest(ownerQuery));
         StreamReadRequest workloadCommandDigestScope = new(Tenant, Domain, ComputeDigest(workloadCommand));
+        StreamReadRequest workloadStatusScope = new(Tenant, BoundWorkloadCommandProof.StatusLookupDomainScope, statusMessageId);
         StreamReadRequest governedSubmitDigestScope = new(Tenant, Domain, $"governed-v1-submit-{ComputeDigest(governedCommand)}");
         StreamReadRequest governedLookupDigestScope = new(Tenant, Domain, $"governed-v1-lookup-{ComputeDigest(governedCommand)}");
 
         string forgedOwnerQueryProof = BoundStreamReadProof.Issue(ownerQueryDigestScope, Caller, privateKey, now);
         string forgedWorkloadCommandProof = BoundStreamReadProof.Issue(workloadCommandDigestScope, Caller, privateKey, now);
+        string forgedWorkloadStatusProof = BoundStreamReadProof.Issue(workloadStatusScope, Caller, privateKey, now);
         string forgedGovernedSubmitProof = BoundStreamReadProof.Issue(governedSubmitDigestScope, Caller, privateKey, now);
         string forgedGovernedLookupProof = BoundStreamReadProof.Issue(governedLookupDigestScope, Caller, privateKey, now);
 
         // Confirm each forged token is a genuinely valid stream-read proof for that digest scope.
         BoundStreamReadProof.Verify(forgedOwnerQueryProof, ownerQueryDigestScope, Caller, publicKey, now).ShouldBeTrue();
         BoundStreamReadProof.Verify(forgedWorkloadCommandProof, workloadCommandDigestScope, Caller, publicKey, now).ShouldBeTrue();
+        BoundStreamReadProof.Verify(forgedWorkloadStatusProof, workloadStatusScope, Caller, publicKey, now).ShouldBeTrue();
         BoundStreamReadProof.Verify(forgedGovernedSubmitProof, governedSubmitDigestScope, Caller, publicKey, now).ShouldBeTrue();
         BoundStreamReadProof.Verify(forgedGovernedLookupProof, governedLookupDigestScope, Caller, publicKey, now).ShouldBeTrue();
 
         // Confirm every non-stream-read verifier rejects the forged stream-read proof.
         BoundOwnerQueryProof.Verify(ownerQuery, forgedOwnerQueryProof, Caller, publicKey, now).ShouldBeFalse();
         BoundWorkloadCommandProof.Verify(workloadCommand, forgedWorkloadCommandProof, Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, statusMessageId, forgedWorkloadStatusProof, Caller, publicKey, now).ShouldBeFalse();
         BoundGovernedCommandProof.Verify(governedCommand, forgedGovernedSubmitProof, Caller, publicKey, now, lookup: false).ShouldBeFalse();
         BoundGovernedCommandProof.Verify(governedCommand, forgedGovernedLookupProof, Caller, publicKey, now, lookup: true).ShouldBeFalse();
     }
@@ -69,6 +74,7 @@ public sealed class BoundProofDomainSeparationTests
         BoundOwnerQueryRequest ownerQuery = CreateOwnerQueryRequest();
         BoundWorkloadCommandRequest workloadCommand = CreateWorkloadCommandRequest();
         GovernedCommandRequest governedCommand = CreateGovernedCommandRequest();
+        const string statusMessageId = "msg-1";
 
         string ownerQueryDigest = ComputeDigest(ownerQuery);
         string workloadCommandDigest = ComputeDigest(workloadCommand);
@@ -80,6 +86,7 @@ public sealed class BoundProofDomainSeparationTests
             ("stream-read", BoundStreamReadProof.Issue(streamRead, Caller, privateKey, now), streamRead),
             ("owner-query", BoundOwnerQueryProof.Issue(ownerQuery, Caller, privateKey, now), new StreamReadRequest(Tenant, Domain, ownerQueryDigest)),
             ("workload-command", BoundWorkloadCommandProof.Issue(workloadCommand, Caller, privateKey, now), new StreamReadRequest(Tenant, Domain, workloadCommandDigest)),
+            ("workload-command-lookup", BoundWorkloadCommandProof.IssueStatusLookup(Tenant, statusMessageId, Caller, privateKey, now), new StreamReadRequest(Tenant, BoundWorkloadCommandProof.StatusLookupDomainScope, statusMessageId)),
             ("governed-submit", BoundGovernedCommandProof.Issue(governedCommand, Caller, privateKey, now, lookup: false), new StreamReadRequest(Tenant, Domain, governedSubmitDigest)),
             ("governed-lookup", BoundGovernedCommandProof.Issue(governedCommand, Caller, privateKey, now, lookup: true), new StreamReadRequest(Tenant, Domain, governedLookupDigest)),
             ("native-scan", BoundNativeSourceScanProof.Issue(nativeScan, Caller, privateKey, now), nativeScan),
@@ -95,6 +102,8 @@ public sealed class BoundProofDomainSeparationTests
                 .ShouldBe(name == "owner-query", $"owner-query verifier mismatch for {name}");
             BoundWorkloadCommandProof.Verify(workloadCommand, proof, Caller, publicKey, now)
                 .ShouldBe(name == "workload-command", $"workload-command verifier mismatch for {name}");
+            BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, statusMessageId, proof, Caller, publicKey, now)
+                .ShouldBe(name == "workload-command-lookup", $"workload-command-lookup verifier mismatch for {name}");
             BoundGovernedCommandProof.Verify(governedCommand, proof, Caller, publicKey, now, lookup: false)
                 .ShouldBe(name == "governed-submit", $"governed-submit verifier mismatch for {name}");
             BoundGovernedCommandProof.Verify(governedCommand, proof, Caller, publicKey, now, lookup: true)
@@ -122,16 +131,25 @@ public sealed class BoundProofDomainSeparationTests
         BoundOwnerQueryRequest ownerQuery = CreateOwnerQueryRequest();
         BoundWorkloadCommandRequest workloadCommand = CreateWorkloadCommandRequest();
         GovernedCommandRequest governedCommand = CreateGovernedCommandRequest();
+        const string statusMessageId = "msg-1";
 
         string streamToken = SignCraftedToken(key, streamRead.AggregateId!, scenario, BoundStreamReadProof.Purpose, now);
         string ownerQueryToken = SignCraftedToken(key, ComputeDigest(ownerQuery), scenario, BoundOwnerQueryProof.Purpose, now);
         string workloadCommandToken = SignCraftedToken(key, ComputeDigest(workloadCommand), scenario, BoundWorkloadCommandProof.Purpose, now);
+        string workloadStatusToken = SignCraftedToken(
+            key,
+            statusMessageId,
+            scenario,
+            BoundWorkloadCommandProof.StatusLookupPurpose,
+            now,
+            domain: BoundWorkloadCommandProof.StatusLookupDomainScope);
         string governedSubmitToken = SignCraftedToken(key, $"governed-v1-submit-{ComputeDigest(governedCommand)}", scenario, BoundGovernedCommandProof.SubmitPurpose, now);
         string governedLookupToken = SignCraftedToken(key, $"governed-v1-lookup-{ComputeDigest(governedCommand)}", scenario, BoundGovernedCommandProof.LookupPurpose, now);
 
         BoundStreamReadProof.Verify(streamToken, streamRead, Caller, publicKey, now).ShouldBeFalse();
         BoundOwnerQueryProof.Verify(ownerQuery, ownerQueryToken, Caller, publicKey, now).ShouldBeFalse();
         BoundWorkloadCommandProof.Verify(workloadCommand, workloadCommandToken, Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, statusMessageId, workloadStatusToken, Caller, publicKey, now).ShouldBeFalse();
         BoundGovernedCommandProof.Verify(governedCommand, governedSubmitToken, Caller, publicKey, now, lookup: false).ShouldBeFalse();
         BoundGovernedCommandProof.Verify(governedCommand, governedLookupToken, Caller, publicKey, now, lookup: true).ShouldBeFalse();
     }
@@ -182,6 +200,46 @@ public sealed class BoundProofDomainSeparationTests
         BoundStreamReadProof.Verify(proof, streamRead, Caller, publicKey, DateTimeOffset.UtcNow).ShouldBeFalse();
     }
 
+    /// <summary>Verifies that status lookup proofs enforce canonical tenant, valid message ID, caller, lifetime, and exact bindings.</summary>
+    [Fact]
+    public void StatusLookupProofValidatesCanonicalScopeAndRejectsTampering()
+    {
+        using RSA key = RSA.Create(2048);
+        using RSA otherKey = RSA.Create(2048);
+        string privateKey = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
+        string publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        string otherPublicKey = Convert.ToBase64String(otherKey.ExportSubjectPublicKeyInfo());
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        const string messageId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+        string proof = BoundWorkloadCommandProof.IssueStatusLookup(Tenant, messageId, Caller, privateKey, now);
+
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, messageId, proof, Caller, publicKey, now).ShouldBeTrue();
+        BoundWorkloadCommandProof.VerifyStatusLookup("tenant-b", messageId, proof, Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, "01ARZ3NDEKTSV4RRFFQ69G5FAW", proof, Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, messageId, proof, "other-caller", publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, messageId, proof, Caller, otherPublicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, messageId, proof, Caller, publicKey, now.AddSeconds(31)).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, messageId, proof, Caller, publicKey, now.AddSeconds(-6)).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, messageId, proof + "x", Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup("TENANT-A", messageId, proof, Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup("system", messageId, proof, Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup("platform:tenants", messageId, proof, Caller, publicKey, now).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup(Tenant, "!", proof, Caller, publicKey, now).ShouldBeFalse();
+
+        foreach (string invalidTenant in new[] { "", " ", "TENANT-A", "system", "platform:tenants", "-bad" })
+        {
+            Should.Throw<ArgumentException>(() =>
+                BoundWorkloadCommandProof.IssueStatusLookup(invalidTenant, messageId, Caller, privateKey, now));
+        }
+
+        foreach (string invalidMessageId in new[] { "", " ", "!", "-edge-", "bad\nline" })
+        {
+            Should.Throw<ArgumentException>(() =>
+                BoundWorkloadCommandProof.IssueStatusLookup(Tenant, invalidMessageId, Caller, privateKey, now));
+        }
+    }
+
     private static BoundOwnerQueryRequest CreateOwnerQueryRequest()
         => new(
             new(Tenant, Domain, "order-1", "GetOrderSummary", Payload: JsonSerializer.SerializeToElement(new { includeItems = true })),
@@ -210,7 +268,8 @@ public sealed class BoundProofDomainSeparationTests
         string aggregateId,
         string scenario,
         string expectedPurpose,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        string domain = Domain)
     {
         long issuedAt = now.ToUnixTimeSeconds();
         long expiresAt = now.AddSeconds(30).ToUnixTimeSeconds();
@@ -224,7 +283,7 @@ public sealed class BoundProofDomainSeparationTests
                     version = 1,
                     caller = Caller,
                     tenant = Tenant,
-                    domain = Domain,
+                    domain,
                     aggregateId,
                     issuedAt,
                     expiresAt,
@@ -238,7 +297,7 @@ public sealed class BoundProofDomainSeparationTests
                     purpose = (string?)null,
                     caller = Caller,
                     tenant = Tenant,
-                    domain = Domain,
+                    domain,
                     aggregateId,
                     issuedAt,
                     expiresAt,
@@ -246,16 +305,16 @@ public sealed class BoundProofDomainSeparationTests
                 },
                 JsonOptions),
             "empty" => JsonSerializer.SerializeToUtf8Bytes(
-                new BoundProofPayload(1, string.Empty, Caller, Tenant, Domain, aggregateId, issuedAt, expiresAt, nonce),
+                new BoundProofPayload(1, string.Empty, Caller, Tenant, domain, aggregateId, issuedAt, expiresAt, nonce),
                 JsonOptions),
             "whitespace" => JsonSerializer.SerializeToUtf8Bytes(
-                new BoundProofPayload(1, "   ", Caller, Tenant, Domain, aggregateId, issuedAt, expiresAt, nonce),
+                new BoundProofPayload(1, "   ", Caller, Tenant, domain, aggregateId, issuedAt, expiresAt, nonce),
                 JsonOptions),
             "unknown" => JsonSerializer.SerializeToUtf8Bytes(
-                new BoundProofPayload(1, "bound-other-operation", Caller, Tenant, Domain, aggregateId, issuedAt, expiresAt, nonce),
+                new BoundProofPayload(1, "bound-other-operation", Caller, Tenant, domain, aggregateId, issuedAt, expiresAt, nonce),
                 JsonOptions),
             "wrong-case" => JsonSerializer.SerializeToUtf8Bytes(
-                new BoundProofPayload(1, expectedPurpose.ToUpperInvariant(), Caller, Tenant, Domain, aggregateId, issuedAt, expiresAt, nonce),
+                new BoundProofPayload(1, expectedPurpose.ToUpperInvariant(), Caller, Tenant, domain, aggregateId, issuedAt, expiresAt, nonce),
                 JsonOptions),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
         };

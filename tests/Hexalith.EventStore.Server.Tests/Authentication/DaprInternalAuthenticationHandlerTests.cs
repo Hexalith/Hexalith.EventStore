@@ -443,6 +443,107 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
         }
     }
 
+    /// <summary>An unbound workload accepted by SubmitBoundWorkload can poll the returned Location with a signed status proof through real middleware.</summary>
+    /// <param name="scenario">The end-to-end bound-workload polling scenario.</param>
+    /// <param name="expectedStatus">The expected HTTP status from the polled Location URL.</param>
+    /// <param name="expectedReads">The expected status store read count.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Theory]
+    [InlineData("valid", HttpStatusCode.OK, 1)]
+    [InlineData("missing-proof", HttpStatusCode.Forbidden, 0)]
+    [InlineData("wrong-purpose-submit-proof", HttpStatusCode.Forbidden, 0)]
+    [InlineData("disallowed-domain", HttpStatusCode.NotFound, 1)]
+    public async Task UnboundBoundWorkloadSubmissionPollsReturnedLocationThroughRealMiddleware(
+        string scenario,
+        HttpStatusCode expectedStatus,
+        int expectedReads)
+    {
+        const string message = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string correlation = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        using RSA key = RSA.Create(2048);
+        string privateKey = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
+        string publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        ICommandStatusStore statusStore = Substitute.For<ICommandStatusStore>();
+        statusStore.ReadStatusAsync("tenant-a", message, Arg.Any<CancellationToken>()).Returns(
+            new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "entry-1", 1, null, null, null, message, correlation)
+            {
+                Domain = scenario == "disallowed-domain" ? "projects" : "timesheets",
+            });
+        ICommandRouter commandRouter = Substitute.For<ICommandRouter>();
+        commandRouter.RouteCommandAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+            .Returns(new CommandProcessingResult(Accepted: true, CorrelationId: correlation));
+
+        await using var factory = _factory.WithWebHostBuilder(builder =>
+        {
+            _ = builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"Authentication:BoundStreamRead:PublicKeys:{AllowedCaller}"] = publicKey,
+                [$"Authentication:BoundCommand:AllowedDomains:{AllowedCaller}"] = "timesheets",
+            }));
+            _ = builder.ConfigureTestServices(services =>
+            {
+                _ = services.Replace(ServiceDescriptor.Singleton(statusStore));
+                _ = services.Replace(ServiceDescriptor.Singleton(commandRouter));
+            });
+        });
+
+        using HttpClient client = factory.CreateClient();
+        var command = new SubmitCommandRequest(
+            message,
+            "tenant-a",
+            "timesheets",
+            "entry-1",
+            "CommitMagicLinkUse",
+            JsonSerializer.SerializeToElement(new { }));
+        var bound = new BoundWorkloadCommandRequest(command, "actor-alpha");
+        string submitProof = BoundWorkloadCommandProof.Issue(bound, AllowedCaller, privateKey, DateTimeOffset.UtcNow);
+        using var submitRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v1/commands/bound/workload")
+        {
+            Content = JsonContent.Create(bound),
+        };
+        AddInternalHeaders(
+            submitRequest,
+            WorkloadAssertionTestTokens.Create(Audience, AllowedCaller, [EventStoreWorkloadOperations.GatewayCommandSubmit]),
+            includeChannelToken: true);
+        submitRequest.Headers.Add(BoundWorkloadCommandProof.HeaderName, submitProof);
+
+        using HttpResponseMessage submitResponse = await client.SendAsync(submitRequest, TestContext.Current.CancellationToken);
+        submitResponse.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        Uri location = submitResponse.Headers.Location.ShouldNotBeNull();
+        location.AbsolutePath.ShouldBe($"/api/v1/commands/status/workload/tenant-a/{message}");
+
+        using var pollRequest = new HttpRequestMessage(HttpMethod.Get, location.PathAndQuery);
+        AddInternalHeaders(
+            pollRequest,
+            WorkloadAssertionTestTokens.Create(Audience, AllowedCaller, [EventStoreWorkloadOperations.GatewayCommandStatus]),
+            includeChannelToken: true);
+        if (scenario is "valid" or "disallowed-domain")
+        {
+            pollRequest.Headers.Add(
+                BoundWorkloadCommandProof.HeaderName,
+                BoundWorkloadCommandProof.IssueStatusLookup("tenant-a", message, AllowedCaller, privateKey, DateTimeOffset.UtcNow));
+        }
+        else if (scenario == "wrong-purpose-submit-proof")
+        {
+            pollRequest.Headers.Add(BoundWorkloadCommandProof.HeaderName, submitProof);
+        }
+
+        using HttpResponseMessage pollResponse = await client.SendAsync(pollRequest, TestContext.Current.CancellationToken);
+        pollResponse.StatusCode.ShouldBe(expectedStatus);
+        _ = await statusStore.Received(expectedReads).ReadStatusAsync("tenant-a", message, Arg.Any<CancellationToken>());
+        statusStore.ReceivedCalls().Count().ShouldBe(expectedReads);
+
+        if (expectedStatus == HttpStatusCode.OK)
+        {
+            CommandStatusQueryResponse status = (await pollResponse.Content.ReadFromJsonAsync<CommandStatusQueryResponse>(
+                TestContext.Current.CancellationToken)).ShouldNotBeNull();
+            status.TenantId.ShouldBe("tenant-a");
+            status.Domain.ShouldBe("timesheets");
+            status.MessageId.ShouldBe(message);
+            status.CorrelationId.ShouldBe(correlation);
+        }
+    }
+
     /// <summary>A valid signed workload command crosses the real MediatR authorization pipeline.</summary>
     [Fact]
     public async Task ValidSignedWorkloadCommandReachesRouter()

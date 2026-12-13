@@ -32,6 +32,16 @@ public interface IEventStoreGatewayClient {
         string tenant, string messageId, CancellationToken cancellationToken = default)
         => Task.FromException<CommandStatusQueryResponse?>(new InvalidOperationException("Workload status transport is unavailable."));
 
+    /// <summary>Reads one message-primary status through the workload-only channel using a signed status lookup proof.</summary>
+    /// <param name="tenant">The tenant identifier for the command status.</param>
+    /// <param name="messageId">The exact message identifier from the accepted command response.</param>
+    /// <param name="proof">The signed bound workload status lookup proof.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The recorded status, or <see langword="null"/> when no status exists for the identifier.</returns>
+    Task<CommandStatusQueryResponse?> GetBoundWorkloadCommandStatusAsync(
+        string tenant, string messageId, string proof, CancellationToken cancellationToken = default)
+        => Task.FromException<CommandStatusQueryResponse?>(new InvalidOperationException("Bound workload status transport is unavailable."));
+
     /// <summary>Reads one exact tenant-bound stream page through the workload-only channel.</summary>
     /// <remarks>Approved platform source scopes carry one explicit scope header and accept only their
     /// historical storage Tenant with unchanged Domain and AggregateId. Assertion and proof remain bound

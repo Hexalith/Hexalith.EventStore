@@ -355,7 +355,7 @@ public class CommandsController(
 
         // RFC 7231: Location header should be absolute URI
         string statusKey = result.MessageId ?? command.MessageId;
-        string statusPath = workloadOnly
+        string statusPath = workloadOnly && !platformScope
             ? $"/api/v1/commands/status/workload/{Uri.EscapeDataString(request.Tenant)}/{Uri.EscapeDataString(statusKey)}"
             : $"/api/v1/commands/status/{Uri.EscapeDataString(statusKey)}";
         string absoluteLocationUri = $"{Request.Scheme}://{Request.Host}{statusPath}";

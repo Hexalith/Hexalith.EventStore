@@ -135,6 +135,14 @@ public sealed class EventStoreGatewayWorkloadTransportTests
         var assertion = new JsonWebToken(capture.Assertion!);
         assertion.GetClaim(EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType).Value.ShouldBe("tenant-a");
         assertion.GetClaim(EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType).Value.ShouldBe("work");
+
+        string statusProof = (await source.IssueStatusLookupAsync("Tenant-A", "message", TestContext.Current.CancellationToken)).ShouldNotBeNull();
+        BoundWorkloadCommandProof.VerifyStatusLookup("tenant-a", "message", statusProof, "works-reader", publicKey, DateTimeOffset.UtcNow).ShouldBeTrue();
+        BoundWorkloadCommandProof.Verify(sent, statusProof, "works-reader", publicKey, DateTimeOffset.UtcNow).ShouldBeFalse();
+        BoundWorkloadCommandProof.VerifyStatusLookup("tenant-a", "message", proof, "works-reader", publicKey, DateTimeOffset.UtcNow).ShouldBeFalse();
+        (await source.IssueStatusLookupAsync("system", "message", TestContext.Current.CancellationToken)).ShouldBeNull();
+        (await source.IssueStatusLookupAsync("platform:tenants", "message", TestContext.Current.CancellationToken)).ShouldBeNull();
+        (await source.IssueStatusLookupAsync("tenant-a", "!", TestContext.Current.CancellationToken)).ShouldBeNull();
     }
 
     [Fact]

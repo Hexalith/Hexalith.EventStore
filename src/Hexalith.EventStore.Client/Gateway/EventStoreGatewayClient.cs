@@ -206,8 +206,23 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     }
 
     /// <inheritdoc />
-    public async Task<CommandStatusQueryResponse?> GetWorkloadCommandStatusAsync(
-        string tenant, string messageId, CancellationToken cancellationToken = default) {
+    public Task<CommandStatusQueryResponse?> GetWorkloadCommandStatusAsync(
+        string tenant, string messageId, CancellationToken cancellationToken = default)
+        => GetWorkloadCommandStatusCoreAsync(tenant, messageId, boundCommandProof: null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<CommandStatusQueryResponse?> GetBoundWorkloadCommandStatusAsync(
+        string tenant, string messageId, string proof, CancellationToken cancellationToken = default) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(proof);
+        if (proof.Length > 8192) {
+            throw new ArgumentOutOfRangeException(nameof(proof));
+        }
+
+        return GetWorkloadCommandStatusCoreAsync(tenant, messageId, boundCommandProof: proof, cancellationToken);
+    }
+
+    private async Task<CommandStatusQueryResponse?> GetWorkloadCommandStatusCoreAsync(
+        string tenant, string messageId, string? boundCommandProof, CancellationToken cancellationToken) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
         if (!TenantCanonicalizer.TryCanonicalize(tenant, out string canonicalTenant))
@@ -225,7 +240,7 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
         string path = $"{_options.WorkloadCommandStatusPath.TrimEnd('/')}/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(messageId)}";
         using HttpResponseMessage response = await SendWorkloadAsync(
             HttpMethod.Get, path, null, EventStoreGatewayWorkloadOperations.CommandStatus,
-            tenant, cancellationToken).ConfigureAwait(false);
+            tenant, cancellationToken, boundCommandProof: boundCommandProof).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound) {
             return null;
         }

@@ -1,6 +1,9 @@
 
 using System.Diagnostics;
+using System.Security.Claims;
 
+using Hexalith.EventStore.Authentication;
+using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.ErrorHandling;
@@ -9,9 +12,8 @@ using Hexalith.EventStore.Models;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Diagnostics;
 using Hexalith.EventStore.Server.Telemetry;
-using Hexalith.EventStore.Telemetry;
-using Hexalith.EventStore.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
+using Hexalith.EventStore.Telemetry;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -24,10 +26,40 @@ namespace Hexalith.EventStore.Controllers;
 [ApiController]
 [Route("api/v1/commands/status")]
 [Tags("Commands")]
-[method: Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
-public class CommandStatusController(
-    ICommandStatusStore statusStore,
-    ILogger<CommandStatusController> logger) : ControllerBase {
+public class CommandStatusController : ControllerBase {
+    private readonly ICommandStatusStore _statusStore;
+    private readonly ILogger<CommandStatusController> _logger;
+    private readonly IConfiguration? _configuration;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CommandStatusController"/> class.
+    /// </summary>
+    /// <param name="statusStore">The command status store.</param>
+    /// <param name="logger">The controller logger.</param>
+    public CommandStatusController(
+        ICommandStatusStore statusStore,
+        ILogger<CommandStatusController> logger)
+        : this(statusStore, logger, configuration: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CommandStatusController"/> class with host configuration for bound workload proof verification.
+    /// </summary>
+    /// <param name="statusStore">The command status store.</param>
+    /// <param name="logger">The controller logger.</param>
+    /// <param name="configuration">Optional host configuration providing bound workload public keys and domain allowlists.</param>
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public CommandStatusController(
+        ICommandStatusStore statusStore,
+        ILogger<CommandStatusController> logger,
+        IConfiguration? configuration = null)
+    {
+        _statusStore = statusStore;
+        _logger = logger;
+        _configuration = configuration;
+    }
+
     /// <summary>Preserves the original packaged constructor for existing clients.</summary>
     /// <param name="statusStore">The command status store.</param>
     /// <param name="logger">The controller logger.</param>
@@ -36,8 +68,9 @@ public class CommandStatusController(
         ICommandStatusStore statusStore,
         ILogger<CommandStatusController> logger,
         ICommandCorrelationIndex? correlationIndex = null)
-        : this(statusStore, logger)
+        : this(statusStore, logger, configuration: null)
     {
+        _ = correlationIndex;
     }
 
     /// <summary>
@@ -104,7 +137,7 @@ public class CommandStatusController(
             }
 
             if (!TryResolveExplicitStatusScope(out string storageTenant)) {
-                logger.LogWarning(
+                _logger.LogWarning(
                     "Status query denied: invalid or unauthorized explicit scope. CorrelationId={CorrelationId}",
                     requestCorrelationId);
 
@@ -118,7 +151,7 @@ public class CommandStatusController(
             }
 
             _ = activity?.SetTag(EventStoreActivitySource.TagTenantId, storageTenant);
-            CommandStatusRecord? record = await statusStore
+            CommandStatusRecord? record = await _statusStore
                 .ReadStatusAsync(storageTenant, messageId, cancellationToken)
                 .ConfigureAwait(false);
             if (record is not null
@@ -128,7 +161,7 @@ public class CommandStatusController(
                 return CreateStatusResult(storageTenant, messageId, record, activity);
             }
 
-            logger.LogDebug(
+            _logger.LogDebug(
                 "Status not found: MessageId={MessageId}, CorrelationId={CorrelationId}, Tenant={Tenant}",
                 messageId,
                 requestCorrelationId,
@@ -161,11 +194,69 @@ public class CommandStatusController(
         if (!TenantCanonicalizer.TryCanonicalize(tenant, out string canonicalTenant)
             || Request.Headers.ContainsKey("X-Hexalith-Tenant")
             || Request.Headers.ContainsKey("X-Hexalith-Scope")
-            || Request.Query.ContainsKey("tenant") || Request.Query.ContainsKey("tenantId")
-            || string.IsNullOrWhiteSpace(User.FindFirst(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)?.Value)
-            || !string.Equals(User.FindFirst(EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType)?.Value,
-                canonicalTenant, StringComparison.Ordinal)
-            || string.IsNullOrWhiteSpace(User.FindFirst(EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType)?.Value))
+            || Request.Query.ContainsKey("tenant") || Request.Query.ContainsKey("tenantId"))
+        {
+            return Forbid();
+        }
+
+        string[] callers = User.FindAll(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)
+            .Select(static claim => claim.Value)
+            .ToArray();
+        if (callers.Length != 1 || string.IsNullOrWhiteSpace(callers[0]))
+        {
+            return Forbid();
+        }
+
+        string caller = callers[0];
+        string[] boundTenants = User.FindAll(EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType)
+            .Select(static claim => claim.Value)
+            .ToArray();
+        string[] boundDomains = User.FindAll(EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType)
+            .Select(static claim => claim.Value)
+            .ToArray();
+        bool hasAnyJwtBinding = boundTenants.Length > 0 || boundDomains.Length > 0;
+        string? boundDomain = null;
+        if (hasAnyJwtBinding)
+        {
+            if (boundTenants.Length != 1
+                || !string.Equals(boundTenants[0], canonicalTenant, StringComparison.Ordinal)
+                || boundDomains.Length != 1
+                || string.IsNullOrWhiteSpace(boundDomains[0]))
+            {
+                return Forbid();
+            }
+
+            boundDomain = boundDomains[0];
+        }
+
+        bool hasProof = Request.Headers.TryGetValue(BoundWorkloadCommandProof.HeaderName, out var proofHeader);
+        string[]? allowedDomains = null;
+        if (hasProof)
+        {
+            string[] subjects = User.FindAll(ClaimTypes.NameIdentifier)
+                .Select(static claim => claim.Value)
+                .ToArray();
+            string? allowed = _configuration?[$"Authentication:BoundCommand:AllowedDomains:{caller}"];
+            allowedDomains = allowed?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Where(static domain => !domain.Contains('*', StringComparison.Ordinal))
+                .ToArray() ?? [];
+            bool proofValid = subjects.Length == 1
+                && string.Equals(subjects[0], "workload:" + caller, StringComparison.Ordinal)
+                && allowedDomains.Length > 0
+                && proofHeader.Count == 1
+                && BoundWorkloadCommandProof.VerifyStatusLookup(
+                    canonicalTenant,
+                    messageId,
+                    proofHeader[0],
+                    caller,
+                    _configuration?[$"Authentication:BoundStreamRead:PublicKeys:{caller}"],
+                    DateTimeOffset.UtcNow);
+            if (!proofValid)
+            {
+                return Forbid();
+            }
+        }
+        else if (!hasAnyJwtBinding)
         {
             return Forbid();
         }
@@ -175,13 +266,15 @@ public class CommandStatusController(
             return BadRequest();
         }
 
-        CommandStatusRecord? record = await statusStore.ReadStatusAsync(canonicalTenant, messageId, cancellationToken)
+        CommandStatusRecord? record = await _statusStore.ReadStatusAsync(canonicalTenant, messageId, cancellationToken)
             .ConfigureAwait(false);
+        bool domainAuthorized = record is not null
+            && !string.IsNullOrWhiteSpace(record.Domain)
+            && (boundDomain is null || string.Equals(record.Domain, boundDomain, StringComparison.Ordinal))
+            && (allowedDomains is null || allowedDomains.Contains(record.Domain, StringComparer.Ordinal));
         return record is not null
             && string.Equals(record.MessageId, messageId, StringComparison.Ordinal)
-            && string.Equals(record.Domain,
-                User.FindFirst(EventStoreWorkloadAuthenticationDefaults.DomainBindingClaimType)?.Value,
-                StringComparison.Ordinal)
+            && domainAuthorized
             ? CreateStatusResult(canonicalTenant, messageId, record, Activity.Current)
             : NotFound();
     }
@@ -234,7 +327,7 @@ public class CommandStatusController(
         string messageId,
         CommandStatusRecord record,
         Activity? activity) {
-        logger.LogDebug(
+        _logger.LogDebug(
             "Status found: MessageId={MessageId}, CorrelationId={CorrelationId}, Tenant={Tenant}, Status={Status}",
             messageId,
             record.CorrelationId,

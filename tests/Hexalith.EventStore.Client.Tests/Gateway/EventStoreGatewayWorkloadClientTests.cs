@@ -284,6 +284,64 @@ public sealed class EventStoreGatewayWorkloadClientTests
         assertions.ReceivedCalls().ShouldBeEmpty();
     }
 
+    /// <summary>Sends the signed bound workload status proof header with canonicalized tenant and returns status or null on 404.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Fact]
+    public async Task BoundWorkloadCommandStatusAttachesProofAndCanonicalizesTenant()
+    {
+        var assertions = Substitute.For<IEventStoreGatewayWorkloadAssertionSource>();
+        assertions.IssueAsync(EventStoreGatewayWorkloadOperations.CommandStatus, "acme", Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<string?>("unbound-assertion"));
+        int callCount = 0;
+        using var http = new HttpClient(new Handler(request =>
+        {
+            callCount++;
+            request.Method.ShouldBe(HttpMethod.Get);
+            request.RequestUri!.AbsolutePath.ShouldBe("/api/v1/commands/status/workload/acme/message-1");
+            request.Headers.GetValues("X-Hexalith-Workload-Assertion").ShouldBe(["unbound-assertion"]);
+            request.Headers.GetValues(BoundWorkloadCommandProof.HeaderName).ShouldBe(["signed-status-proof"]);
+            if (callCount == 2)
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"correlationId":"message-1","tenantId":"acme","status":"Completed","statusCode":4,"messageId":"message-1","domain":"chatbot"}""",
+                    Encoding.UTF8, "application/json"),
+            };
+        })) { BaseAddress = new Uri("https://eventstore.test/") };
+        var gateway = new EventStoreGatewayClient(http, Options.Create(new EventStoreGatewayClientOptions()), assertions);
+
+        CommandStatusQueryResponse? status = await gateway.GetBoundWorkloadCommandStatusAsync("AcMe", "message-1", "signed-status-proof");
+        status.ShouldNotBeNull();
+        status.TenantId.ShouldBe("acme");
+        status.Domain.ShouldBe("chatbot");
+
+        (await gateway.GetBoundWorkloadCommandStatusAsync("acme", "message-1", "signed-status-proof")).ShouldBeNull();
+    }
+
+    /// <summary>Rejects missing, blank, or oversized status proofs before acquiring credentials or sending HTTP.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Fact]
+    public async Task BoundWorkloadCommandStatusRejectsInvalidProofBeforeTransport()
+    {
+        using var http = new HttpClient(new Handler(_ => throw new InvalidOperationException("Unexpected transport")))
+            { BaseAddress = new Uri("https://eventstore.test/") };
+        var assertions = Substitute.For<IEventStoreGatewayWorkloadAssertionSource>();
+        var gateway = new EventStoreGatewayClient(http, Options.Create(new EventStoreGatewayClientOptions()), assertions);
+
+        await Should.ThrowAsync<ArgumentException>(() => gateway.GetBoundWorkloadCommandStatusAsync("acme", "message-1", ""));
+        await Should.ThrowAsync<ArgumentException>(() => gateway.GetBoundWorkloadCommandStatusAsync("acme", "message-1", "   "));
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+            gateway.GetBoundWorkloadCommandStatusAsync("acme", "message-1", new string('a', 8193)));
+        await Should.ThrowAsync<ArgumentException>(() =>
+            gateway.GetBoundWorkloadCommandStatusAsync("system", "message-1", "signed-status-proof"));
+
+        assertions.ReceivedCalls().ShouldBeEmpty();
+    }
+
     private sealed class StubAssertions : IEventStoreGatewayWorkloadAssertionSource
     {
         public List<(string Operation, string Tenant)> Issued { get; } = [];
