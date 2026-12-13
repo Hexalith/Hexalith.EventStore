@@ -6246,6 +6246,8 @@ status: open
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Require successful immutable abort-repair certificate retention before deleting certified metadata.
   evidence: Final review R6B2: a false TrySaveAsync followed by an absent evidence-key re-read still reaches deletion. The epoch receipt does not establish separate certificate retention across later epoch advancement. This is independent certified-abort recovery work; add the absent-after-failed-write fault control.
+  status: done 2026-12-13
+  resolution: Extracted `EnsureAbortRepairEvidenceRetainedAsync` and `ReadAbortRepairEvidenceAsync` in `SharedProjectionEpochCoordinator.AbortRepair.cs` to fail closed with `InvalidOperationException` before any batch deletion whenever `TrySaveAsync` on `:abort-repair:{epoch}` returns `false` and the re-read observes an absent key, JSON `null`, corrupt JSON, or a conflicting/invalid receipt, while allowing idempotent continuation when the exact matching valid certificate is retained. Extended `AbortRepairFaultStore` and added regression tests in `SharedProjectionAbortRepairTests` covering absent-after-failed-write (with retry recovery and post-epoch retention), conflicting, idempotent-matching, corrupt-after-failed-write, and pre-existing corrupt evidence.
 
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Apply certified abort-repair request bounds before cloning or serializing the whole request.

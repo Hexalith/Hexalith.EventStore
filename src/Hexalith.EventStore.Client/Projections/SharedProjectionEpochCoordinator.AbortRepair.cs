@@ -70,15 +70,7 @@ public sealed partial class SharedProjectionEpochCoordinator
             reservedState = state with { AbortRepair = receipt };
             if (await SaveAsync(scope, reservedState, entry.ETag, cancellationToken).ConfigureAwait(false)) break;
         }
-        string evidenceKey = scope.StateKey + ":abort-repair:" + request.Epoch;
-        ReadModelEntry<SharedProjectionAbortRepairReceipt> evidence = await _store
-            .GetAsync<SharedProjectionAbortRepairReceipt>(scope.StoreName, evidenceKey, cancellationToken).ConfigureAwait(false);
-        if (evidence.Value is null && !await _store.TrySaveAsync(scope.StoreName, evidenceKey,
-            receipt, string.Empty, cancellationToken).ConfigureAwait(false))
-            evidence = await _store.GetAsync<SharedProjectionAbortRepairReceipt>(scope.StoreName, evidenceKey, cancellationToken).ConfigureAwait(false);
-        if (evidence.Value is { } retained && (retained.Fingerprint != fingerprint
-            || !IsValidAbortRepairReceipt(retained)))
-            throw new InvalidOperationException("The retained repair certificate conflicts.");
+        await EnsureAbortRepairEvidenceRetainedAsync(scope, receipt, cancellationToken).ConfigureAwait(false);
         for (int ordinal = 0; ordinal < request.Values.Length; ordinal++)
         {
             await VerifyRepairSourceAsync(scope, request, cancellationToken).ConfigureAwait(false);
@@ -121,6 +113,59 @@ public sealed partial class SharedProjectionEpochCoordinator
             if (await SaveAsync(scope, state with { AbortRepairCompleted = true }, entry.ETag, cancellationToken).ConfigureAwait(false)) return receipt;
         }
         throw RetryExhausted();
+    }
+
+    private async Task EnsureAbortRepairEvidenceRetainedAsync(
+        SharedProjectionScope scope,
+        SharedProjectionAbortRepairReceipt receipt,
+        CancellationToken cancellationToken)
+    {
+        string evidenceKey = scope.StateKey + ":abort-repair:" + receipt.Request.Epoch;
+        ReadModelEntry<SharedProjectionAbortRepairReceipt> evidence = await ReadAbortRepairEvidenceAsync(
+            scope, evidenceKey, cancellationToken).ConfigureAwait(false);
+        if (evidence.Value is null)
+        {
+            if (!string.IsNullOrEmpty(evidence.ETag))
+            {
+                throw new InvalidOperationException("The retained repair certificate conflicts.");
+            }
+
+            if (await _store.TrySaveAsync(scope.StoreName, evidenceKey,
+                receipt, string.Empty, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            evidence = await ReadAbortRepairEvidenceAsync(scope, evidenceKey, cancellationToken).ConfigureAwait(false);
+            if (evidence.Value is null)
+            {
+                throw new InvalidOperationException(string.IsNullOrEmpty(evidence.ETag)
+                    ? "The immutable abort repair certificate could not be retained."
+                    : "The retained repair certificate conflicts.");
+            }
+        }
+
+        if (!string.Equals(evidence.Value.Fingerprint, receipt.Fingerprint, StringComparison.Ordinal)
+            || !IsValidAbortRepairReceipt(evidence.Value))
+        {
+            throw new InvalidOperationException("The retained repair certificate conflicts.");
+        }
+    }
+
+    private async Task<ReadModelEntry<SharedProjectionAbortRepairReceipt>> ReadAbortRepairEvidenceAsync(
+        SharedProjectionScope scope,
+        string evidenceKey,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _store.GetAsync<SharedProjectionAbortRepairReceipt>(
+                scope.StoreName, evidenceKey, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidOperationException("The retained repair certificate is corrupt.", exception);
+        }
     }
 
     private async Task VerifyRepairSourceAsync(SharedProjectionScope scope,

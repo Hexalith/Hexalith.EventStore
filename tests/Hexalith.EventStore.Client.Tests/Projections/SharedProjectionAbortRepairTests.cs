@@ -300,6 +300,265 @@ public sealed class SharedProjectionAbortRepairTests
         (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "Metadata")).Value!["value"].ShouldBe(42);
     }
 
+    /// <summary>A failed evidence write leaving the certificate key absent fails closed before deletion and recovers cleanly on retry.</summary>
+    [Fact]
+    public async Task FailedEvidenceWriteLeavingKeyAbsentFailsClosedBeforeDeletionAndRecoversOnRetry()
+    {
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest request = await RequestAsync(coordinator, s_scope, epoch, 0);
+        string evidenceKey = s_scope.StateKey + ":abort-repair:" + epoch;
+        string expectedETag = request.Values[0].ExpectedETag;
+        int batchesBefore = batches.ExecuteCount;
+
+        states.RejectEvidenceWrite = true;
+        _ = await Should.ThrowAsync<InvalidOperationException>(
+            () => coordinator.RepairAbortMetadataAsync(s_scope, request));
+
+        states.EvidenceSaveAttemptCount.ShouldBe(1);
+        batches.ExecuteCount.ShouldBe(batchesBefore);
+
+        ReadModelEntry<JsonNode> intactMetadata = await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata");
+        intactMetadata.ETag.ShouldBe(expectedETag);
+        intactMetadata.Value!["value"]!.GetValue<int>().ShouldBe(99);
+
+        ReadModelEntry<SharedProjectionAbortRepairReceipt> absentEvidence = await store
+            .GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, evidenceKey);
+        absentEvidence.Value.ShouldBeNull();
+        absentEvidence.ETag.ShouldBeNull();
+
+        SharedProjectionEpochState reservedState = (await store
+            .GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey)).Value!;
+        reservedState.AbortRepair.ShouldNotBeNull();
+        reservedState.AbortRepairCompleted.ShouldBeFalse();
+        reservedState.Phase.ShouldBe(SharedProjectionEpochPhase.Aborting);
+
+        // Once the transient write failure clears, retrying persists the immutable certificate and completes cleanly.
+        states.RejectEvidenceWrite = false;
+        SharedProjectionAbortRepairReceipt completed = await coordinator.RepairAbortMetadataAsync(s_scope, request);
+
+        states.EvidenceSaveAttemptCount.ShouldBe(2);
+        batches.ExecuteCount.ShouldBe(batchesBefore + 1);
+        completed.Fingerprint.ShouldBe(reservedState.AbortRepair.Fingerprint);
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBeNull();
+
+        ReadModelEntry<SharedProjectionAbortRepairReceipt> persistedEvidence = await store
+            .GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, evidenceKey);
+        persistedEvidence.Value.ShouldNotBeNull().Fingerprint.ShouldBe(completed.Fingerprint);
+        persistedEvidence.Value.Request.Values[0].OriginalJson.ShouldBe(request.Values[0].OriginalJson);
+        persistedEvidence.ETag.ShouldNotBeNullOrEmpty();
+
+        SharedProjectionEpochState completedState = (await store
+            .GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey)).Value!;
+        completedState.AbortRepairCompleted.ShouldBeTrue();
+
+        await coordinator.AbortAsync(s_scope, "repair", Fold(coordinator, s_scope));
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+        (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "index")).Value!["value"].ShouldBe(8);
+
+        // Advancing to a later epoch clears the epoch-state AbortRepair field, while the immutable certificate remains retained.
+        _ = await coordinator.BeginAsync(s_scope, "next-epoch", "next-inventory", new Dictionary<string, long> { ["owner"] = 1 });
+        (await coordinator.GetAbortRepairAsync(s_scope)).ShouldBeNull();
+        ReadModelEntry<SharedProjectionAbortRepairReceipt> retainedAfterAdvance = await store
+            .GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, evidenceKey);
+        retainedAfterAdvance.ETag.ShouldBe(persistedEvidence.ETag);
+        retainedAfterAdvance.Value.ShouldNotBeNull().Fingerprint.ShouldBe(completed.Fingerprint);
+    }
+
+    /// <summary>A failed evidence write followed by a conflicting certificate fails closed before any deletion.</summary>
+    [Fact]
+    public async Task FailedEvidenceWriteWithConflictingCertificateFailsClosedBeforeDeletion()
+    {
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest request = await RequestAsync(coordinator, s_scope, epoch, 0);
+        SharedProjectionAbortRepairRequest conflictingRequest = request with { CertificateId = "other-certificate" };
+        SharedProjectionAbortRepairReceipt conflictingReceipt = CreateReceipt(conflictingRequest);
+        string evidenceKey = s_scope.StateKey + ":abort-repair:" + epoch;
+        int batchesBefore = batches.ExecuteCount;
+
+        states.BeforeEvidenceTrySave = key => store.SeedRaw(s_scope.StoreName, key, conflictingReceipt);
+        _ = await Should.ThrowAsync<InvalidOperationException>(
+            () => coordinator.RepairAbortMetadataAsync(s_scope, request));
+
+        states.EvidenceSaveAttemptCount.ShouldBe(1);
+        batches.ExecuteCount.ShouldBe(batchesBefore);
+
+        ReadModelEntry<JsonNode> intactMetadata = await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata");
+        intactMetadata.ETag.ShouldBe(request.Values[0].ExpectedETag);
+        intactMetadata.Value!["value"]!.GetValue<int>().ShouldBe(99);
+
+        SharedProjectionEpochState state = (await store
+            .GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey)).Value!;
+        state.AbortRepairCompleted.ShouldBeFalse();
+
+        ReadModelEntry<SharedProjectionAbortRepairReceipt> retained = await store
+            .GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, evidenceKey);
+        retained.Value.ShouldNotBeNull().Fingerprint.ShouldBe(conflictingReceipt.Fingerprint);
+    }
+
+    /// <summary>A failed evidence write caused by an already-persisted identical certificate proceeds idempotently.</summary>
+    [Fact]
+    public async Task FailedEvidenceWriteWithMatchingCertificateSucceedsIdempotently()
+    {
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest request = await RequestAsync(coordinator, s_scope, epoch, 0);
+        SharedProjectionAbortRepairReceipt expectedReceipt = CreateReceipt(request);
+        string evidenceKey = s_scope.StateKey + ":abort-repair:" + epoch;
+        int batchesBefore = batches.ExecuteCount;
+        string? seededETag = null;
+
+        states.BeforeEvidenceTrySave = key =>
+        {
+            store.SeedRaw(s_scope.StoreName, key, expectedReceipt);
+            seededETag = store.GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, key).GetAwaiter().GetResult().ETag;
+        };
+
+        SharedProjectionAbortRepairReceipt result = await coordinator.RepairAbortMetadataAsync(s_scope, request);
+
+        states.EvidenceSaveAttemptCount.ShouldBe(1);
+        batches.ExecuteCount.ShouldBe(batchesBefore + 1);
+        result.Fingerprint.ShouldBe(expectedReceipt.Fingerprint);
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBeNull();
+
+        ReadModelEntry<SharedProjectionAbortRepairReceipt> retained = await store
+            .GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, evidenceKey);
+        retained.ETag.ShouldBe(seededETag);
+        retained.Value.ShouldNotBeNull().Fingerprint.ShouldBe(expectedReceipt.Fingerprint);
+
+        await coordinator.AbortAsync(s_scope, "repair", Fold(coordinator, s_scope));
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+        (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "index")).Value!["value"].ShouldBe(8);
+    }
+
+    /// <summary>A failed evidence write followed by corrupt persisted evidence fails closed before any deletion.</summary>
+    /// <param name="corruption">The kind of corrupt payload observed on re-read.</param>
+    [Theory]
+    [InlineData("wrong-fingerprint")]
+    [InlineData("tampered-request")]
+    [InlineData("empty-object")]
+    [InlineData("json-null")]
+    [InlineData("non-object-json")]
+    public async Task FailedEvidenceWriteWithCorruptCertificateFailsClosedBeforeDeletion(string corruption)
+    {
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest request = await RequestAsync(coordinator, s_scope, epoch, 0);
+        SharedProjectionAbortRepairReceipt validReceipt = CreateReceipt(request);
+        int batchesBefore = batches.ExecuteCount;
+
+        states.BeforeEvidenceTrySave = key => SeedCorruptEvidence(store, key, validReceipt, corruption);
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(
+            () => coordinator.RepairAbortMetadataAsync(s_scope, request));
+
+        states.EvidenceSaveAttemptCount.ShouldBe(1);
+        batches.ExecuteCount.ShouldBe(batchesBefore);
+
+        ReadModelEntry<JsonNode> intactMetadata = await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata");
+        intactMetadata.ETag.ShouldBe(request.Values[0].ExpectedETag);
+        intactMetadata.Value!["value"]!.GetValue<int>().ShouldBe(99);
+
+        SharedProjectionEpochState state = (await store
+            .GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey)).Value!;
+        state.AbortRepairCompleted.ShouldBeFalse();
+    }
+
+    /// <summary>Pre-existing corrupt or null evidence at the certificate key fails closed before any write or deletion.</summary>
+    /// <param name="corruption">The kind of corrupt payload already stored at the evidence key.</param>
+    [Theory]
+    [InlineData("wrong-fingerprint")]
+    [InlineData("json-null")]
+    [InlineData("non-object-json")]
+    public async Task PreexistingCorruptEvidenceFailsClosedBeforeWriteOrDeletion(string corruption)
+    {
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest request = await RequestAsync(coordinator, s_scope, epoch, 0);
+        SharedProjectionAbortRepairReceipt validReceipt = CreateReceipt(request);
+        string evidenceKey = s_scope.StateKey + ":abort-repair:" + epoch;
+        SeedCorruptEvidence(store, evidenceKey, validReceipt, corruption);
+        int batchesBefore = batches.ExecuteCount;
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(
+            () => coordinator.RepairAbortMetadataAsync(s_scope, request));
+
+        states.EvidenceSaveAttemptCount.ShouldBe(0);
+        batches.ExecuteCount.ShouldBe(batchesBefore);
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBe(request.Values[0].ExpectedETag);
+    }
+
+    private static SharedProjectionAbortRepairReceipt CreateReceipt(SharedProjectionAbortRepairRequest request)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request);
+        SharedProjectionAbortRepairRequest normalized = JsonSerializer.Deserialize<SharedProjectionAbortRepairRequest>(bytes)!;
+        return new(Convert.ToHexString(SHA256.HashData(bytes)), normalized);
+    }
+
+    private static void SeedCorruptEvidence(
+        InMemoryReadModelStore store,
+        string evidenceKey,
+        SharedProjectionAbortRepairReceipt validReceipt,
+        string corruption)
+    {
+        switch (corruption)
+        {
+            case "wrong-fingerprint":
+                store.SeedRaw(s_scope.StoreName, evidenceKey, validReceipt with { Fingerprint = "wrong" });
+                break;
+            case "tampered-request":
+                store.SeedRaw(
+                    s_scope.StoreName,
+                    evidenceKey,
+                    new SharedProjectionAbortRepairReceipt(
+                        validReceipt.Fingerprint,
+                        validReceipt.Request with { CertificateId = "tampered" }));
+                break;
+            case "empty-object":
+                store.SeedRaw(s_scope.StoreName, evidenceKey, JsonDocument.Parse("{}"));
+                break;
+            case "json-null":
+                store.SeedRaw(s_scope.StoreName, evidenceKey, JsonDocument.Parse("null"));
+                break;
+            case "non-object-json":
+                store.SeedRaw(s_scope.StoreName, evidenceKey, JsonDocument.Parse("42"));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(corruption), corruption, null);
+        }
+    }
+
     private static async IAsyncEnumerable<ReadModelBatchOperation> Stream(IEnumerable<ReadModelBatchOperation> operations)
     {
         foreach (ReadModelBatchOperation operation in operations) yield return operation;

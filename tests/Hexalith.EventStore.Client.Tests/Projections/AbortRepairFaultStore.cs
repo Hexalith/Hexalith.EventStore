@@ -10,11 +10,20 @@ internal sealed class AbortRepairFaultStore(InMemoryReadModelStore inner) : IRea
     /// <summary>Gets or sets whether the external repair evidence write fails.</summary>
     public bool FailEvidence { get; set; }
 
+    /// <summary>Gets or sets whether the external repair evidence write returns false without persisting.</summary>
+    public bool RejectEvidenceWrite { get; set; }
+
+    /// <summary>Gets or sets an optional hook invoked immediately before saving an external repair evidence key.</summary>
+    public Action<string>? BeforeEvidenceTrySave { get; set; }
+
     /// <summary>Gets or sets the predicate selecting a committed state write to interrupt.</summary>
     public Func<object, bool>? InterruptAfterSave { get; set; }
 
     /// <summary>Gets the number of write attempts made against the store.</summary>
     public int SaveCount { get; private set; }
+
+    /// <summary>Gets the number of write attempts targeting external abort-repair evidence keys.</summary>
+    public int EvidenceSaveAttemptCount { get; private set; }
 
     /// <inheritdoc />
     public Task<ReadModelEntry<T>> GetAsync<T>(string storeName, string key, CancellationToken cancellationToken = default) where T : class
@@ -31,10 +40,22 @@ internal sealed class AbortRepairFaultStore(InMemoryReadModelStore inner) : IRea
     public async Task<bool> TrySaveAsync<T>(string storeName, string key, T value, string etag, CancellationToken cancellationToken = default) where T : class
     {
         SaveCount++;
-        if (FailEvidence && key.Contains(":abort-repair:", StringComparison.Ordinal))
+        if (key.Contains(":abort-repair:", StringComparison.Ordinal))
         {
-            throw new IOException("Interrupted repair evidence write");
+            EvidenceSaveAttemptCount++;
+            if (FailEvidence)
+            {
+                throw new IOException("Interrupted repair evidence write");
+            }
+
+            if (RejectEvidenceWrite)
+            {
+                return false;
+            }
+
+            BeforeEvidenceTrySave?.Invoke(key);
         }
+
         bool saved = await inner.TrySaveAsync(storeName, key, value, etag, cancellationToken);
         if (saved && InterruptAfterSave?.Invoke(value) == true)
         {
