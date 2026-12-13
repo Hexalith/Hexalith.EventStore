@@ -5,6 +5,9 @@ using System.Text.Json.Nodes;
 
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Testing.Fakes;
+
+using NSubstitute;
+
 using Shouldly;
 
 namespace Hexalith.EventStore.Client.Tests.Projections;
@@ -688,6 +691,238 @@ public sealed partial class SharedProjectionBoundedIdentityTests
         }
         // Owners without pending deliveries retain the legacy no-proof behavior.
         (await coordinator.CanPromoteCapturedJournalOwnerAsync(s_scope, "legacy-pending", "owner-b", 1, null)).ShouldBeTrue();
+    }
+
+    /// <summary>Rechecks the epoch fence when another writer invalidates the lease during a current-capture identity read.</summary>
+    /// <param name="legacyInline">Whether the captured owner retains inline digests instead of paged identity proof.</param>
+    /// <param name="interceptPoint">Which awaited read triggers the concurrent epoch transition.</param>
+    [Theory]
+    [InlineData(false, "checkpoint")]
+    [InlineData(false, "identity-page")]
+    [InlineData(true, "checkpoint")]
+    public async Task EpochChangeDuringCurrentCaptureIdentityReadRechecksTheLeaseBeforeAcknowledging(
+        bool legacyInline,
+        string interceptPoint)
+    {
+        var store = new InMemoryReadModelStore();
+        int count = legacyInline ? 1 : 65;
+        var coordinator = await BeginAsync(store, "current-capture", count);
+        if (legacyInline)
+        {
+            await coordinator.StageAsync(s_scope, "current-capture",
+                [ReadModelBatchOperation.Write("view", new JsonObject { ["count"] = count }, ReadModelBatchConcurrency.LastWrite)]);
+            await coordinator.CommitAsync(s_scope, "current-capture", requireOwnerSequenceHandoff: true);
+            await coordinator.SeedCapturedOwnerSequenceAsync(s_scope, "current-capture", "owner-a", count,
+                capturedEventDigests: Digest(1));
+            await coordinator.CompleteOwnerSequenceHandoffAsync(s_scope, "current-capture");
+            _ = await coordinator.CatchUpAsync(s_scope, Fold);
+        }
+        else
+        {
+            var reference = await CaptureAsync(coordinator, "current-capture", count);
+            await PromoteAsync(coordinator, "current-capture", count, reference);
+        }
+
+        var lease = await coordinator.RefreshLeaseAsync(s_scope, "writer");
+        (await coordinator.JournalAsync(s_scope, lease, Delivery(1))).ShouldBe(SharedProjectionJournalResult.AlreadyCaptured);
+
+        bool changed = false;
+        IReadModelStore intercepted = CreateDelegatingStore(store);
+        if (interceptPoint == "checkpoint")
+        {
+            intercepted.GetAsync<SharedProjectionCheckpoint>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(async call =>
+                {
+                    var entry = await store.GetAsync<SharedProjectionCheckpoint>(
+                        call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2));
+                    if (!changed)
+                    {
+                        changed = true;
+                        _ = await coordinator.BeginAsync(s_scope, "racing", "inventory-racing", new Dictionary<string, long>());
+                    }
+
+                    return entry;
+                });
+        }
+        else
+        {
+            intercepted.GetAsync<SharedProjectionCapturedIdentityPage>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(async call =>
+                {
+                    var page = await store.GetAsync<SharedProjectionCapturedIdentityPage>(
+                        call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2));
+                    if (!changed)
+                    {
+                        changed = true;
+                        _ = await coordinator.BeginAsync(s_scope, "racing", "inventory-racing", new Dictionary<string, long>());
+                    }
+
+                    return page;
+                });
+        }
+
+        var reading = new SharedProjectionEpochCoordinator(intercepted, store);
+
+        (await reading.JournalAsync(s_scope, lease, Delivery(1))).ShouldBe(SharedProjectionJournalResult.StaleLease);
+        changed.ShouldBeTrue();
+        var status = await coordinator.GetStatusAsync(s_scope);
+        status.PendingDeliveryCount.ShouldBe(0);
+        status.DeliveryConflicts.ShouldBeEmpty();
+    }
+
+    /// <summary>Rechecks the epoch fence when another writer invalidates the lease during the legacy previous-epoch receipt lookup.</summary>
+    [Fact]
+    public async Task EpochChangeDuringCurrentCapturePreviousEpochReceiptReadRechecksTheLeaseBeforeAcknowledging()
+    {
+        var store = new InMemoryReadModelStore();
+        var coordinator = new SharedProjectionEpochCoordinator(store, store);
+        var initialLease = await coordinator.RegisterWriterAsync(s_scope, "writer");
+        (await coordinator.JournalAsync(s_scope, initialLease, Delivery(1))).ShouldBe(SharedProjectionJournalResult.Journaled);
+        (await coordinator.CatchUpAsync(s_scope, Fold)).ShouldBe(1);
+
+        _ = await coordinator.BeginAsync(s_scope, "legacy-rebuild", "inventory-legacy",
+            new Dictionary<string, long> { ["owner-a"] = 2 });
+        await coordinator.StageAsync(s_scope, "legacy-rebuild",
+            [ReadModelBatchOperation.Write("view", new JsonObject { ["count"] = 1 }, ReadModelBatchConcurrency.LastWrite)]);
+        await coordinator.CommitAsync(s_scope, "legacy-rebuild", requireOwnerSequenceHandoff: true);
+        await coordinator.SeedCapturedOwnerSequenceAsync(s_scope, "legacy-rebuild", "owner-a", 1);
+        await coordinator.CompleteOwnerSequenceHandoffAsync(s_scope, "legacy-rebuild");
+        _ = await coordinator.CatchUpAsync(s_scope, Fold);
+
+        var lease = await coordinator.RefreshLeaseAsync(s_scope, "writer");
+        (await coordinator.JournalAsync(s_scope, lease, Delivery(1))).ShouldBe(SharedProjectionJournalResult.AlreadyCaptured);
+
+        string previousReceiptKey = s_scope.ReceiptKey(0, "owner-a", 2);
+        bool changed = false;
+        IReadModelStore intercepted = CreateDelegatingStore(store);
+        intercepted.GetAsync<SharedProjectionDeliveryReceipt>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                string key = call.ArgAt<string>(1);
+                var receipt = await store.GetAsync<SharedProjectionDeliveryReceipt>(
+                    call.ArgAt<string>(0), key, call.ArgAt<CancellationToken>(2));
+                if (!changed && string.Equals(key, previousReceiptKey, StringComparison.Ordinal))
+                {
+                    changed = true;
+                    _ = await coordinator.BeginAsync(s_scope, "racing", "inventory-racing", new Dictionary<string, long>());
+                }
+
+                return receipt;
+            });
+        var reading = new SharedProjectionEpochCoordinator(intercepted, store);
+
+        (await reading.JournalAsync(s_scope, lease, Delivery(1))).ShouldBe(SharedProjectionJournalResult.StaleLease);
+        changed.ShouldBeTrue();
+        var status = await coordinator.GetStatusAsync(s_scope);
+        status.PendingDeliveryCount.ShouldBe(0);
+        status.DeliveryConflicts.ShouldBeEmpty();
+    }
+
+    /// <summary>Rechecks the epoch fence across benign concurrent journaling and offboarding during current-capture proof reads.</summary>
+    [Fact]
+    public async Task CurrentCaptureFenceRecheckHandlesBenignSameEpochMutationAndRejectsOffboard()
+    {
+        var store = new InMemoryReadModelStore();
+        var coordinator = await BeginAsync(store, "same-epoch", 65);
+        var reference = await CaptureAsync(coordinator, "same-epoch", 65);
+        await PromoteAsync(coordinator, "same-epoch", 65, reference);
+        var lease = await coordinator.RefreshLeaseAsync(s_scope, "writer");
+
+        bool journaledOther = false;
+        IReadModelStore benignIntercepted = CreateDelegatingStore(store);
+        benignIntercepted.GetAsync<SharedProjectionCapturedIdentityPage>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                var page = await store.GetAsync<SharedProjectionCapturedIdentityPage>(
+                    call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2));
+                if (!journaledOther)
+                {
+                    journaledOther = true;
+                    (await coordinator.JournalAsync(s_scope, lease, Delivery(66)))
+                        .ShouldBe(SharedProjectionJournalResult.Journaled);
+                }
+
+                return page;
+            });
+        var benignReading = new SharedProjectionEpochCoordinator(benignIntercepted, store);
+
+        (await benignReading.JournalAsync(s_scope, lease, Delivery(1))).ShouldBe(SharedProjectionJournalResult.AlreadyCaptured);
+        journaledOther.ShouldBeTrue();
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(1);
+        (await coordinator.CatchUpAsync(s_scope, Fold)).ShouldBe(1);
+
+        bool offboarded = false;
+        IReadModelStore offboardIntercepted = CreateDelegatingStore(store);
+        offboardIntercepted.GetAsync<SharedProjectionCapturedIdentityPage>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                var page = await store.GetAsync<SharedProjectionCapturedIdentityPage>(
+                    call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2));
+                if (!offboarded)
+                {
+                    offboarded = true;
+                    await coordinator.OffboardTenantAsync(s_scope, "offboard-racing");
+                }
+
+                return page;
+            });
+        var offboardReading = new SharedProjectionEpochCoordinator(offboardIntercepted, store);
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => offboardReading.JournalAsync(s_scope, lease, Delivery(1)));
+        offboarded.ShouldBeTrue();
+    }
+
+    /// <summary>Rechecks the epoch fence when another writer invalidates the lease before acknowledging an unsequenced current-capture duplicate.</summary>
+    [Fact]
+    public async Task EpochChangeDuringUnsequencedCurrentCaptureReadRechecksTheLeaseBeforeAcknowledging()
+    {
+        var store = new InMemoryReadModelStore();
+        var coordinator = await BeginAsync(store, "unsequenced", 1);
+        await coordinator.StageAsync(s_scope, "unsequenced",
+            [ReadModelBatchOperation.Write("view", new JsonObject { ["count"] = 1 }, ReadModelBatchConcurrency.LastWrite)]);
+        await coordinator.CommitAsync(s_scope, "unsequenced");
+        _ = await coordinator.CatchUpAsync(s_scope, Fold);
+
+        var lease = await coordinator.RefreshLeaseAsync(s_scope, "writer");
+        SharedProjectionDelivery unsequenced = Delivery(1) with { OwnerSequenceNumber = 0 };
+        (await coordinator.JournalAsync(s_scope, lease, unsequenced)).ShouldBe(SharedProjectionJournalResult.AlreadyCaptured);
+
+        bool changed = false;
+        IReadModelStore intercepted = CreateDelegatingStore(store);
+        intercepted.GetAsync<SharedProjectionDeliveryReceipt>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                var receipt = await store.GetAsync<SharedProjectionDeliveryReceipt>(
+                    call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2));
+                if (!changed)
+                {
+                    changed = true;
+                    _ = await coordinator.BeginAsync(s_scope, "racing", "inventory-racing", new Dictionary<string, long>());
+                }
+
+                return receipt;
+            });
+        var reading = new SharedProjectionEpochCoordinator(intercepted, store);
+
+        (await reading.JournalAsync(s_scope, lease, unsequenced)).ShouldBe(SharedProjectionJournalResult.StaleLease);
+        changed.ShouldBeTrue();
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+    }
+
+    private static IReadModelStore CreateDelegatingStore(InMemoryReadModelStore store)
+    {
+        IReadModelStore intercepted = Substitute.For<IReadModelStore>();
+        intercepted.GetAsync<SharedProjectionEpochState>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => store.GetAsync<SharedProjectionEpochState>(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        intercepted.GetAsync<SharedProjectionCheckpoint>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => store.GetAsync<SharedProjectionCheckpoint>(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        intercepted.GetAsync<SharedProjectionDeliveryReceipt>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => store.GetAsync<SharedProjectionDeliveryReceipt>(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        intercepted.GetAsync<SharedProjectionCapturedIdentityInventory>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => store.GetAsync<SharedProjectionCapturedIdentityInventory>(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        intercepted.GetAsync<SharedProjectionCapturedIdentityPage>(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => store.GetAsync<SharedProjectionCapturedIdentityPage>(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
+        return intercepted;
     }
 
     private static async Task<SharedProjectionEpochCoordinator> BeginAsync(InMemoryReadModelStore store, string operation, int count)

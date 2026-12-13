@@ -825,7 +825,7 @@ public sealed partial class SharedProjectionEpochCoordinator
 
                     // Proof reads cross awaits. Retry the lease/phase checks if another
                     // writer changes the epoch fence while we authenticate this owner.
-                    if ((await ReadStateAsync(scope, cancellationToken).ConfigureAwait(false)).ETag != entry.ETag)
+                    if (!await IsEpochFenceUnchangedAsync(scope, entry.ETag, cancellationToken).ConfigureAwait(false))
                         continue;
                     return SharedProjectionJournalResult.AlreadyCaptured;
                 }
@@ -869,7 +869,13 @@ public sealed partial class SharedProjectionEpochCoordinator
                                 return SharedProjectionJournalResult.RebuildRequired;
                             }
                             if (string.Equals(previous.Value.Digest, digest, StringComparison.Ordinal))
+                            {
+                                // Receipt and checkpoint reads cross awaits. Retry the lease/phase
+                                // checks if another writer changes the epoch fence before acknowledging.
+                                if (!await IsEpochFenceUnchangedAsync(scope, entry.ETag, cancellationToken).ConfigureAwait(false))
+                                    continue;
                                 return SharedProjectionJournalResult.AlreadyCaptured;
+                            }
                             if (await RecordDeliveryConflictAsync(scope, state, entry.ETag, delivery, previous.Value.Digest,
                                 digest, cancellationToken).ConfigureAwait(false)) return SharedProjectionJournalResult.IdentityConflict;
                             continue;
@@ -885,6 +891,11 @@ public sealed partial class SharedProjectionEpochCoordinator
                             continue;
                         }
                     }
+
+                    // Proof and capture reads cross awaits. Retry the lease/phase checks if another
+                    // writer changes the epoch fence before acknowledging this historical duplicate.
+                    if (!await IsEpochFenceUnchangedAsync(scope, entry.ETag, cancellationToken).ConfigureAwait(false))
+                        continue;
                     return SharedProjectionJournalResult.AlreadyCaptured;
                 }
             }
@@ -3583,6 +3594,17 @@ public sealed partial class SharedProjectionEpochCoordinator
         SharedProjectionScope scope,
         CancellationToken cancellationToken)
         => _store.GetAsync<SharedProjectionEpochState>(scope.StoreName, scope.StateKey, cancellationToken);
+
+    private async Task<bool> IsEpochFenceUnchangedAsync(
+        SharedProjectionScope scope,
+        string? expectedETag,
+        CancellationToken cancellationToken)
+    {
+        ReadModelEntry<SharedProjectionEpochState> current = await ReadStateAsync(scope, cancellationToken)
+            .ConfigureAwait(false);
+        return current.Value is not null
+            && string.Equals(current.ETag, expectedETag, StringComparison.Ordinal);
+    }
 
     private async Task<bool> SaveAsync(
         SharedProjectionScope scope,

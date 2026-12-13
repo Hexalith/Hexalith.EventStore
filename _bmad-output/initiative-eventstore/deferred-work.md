@@ -6418,6 +6418,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`
   summary: Recheck the epoch fence before acknowledging a current-capture historical duplicate.
   evidence: Resumption E1, medium: JournalAsync caches state, awaits checkpoint/identity reads, then can return AlreadyCaptured after another epoch invalidates the lease. Baseline ae917d3e4dbab20b8982c5222a13611c3e3faf35 already had this awaited inline-proof path without a final epoch reread, so bounded retention did not introduce it.
+  status: done 2026-12-13
+  resolution: Added `IsEpochFenceUnchangedAsync` in `SharedProjectionEpochCoordinator` and rechecked the epoch state ETag before every `AlreadyCaptured` return in `JournalAsync` (current-capture captured-identity proof, current-capture legacy previous-epoch receipt fallback, unsequenced current-capture watermark path, and inherited-owner proof), retrying the bounded CAS loop when another writer mutates the epoch fence during awaited reads. Regression tests added in `SharedProjectionBoundedIdentityTests`.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`
   summary: Establish an independent expected dependency inventory for shipped-role closure tests.
