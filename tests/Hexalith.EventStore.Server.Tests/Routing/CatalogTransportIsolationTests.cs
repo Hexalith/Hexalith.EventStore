@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 
 using Hexalith.EventStore.ServiceDefaults.Routing;
@@ -1073,4 +1074,322 @@ public sealed class CatalogTransportIsolationTests
         authority.ReceivedCalls().ShouldBeEmpty();
         (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
     }
+
+    [Theory]
+    [InlineData("http://localhost:5000/start", "http://127.0.0.1:3500/v1.0/invoke/app/method/foo", "outside the committed catalog", false, false)]
+    [InlineData("http://localhost:5000/start", "http://127.0.0.1:3500/v1.0/invoke/app/method/foo", "outside the committed catalog", false, true)]
+    [InlineData("http://127.0.0.1:5000/start", "http://[::1]:3500/v1.0/invoke/app/method/foo", "outside the committed catalog", false, false)]
+    [InlineData("http://localhost:5000/start", "//127.0.0.1:3500/v1.0/invoke/app/method/foo", "outside the committed catalog", false, false)]
+    [InlineData("http://localhost:5000/start", "https://127.0.0.1:3500/v1.0/invoke/app/method/foo", "outside the committed catalog", false, false)]
+    [InlineData("http://127.0.0.1:5000/start", "http://127.0.0.1:3500/v1.0/invoke/app/method/foo", "outside the committed catalog", false, false)]
+    [InlineData("http://example.com/start", "http://127.0.0.1:3500/v1.0/actors/AggregateActor/id/method/bar", "Raw actor invocation", true, false)]
+    [InlineData("http://example.com/start", "http://127.0.0.1:3500/v1.0/actors/AggregateActor/id/method/bar", "Raw actor invocation", true, true)]
+    [InlineData("http://example.com/start", "http://127.0.0.1:3500/%761.0/actors/AggregateActor/id/method/bar", "Raw actor invocation", true, false)]
+    public async Task CrossHostOrdinaryRedirectToUndeclaredDaprOrActorFailsClosedBeforeTransport(
+        string startUri,
+        string redirectLocation,
+        string expectedMessageFragment,
+        bool isActorTarget,
+        bool synchronous)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        var observedUris = new List<Uri>();
+        using var primary = new DerivedRedirectHttpClientHandler { AllowAutoRedirect = true };
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(req =>
+            {
+                observedUris.Add(req.RequestUri!);
+                var redirect = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
+                redirect.Headers.Location = new Uri(redirectLocation, UriKind.RelativeOrAbsolute);
+                return redirect;
+            }),
+        });
+
+        using var client = new HttpClient(new RouteCatalogInvocationHandler(authority, primary, options));
+        using var request = new HttpRequestMessage(HttpMethod.Post, startUri);
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, "caller-root");
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "999");
+
+        RouteCatalogUnavailableException exception = synchronous
+            ? Should.Throw<RouteCatalogUnavailableException>(() => client.Send(request, TestContext.Current.CancellationToken))
+            : await Should.ThrowAsync<RouteCatalogUnavailableException>(() => client.SendAsync(request, TestContext.Current.CancellationToken));
+
+        exception.Category.ShouldBe(RouteCatalogRefusalReason.Disagreement);
+        exception.Message.ShouldContain(expectedMessageFragment);
+        observedUris.Count.ShouldBe(1);
+        observedUris[0].ShouldBe(new Uri(startUri));
+        authority.ReceivedCalls().Count().ShouldBe(isActorTarget ? 0 : 1);
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(
+        "http://example.com/start",
+        "http://other.example.com/middle",
+        "http://127.0.0.1:3500/v1.0/invoke/app/method/foo",
+        "outside the committed catalog",
+        false)]
+    [InlineData(
+        "http://example.com/start",
+        "http://127.0.0.1:3500/middle",
+        "/v1.0/invoke/app/method/foo",
+        "outside the committed catalog",
+        false)]
+    [InlineData(
+        "http://localhost:5000/start",
+        "http://example.com/middle",
+        "http://127.0.0.1:3500/v1.0/actors/AggregateActor/id/method/bar",
+        "Raw actor invocation",
+        true)]
+    public async Task CrossHostMultiHopOrdinaryRedirectToDaprFailsClosedBeforeDaprHop(
+        string hop1Uri,
+        string hop2Location,
+        string hop3Location,
+        string expectedMessageFragment,
+        bool isActorTarget)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        await fixture.ActivateAsync(fixture.Candidate());
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        var observedUris = new List<Uri>();
+        using var primary = new DerivedRedirectHttpClientHandler { AllowAutoRedirect = true };
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(req =>
+            {
+                observedUris.Add(req.RequestUri!);
+                string next = observedUris.Count == 1 ? hop2Location : hop3Location;
+                var redirect = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
+                redirect.Headers.Location = new Uri(next, UriKind.RelativeOrAbsolute);
+                return redirect;
+            }),
+        });
+
+        using var client = new HttpClient(new RouteCatalogInvocationHandler(authority, primary, options));
+        using var request = new HttpRequestMessage(HttpMethod.Post, hop1Uri);
+
+        RouteCatalogUnavailableException exception = await Should.ThrowAsync<RouteCatalogUnavailableException>(
+            () => client.SendAsync(request, TestContext.Current.CancellationToken));
+
+        exception.Category.ShouldBe(RouteCatalogRefusalReason.Disagreement);
+        exception.Message.ShouldContain(expectedMessageFragment);
+        observedUris.Count.ShouldBe(2);
+        observedUris[0].ShouldBe(new Uri(hop1Uri));
+        observedUris[1].ShouldBe(new Uri(hop2Location));
+        authority.ReceivedCalls().Count().ShouldBe(isActorTarget ? 0 : 1);
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CrossHostOrdinaryRedirectToNestedInvokeFailsClosedWhenTechnicalHttpBindingIsRequired()
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        var observedUris = new List<Uri>();
+        using var primary = new DerivedRedirectHttpClientHandler { AllowAutoRedirect = true };
+        IOptions<RouteCatalogHostOptions> options = Options.Create(new RouteCatalogHostOptions
+        {
+            RequireTechnicalHttpBinding = true,
+            InvocationTransportFactory = _ => new MockHttpMessageHandler(req =>
+            {
+                observedUris.Add(req.RequestUri!);
+                var redirect = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
+                redirect.Headers.Location = new Uri("http://127.0.0.1:3500/prefix/v1.0/invoke/app/method/foo");
+                return redirect;
+            }),
+        });
+
+        using var client = new HttpClient(new RouteCatalogInvocationHandler(authority, primary, options));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "http://localhost:5000/start");
+
+        RouteCatalogUnavailableException exception = await Should.ThrowAsync<RouteCatalogUnavailableException>(
+            () => client.SendAsync(request, TestContext.Current.CancellationToken));
+
+        exception.Category.ShouldBe(RouteCatalogRefusalReason.Configuration);
+        observedUris.Count.ShouldBe(1);
+        observedUris[0].ShouldBe(new Uri("http://localhost:5000/start"));
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("active")]
+    [InlineData("declared-then-foreign")]
+    [InlineData("empty")]
+    [InlineData("pending")]
+    public async Task CrossHostOrdinaryRedirectToDeclaredDaprInvocationIsCatalogFencedAndStripsCrossHostAuth(string scenario)
+    {
+        var fixture = new RouteCatalogTestFixture();
+        if (scenario is not "empty")
+        {
+            await fixture.ActivateAsync(fixture.Candidate());
+        }
+
+        if (scenario == "pending")
+        {
+            await fixture.Authorities[0].PrepareAsync(fixture.Candidate(2, fixture.Candidate().RootDigest));
+        }
+
+        var target = fixture.Envelope.Routes.First(route => route.Method == "query");
+        string declaredPath = $"/v1.0/invoke/{target.AppId}/method/{target.Method}";
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(call => fixture.Authorities[0].AcquireAsync(call.Arg<CancellationToken>()));
+
+        int startHits = 0, declaredHits = 0, foreignHits = 0;
+        string? declaredRootHeader = null;
+        bool declaredHadAuthorization = true;
+        bool declaredHadProxyAuthorization = true;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        int port = 0;
+        sink.MapPost("/start", (HttpContext context) =>
+        {
+            startHits++;
+            string suffix = scenario == "declared-then-foreign" ? "?redirect=true" : string.Empty;
+            context.Response.StatusCode = (int)HttpStatusCode.TemporaryRedirect;
+            context.Response.Headers.Location = $"http://127.0.0.1:{port}{declaredPath}{suffix}";
+            return Results.Empty;
+        });
+        sink.MapPost(declaredPath, (HttpContext context) =>
+        {
+            declaredHits++;
+            declaredRootHeader = context.Request.Headers[RouteCatalogInvocationHandler.RootHeader].ToString();
+            declaredHadAuthorization = context.Request.Headers.ContainsKey("Authorization");
+            declaredHadProxyAuthorization = context.Request.Headers.ContainsKey("Proxy-Authorization");
+            return context.Request.Query.ContainsKey("redirect")
+                ? Results.Redirect($"http://127.0.0.1:{port}/v1.0/invoke/foreign/method/unknown", preserveMethod: true)
+                : Results.NoContent();
+        });
+        sink.MapPost("/v1.0/invoke/foreign/method/unknown", () =>
+        {
+            foreignHits++;
+            return Results.NoContent();
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+        port = new Uri(sink.Urls.Single()).Port;
+
+        using var primary = CreateLoopbackSocketsHandler(port);
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation")
+            .ConfigurePrimaryHttpMessageHandler(() => primary);
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://localhost:{port}/start");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "origin-secret");
+        request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, "caller-root");
+        request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "999");
+
+        if (scenario is "empty" or "pending")
+        {
+            RouteCatalogUnavailableException exception = await Should.ThrowAsync<RouteCatalogUnavailableException>(
+                () => client.SendAsync(request, TestContext.Current.CancellationToken));
+            exception.Message.ShouldContain("No complete catalog generation is serving.");
+            declaredHits.ShouldBe(0);
+        }
+        else
+        {
+            using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            response.StatusCode.ShouldBe(scenario == "active" ? HttpStatusCode.NoContent : HttpStatusCode.TemporaryRedirect);
+            declaredHits.ShouldBe(1);
+            declaredRootHeader.ShouldBe(fixture.Candidate().RootDigest);
+            declaredHadAuthorization.ShouldBeFalse();
+            declaredHadProxyAuthorization.ShouldBeFalse();
+        }
+
+        startHits.ShouldBe(1);
+        foreignHits.ShouldBe(0);
+        authority.ReceivedCalls().Count().ShouldBe(1);
+        (await fixture.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LegitimateCrossHostOrdinaryRedirectFollowsAndStripsCrossHostAuthorization()
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        string? startHost = null, startAuthorization = null;
+        string? landingHost = null;
+        bool landingHadAuthorization = true;
+        bool landingHadProxyAuthorization = true;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var sink = builder.Build();
+        int port = 0;
+        sink.MapGet("/start", (HttpContext context) =>
+        {
+            startHost = context.Request.Host.Host;
+            startAuthorization = context.Request.Headers.Authorization.ToString();
+            context.Response.StatusCode = (int)HttpStatusCode.Found;
+            context.Response.Headers.Location = $"http://other.example.com:{port}/landing";
+            return Results.Empty;
+        });
+        sink.MapGet("/landing", (HttpContext context) =>
+        {
+            landingHost = context.Request.Host.Host;
+            landingHadAuthorization = context.Request.Headers.ContainsKey("Authorization");
+            landingHadProxyAuthorization = context.Request.Headers.ContainsKey("Proxy-Authorization");
+            return Results.Ok("landed");
+        });
+        await sink.StartAsync(TestContext.Current.CancellationToken);
+        port = new Uri(sink.Urls.Single()).Port;
+
+        using var primary = CreateLoopbackSocketsHandler(port);
+        var services = new ServiceCollection();
+        services.AddSingleton<IRouteCatalogAuthority>(authority);
+        services.AddEventStoreRouteCatalog(new ConfigurationBuilder().Build());
+        services.AddHttpClient("isolation")
+            .ConfigurePrimaryHttpMessageHandler(() => primary);
+        using var provider = services.BuildServiceProvider();
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"http://example.com:{port}/start");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "origin-secret");
+        request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBe("\"landed\"");
+        startHost.ShouldBe("example.com");
+        startAuthorization.ShouldBe("Bearer origin-secret");
+        landingHost.ShouldBe("other.example.com");
+        landingHadAuthorization.ShouldBeFalse();
+        landingHadProxyAuthorization.ShouldBeFalse();
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    private static SocketsHttpHandler CreateLoopbackSocketsHandler(int port) => new()
+    {
+        AllowAutoRedirect = true,
+        ConnectCallback = async (_, token) =>
+        {
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                await socket.ConnectAsync(IPAddress.Loopback, port, token).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        },
+    };
 }

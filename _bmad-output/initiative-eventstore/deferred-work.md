@@ -6343,6 +6343,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`
   summary: Classify cross-host ordinary redirect hops before allowing a Dapr invocation to reach the transport.
   evidence: RouteCatalogInvocationHandler.SendOrdinaryAsync calls RequiresCatalogFence only when IsSameHost is true, so localhost to 127.0.0.1/v1.0/invoke/... bypasses the client catalog guard. The file is unchanged from invocation HEAD 52fae16c7463621c82cb7ea266823852640b4738; receiver authorization behavior is not established by this client-side finding.
+  status: done 2026-12-13
+  resolution: Removed the `IsSameHost` gate before `RequiresCatalogFence(request)` in `RouteCatalogInvocationHandler.SendOrdinaryAsync` (and deleted the unused `IsSameHost` helper) so every ordinary redirect hop—same-host, cross-host, loopback alias, protocol-relative, scheme/port change, or multi-hop—is classified and routed through `SendAsync`'s catalog fence before any redirected Dapr invocation or raw actor request can reach the transport, while keeping cross-host `Authorization`/`ProxyAuthorization` stripping and legitimate ordinary cross-host redirects intact. Regression tests added in `CatalogTransportIsolationTests`.
 
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-folders-12-2-bounded-owner-identity.md`

@@ -425,7 +425,7 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
                 request.Content?.Dispose();
                 request.Content = CreateReplayableContent(captured.Bytes, captured.Headers);
             }
-            if (IsSameHost(previous, redirectUri) && RequiresCatalogFence(request))
+            if (RequiresCatalogFence(request))
                 return await SendAsync(request, cancellationToken).ConfigureAwait(false);
             response = await transport.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
@@ -469,9 +469,6 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
         path = null;
         return false;
     }
-
-    private static bool IsSameHost(Uri? current, Uri next) =>
-        current is { IsAbsoluteUri: true } && current.Host.Equals(next.Host, StringComparison.OrdinalIgnoreCase);
 
     private static bool ChangesHostOrScheme(Uri? current, Uri next) =>
         current is { IsAbsoluteUri: true } && (!current.Host.Equals(next.Host, StringComparison.OrdinalIgnoreCase)
