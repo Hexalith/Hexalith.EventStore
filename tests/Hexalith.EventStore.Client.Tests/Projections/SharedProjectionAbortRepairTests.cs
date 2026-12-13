@@ -128,6 +128,9 @@ public sealed class SharedProjectionAbortRepairTests
     [InlineData("bounds")]
     [InlineData("source")]
     [InlineData("overlap")]
+    [InlineData("oversized-original-json")]
+    [InlineData("oversized-source-guards")]
+    [InlineData("too-many-source-guards")]
     [InlineData("completed-without-receipt")]
     [InlineData("reserved-open")]
     public async Task CorruptPersistedRepairStateFailsClosed(string corruption)
@@ -156,6 +159,22 @@ public sealed class SharedProjectionAbortRepairTests
                         request.Values[0].ExpectedETag,
                         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Values[0].OriginalJson!)))),
                 ],
+            },
+            "oversized-original-json" => request with
+            {
+                Values = [request.Values[0] with { OriginalJson = "{\"v\":\"" + new string('a', 262_200) + "\"}" }],
+            },
+            "oversized-source-guards" => request with
+            {
+                SourceGuards = Enumerable.Range(0, 3000)
+                    .Select(i => new SharedProjectionAbortRepairGuard($"guard-{i}", string.Empty, null))
+                    .ToArray(),
+            },
+            "too-many-source-guards" => request with
+            {
+                SourceGuards = Enumerable.Range(0, 4097)
+                    .Select(i => new SharedProjectionAbortRepairGuard($"guard-{i}", string.Empty, null))
+                    .ToArray(),
             },
             _ => request
         };
@@ -517,6 +536,196 @@ public sealed class SharedProjectionAbortRepairTests
         states.EvidenceSaveAttemptCount.ShouldBe(0);
         batches.ExecuteCount.ShouldBe(batchesBefore);
         (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBe(request.Values[0].ExpectedETag);
+    }
+
+    /// <summary>Oversized or malformed-bound abort repair requests are rejected before any store write or epoch mutation.</summary>
+    /// <param name="scenario">The oversized payload scenario.</param>
+    [Theory]
+    [InlineData("oversized-raw-original-json")]
+    [InlineData("escaped-quotes-original-json")]
+    [InlineData("escaped-html-original-json")]
+    [InlineData("escaped-control-original-json")]
+    [InlineData("escaped-non-ascii-original-json")]
+    [InlineData("too-many-values")]
+    [InlineData("too-many-source-guards")]
+    [InlineData("source-guards-exceed-serialized-bytes")]
+    [InlineData("oversized-operation-id")]
+    public async Task OversizedAbortRepairRequestIsRejectedBeforeEpochMutation(string scenario)
+    {
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest validRequest = await RequestAsync(coordinator, s_scope, epoch, 0);
+        SharedProjectionAbortRepairRequest oversized = scenario switch
+        {
+            "oversized-raw-original-json" => validRequest with
+            {
+                Values = [validRequest.Values[0] with { OriginalJson = "{\"v\":\"" + new string('a', 2 * 1024 * 1024) + "\"}" }],
+            },
+            "escaped-quotes-original-json" => validRequest with
+            {
+                // Under 256 KiB chars, but each \" in JSON string payload expands under default encoding past 256 KiB.
+                Values = [validRequest.Values[0] with { OriginalJson = "\"" + string.Concat(Enumerable.Repeat("\\\"", 50_000)) + "\"" }],
+            },
+            "escaped-html-original-json" => validRequest with
+            {
+                // 50,000 '<' chars is ~50 KiB raw, but System.Text.Json encodes each as \u003C (~300 KiB > 256 KiB).
+                Values = [validRequest.Values[0] with { OriginalJson = "\"" + new string('<', 50_000) + "\"" }],
+            },
+            "escaped-control-original-json" => validRequest with
+            {
+                // 50,000 NUL chars inside a raw JSON string expands to 300 KiB as \u0000.
+                Values = [validRequest.Values[0] with { OriginalJson = "\"" + new string('\u0000', 50_000) + "\"" }],
+            },
+            "escaped-non-ascii-original-json" => validRequest with
+            {
+                // 50,000 'é' chars is 50k chars / 100 KiB UTF-8, but System.Text.Json encodes each as \u00E9 (300 KiB > 256 KiB).
+                Values = [validRequest.Values[0] with { OriginalJson = "\"" + new string('é', 50_000) + "\"" }],
+            },
+            "too-many-values" => validRequest with
+            {
+                Values = Enumerable.Range(0, 10_000)
+                    .Select(i => new SharedProjectionAbortRepairValue($"metadata-{i}", string.Empty, null))
+                    .ToArray(),
+            },
+            "too-many-source-guards" => validRequest with
+            {
+                SourceGuards = Enumerable.Range(0, 100_000)
+                    .Select(i => new SharedProjectionAbortRepairGuard($"guard-{i}", string.Empty, null))
+                    .ToArray(),
+            },
+            "source-guards-exceed-serialized-bytes" => validRequest with
+            {
+                // Within the 4,096 count limit and well under 256 KiB of raw string bytes,
+                // but JSON object serialization exceeds 256 KiB and is stopped by the bounded stream.
+                SourceGuards = Enumerable.Range(0, 3_000)
+                    .Select(i => new SharedProjectionAbortRepairGuard($"g-{i}", string.Empty, null))
+                    .ToArray(),
+            },
+            "oversized-operation-id" => validRequest with
+            {
+                OperationId = new string('x', 1024 * 1024),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
+        };
+
+        ReadModelEntry<SharedProjectionEpochState> beforeEpoch = await store.GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey);
+        string? metadataETagBefore = (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag;
+        string? indexETagBefore = (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "index")).ETag;
+        int savesBefore = states.SaveCount;
+        int batchesBefore = batches.ExecuteCount;
+
+        ArgumentException ex = await Should.ThrowAsync<ArgumentException>(
+            () => coordinator.RepairAbortMetadataAsync(s_scope, oversized));
+        ex.ParamName.ShouldBe("request");
+
+        states.SaveCount.ShouldBe(savesBefore);
+        batches.ExecuteCount.ShouldBe(batchesBefore);
+
+        ReadModelEntry<SharedProjectionEpochState> afterEpoch = await store.GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey);
+        afterEpoch.ETag.ShouldBe(beforeEpoch.ETag);
+        afterEpoch.Value.ShouldNotBeNull().AbortRepair.ShouldBeNull();
+        afterEpoch.Value.AbortRepairCompleted.ShouldBeFalse();
+        afterEpoch.Value.Phase.ShouldBe(SharedProjectionEpochPhase.Aborting);
+        (await store.GetAsync<SharedProjectionAbortRepairReceipt>(s_scope.StoreName, s_scope.StateKey + ":abort-repair:" + epoch)).Value.ShouldBeNull();
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBe(metadataETagBefore);
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "index")).ETag.ShouldBe(indexETagBefore);
+
+        // The unmutated epoch still accepts a valid repair request and completes abort cleanly.
+        _ = await coordinator.RepairAbortMetadataAsync(s_scope, validRequest);
+        await coordinator.AbortAsync(s_scope, "repair", Fold(coordinator, s_scope));
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+        (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "index")).Value!["value"].ShouldBe(8);
+    }
+
+    /// <summary>Requests serialized at exactly 256 KiB are accepted while 256 KiB + 1 byte is rejected before any store write.</summary>
+    [Fact]
+    public async Task Exact256KiBSerializedBoundaryIsAcceptedAndOneByteOverIsRejected()
+    {
+        const int maxBytes = 256 * 1024;
+        var store = new InMemoryReadModelStore();
+        var states = new AbortRepairFaultStore(store);
+        var batches = new AbortRepairBatchFaultStore(store);
+        var coordinator = new SharedProjectionEpochCoordinator(states, batches);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+
+        // Build a metadata JSON payload sized so the full serialized request is exactly 256 KiB.
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), new Dictionary<string, string> { ["pad"] = string.Empty });
+        SharedProjectionAbortRepairRequest probe = await RequestAsync(coordinator, s_scope, epoch, 0);
+        int baseBytes = JsonSerializer.SerializeToUtf8Bytes(probe).Length;
+        int padLength = maxBytes - baseBytes;
+        padLength.ShouldBeGreaterThan(0);
+
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), new Dictionary<string, string> { ["pad"] = new string('a', padLength) });
+        SharedProjectionAbortRepairRequest exactRequest = await RequestAsync(coordinator, s_scope, epoch, 0);
+        byte[] exactSerialized = JsonSerializer.SerializeToUtf8Bytes(exactRequest);
+        exactSerialized.Length.ShouldBe(maxBytes);
+
+        SharedProjectionAbortRepairRequest oneByteOver = exactRequest with
+        {
+            Values =
+            [
+                exactRequest.Values[0] with
+                {
+                    OriginalJson = "{\"pad\":\"" + new string('a', padLength + 1) + "\"}",
+                },
+            ],
+        };
+        JsonSerializer.SerializeToUtf8Bytes(oneByteOver).Length.ShouldBe(maxBytes + 1);
+
+        int savesBefore = states.SaveCount;
+        int batchesBefore = batches.ExecuteCount;
+        ArgumentException ex = await Should.ThrowAsync<ArgumentException>(
+            () => coordinator.RepairAbortMetadataAsync(s_scope, oneByteOver));
+        ex.ParamName.ShouldBe("request");
+        states.SaveCount.ShouldBe(savesBefore);
+        batches.ExecuteCount.ShouldBe(batchesBefore);
+
+        SharedProjectionAbortRepairReceipt receipt = await coordinator.RepairAbortMetadataAsync(s_scope, exactRequest);
+        receipt.Fingerprint.ShouldBe(Convert.ToHexString(SHA256.HashData(exactSerialized)));
+        (await coordinator.ReadGenerationJsonAsync(s_scope, 0, "metadata")).ETag.ShouldBeNull();
+
+        SharedProjectionAbortRepairReceipt? persisted = await coordinator.GetAbortRepairAsync(s_scope);
+        persisted.ShouldNotBeNull().Fingerprint.ShouldBe(receipt.Fingerprint);
+
+        await coordinator.AbortAsync(s_scope, "repair", Fold(coordinator, s_scope));
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+        (await coordinator.ReadAsync<Dictionary<string, int>>(s_scope, "index")).Value!["value"].ShouldBe(8);
+    }
+
+    /// <summary>Mutating caller-owned request arrays after calling RepairAbortMetadataAsync does not corrupt persisted evidence.</summary>
+    [Fact]
+    public async Task CallerMutationOfRequestArraysAfterRepairDoesNotCorruptPersistedReceipt()
+    {
+        var store = new InMemoryReadModelStore();
+        var coordinator = new SharedProjectionEpochCoordinator(store, store);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "index"), Value(7));
+        long epoch = await BeginAbortAsync(coordinator, s_scope, 1);
+        store.SeedRaw(s_scope.StoreName, s_scope.PhysicalKey(0, "metadata"), Value(99));
+
+        SharedProjectionAbortRepairRequest request = await RequestAsync(coordinator, s_scope, epoch, 0);
+        string originalJson = request.Values[0].OriginalJson!;
+        string originalGuardKey = request.SourceGuards[0].LogicalKey;
+
+        SharedProjectionAbortRepairReceipt receipt = await coordinator.RepairAbortMetadataAsync(s_scope, request);
+
+        request.Values[0] = new("tampered-value", string.Empty, null);
+        request.SourceGuards[0] = new("tampered-guard", string.Empty, null);
+
+        receipt.Request.Values[0].LogicalKey.ShouldBe("metadata");
+        receipt.Request.Values[0].OriginalJson.ShouldBe(originalJson);
+        receipt.Request.SourceGuards[0].LogicalKey.ShouldBe(originalGuardKey);
+
+        SharedProjectionAbortRepairReceipt? stored = await coordinator.GetAbortRepairAsync(s_scope);
+        stored.ShouldNotBeNull().Fingerprint.ShouldBe(receipt.Fingerprint);
+        stored.Request.Values[0].LogicalKey.ShouldBe("metadata");
+        stored.Request.SourceGuards[0].LogicalKey.ShouldBe(originalGuardKey);
     }
 
     private static SharedProjectionAbortRepairReceipt CreateReceipt(SharedProjectionAbortRepairRequest request)

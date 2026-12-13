@@ -6252,6 +6252,8 @@ status: open
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Apply certified abort-repair request bounds before cloning or serializing the whole request.
   evidence: Final review R6B3: RepairAbortMetadataAsync serializes/deserializes before IsValidAbortRepairRequest enforces 256 KiB, so oversized OriginalJson/guard collections allocate an unbounded duplicate first. Independent recovery API; use early shape/size checks and bounded serialization.
+  status: done 2026-12-13
+  resolution: Added early O(1) shape, token/ETag/collection count, and conservative JSON-escaped byte lower-bound checks plus bounded `ArrayPool`-backed serialization (`BoundedUtf8Stream` / `BoundedUtf8StreamLimitExceededException`) capped at 256 KiB in `SharedProjectionEpochCoordinator.AbortRepair.cs` (`TryNormalizeAbortRepairRequest`, `TryValidateAbortRepairRequestFingerprint`, `TrySnapshotAndValidateAbortRepairShape`) before any full serialization, cloning, or `JsonNode.Parse`, while preserving defensive array/JSON snapshotting, exact 256 KiB boundary semantics, and SHA-256 fingerprint computation for both incoming requests and persisted receipts. Added unit and regression tests in `BoundedUtf8StreamTests` and `SharedProjectionAbortRepairTests`.
 
 - source_spec: `spec-5-12-route-and-idempotency-catalog-schema-codec-and-envelope.md`
   summary: Validate persisted content task seals and quiesced fences before accepting a loaded ledger.
