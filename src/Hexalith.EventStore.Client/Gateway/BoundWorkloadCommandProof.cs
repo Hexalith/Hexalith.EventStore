@@ -12,12 +12,15 @@ public static class BoundWorkloadCommandProof
     /// <summary>The request header carrying the signed command binding.</summary>
     public const string HeaderName = "X-Hexalith-Bound-Workload-Command-Proof";
 
+    /// <summary>The signed purpose discriminator for bound workload-command proofs.</summary>
+    internal const string Purpose = "bound-workload-command";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     /// <summary>Issues a short-lived proof for one exact command and represented principal.</summary>
     public static string Issue(BoundWorkloadCommandRequest request, string caller,
         string privateKeyPkcs8Base64, DateTimeOffset now)
-        => BoundStreamReadProof.Issue(Scope(request), caller, privateKeyPkcs8Base64, now);
+        => BoundStreamReadProof.IssueForPurpose(Scope(request), Purpose, caller, privateKeyPkcs8Base64, now);
 
     /// <summary>Verifies the exact command, principal, and authenticated caller.</summary>
     public static bool Verify(BoundWorkloadCommandRequest request, string? proof, string caller,
@@ -25,7 +28,7 @@ public static class BoundWorkloadCommandProof
     {
         try
         {
-            return BoundStreamReadProof.Verify(proof, Scope(request), caller, publicKeySpkiBase64, now);
+            return BoundStreamReadProof.VerifyForPurpose(proof, Scope(request), Purpose, caller, publicKeySpkiBase64, now);
         }
         catch (ArgumentException)
         {

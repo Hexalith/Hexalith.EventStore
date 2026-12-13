@@ -12,11 +12,14 @@ public static class BoundOwnerQueryProof
     /// <summary>The request header carrying the signed authority query binding.</summary>
     public const string HeaderName = "X-Hexalith-Bound-Owner-Query-Proof";
 
+    /// <summary>The signed purpose discriminator for bound owner-query proofs.</summary>
+    internal const string Purpose = "bound-owner-query";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     /// <summary>Signs the complete query and its bound requester.</summary>
     public static string Issue(BoundOwnerQueryRequest request, string caller, string privateKeyPkcs8Base64, DateTimeOffset now)
-        => BoundStreamReadProof.Issue(Scope(request), caller, privateKeyPkcs8Base64, now);
+        => BoundStreamReadProof.IssueForPurpose(Scope(request), Purpose, caller, privateKeyPkcs8Base64, now);
 
     /// <summary>Verifies the exact query and requester against the authenticated caller key.</summary>
     public static bool Verify(BoundOwnerQueryRequest request, string? proof, string caller,
@@ -24,7 +27,7 @@ public static class BoundOwnerQueryProof
     {
         try
         {
-            return BoundStreamReadProof.Verify(proof, Scope(request), caller, publicKeySpkiBase64, now);
+            return BoundStreamReadProof.VerifyForPurpose(proof, Scope(request), Purpose, caller, publicKeySpkiBase64, now);
         }
         catch (ArgumentException)
         {

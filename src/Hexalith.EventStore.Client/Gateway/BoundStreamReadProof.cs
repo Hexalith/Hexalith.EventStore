@@ -12,13 +12,30 @@ public static class BoundStreamReadProof
     /// <summary>The request header carrying the short-lived resource proof.</summary>
     public const string HeaderName = "X-Hexalith-Bound-Stream-Read-Proof";
 
+    /// <summary>The signed purpose discriminator for bound stream-read proofs.</summary>
+    internal const string Purpose = "bound-stream-read";
+
     private const int MaximumLength = 8192;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     /// <summary>Issues a thirty-second RSA proof for one caller, tenant, domain and aggregate.</summary>
     public static string Issue(StreamReadRequest request, string caller, string privateKeyPkcs8Base64, DateTimeOffset now)
+        => IssueForPurpose(request, Purpose, caller, privateKeyPkcs8Base64, now);
+
+    /// <summary>Checks the signature, freshness and every exact request binding.</summary>
+    public static bool Verify(string? proof, StreamReadRequest request, string caller, string? publicKeySpkiBase64, DateTimeOffset now)
+        => VerifyForPurpose(proof, request, Purpose, caller, publicKeySpkiBase64, now);
+
+    /// <summary>Issues a thirty-second domain-separated RSA proof for an explicit purpose and scope.</summary>
+    internal static string IssueForPurpose(
+        StreamReadRequest request,
+        string purpose,
+        string caller,
+        string privateKeyPkcs8Base64,
+        DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
         ArgumentException.ThrowIfNullOrWhiteSpace(caller);
         ArgumentException.ThrowIfNullOrWhiteSpace(privateKeyPkcs8Base64);
         if (now.Offset != TimeSpan.Zero || !ValidScope(request))
@@ -33,18 +50,32 @@ public static class BoundStreamReadProof
             throw new ArgumentException("The bound stream read key must be at least 2048 bits.", nameof(privateKeyPkcs8Base64));
         }
 
-        var payload = new ProofPayload(1, caller, request.Tenant, request.Domain, request.AggregateId!,
-            now.ToUnixTimeSeconds(), now.AddSeconds(30).ToUnixTimeSeconds(),
+        var payload = new BoundProofPayload(
+            1,
+            purpose,
+            caller,
+            request.Tenant,
+            request.Domain,
+            request.AggregateId!,
+            now.ToUnixTimeSeconds(),
+            now.AddSeconds(30).ToUnixTimeSeconds(),
             Convert.ToHexString(RandomNumberGenerator.GetBytes(16)));
         string body = Base64UrlEncode(JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions));
         string signature = Base64UrlEncode(rsa.SignData(Encoding.ASCII.GetBytes(body), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
         return $"{body}.{signature}";
     }
 
-    /// <summary>Checks the signature, freshness and every exact request binding.</summary>
-    public static bool Verify(string? proof, StreamReadRequest request, string caller, string? publicKeySpkiBase64, DateTimeOffset now)
+    /// <summary>Checks the signature, freshness, explicit purpose discriminator, and every exact request binding.</summary>
+    internal static bool VerifyForPurpose(
+        string? proof,
+        StreamReadRequest request,
+        string expectedPurpose,
+        string caller,
+        string? publicKeySpkiBase64,
+        DateTimeOffset now)
     {
         if (string.IsNullOrWhiteSpace(proof) || proof.Length > MaximumLength || request is null ||
+            string.IsNullOrWhiteSpace(expectedPurpose) ||
             string.IsNullOrWhiteSpace(caller) || string.IsNullOrWhiteSpace(publicKeySpkiBase64) ||
             now.Offset != TimeSpan.Zero || !ValidScope(request))
         {
@@ -54,14 +85,22 @@ public static class BoundStreamReadProof
         try
         {
             string[] parts = proof.Split('.');
-            if (parts.Length != 2 || parts.Any(static part => part.Length == 0)) { return false; }
+            if (parts.Length != 2 || parts.Any(static part => part.Length == 0))
+            {
+                return false;
+            }
+
             byte[] body = Base64UrlDecode(parts[0]);
-            ProofPayload? payload = JsonSerializer.Deserialize<ProofPayload>(body, JsonOptions);
-            if (payload is null || payload.Version != 1 || payload.Caller != caller ||
-                payload.Tenant != request.Tenant || payload.Domain != request.Domain ||
-                payload.AggregateId != request.AggregateId ||
+            BoundProofPayload? payload = JsonSerializer.Deserialize<BoundProofPayload>(body, JsonOptions);
+            if (payload is null || payload.Version != 1 ||
+                string.IsNullOrWhiteSpace(payload.Purpose) ||
+                !string.Equals(payload.Purpose, expectedPurpose, StringComparison.Ordinal) ||
+                !string.Equals(payload.Caller, caller, StringComparison.Ordinal) ||
+                !string.Equals(payload.Tenant, request.Tenant, StringComparison.Ordinal) ||
+                !string.Equals(payload.Domain, request.Domain, StringComparison.Ordinal) ||
+                !string.Equals(payload.AggregateId, request.AggregateId, StringComparison.Ordinal) ||
                 payload.Nonce is not { Length: 32 } || !payload.Nonce.All(Uri.IsHexDigit) ||
-                payload.ExpiresAt <= payload.IssuedAt || payload.ExpiresAt - payload.IssuedAt > 30 ||
+                payload.ExpiresAt <= payload.IssuedAt || (decimal)payload.ExpiresAt - payload.IssuedAt > 30 ||
                 payload.IssuedAt > now.ToUnixTimeSeconds() + 5 ||
                 payload.ExpiresAt <= now.ToUnixTimeSeconds())
             {
@@ -70,8 +109,11 @@ public static class BoundStreamReadProof
 
             using RSA rsa = RSA.Create();
             rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKeySpkiBase64), out _);
-            return rsa.KeySize >= 2048 && rsa.VerifyData(Encoding.ASCII.GetBytes(parts[0]),
-                Base64UrlDecode(parts[1]), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            return rsa.KeySize >= 2048 && rsa.VerifyData(
+                Encoding.ASCII.GetBytes(parts[0]),
+                Base64UrlDecode(parts[1]),
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1);
         }
         catch (Exception exception) when (exception is ArgumentException or FormatException or JsonException or CryptographicException)
         {
@@ -92,7 +134,4 @@ public static class BoundStreamReadProof
         string base64 = value.Replace('-', '+').Replace('_', '/');
         return Convert.FromBase64String(base64.PadRight((base64.Length + 3) / 4 * 4, '='));
     }
-
-    private sealed record ProofPayload(int Version, string Caller, string Tenant, string Domain, string AggregateId,
-        long IssuedAt, long ExpiresAt, string Nonce);
 }
