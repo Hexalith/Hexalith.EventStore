@@ -19,6 +19,9 @@ public sealed class ProjectionDispatchOptions {
     /// <summary>The default maximum number of events accepted by the direct rebuild endpoint.</summary>
     public const int DefaultMaxRebuildEventCount = 10_000;
 
+    /// <summary>The default maximum total decoded event bytes materialized for one non-streamed rebuild.</summary>
+    public const long DefaultMaxRebuildDecodedBytes = 64L * 1024 * 1024;
+
     /// <summary>The default maximum authoritative aggregate entries accepted by one shared rebuild.</summary>
     public const int DefaultMaxSharedRebuildAggregateCount = 10_000;
 
@@ -48,6 +51,9 @@ public sealed class ProjectionDispatchOptions {
 
     /// <summary>Gets or sets the maximum complete-prefix event count accepted for rebuild.</summary>
     public int MaxRebuildEventCount { get; set; } = DefaultMaxRebuildEventCount;
+
+    /// <summary>Gets or sets the maximum total decoded event bytes materialized for one non-streamed rebuild.</summary>
+    public long MaxRebuildDecodedBytes { get; set; } = DefaultMaxRebuildDecodedBytes;
 
     /// <summary>Gets or sets the maximum authoritative aggregate entries accepted by one shared rebuild.</summary>
     public int MaxSharedRebuildAggregateCount { get; set; } = DefaultMaxSharedRebuildAggregateCount;
@@ -125,6 +131,7 @@ public sealed class ProjectionDispatchOptions {
             MaxOutcomeEnvelopeBytes,
             GetMinimumOutcomeEnvelopeBytes(MaxOutcomes));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxRebuildEventCount);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxRebuildDecodedBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSharedRebuildAggregateCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSharedRebuildCandidateBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxRetryAttempts);

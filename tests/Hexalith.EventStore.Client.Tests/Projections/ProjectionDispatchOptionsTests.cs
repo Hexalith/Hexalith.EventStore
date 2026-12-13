@@ -13,6 +13,8 @@ public class ProjectionDispatchOptionsTests {
         options.MaxOutcomes.ShouldBe(32);
         options.MaxReasonCodeBytes.ShouldBe(128);
         options.MaxOutcomeEnvelopeBytes.ShouldBe(1_048_576);
+        options.MaxRebuildEventCount.ShouldBe(10_000);
+        options.MaxRebuildDecodedBytes.ShouldBe(64L * 1024 * 1024);
         options.MaxRetryAttempts.ShouldBe(8);
         options.RetryBaseDelay.ShouldBe(TimeSpan.FromSeconds(1));
         options.RetryMaxDelay.ShouldBe(TimeSpan.FromMinutes(5));
@@ -26,6 +28,8 @@ public class ProjectionDispatchOptionsTests {
         options => options.MaxOutcomes = 0,
         options => options.MaxReasonCodeBytes = 0,
         options => options.MaxOutcomeEnvelopeBytes = 0,
+        options => options.MaxRebuildEventCount = 0,
+        options => options.MaxRebuildDecodedBytes = 0,
         options => options.MaxRetryAttempts = 0,
         options => options.RetryBaseDelay = TimeSpan.Zero,
         options => options.RetryMaxDelay = TimeSpan.Zero,

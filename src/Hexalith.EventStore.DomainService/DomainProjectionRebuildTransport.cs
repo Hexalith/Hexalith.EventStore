@@ -17,6 +17,9 @@ internal static class DomainProjectionRebuildTransport
 {
     private const int PartBytes = ProjectionRebuildTransportReference.PartBytes;
     private const int MaximumParts = ProjectionRebuildTransportReference.MaximumParts;
+    private const long MaximumTransportWireBytes = (long)MaximumParts * PartBytes;
+    private const long PerEventWireFramingOverheadBytes = 512L;
+    private const long ResolveWireEnvelopeOverheadBytes = 4096L;
     private static readonly JsonSerializerOptions s_json = new(JsonSerializerDefaults.Web);
 
     internal static async Task StoreAsync(IServiceProvider services,
@@ -54,19 +57,58 @@ internal static class DomainProjectionRebuildTransport
         ProjectionDispatchRequest header, ProjectionDispatchOptions options,
         DomainProjectionIdentityOptions identity, CancellationToken cancellationToken)
     {
-        if (header.RebuildTransport is null) return header;
+        if (header.RebuildTransport is null)
+        {
+            return header;
+        }
+
         string storeName = ValidateAndGetStore(services, header, options, identity);
+        long maxWireBytes = ComputeMaxResolveWireBytes(options);
+        if (header.RebuildTransport.PartCount > maxWireBytes)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+
         IReadModelStore store = services.GetRequiredService<IReadModelStore>();
-        using var stream = new PartReadStream(store, storeName, header);
-        ProjectionEventDto[] events = await JsonSerializer.DeserializeAsync<ProjectionEventDto[]>(
-            stream, s_json, cancellationToken).ConfigureAwait(false)
-            ?? throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        using var stream = new PartReadStream(store, storeName, header, maxWireBytes);
+        var events = new List<ProjectionEventDto>();
+        long decodedBytes = 0;
+        IAsyncEnumerator<ProjectionEventDto?> enumerator = JsonSerializer
+            .DeserializeAsyncEnumerable<ProjectionEventDto>(stream, s_json, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+        try
+        {
+            while (await MoveNextAdmittedAsync(enumerator).ConfigureAwait(false))
+            {
+                ProjectionEventDto? item = enumerator.Current;
+                if (item is null || item.Payload is null || events.Count >= options.MaxRebuildEventCount)
+                {
+                    throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                }
+
+                long eventBytes = MeasureDecodedBytes(item);
+                if (eventBytes > options.MaxRebuildDecodedBytes - decodedBytes)
+                {
+                    throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                }
+
+                DomainProjectionEvolutionAdmission.RequireLegacyEvents([item]);
+                decodedBytes += eventBytes;
+                events.Add(item);
+            }
+        }
+        finally
+        {
+            await enumerator.DisposeAsync().ConfigureAwait(false);
+        }
+
         await stream.CompleteAsync(cancellationToken).ConfigureAwait(false);
         if (!StringComparer.Ordinal.Equals(stream.Digest, header.RebuildTransport.Digest))
+        {
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
-        if (events.Length > options.MaxRebuildEventCount)
-            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
-        return header with { Request = header.Request with { Events = events }, RebuildTransport = null };
+        }
+
+        return header with { Request = header.Request with { Events = [.. events] }, RebuildTransport = null };
     }
 
     internal static async IAsyncEnumerable<ProjectionEventDto> ReadEventsAsync(IServiceProvider services,
@@ -75,29 +117,109 @@ internal static class DomainProjectionRebuildTransport
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         string storeName = ValidateAndGetStore(services, header, options, identity);
-        using var stream = new PartReadStream(services.GetRequiredService<IReadModelStore>(), storeName, header);
+        using var stream = new PartReadStream(
+            services.GetRequiredService<IReadModelStore>(),
+            storeName,
+            header,
+            maxWireBytes: null);
         EventPayloadEvolutionRegistry? evolution = services.GetService<EventPayloadEvolutionRegistry>();
         int count = 0;
         string? headMessageId = null;
-        await foreach (ProjectionEventDto? item in JsonSerializer.DeserializeAsyncEnumerable<ProjectionEventDto>(
-            stream, s_json, cancellationToken).ConfigureAwait(false))
+        IAsyncEnumerator<ProjectionEventDto?> enumerator = JsonSerializer
+            .DeserializeAsyncEnumerable<ProjectionEventDto>(stream, s_json, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+        try
         {
-            if (item is null || ++count > options.MaxRebuildEventCount
-                || item.SequenceNumber != count || item.Payload is null
-                || string.IsNullOrWhiteSpace(item.EventTypeName)
-                || string.IsNullOrWhiteSpace(item.SerializationFormat))
-                throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
-            DomainProjectionEvolutionAdmission.RequireLegacyEvents([item]);
-            headMessageId = item.MessageId;
-            yield return DomainProjectionDispatcher.UpcastEvent(evolution, item);
+            while (await MoveNextAdmittedAsync(enumerator).ConfigureAwait(false))
+            {
+                ProjectionEventDto? item = enumerator.Current;
+                if (item is null || ++count > options.MaxRebuildEventCount
+                    || item.SequenceNumber != count || item.Payload is null
+                    || string.IsNullOrWhiteSpace(item.EventTypeName)
+                    || string.IsNullOrWhiteSpace(item.SerializationFormat)
+                    || MeasureDecodedBytes(item) > options.MaxRebuildDecodedBytes)
+                {
+                    throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                }
+
+                DomainProjectionEvolutionAdmission.RequireLegacyEvents([item]);
+                headMessageId = item.MessageId;
+                yield return DomainProjectionDispatcher.UpcastEvent(evolution, item);
+            }
         }
+        finally
+        {
+            await enumerator.DisposeAsync().ConfigureAwait(false);
+        }
+
         await stream.CompleteAsync(cancellationToken).ConfigureAwait(false);
         if (!StringComparer.Ordinal.Equals(stream.Digest, header.RebuildTransport!.Digest))
+        {
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+        }
+
         if (header.Request.RebuildSourceHeadSequence != count
             || header.Request.RebuildSourceHeadMessageId is { } expectedMessageId && expectedMessageId != headMessageId
             || header.Request.RebuildSourceErased != (count == 0))
+        {
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
+    }
+
+    /// <summary>Measures the decoded byte footprint of one deserialized rebuild event.</summary>
+    /// <param name="item">The deserialized event to measure.</param>
+    /// <returns>The total decoded payload, digest, and UTF-8 string byte count.</returns>
+    internal static long MeasureDecodedBytes(ProjectionEventDto item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return checked(
+            (long)(item.Payload?.Length ?? 0)
+            + (item.EffectivePayload?.Length ?? 0)
+            + (item.StoredDigest?.Length ?? 0)
+            + Utf8ByteCount(item.EventTypeName)
+            + Utf8ByteCount(item.SerializationFormat)
+            + Utf8ByteCount(item.CorrelationId)
+            + Utf8ByteCount(item.MessageId)
+            + Utf8ByteCount(item.UserId)
+            + Utf8ByteCount(item.StoredEventContractType)
+            + Utf8ByteCount(item.StoredSerializationFormat)
+            + Utf8ByteCount(item.EffectiveEventContractType)
+            + Utf8ByteCount(item.EffectiveSerializationFormat)
+            + Utf8ByteCount(item.StoredEventTypeName)
+            + Utf8ByteCount(item.RegistryFingerprint));
+    }
+
+    /// <summary>Computes the maximum admitted raw wire bytes for one materialized rebuild transport stream.</summary>
+    /// <param name="options">The validated projection dispatch options.</param>
+    /// <returns>The maximum raw wire bytes allowed before fail-closed rejection.</returns>
+    internal static long ComputeMaxResolveWireBytes(ProjectionDispatchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        long decodedCeiling = options.MaxRebuildDecodedBytes;
+        long payloadWireBudget = decodedCeiling > MaximumTransportWireBytes / 2
+            ? MaximumTransportWireBytes
+            : decodedCeiling * 2;
+        long framingBudget = Math.Min(
+            MaximumTransportWireBytes,
+            ((long)options.MaxRebuildEventCount * PerEventWireFramingOverheadBytes) + ResolveWireEnvelopeOverheadBytes);
+        return payloadWireBudget > MaximumTransportWireBytes - framingBudget
+            ? MaximumTransportWireBytes
+            : payloadWireBudget + framingBudget;
+    }
+
+    private static long Utf8ByteCount(string? value)
+        => string.IsNullOrEmpty(value) ? 0 : Encoding.UTF8.GetByteCount(value);
+
+    private static async ValueTask<bool> MoveNextAdmittedAsync(IAsyncEnumerator<ProjectionEventDto?> enumerator)
+    {
+        try
+        {
+            return await enumerator.MoveNextAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentOutOfRangeException)
+        {
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+        }
     }
 
     internal static async Task ReclaimAsync(IServiceProvider services, ProjectionDispatchRequest header,
@@ -173,6 +295,8 @@ internal static class DomainProjectionRebuildTransport
     internal static string ValidateAndGetStore(IServiceProvider services, ProjectionDispatchRequest header,
         ProjectionDispatchOptions options, DomainProjectionIdentityOptions identity)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
         if (header.Request is null || header.Request.Events is not { Length: 0 }
             || header.RebuildTransport is not { PartCount: > 0 and <= MaximumParts } reference
             || reference.Digest is not { Length: 64 }
@@ -244,12 +368,17 @@ internal static class DomainProjectionRebuildTransport
         string Key, ReadModelBatchConcurrency Concurrency);
 
     private sealed class PartReadStream(IReadModelStore store, string storeName,
-        ProjectionDispatchRequest header) : Stream
+        ProjectionDispatchRequest header, long? maxWireBytes) : Stream
     {
         private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private byte[]? _part;
         private int _partOffset;
         private int _ordinal;
+        private long _wireBytesRead;
+        private bool _bomDone;
+        private int _bomMatched;
+        private bool _checkedStart;
+        private bool _sawArrayStart;
 
         internal string Digest => Convert.ToHexString(_hash.GetHashAndReset());
 
@@ -262,16 +391,37 @@ internal static class DomainProjectionRebuildTransport
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer,
             CancellationToken cancellationToken = default)
         {
-            if (buffer.IsEmpty) return 0;
+            if (buffer.IsEmpty)
+            {
+                return 0;
+            }
+
             if (_part is null || _partOffset == _part.Length)
             {
-                if (_ordinal == header.RebuildTransport!.PartCount) return 0;
+                if (_ordinal == header.RebuildTransport!.PartCount)
+                {
+                    return 0;
+                }
+
                 ProjectionRebuildTransportPartRequest? stored = (await store
                     .GetAsync<DomainProjectionStoredReplayPart>(storeName, Key(header, _ordinal),
                         cancellationToken).ConfigureAwait(false)).Value?.Restore();
                 if (stored is null || stored.Ordinal != _ordinal || !HeaderMatches(stored.Header, header)
                     || stored.Data is null || stored.Data.Length == 0 || stored.Data.Length > PartBytes)
+                {
                     throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryGap);
+                }
+
+                if (maxWireBytes is { } wireLimit)
+                {
+                    long remainingPartsMinimum = header.RebuildTransport.PartCount - _ordinal - 1;
+                    if (stored.Data.Length > wireLimit - _wireBytesRead - remainingPartsMinimum)
+                    {
+                        throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                    }
+                }
+
+                _wireBytesRead += stored.Data.Length;
                 _part = stored.Data;
                 _partOffset = 0;
                 _ordinal++;
@@ -279,6 +429,11 @@ internal static class DomainProjectionRebuildTransport
 
             int count = Math.Min(buffer.Length, _part.Length - _partOffset);
             ReadOnlySpan<byte> bytes = _part.AsSpan(_partOffset, count);
+            if (!_checkedStart)
+            {
+                InspectArrayStart(bytes);
+            }
+
             bytes.CopyTo(buffer.Span);
             _hash.AppendData(bytes);
             _partOffset += count;
@@ -288,8 +443,91 @@ internal static class DomainProjectionRebuildTransport
         internal async Task CompleteAsync(CancellationToken cancellationToken)
         {
             byte[] buffer = new byte[8192];
-            while (await ReadAsync(buffer, cancellationToken).ConfigureAwait(false) != 0) { }
+            while (true)
+            {
+                int read = await ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                for (int index = 0; index < read; index++)
+                {
+                    if (!IsJsonWhitespace(buffer[index]))
+                    {
+                        throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                    }
+                }
+            }
+
+            if (!_sawArrayStart)
+            {
+                throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+            }
         }
+
+        private void InspectArrayStart(ReadOnlySpan<byte> bytes)
+        {
+            int index = 0;
+            if (!_bomDone)
+            {
+                while (index < bytes.Length && _bomMatched < 3)
+                {
+                    byte expected = _bomMatched switch
+                    {
+                        0 => 0xEF,
+                        1 => 0xBB,
+                        _ => 0xBF,
+                    };
+                    if (bytes[index] == expected)
+                    {
+                        _bomMatched++;
+                        index++;
+                    }
+                    else
+                    {
+                        if (_bomMatched > 0)
+                        {
+                            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                        }
+
+                        _bomDone = true;
+                        break;
+                    }
+                }
+
+                if (_bomMatched == 3)
+                {
+                    _bomDone = true;
+                }
+
+                if (!_bomDone)
+                {
+                    return;
+                }
+            }
+
+            for (; index < bytes.Length; index++)
+            {
+                byte current = bytes[index];
+                if (IsJsonWhitespace(current))
+                {
+                    continue;
+                }
+
+                _checkedStart = true;
+                if (current != (byte)'[')
+                {
+                    throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
+                }
+
+                _sawArrayStart = true;
+                return;
+            }
+        }
+
+        private static bool IsJsonWhitespace(byte value)
+            => value is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
 
         public override int Read(byte[] buffer, int offset, int count) =>
             throw new NotSupportedException();
@@ -300,7 +538,11 @@ internal static class DomainProjectionRebuildTransport
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _hash.Dispose();
+            if (disposing)
+            {
+                _hash.Dispose();
+            }
+
             base.Dispose(disposing);
         }
     }
