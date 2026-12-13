@@ -138,9 +138,11 @@ internal sealed class ReminderCoordinator
         }
 
         string key = ReminderStateKeys.Item(_options.ActorTypeName, actorId);
-        (ReminderItemState? stored, string? etag) = await LoadAsync(key, actorId, cancellationToken).ConfigureAwait(false);
+        ReminderItemState? stored = null;
         try
         {
+            string? etag;
+            (stored, etag) = await LoadAsync(key, actorId, cancellationToken).ConfigureAwait(false);
             DateTimeOffset now = _time.GetUtcNow();
             if (stored is not null && !IsSameTarget(stored, target))
             {
@@ -163,7 +165,16 @@ internal sealed class ReminderCoordinator
         catch (ReminderFailClosedException exception)
         {
             ReminderLog.FailedClosed(_logger, actorId, exception.ReasonCode, exception.GetType().Name);
-            (ReminderItemState? current, _) = await LoadAsync(key, actorId, cancellationToken).ConfigureAwait(false);
+            (bool reloaded, ReminderItemState? current) = await TryReloadOnFailClosedAsync(key, actorId, cancellationToken)
+                .ConfigureAwait(false);
+            if (!reloaded)
+            {
+                _ = await TryEnsureDiscoveryOnFailClosedAsync(stored, target, actorId, cancellationToken)
+                    .ConfigureAwait(false);
+                RecordFailClosedStatus(actorId, stored);
+                throw;
+            }
+
             if (current is null || !HasWork(current))
             {
                 // Nothing durable holds this item yet, so no index entry or pass can rediscover it: surface the
@@ -173,10 +184,16 @@ internal sealed class ReminderCoordinator
 
             // A failure after an earlier successful state write must be judged from the durable state now, not
             // the snapshot loaded at the start of this turn. Re-ensure discovery before acknowledging it.
-            var currentTarget = new ReminderTarget(current.Tenant, current.Domain, current.Aggregate);
-            await _index.EnsureCandidateAsync(currentTarget, actorId, cancellationToken).ConfigureAwait(false);
             int unresolved = Math.Max(current.Entries.Count(static e => e.Status != ReminderEntryStatus.Quarantined), 1);
             int quarantined = CountQuarantined(current);
+            if (!TryGetDiscoverableTarget(current, actorId, out ReminderTarget? currentTarget)
+                || !await TryEnsureCandidateOnFailClosedAsync(currentTarget, actorId, cancellationToken)
+                    .ConfigureAwait(false))
+            {
+                _status.RecordItem(actorId, unresolved, quarantined);
+                throw;
+            }
+
             _status.RecordItem(actorId, unresolved, quarantined);
             return new ReminderConvergenceResult(0, 0, 0, unresolved, quarantined);
         }
@@ -1717,6 +1734,67 @@ internal sealed class ReminderCoordinator
             _status.RecordItem(actorId, Math.Max(CountUnresolved(state), 1), CountQuarantined(state));
             throw;
         }
+    }
+
+    private async Task<(bool Reloaded, ReminderItemState? State)> TryReloadOnFailClosedAsync(
+        string key,
+        string actorId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            (ReminderItemState? current, _) = await LoadAsync(key, actorId, cancellationToken).ConfigureAwait(false);
+            return (true, current);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return (false, null);
+        }
+    }
+
+    private async Task<bool> TryEnsureCandidateOnFailClosedAsync(
+        ReminderTarget target,
+        string actorId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _index.EnsureCandidateAsync(target, actorId, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private Task<bool> TryEnsureDiscoveryOnFailClosedAsync(
+        ReminderItemState? state,
+        ReminderTarget fallbackTarget,
+        string actorId,
+        CancellationToken cancellationToken)
+    {
+        ReminderTarget discoveryTarget = state is not null && TryGetDiscoverableTarget(state, actorId, out ReminderTarget? storedTarget)
+            ? storedTarget
+            : fallbackTarget;
+        return TryEnsureCandidateOnFailClosedAsync(discoveryTarget, actorId, cancellationToken);
+    }
+
+    private void RecordFailClosedStatus(string actorId, ReminderItemState? state)
+    {
+        int unresolved = state is null
+            ? 1
+            : Math.Max(state.Entries.Count(static e => e.Status != ReminderEntryStatus.Quarantined), 1);
+        int quarantined = CountQuarantined(state);
+        _status.RecordItem(actorId, unresolved, quarantined);
     }
 
     private async Task<(ReminderItemState? State, string? ETag)> LoadAsync(

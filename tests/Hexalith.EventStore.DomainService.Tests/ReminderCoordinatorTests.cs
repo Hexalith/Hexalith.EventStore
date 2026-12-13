@@ -2466,16 +2466,339 @@ public sealed class ReminderCoordinatorTests
         harness.Disposition(actorId, record.EvidenceDigest).ShouldNotBeNull().RecordedAt.ShouldBe(initialTime);
     }
 
+    /// <summary>
+    /// A transient compare-and-swap conflict during the initial <c>LoadAsync</c> repair write enters
+    /// <c>ConvergeAsync</c>'s fail-closed handling: it logs <c>FailedClosed</c> with <c>state-conflict</c>,
+    /// re-ensures discovery, updates readiness status, and acknowledges the repaired durable state.
+    /// </summary>
+    [Fact]
+    public async Task InitialLoadRepairTransientConflictIsHandledByFailClosedRecovery()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        string itemKey = ReminderStateKeys.Item(harness.Options.ActorTypeName, actorId);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        // Seed a corrupt persisted entry that forces LoadAsync to perform a repair write, and clear discovery.
+        ReminderItemState original = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry corrupt = original.Entries.Single() with { SourceSequence = 0 };
+        harness.SeedItemState(actorId, original with { Entries = [corrupt] });
+        await harness.CreateIndex().RemoveCandidateAsync(Item, actorId, CancellationToken.None);
+        harness.Candidates().ShouldBeEmpty();
+
+        int itemTrySaves = 0;
+        harness.CoordinatorStore.RejectTrySave = key => key == itemKey && ++itemTrySaves == 1;
+        var status = new ReminderRuntimeStatus();
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        ReminderConvergenceResult result = await CreateLoggedCoordinator(harness, logger, status: status)
+            .ConvergeAsync(actorId, Item, harness.SchedulerFor(actorId), CancellationToken.None);
+
+        result.ShouldBe(new ReminderConvergenceResult(0, 0, 0, 1, 1));
+        itemTrySaves.ShouldBe(2);
+        var entry = logger.Entries.Single(static e => e.EventId.Id == 200214);
+        entry.Level.ShouldBe(LogLevel.Warning);
+        entry.Fields["ActorId"].ShouldBe(actorId);
+        entry.Fields["ReasonCode"].ShouldBe("state-conflict");
+        entry.Fields["ExceptionType"].ShouldBe(nameof(ReminderFailClosedException));
+        harness.Candidates().ShouldHaveSingleItem().ActorId.ShouldBe(actorId);
+        status.Snapshot().UnresolvedItems.ShouldBe(1);
+        status.Snapshot().Unresolved.ShouldBe(1);
+        status.Snapshot().Quarantined.ShouldBe(1);
+        harness.ItemState(actorId).ShouldNotBeNull().Quarantine.ShouldHaveSingleItem().ReasonCode.ShouldBe("stored-entry-invalid");
+    }
+
+    /// <summary>
+    /// A persistent compare-and-swap conflict on the initial <c>LoadAsync</c> repair write (so catch-block reload
+    /// also fails) still logs <c>FailedClosed</c> once with <c>state-conflict</c>, re-ensures discovery, updates
+    /// readiness status, and rethrows <c>state-conflict</c>.
+    /// </summary>
+    [Fact]
+    public async Task InitialLoadRepairPersistentConflictLogsEnsuresDiscoveryUpdatesStatusAndRethrows()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        string itemKey = ReminderStateKeys.Item(harness.Options.ActorTypeName, actorId);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderItemState original = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry corrupt = original.Entries.Single() with { SourceSequence = 0 };
+        harness.SeedItemState(actorId, original with { Entries = [corrupt] });
+        await harness.CreateIndex().RemoveCandidateAsync(Item, actorId, CancellationToken.None);
+        harness.Candidates().ShouldBeEmpty();
+
+        int itemTrySaves = 0;
+        harness.CoordinatorStore.RejectTrySave = key =>
+        {
+            if (key == itemKey)
+            {
+                itemTrySaves++;
+                return true;
+            }
+
+            return false;
+        };
+
+        var status = new ReminderRuntimeStatus();
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        ReminderFailClosedException failure = await Should.ThrowAsync<ReminderFailClosedException>(() =>
+            CreateLoggedCoordinator(harness, logger, status: status)
+                .ConvergeAsync(actorId, Item, harness.SchedulerFor(actorId), CancellationToken.None));
+
+        failure.ReasonCode.ShouldBe("state-conflict");
+        itemTrySaves.ShouldBe(2);
+        var entry = logger.Entries.Single(static e => e.EventId.Id == 200214);
+        entry.Level.ShouldBe(LogLevel.Warning);
+        entry.Fields["ActorId"].ShouldBe(actorId);
+        entry.Fields["ReasonCode"].ShouldBe("state-conflict");
+        entry.Fields["ExceptionType"].ShouldBe(nameof(ReminderFailClosedException));
+        harness.Candidates().ShouldHaveSingleItem().ActorId.ShouldBe(actorId);
+        status.Snapshot().UnresolvedItems.ShouldBe(1);
+        status.Snapshot().Unresolved.ShouldBe(1);
+        harness.ItemState(actorId).ShouldNotBeNull().Entries.ShouldHaveSingleItem().SourceSequence.ShouldBe(0);
+    }
+
+    /// <summary>
+    /// When the reload inside <c>ConvergeAsync</c>'s fail-closed catch fails (either with a repair
+    /// <c>state-conflict</c> or an operational store error), the original reason code is preserved,
+    /// <c>FailedClosed</c> is logged once with the original reason, discovery is re-ensured, and readiness is updated.
+    /// </summary>
+    /// <param name="conflictOnRepair">
+    /// <see langword="true"/> to fail the catch-block reload with a repair <c>state-conflict</c>;
+    /// <see langword="false"/> to fail it with an operational store read exception.
+    /// </param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailClosedReloadFailurePreservesOriginalReasonCode(bool conflictOnRepair)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        string itemKey = ReminderStateKeys.Item(harness.Options.ActorTypeName, actorId);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        // Remove the candidate so we prove fallback discovery re-ensure restores it.
+        await harness.CreateIndex().RemoveCandidateAsync(Item, actorId, CancellationToken.None);
+        harness.Candidates().ShouldBeEmpty();
+
+        ReminderItemState validStored = harness.ItemState(actorId).ShouldNotBeNull();
+        harness.Source.ReturnNull = true;
+
+        int itemReads = 0;
+        harness.CoordinatorStore.BeforeReadAsync = key =>
+        {
+            if (key == itemKey && ++itemReads == 2)
+            {
+                if (conflictOnRepair)
+                {
+                    ReminderEntry corrupt = validStored.Entries.Single() with { SourceSequence = 0 };
+                    harness.SeedItemState(actorId, validStored with { Entries = [corrupt] });
+                    harness.CoordinatorStore.RejectTrySave = saveKey => saveKey == itemKey;
+                }
+                else
+                {
+                    throw new InvalidOperationException("Synthetic reload store outage.");
+                }
+            }
+
+            return Task.CompletedTask;
+        };
+
+        var status = new ReminderRuntimeStatus();
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+
+        ReminderFailClosedException failure = await Should.ThrowAsync<ReminderFailClosedException>(() =>
+            CreateLoggedCoordinator(harness, logger, status: status)
+                .ConvergeAsync(actorId, Item, harness.SchedulerFor(actorId), CancellationToken.None));
+
+        failure.ReasonCode.ShouldBe("source-unavailable");
+        itemReads.ShouldBe(2);
+        var entry = logger.Entries.Single(static e => e.EventId.Id == 200214);
+        entry.Level.ShouldBe(LogLevel.Warning);
+        entry.Fields["ActorId"].ShouldBe(actorId);
+        entry.Fields["ReasonCode"].ShouldBe("source-unavailable");
+        entry.Fields["ExceptionType"].ShouldBe(nameof(ReminderFailClosedException));
+        harness.Candidates().ShouldHaveSingleItem().ActorId.ShouldBe(actorId);
+        status.Snapshot().UnresolvedItems.ShouldBe(1);
+        status.Snapshot().Unresolved.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// When discovery re-ensure fails inside <c>ConvergeAsync</c>'s fail-closed catch (due to capacity, CAS conflict,
+    /// corrupt index, operational store error, or a non-caller timeout), the original reason code is preserved,
+    /// <c>FailedClosed</c> is logged once with the original reason, and readiness status is still recorded.
+    /// </summary>
+    /// <param name="failureMode">The secondary failure mode injected into <c>EnsureCandidateAsync</c>.</param>
+    [Theory]
+    [InlineData("index-capacity")]
+    [InlineData("index-conflict")]
+    [InlineData("index-registry-invalid")]
+    [InlineData("store-error")]
+    [InlineData("non-caller-timeout")]
+    public async Task FailClosedDiscoveryReensureFailurePreservesOriginalReasonCode(string failureMode)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        // Remove Item from discovery so EnsureCandidateAsync must write during catch-block recovery.
+        await harness.CreateIndex().RemoveCandidateAsync(Item, actorId, CancellationToken.None);
+        harness.Candidates().ShouldBeEmpty();
+
+        var indexStore = new DispositionFailingReadModelStore(harness.Store);
+        switch (failureMode)
+        {
+            case "index-capacity":
+                harness.Options.MaxCandidatesPerTenant = 1;
+                ReminderTarget occupier = ReminderTestHarness.Target("occupier");
+                harness.Store.SeedRaw(
+                    harness.Options.StateStoreName,
+                    ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, ReminderTestHarness.Tenant),
+                    new ReminderTenantCandidates(
+                        ReminderTestHarness.Tenant,
+                        [new ReminderCandidate(occupier.Domain, occupier.Aggregate, ReminderTestHarness.ActorId(occupier))]));
+                break;
+
+            case "index-conflict":
+                harness.Options.IndexWriteAttempts = 2;
+                indexStore.RejectTrySave = _ => true;
+                break;
+
+            case "index-registry-invalid":
+                harness.Store.SeedRaw(
+                    harness.Options.StateStoreName,
+                    ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+                    new ReminderTenantRegistry(null!));
+                break;
+
+            case "store-error":
+                indexStore.BeforeReadAsync = _ => throw new InvalidOperationException("Synthetic index store outage.");
+                break;
+
+            case "non-caller-timeout":
+                indexStore.BeforeReadAsync = _ => throw new TaskCanceledException("Synthetic non-caller timeout.");
+                break;
+        }
+
+        harness.Source.ReturnNull = true;
+        var status = new ReminderRuntimeStatus();
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+        var index = new ReminderIntentIndex(indexStore, Options.Create(harness.Options));
+
+        ReminderFailClosedException failure = await Should.ThrowAsync<ReminderFailClosedException>(() =>
+            CreateLoggedCoordinator(harness, logger, index: index, status: status)
+                .ConvergeAsync(actorId, Item, harness.SchedulerFor(actorId), CancellationToken.None));
+
+        failure.ReasonCode.ShouldBe("source-unavailable");
+        var entry = logger.Entries.Single(static e => e.EventId.Id == 200214);
+        entry.Level.ShouldBe(LogLevel.Warning);
+        entry.Fields["ActorId"].ShouldBe(actorId);
+        entry.Fields["ReasonCode"].ShouldBe("source-unavailable");
+        entry.Fields["ExceptionType"].ShouldBe(nameof(ReminderFailClosedException));
+        status.Snapshot().UnresolvedItems.ShouldBe(1);
+        status.Snapshot().Unresolved.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Caller cancellation during fail-closed catch-block cleanup (reload, discovery re-ensure, or fallback
+    /// discovery re-ensure) propagates cleanly as <see cref="OperationCanceledException"/>.
+    /// </summary>
+    /// <param name="stage">The catch-block cleanup stage where cancellation is triggered.</param>
+    [Theory]
+    [InlineData("reload")]
+    [InlineData("discovery")]
+    [InlineData("fallback-discovery")]
+    public async Task FailClosedCleanupPropagatesCancellation(string stage)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        string itemKey = ReminderStateKeys.Item(harness.Options.ActorTypeName, actorId);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2));
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        await harness.CreateIndex().RemoveCandidateAsync(Item, actorId, CancellationToken.None);
+        harness.Source.ReturnNull = true;
+
+        using var cts = new CancellationTokenSource();
+        var indexStore = new DispositionFailingReadModelStore(harness.Store);
+        int itemReads = 0;
+
+        switch (stage)
+        {
+            case "reload":
+                harness.CoordinatorStore.BeforeReadAsync = key =>
+                {
+                    if (key == itemKey && ++itemReads == 2)
+                    {
+                        cts.Cancel();
+                        cts.Token.ThrowIfCancellationRequested();
+                    }
+
+                    return Task.CompletedTask;
+                };
+                break;
+
+            case "discovery":
+                indexStore.BeforeReadAsync = _ =>
+                {
+                    cts.Cancel();
+                    cts.Token.ThrowIfCancellationRequested();
+                    return Task.CompletedTask;
+                };
+                break;
+
+            case "fallback-discovery":
+                harness.CoordinatorStore.BeforeReadAsync = key =>
+                {
+                    if (key == itemKey && ++itemReads == 2)
+                    {
+                        throw new InvalidOperationException("Synthetic reload failure before fallback discovery.");
+                    }
+
+                    return Task.CompletedTask;
+                };
+                indexStore.BeforeReadAsync = _ =>
+                {
+                    cts.Cancel();
+                    cts.Token.ThrowIfCancellationRequested();
+                    return Task.CompletedTask;
+                };
+                break;
+        }
+
+        var logger = new ReminderDiagnosticLogger<ReminderCoordinator>();
+        var index = new ReminderIntentIndex(indexStore, Options.Create(harness.Options));
+
+        _ = await Should.ThrowAsync<OperationCanceledException>(() =>
+            CreateLoggedCoordinator(harness, logger, index: index)
+                .ConvergeAsync(actorId, Item, harness.SchedulerFor(actorId), cts.Token));
+
+        var entry = logger.Entries.Single(static e => e.EventId.Id == 200214);
+        entry.Fields["ReasonCode"].ShouldBe("source-unavailable");
+    }
+
     private static ReminderCoordinator CreateLoggedCoordinator(
         ReminderTestHarness harness,
-        ReminderDiagnosticLogger<ReminderCoordinator> logger)
+        ReminderDiagnosticLogger<ReminderCoordinator> logger,
+        ReminderIntentIndex? index = null,
+        ReminderRuntimeStatus? status = null)
         => new(
             harness.Source,
-            harness.CreateIndex(),
+            index ?? harness.CreateIndex(),
             harness.CoordinatorStore,
             harness.CoordinatorStore,
             Options.Create(harness.Options),
-            harness.Status,
+            status ?? harness.Status,
             harness.Time,
             logger,
             harness.WithSubmitter ? harness.Submitter : null,
