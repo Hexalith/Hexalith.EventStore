@@ -7093,7 +7093,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `_bmad-output/implementation-artifacts/spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Tighten `EventStoreGatewayClient.NormalizeIfNoneMatch` for quoted empty/wildcard/oversized tags and non-obs-text Unicode (low, pre-existing).
   evidence: `EventStoreGatewayClient.cs:388,693-728` (untouched by Story 2.18) allows quoted `""`, `"*"`, and >4096-char strings through `EntityTagHeaderValue.TryParse` (server safely returns `200`), and throws `FormatException` in `IfNoneMatch.ParseAdd` on unquoted non-obs-text Unicode such as `☃` instead of degrading to an unconditional request.
-  status: open
+  status: done 2026-12-13
+  resolution: Hardened `EventStoreGatewayClient.NormalizeIfNoneMatch` (`src/Hexalith.EventStore.Client/Gateway/EventStoreGatewayClient.cs`) to align with `QueriesController.IsStrongETagToken` and `RestApiControllerEmitter.IsStrongETagOpaqueTag`: trims only HTTP OWS (`SP`/`HTAB`), rejects weak validators (`W/`/`w/`), quoted empty `""`, unquoted/quoted wildcards (`*`, `"*"`), oversized opaque tags (> 4096 chars; exact 4096 accepted), embedded quotes/tag lists, whitespace/control characters, and non-ASCII characters (including `obs-text` `0x80-0xFF` and Unicode > `0xFF` such as `☃`, emoji, CJK), verifies canonical `EntityTagHeaderValue.TryParse` round-trip, and switches `SubmitQueryAsync` from `IfNoneMatch.ParseAdd` to `IfNoneMatch.TryParseAdd` as defense-in-depth so `SubmitQueryAsync` never throws `FormatException`. Added regression tests in `EventStoreGatewayClientTests`.
 
 ## Deferred from: code review of spec-2-18-bind-conditional-queries-to-the-returned-representation.md (2026-12-01)
 

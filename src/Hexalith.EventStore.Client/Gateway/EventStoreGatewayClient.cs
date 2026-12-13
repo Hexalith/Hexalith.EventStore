@@ -443,7 +443,7 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
 
         string? normalizedIfNoneMatch = NormalizeIfNoneMatch(ifNoneMatch);
         if (normalizedIfNoneMatch is not null) {
-            httpRequest.Headers.IfNoneMatch.ParseAdd(normalizedIfNoneMatch);
+            _ = httpRequest.Headers.IfNoneMatch.TryParseAdd(normalizedIfNoneMatch);
         }
 
         long requestStarted = _clock.GetTimestamp();
@@ -751,36 +751,61 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
             return null;
         }
 
-        string value = ifNoneMatch.Trim();
-
-        // The gateway only revalidates against a single strong ETag. RFC 9110 conditional forms
-        // this client cannot express — wildcard ("*"), weak validators (W/…), and tag lists — are
-        // degraded to an unconditional request (null) rather than raising, so a caching hint never
-        // turns a GET into a hard 400. The server responds with the full body, which is always safe.
-        if (value == "*") {
+        // Trim HTTP optional whitespace (SP / HTAB) only; edge control characters such as
+        // CR/LF must fail validation rather than being stripped silently.
+        ReadOnlySpan<char> value = ifNoneMatch.AsSpan().Trim(" \t");
+        if (value.IsEmpty) {
             return null;
         }
 
+        // The gateway only revalidates against a single strong ETag. RFC 9110 conditional forms
+        // this client cannot express — wildcard ("*"), weak validators (W/…), tag lists,
+        // empty/oversized tags, and non-ASCII/control characters — are degraded to an
+        // unconditional request (null) rather than raising, so a caching hint never turns a
+        // query into a client FormatException or a hard 400. The server responds with the full
+        // body, which is always safe.
         if (value.StartsWith("W/", StringComparison.OrdinalIgnoreCase)) {
             return null;
         }
 
-        if (value.StartsWith('"')) {
-            if (!EntityTagHeaderValue.TryParse(value, out EntityTagHeaderValue? parsed)
-                || parsed is null
-                || parsed.IsWeak
-                || parsed.Tag == "*") {
+        ReadOnlySpan<char> opaqueTag;
+        if (value[0] == '"') {
+            if (value.Length < 2 || value[^1] != '"') {
                 return null;
             }
 
-            return parsed.Tag;
+            opaqueTag = value[1..^1];
+        }
+        else {
+            opaqueTag = value;
         }
 
-        if (value.Any(static c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '"')) {
+        if (!IsStrongETagOpaqueTag(opaqueTag)) {
             return null;
         }
 
-        return $"\"{value}\"";
+        string formatted = $"\"{opaqueTag}\"";
+        return EntityTagHeaderValue.TryParse(formatted, out EntityTagHeaderValue? parsed)
+            && !parsed.IsWeak
+            && string.Equals(parsed.Tag, formatted, StringComparison.Ordinal)
+                ? parsed.Tag
+                : null;
+    }
+
+    private static bool IsStrongETagOpaqueTag(ReadOnlySpan<char> opaqueTag) {
+        if (opaqueTag.Length == 0
+            || opaqueTag.Length > MaxMetadataHeaderValueLength
+            || (opaqueTag.Length == 1 && opaqueTag[0] == '*')) {
+            return false;
+        }
+
+        foreach (char character in opaqueTag) {
+            if (character is not ('!' or (>= '#' and <= '~'))) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async Task<SubmitQueryResponse?> ReadBoundedQueryResponseAsync(

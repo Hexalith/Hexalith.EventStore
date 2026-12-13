@@ -1072,7 +1072,16 @@ public class EventStoreGatewayClientTests {
 
     [Theory]
     [InlineData("etag-1", "\"etag-1\"")]
+    [InlineData("\"etag-1\"", "\"etag-1\"")]
+    [InlineData(" \t\"etag-1\"\t ", "\"etag-1\"")]
+    [InlineData("Y291bnRlcg.AAAAAAAAAAAAAAAAAAAAAA", "\"Y291bnRlcg.AAAAAAAAAAAAAAAAAAAAAA\"")]
+    [InlineData("\"Y291bnRlcg.AAAAAAAAAAAAAAAAAAAAAA\"", "\"Y291bnRlcg.AAAAAAAAAAAAAAAAAAAAAA\"")]
     [InlineData("\"opaque,validator\"", "\"opaque,validator\"")]
+    [InlineData("!#$%&'()*+,-./09:;<=?@AZ[]^_`az{|}~", "\"!#$%&'()*+,-./09:;<=?@AZ[]^_`az{|}~\"")]
+    [InlineData("\"!#$%&'()*+,-./09:;<=?@AZ[]^_`az{|}~\"", "\"!#$%&'()*+,-./09:;<=?@AZ[]^_`az{|}~\"")]
+    [InlineData("a\\", "\"a\\\"")]
+    [InlineData("\"a\\\"", "\"a\\\"")]
+    [InlineData("\"W/opaque\"", "\"W/opaque\"")]
     public async Task SubmitQueryAsync_WithSupportedIfNoneMatch_SendsQuotedHeader(string ifNoneMatch, string expectedHeader) {
         HttpRequestMessage? observedRequest = null;
         using HttpClient httpClient = CreateClient(request => {
@@ -1087,6 +1096,53 @@ public class EventStoreGatewayClientTests {
         observedRequest.Headers.TryGetValues("If-None-Match", out IEnumerable<string>? values).ShouldBeTrue();
         _ = values.ShouldNotBeNull();
         values.Single().ShouldBe(expectedHeader);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SubmitQueryAsync_WithMaxLengthIfNoneMatch_SendsQuotedHeaderAndHandlesNotModified(bool quoted) {
+        string opaqueTag = new('a', 4096);
+        string ifNoneMatch = quoted ? $"\"{opaqueTag}\"" : opaqueTag;
+        string expectedHeader = $"\"{opaqueTag}\"";
+        HttpRequestMessage? observedRequest = null;
+        using HttpClient httpClient = CreateClient(request => {
+            observedRequest = request;
+            var response = new HttpResponseMessage(HttpStatusCode.NotModified);
+            response.Headers.ETag = new EntityTagHeaderValue(expectedHeader);
+            response.Headers.Add(QueryResponseProvenancePolicy.HeaderName, "ProjectionBacked");
+            return Task.FromResult(response);
+        });
+        var client = new EventStoreGatewayClient(httpClient, Options.Create(new EventStoreGatewayClientOptions()));
+
+        EventStoreQueryResult result = await client.SubmitQueryAsync(CreateQueryRequest(), ifNoneMatch);
+
+        _ = observedRequest.ShouldNotBeNull();
+        observedRequest.Headers.TryGetValues("If-None-Match", out IEnumerable<string>? values).ShouldBeTrue();
+        _ = values.ShouldNotBeNull();
+        values.Single().ShouldBe(expectedHeader);
+        result.IsNotModified.ShouldBeTrue();
+        result.ETag.ShouldBe(opaqueTag);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SubmitQueryAsync_WithOversizedIfNoneMatch_OmitsHeaderAndServesBody(bool quoted) {
+        string opaqueTag = new('a', 4097);
+        string ifNoneMatch = quoted ? $"\"{opaqueTag}\"" : opaqueTag;
+        HttpRequestMessage? observedRequest = null;
+        using HttpClient httpClient = CreateClient(request => {
+            observedRequest = request;
+            return Task.FromResult(Json(HttpStatusCode.OK, "{\"correlationId\":\"corr-2\",\"payload\":{\"count\":3}}"));
+        });
+        var client = new EventStoreGatewayClient(httpClient, Options.Create(new EventStoreGatewayClientOptions()));
+
+        EventStoreQueryResult result = await client.SubmitQueryAsync(CreateQueryRequest(), ifNoneMatch);
+
+        _ = observedRequest.ShouldNotBeNull();
+        observedRequest.Headers.Contains("If-None-Match").ShouldBeFalse();
+        result.IsNotModified.ShouldBeFalse();
     }
 
     [Fact]
@@ -1135,13 +1191,48 @@ public class EventStoreGatewayClientTests {
     }
 
     [Theory]
-    [InlineData("W/\"etag-1\"")]
-    [InlineData("\"unterminated")]
+    [InlineData("\"\"")]
+    [InlineData("\"   \"")]
     [InlineData("*")]
+    [InlineData("\"*\"")]
+    [InlineData(" \"*\" ")]
+    [InlineData("W/\"etag-1\"")]
+    [InlineData("w/\"etag-1\"")]
+    [InlineData("W/etag-1")]
+    [InlineData("w/etag-1")]
+    [InlineData("\"")]
+    [InlineData("\"unterminated")]
+    [InlineData("unterminated\"")]
+    [InlineData("a\"b")]
+    [InlineData("\"a\"b\"")]
     [InlineData("\"a\", \"b\"")]
+    [InlineData("\"a\",\"b\"")]
+    [InlineData("a, b")]
+    [InlineData("☃")]
+    [InlineData("\"☃\"")]
+    [InlineData("tag-\u0100")]
+    [InlineData("\"tag-\u0100\"")]
+    [InlineData("tag-😀")]
+    [InlineData("\"tag-😀\"")]
+    [InlineData("タグ")]
+    [InlineData("\"タグ\"")]
+    [InlineData("caf\u00e9")]
+    [InlineData("\"caf\u00e9\"")]
+    [InlineData("tag val")]
+    [InlineData("\"tag val\"")]
+    [InlineData("tag\tval")]
+    [InlineData("\"tag\tval\"")]
+    [InlineData("tag\r\nval")]
+    [InlineData("etag-1\r\n")]
+    [InlineData("\netag-1")]
+    [InlineData("tag\0val")]
+    [InlineData("\"tag\0val\"")]
+    [InlineData("tag\x7fval")]
+    [InlineData("\"tag\x7fval\"")]
     public async Task SubmitQueryAsync_WithUnsupportedIfNoneMatch_OmitsHeaderAndServesBody(string ifNoneMatch) {
         // RFC 9110 conditional forms the gateway cannot express (wildcard, weak validators, tag
-        // lists) degrade to an unconditional request instead of failing the call.
+        // lists, empty/oversized/non-ASCII/control/malformed tags) degrade to an unconditional
+        // request instead of failing the call with FormatException or a hard 400.
         HttpRequestMessage? observedRequest = null;
         using HttpClient httpClient = CreateClient(request => {
             observedRequest = request;
