@@ -77,6 +77,172 @@ public class HumanAuthorityReceiptCodecTests
         JsonSerializer.Serialize(submit).ShouldNotContain("secret-receipt-marker");
     }
 
+    [Fact]
+    public void IssueAndVerifyAgreeOnExactMaxReceiptLengthBoundaryForSubject()
+    {
+        HumanAuthorityReceiptCodec.MaxReceiptLength.ShouldBe(16_384);
+
+        string baselineReceipt = HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", [], _key, _now);
+        int baselinePayloadBytes = DecodePayloadByteLength(baselineReceipt);
+        int maxPayloadBytes = (HumanAuthorityReceiptCodec.MaxReceiptLength - 44) / 4 * 3;
+        int exactSubjectLength = "human-a".Length + (maxPayloadBytes - baselinePayloadBytes);
+
+        string maxSubject = new('u', exactSubjectLength);
+        CommandEnvelope maxCommand = Command() with { UserId = maxSubject };
+
+        string maxReceipt = HumanAuthorityReceiptCodec.Issue(maxCommand, "tenant-a", maxSubject, [], _key, _now);
+        maxReceipt.Length.ShouldBe(HumanAuthorityReceiptCodec.MaxReceiptLength);
+        HumanAuthorityReceiptCodec.TryVerify(maxReceipt, maxCommand, _key, _now, out HumanAuthorityReceiptClaims? claims).ShouldBeTrue();
+        claims.ShouldNotBeNull();
+        claims.Subject.ShouldBe(maxSubject);
+
+        string oversizedSubject = new('u', exactSubjectLength + 1);
+        CommandEnvelope oversizedCommand = Command() with { UserId = oversizedSubject };
+
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(oversizedCommand, "tenant-a", oversizedSubject, [], _key, _now));
+    }
+
+    [Fact]
+    public void IssueAndVerifyAgreeOnExactMaxReceiptLengthBoundaryForPermissions()
+    {
+        string baselineReceipt = HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", ["x"], _key, _now);
+        int baselinePayloadBytes = DecodePayloadByteLength(baselineReceipt);
+        int maxPayloadBytes = (HumanAuthorityReceiptCodec.MaxReceiptLength - 44) / 4 * 3;
+        int exactPermissionLength = 1 + (maxPayloadBytes - baselinePayloadBytes);
+
+        string maxPermission = new('p', exactPermissionLength);
+        CommandEnvelope command = Command();
+
+        // Duplicate and whitespace entries normalize away while keeping the issued receipt at the exact ceiling.
+        string maxReceipt = HumanAuthorityReceiptCodec.Issue(
+            command,
+            "tenant-a",
+            "human-a",
+            [maxPermission, maxPermission, "   ", string.Empty],
+            _key,
+            _now);
+        maxReceipt.Length.ShouldBe(HumanAuthorityReceiptCodec.MaxReceiptLength);
+        HumanAuthorityReceiptCodec.TryVerify(maxReceipt, command, _key, _now, out HumanAuthorityReceiptClaims? claims).ShouldBeTrue();
+        claims.ShouldNotBeNull();
+        claims.Permissions.ShouldBe([maxPermission]);
+
+        string oversizedPermission = new('p', exactPermissionLength + 1);
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(command, "tenant-a", "human-a", [oversizedPermission], _key, _now));
+    }
+
+    [Fact]
+    public void IssueAndVerifyAgreeAcrossMultiplePermissionsAtBoundary()
+    {
+        CommandEnvelope command = Command();
+        string baselineReceipt = HumanAuthorityReceiptCodec.Issue(command, "tenant-a", "human-a", [], _key, _now);
+        int baselinePayloadBytes = DecodePayloadByteLength(baselineReceipt);
+        int maxPayloadBytes = (HumanAuthorityReceiptCodec.MaxReceiptLength - 44) / 4 * 3;
+        const int entryBytes = 20; // "\"folders:perm:0000\","
+        int maxFittingCount = (maxPayloadBytes - baselinePayloadBytes + 1) / entryBytes;
+
+        string[] fittingPermissions = [.. Enumerable.Range(0, maxFittingCount).Select(index => $"folders:perm:{index:D4}")];
+        string receipt = HumanAuthorityReceiptCodec.Issue(command, "tenant-a", "human-a", fittingPermissions, _key, _now);
+        receipt.Length.ShouldBeLessThanOrEqualTo(HumanAuthorityReceiptCodec.MaxReceiptLength);
+        HumanAuthorityReceiptCodec.TryVerify(receipt, command, _key, _now, out HumanAuthorityReceiptClaims? claims).ShouldBeTrue();
+        claims.ShouldNotBeNull();
+        claims.Permissions.Length.ShouldBe(maxFittingCount);
+
+        string[] overflowingPermissions = [.. Enumerable.Range(0, maxFittingCount + 1).Select(index => $"folders:perm:{index:D4}")];
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(command, "tenant-a", "human-a", overflowingPermissions, _key, _now));
+    }
+
+    [Fact]
+    public void IssueRejectsJsonEscapingExpansionOverMaxReceiptLength()
+    {
+        // 3,000 non-ASCII characters fit under the raw character pre-check, but JSON-escape to 18,000 UTF-8 bytes.
+        string escapedSubject = new('\u00E9', 3_000);
+        CommandEnvelope command = Command() with { UserId = escapedSubject };
+
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(command, "tenant-a", escapedSubject, [], _key, _now));
+
+        string escapedPermission = new('"', 3_000);
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", [escapedPermission], _key, _now));
+    }
+
+    [Fact]
+    public void IssueRejectsOversizedSubjectTenantAndPermissionsBeforeSerialization()
+    {
+        string hugeSubject = new('s', 100_000);
+        CommandEnvelope hugeSubjectCommand = Command() with { UserId = hugeSubject };
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(hugeSubjectCommand, "tenant-a", hugeSubject, [], _key, _now));
+
+        string hugeTenant = new('t', 100_000);
+        CommandEnvelope hugeTenantCommand = Command() with { TenantId = hugeTenant };
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(hugeTenantCommand, hugeTenant, "human-a", [], _key, _now));
+
+        string largeTenant = new('t', 7_000);
+        string largeSubject = new('s', 7_000);
+        CommandEnvelope combinedCommand = Command() with { TenantId = largeTenant, UserId = largeSubject };
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(combinedCommand, largeTenant, largeSubject, [], _key, _now));
+
+        // Huge duplicate/blank collections fail immediately in O(1) via Count without enumerating.
+        var duplicateFlood = new MisleadingCountPermissionCollection(10_000, 10_000, static _ => "folders:write");
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", duplicateFlood, _key, _now));
+        duplicateFlood.EnumeratedCount.ShouldBe(0);
+
+        var blankFlood = new MisleadingCountPermissionCollection(10_000, 10_000, static _ => "   ");
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", blankFlood, _key, _now));
+        blankFlood.EnumeratedCount.ShouldBe(0);
+
+        // Huge whitespace permission string is rejected in O(1) before whitespace scanning.
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", [new string(' ', 100_000)], _key, _now));
+
+        // Negative or lying Count cannot bypass bounded enumeration.
+        var negativeCount = new MisleadingCountPermissionCollection(-1, 1, static _ => "folders:write");
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", negativeCount, _key, _now));
+        negativeCount.EnumeratedCount.ShouldBe(0);
+
+        var lyingCount = new MisleadingCountPermissionCollection(1, 10_000, static _ => "folders:write");
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", lyingCount, _key, _now));
+        lyingCount.EnumeratedCount.ShouldBeLessThan(10_000);
+
+        // Many distinct medium permissions stop enumerating as soon as the running payload budget is exceeded.
+        var distinctOverflow = new MisleadingCountPermissionCollection(
+            2_000,
+            2_000,
+            static index => $"perm-{index:D4}-{new string('x', 200)}");
+        _ = Should.Throw<InvalidOperationException>(
+            () => HumanAuthorityReceiptCodec.Issue(Command(), "tenant-a", "human-a", distinctOverflow, _key, _now));
+        distinctOverflow.EnumeratedCount.ShouldBeLessThan(100);
+    }
+
+    [Fact]
+    public void TryVerifyRejectsReceiptsExceedingMaxReceiptLength()
+    {
+        CommandEnvelope command = Command();
+        string oversizedReceipt = new('a', HumanAuthorityReceiptCodec.MaxReceiptLength + 1);
+        string oversizedWhitespace = new(' ', HumanAuthorityReceiptCodec.MaxReceiptLength + 1);
+
+        HumanAuthorityReceiptCodec.TryVerify(oversizedReceipt, command, _key, _now, out _).ShouldBeFalse();
+        HumanAuthorityReceiptCodec.TryVerify(oversizedWhitespace, command, _key, _now, out _).ShouldBeFalse();
+    }
+
+    private static int DecodePayloadByteLength(string receipt)
+    {
+        string payloadPart = receipt[..receipt.IndexOf('.')];
+        string padded = payloadPart.Replace('-', '+').Replace('_', '/');
+        padded = padded.PadRight((padded.Length + 3) / 4 * 4, '=');
+        return Convert.FromBase64String(padded).Length;
+    }
+
     private static CommandEnvelope Command() => new(
         "message-a", "tenant-a", "folders", "folder-a", "CreateFolder",
         Encoding.UTF8.GetBytes("{}"), "correlation-a", "message-a", "human-a", null);

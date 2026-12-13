@@ -17,6 +17,15 @@ public static class HumanAuthorityReceiptCodec
     /// <summary>The maximum receipt lifetime.</summary>
     public const int LifetimeSeconds = 120;
 
+    /// <summary>The maximum length of an encoded human authority receipt, in characters.</summary>
+    public const int MaxReceiptLength = 16_384;
+
+    private const int SignatureBytes = 32;
+    private const int SignatureSegmentLength = 44;
+    private const int MaxPayloadBytes = (MaxReceiptLength - SignatureSegmentLength) / 4 * 3;
+    private const int MinFixedPayloadBytes = 289;
+    private const int MaxPermissionsInputCount = 4_096;
+
     /// <summary>Signs a receipt after the gateway has authenticated the human caller and assigned the execution message ID.</summary>
     public static string Issue(
         CommandEnvelope command,
@@ -29,13 +38,30 @@ public static class HumanAuthorityReceiptCodec
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(permissions);
         if (!string.Equals(command.Domain, Audience, StringComparison.OrdinalIgnoreCase)
-            || string.IsNullOrWhiteSpace(tenant)
+            || tenant is null
+            || subject is null)
+        {
+            throw new InvalidOperationException("Human authority cannot be issued for this command.");
+        }
+
+        int remainingBudget = MaxPayloadBytes - MinFixedPayloadBytes;
+        if (tenant.Length > remainingBudget
+            || subject.Length > remainingBudget
+            || tenant.Length + subject.Length > remainingBudget)
+        {
+            throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
+        }
+
+        if (string.IsNullOrWhiteSpace(tenant)
             || string.IsNullOrWhiteSpace(subject)
             || !string.Equals(command.TenantId, tenant, StringComparison.Ordinal)
             || !string.Equals(command.UserId, subject, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Human authority cannot be issued for this command.");
         }
+
+        remainingBudget -= tenant.Length + subject.Length;
+        string[] normalizedPermissions = NormalizePermissions(permissions, remainingBudget);
 
         byte[] key = ReadKey(base64SigningKey);
         var claims = new HumanAuthorityReceiptClaims(
@@ -47,11 +73,22 @@ public static class HumanAuthorityReceiptCodec
             Guid.NewGuid().ToString("N"),
             tenant,
             subject,
-            [.. permissions.Where(permission => !string.IsNullOrWhiteSpace(permission)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            normalizedPermissions,
             Digest(command));
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(claims);
+        if (payload.Length > MaxPayloadBytes)
+        {
+            throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
+        }
+
         byte[] signature = HMACSHA256.HashData(key, payload);
-        return $"{Base64Url(payload)}.{Base64Url(signature)}";
+        string receipt = $"{Base64Url(payload)}.{Base64Url(signature)}";
+        if (receipt.Length > MaxReceiptLength)
+        {
+            throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
+        }
+
+        return receipt;
     }
 
     /// <summary>Verifies signature, scope, lifetime and exact command binding without trusting the command as identity evidence.</summary>
@@ -63,7 +100,7 @@ public static class HumanAuthorityReceiptCodec
         out HumanAuthorityReceiptClaims? claims)
     {
         claims = null;
-        if (command is null || string.IsNullOrWhiteSpace(receipt) || receipt.Length > 16_384)
+        if (command is null || receipt is null || receipt.Length > MaxReceiptLength || string.IsNullOrWhiteSpace(receipt))
         {
             return false;
         }
@@ -79,7 +116,7 @@ public static class HumanAuthorityReceiptCodec
             byte[] key = ReadKey(base64SigningKey);
             byte[] payload = FromBase64Url(receipt[..separator]);
             byte[] signature = FromBase64Url(receipt[(separator + 1)..]);
-            if (signature.Length != 32 || !CryptographicOperations.FixedTimeEquals(signature, HMACSHA256.HashData(key, payload)))
+            if (signature.Length != SignatureBytes || !CryptographicOperations.FixedTimeEquals(signature, HMACSHA256.HashData(key, payload)))
             {
                 return false;
             }
@@ -111,6 +148,66 @@ public static class HumanAuthorityReceiptCodec
         {
             return false;
         }
+    }
+
+    private static string[] NormalizePermissions(IReadOnlyCollection<string> permissions, int remainingBudget)
+    {
+        if (permissions.Count < 0 || permissions.Count > MaxPermissionsInputCount)
+        {
+            throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
+        }
+
+        int maxSinglePermissionLength = MaxPayloadBytes - MinFixedPayloadBytes;
+        int seenCount = 0;
+        int permissionBudgetRemaining = remainingBudget;
+        HashSet<string>? distinctPermissions = null;
+
+        foreach (string permission in permissions)
+        {
+            if (++seenCount > MaxPermissionsInputCount)
+            {
+                throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
+            }
+
+            if (string.IsNullOrEmpty(permission))
+            {
+                continue;
+            }
+
+            if (permission.Length > maxSinglePermissionLength)
+            {
+                throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
+            }
+
+            if (string.IsNullOrWhiteSpace(permission))
+            {
+                continue;
+            }
+
+            if (distinctPermissions is not null && distinctPermissions.Contains(permission))
+            {
+                continue;
+            }
+
+            int minEntryBytes = permission.Length + 2 + (distinctPermissions is { Count: > 0 } ? 1 : 0);
+            if (minEntryBytes > permissionBudgetRemaining)
+            {
+                throw new InvalidOperationException("Human authority receipt exceeds the maximum allowed size.");
+            }
+
+            distinctPermissions ??= new HashSet<string>(StringComparer.Ordinal);
+            _ = distinctPermissions.Add(permission);
+            permissionBudgetRemaining -= minEntryBytes;
+        }
+
+        if (distinctPermissions is null)
+        {
+            return [];
+        }
+
+        string[] normalized = [.. distinctPermissions];
+        Array.Sort(normalized, StringComparer.Ordinal);
+        return normalized;
     }
 
     private static byte[] ReadKey(string base64SigningKey)

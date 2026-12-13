@@ -5985,6 +5985,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Bound human-authority receipt issuance consistently with verification.
   evidence: R6-BH6: Issue accepts arbitrarily large subject/permission inputs while TryVerify rejects receipts above 16,384 characters; independent signed-authority work.
+  status: done 2026-12-13
+  resolution: Added `HumanAuthorityReceiptCodec.MaxReceiptLength = 16_384` shared by `Issue` and `TryVerify`, enforced pre-serialization bounds in `Issue` on `tenant`, `subject`, `permissions` collection count (including duplicate/blank/misleading-count inputs), individual permission length, and running distinct-permission payload budget, and enforced both serialized UTF-8 payload byte (`<= 12_255`) and final encoded receipt length (`<= MaxReceiptLength`) limits so `Issue` fails closed with `InvalidOperationException` before producing any receipt `TryVerify` would reject. Added exact-boundary, JSON-escaping expansion, pre-serialization DoS, `TryVerify` length-rejection, and `DaprCommandPreAdmissionAuthorizer` fail-closed regression tests in `HumanAuthorityReceiptCodecTests` (with `MisleadingCountPermissionCollection`) and `DaprCommandPreAdmissionAuthorizerTests`.
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Clear private decoded signing-key copies after human-authority HMAC use.
   evidence: R6-BH7: ReadKey produces byte arrays retained through normal completion/failure without zeroing in Issue/TryVerify; independent signing-key lifetime hygiene.

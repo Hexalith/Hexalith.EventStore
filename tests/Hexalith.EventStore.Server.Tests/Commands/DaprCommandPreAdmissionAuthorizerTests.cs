@@ -239,6 +239,29 @@ public sealed class DaprCommandPreAdmissionAuthorizerTests
     }
 
     [Fact]
+    public async Task AuthorizeAsync_OversizedHumanAuthorityFailsClosedAs503WithoutCallingDomainService()
+    {
+        using DaprClient daprClient = new DaprClientBuilder().Build();
+        using var handler = new MockHttpMessageHandler(_ => throw new InvalidOperationException("Must not invoke."));
+        using var client = new HttpClient(handler);
+        DaprCommandPreAdmissionAuthorizer authorizer = CreateAuthorizer(
+            daprClient,
+            client,
+            CreateFoldersResolver(),
+            configuration: CreateConfiguration(SigningKey));
+
+        SubmitCommand command = CreateCommand(
+            domain: "folders",
+            humanAuthority: new HumanAuthoritySource("tenant-a", "user-a", [new string('p', HumanAuthorityReceiptCodec.MaxReceiptLength)]));
+
+        DomainServiceSafeDenialException denial = await Should.ThrowAsync<DomainServiceSafeDenialException>(
+            () => authorizer.AuthorizeAsync(command, TestContext.Current.CancellationToken));
+
+        denial.StatusCode.ShouldBe(503);
+        handler.CallCount.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task AuthorizeAsync_UnresolvedDomainServiceFailsClosedAs503()
     {
         using DaprClient daprClient = new DaprClientBuilder().Build();
