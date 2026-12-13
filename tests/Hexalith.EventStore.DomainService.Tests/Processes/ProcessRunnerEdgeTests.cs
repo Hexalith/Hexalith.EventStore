@@ -1375,6 +1375,219 @@ public sealed class ProcessRunnerEdgeTests
         await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>An inconsistent effect collection that under-reports <see cref="IReadOnlyCollection{T}.Count"/> cannot bypass <see cref="EventStoreProcessOptions.MaxEffectsPerEnvelope"/>.</summary>
+    /// <param name="reportedCount">The misleading count reported before enumeration begins.</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task UnderReportedEffectCollectionYieldingOverLimitQuarantinesBeforeSubmission(int reportedCount)
+    {
+        const int maxEffects = 2;
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            MaxEffectsPerEnvelope = maxEffects,
+            MaxCommandBytesPerEnvelope = 64 * 1024,
+            MaxCommandBytesPerPage = 64 * 1024,
+        };
+        ProcessEffect[] yielded =
+        [
+            Effect([1]) with { Ordinal = 0 },
+            Effect([2]) with { Ordinal = 1 },
+            Effect([3]) with { Ordinal = 2 },
+        ];
+        InconsistentProcessEffectList collection = new(
+            countProvider: () => reportedCount,
+            hasItemAt: index => index < yielded.Length,
+            itemAt: index => yielded[index]);
+        IProcessDelegationProvider delegation = Delegation();
+        ITrustedEffectSubmitter submitter = Submitter();
+
+        ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator(collection), delegation, submitter).RunAsync(Source);
+
+        result.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        result.Checkpoint.ShouldBe(0);
+        result.ReasonCode.ShouldBe("invalid-evidence");
+        collection.CountReads.ShouldBe(1);
+        collection.MoveNextCalls.ShouldBe(maxEffects + 1);
+        collection.CurrentReads.ShouldBe(maxEffects);
+        ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        persisted.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        persisted.ReasonCode.ShouldBe("invalid-evidence");
+        persisted.FailureSequence.ShouldBe(1);
+        persisted.Checkpoint.ShouldBe(0);
+        persisted.PendingPlan.ShouldBeNull();
+        persisted.Owner.ShouldBeNull();
+        await delegation.DidNotReceive().CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>A mutating effect collection that grows during enumeration stops immediately on the first excess element.</summary>
+    [Fact]
+    public async Task MutatingEffectCollectionGrowingPastLimitStopsImmediatelyAndQuarantines()
+    {
+        const int maxEffects = 2;
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            MaxEffectsPerEnvelope = maxEffects,
+            MaxCommandBytesPerEnvelope = 64 * 1024,
+            MaxCommandBytesPerPage = 64 * 1024,
+        };
+        List<ProcessEffect> backing = [Effect([1]) with { Ordinal = 0 }];
+        InconsistentProcessEffectList collection = new(
+            countProvider: () => backing.Count,
+            hasItemAt: index =>
+            {
+                if (backing.Count < 10)
+                {
+                    backing.Add(Effect([checked((byte)(backing.Count + 1))]) with { Ordinal = backing.Count });
+                }
+
+                return index < backing.Count;
+            },
+            itemAt: index => backing[index]);
+        IProcessDelegationProvider delegation = Delegation();
+        ITrustedEffectSubmitter submitter = Submitter();
+
+        ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator(collection), delegation, submitter).RunAsync(Source);
+
+        result.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        result.Checkpoint.ShouldBe(0);
+        result.ReasonCode.ShouldBe("invalid-evidence");
+        collection.CountReads.ShouldBe(1);
+        collection.MoveNextCalls.ShouldBe(maxEffects + 1);
+        collection.CurrentReads.ShouldBe(maxEffects);
+        ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        persisted.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        persisted.ReasonCode.ShouldBe("invalid-evidence");
+        persisted.FailureSequence.ShouldBe(1);
+        persisted.Checkpoint.ShouldBe(0);
+        persisted.PendingPlan.ShouldBeNull();
+        persisted.Owner.ShouldBeNull();
+        await delegation.DidNotReceive().CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>An unbounded effect collection terminates on the first excess step without reading or copying the excess element.</summary>
+    [Fact]
+    public async Task UnboundedEffectCollectionTerminatesBeforeReadingExcessElement()
+    {
+        const int maxEffects = 2;
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            MaxEffectsPerEnvelope = maxEffects,
+            MaxCommandBytesPerEnvelope = 64 * 1024,
+            MaxCommandBytesPerPage = 64 * 1024,
+        };
+        InconsistentProcessEffectList collection = new(
+            countProvider: () => 0,
+            hasItemAt: _ => true,
+            itemAt: index => index < maxEffects
+                ? Effect([checked((byte)(index + 1))]) with { Ordinal = index }
+                : throw new InvalidOperationException("Excess element Current must not be accessed."));
+        ITrustedEffectSubmitter submitter = Submitter();
+
+        ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator(collection), Delegation(), submitter)
+            .RunAsync(Source).WaitAsync(TimeSpan.FromSeconds(2));
+
+        result.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        result.Checkpoint.ShouldBe(0);
+        result.ReasonCode.ShouldBe("invalid-evidence");
+        collection.MoveNextCalls.ShouldBe(maxEffects + 1);
+        collection.CurrentReads.ShouldBe(maxEffects);
+        ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        persisted.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        persisted.ReasonCode.ShouldBe("invalid-evidence");
+        persisted.FailureSequence.ShouldBe(1);
+        persisted.Checkpoint.ShouldBe(0);
+        persisted.PendingPlan.ShouldBeNull();
+        await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>A collection yielding exactly <see cref="EventStoreProcessOptions.MaxEffectsPerEnvelope"/> valid distinct effects succeeds, even when <see cref="IReadOnlyCollection{T}.Count"/> under-reports.</summary>
+    /// <param name="reportedCount">The declared count reported by the collection up front (at or below the limit).</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task EffectCollectionYieldingExactLimitSucceeds(int reportedCount)
+    {
+        const int maxEffects = 2;
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            MaxEffectsPerEnvelope = maxEffects,
+            MaxCommandBytesPerEnvelope = 64 * 1024,
+            MaxCommandBytesPerPage = 64 * 1024,
+        };
+        ProcessEffect[] yielded =
+        [
+            Effect([1]) with { Ordinal = 0 },
+            Effect([2]) with { Ordinal = 1 },
+        ];
+        InconsistentProcessEffectList collection = new(
+            countProvider: () => reportedCount,
+            hasItemAt: index => index < yielded.Length,
+            itemAt: index => yielded[index]);
+        List<long> submittedOrdinals = [];
+        ITrustedEffectSubmitter submitter = Substitute.For<ITrustedEffectSubmitter>();
+        submitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                TrustedEffectSubmission submission = call.Arg<TrustedEffectSubmission>();
+                submittedOrdinals.Add(submission.Identity.Ordinal);
+                return Task.FromResult(new TrustedEffectResult(
+                    EffectIdentityCodec.ComputeEffectId(submission.Identity), TrustedEffectDisposition.Success, false, null));
+            });
+
+        ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator(collection), Delegation(), submitter).RunAsync(Source);
+
+        result.Status.ShouldBe(ProcessSourceStatus.Active);
+        result.Checkpoint.ShouldBe(1);
+        result.ReasonCode.ShouldBeNull();
+        collection.MoveNextCalls.ShouldBe(maxEffects + 1);
+        collection.CurrentReads.ShouldBe(maxEffects);
+        submittedOrdinals.ShouldBe([0L, 1L]);
+        ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        persisted.Status.ShouldBe(ProcessSourceStatus.Active);
+        persisted.Checkpoint.ShouldBe(1);
+        persisted.PendingPlan.ShouldBeNull();
+        persisted.ReasonCode.ShouldBeNull();
+    }
+
+    /// <summary>A collection declaring a count above <see cref="EventStoreProcessOptions.MaxEffectsPerEnvelope"/> fails fast before enumeration.</summary>
+    [Fact]
+    public async Task OverReportedDeclaredEffectCountFailsFastBeforeEnumeration()
+    {
+        const int maxEffects = 2;
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { MaxEffectsPerEnvelope = maxEffects };
+        InconsistentProcessEffectList collection = new(
+            countProvider: () => maxEffects + 1,
+            hasItemAt: index => index < 1,
+            itemAt: _ => Effect([1]));
+        ITrustedEffectSubmitter submitter = Submitter();
+
+        ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator(collection), Delegation(), submitter).RunAsync(Source);
+
+        result.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        result.Checkpoint.ShouldBe(0);
+        result.ReasonCode.ShouldBe("invalid-evidence");
+        collection.CountReads.ShouldBe(1);
+        collection.GetEnumeratorCalls.ShouldBe(0);
+        collection.MoveNextCalls.ShouldBe(0);
+        collection.CurrentReads.ShouldBe(0);
+        ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        persisted.Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        persisted.ReasonCode.ShouldBe("invalid-evidence");
+        persisted.Checkpoint.ShouldBe(0);
+        persisted.PendingPlan.ShouldBeNull();
+        await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+    }
+
     private static CheckpointedProcessRunner Runner(InMemoryReadModelStore store, EventStoreProcessOptions options,
         IEventStoreGatewayClient gateway, IProcessTranslator translator, IProcessDelegationProvider delegation, ITrustedEffectSubmitter submitter)
         => new(gateway, translator, delegation, submitter, new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System), Options.Create(options));

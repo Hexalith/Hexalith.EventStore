@@ -6006,6 +6006,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Enforce process effect limits against the number actually yielded by a translator collection.
   evidence: R8-BH10: CaptureEnvelopeAsync compares only translated.Count with MaxEffectsPerEnvelope, then adds every enumerated distinct effect until the byte ceiling. An inconsistent/changing IReadOnlyList can bypass the count limit in this independent process path.
+  status: done 2026-12-13
+  resolution: Enforced `if (effects.Count >= _options.MaxEffectsPerEnvelope)` inside `CheckpointedProcessRunner.CaptureEffects` immediately after `enumerator.MoveNext()` succeeds and before reading `enumerator.Current`, computing identities, checking byte limits, or copying payloads, throwing `InvalidOperationException("Process translation exceeds effect limits.")` while retaining the up-front `declaredCount` fast-path bound (`0 <= declaredCount <= MaxEffectsPerEnvelope`) across both fresh translation and retained-plan capture paths. Added `InconsistentProcessEffectList`, `InconsistentProcessEffectEnumerator`, and 9 regression test cases in `ProcessRunnerEdgeTests` covering under-reported counts exceeding `MaxEffectsPerEnvelope`, mutating collections growing past the limit (proving bounded `MaxEffectsPerEnvelope + 1` `MoveNext` calls and `MaxEffectsPerEnvelope` `Current` reads), unbounded sequences failing before reading the excess element, exact-limit boundary collections (including under-reported `Count`), and over-reported count fast-path rejection before enumeration.
 
 ## Deferred from: code review of spec-6-2-folded-snapshot-implementation.md (2026-10-13, maintainer acceptance chunk 1)
 

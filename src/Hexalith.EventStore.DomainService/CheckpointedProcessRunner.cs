@@ -392,6 +392,11 @@ public sealed class CheckpointedProcessRunner(
             }
 
             ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
+            if (effects.Count >= _options.MaxEffectsPerEnvelope)
+            {
+                throw new InvalidOperationException("Process translation exceeds effect limits.");
+            }
+
             ProcessEffect effect = enumerator.Current;
             ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
             if (effect is null || effect.CommandPayload is null || string.IsNullOrWhiteSpace(effect.CommandType)
