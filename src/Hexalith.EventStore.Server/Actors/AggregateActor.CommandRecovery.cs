@@ -220,7 +220,34 @@ public partial class AggregateActor
                     && string.Equals(observed.CorrelationId, command.CorrelationId, StringComparison.Ordinal)
                     && string.Equals(observed.AggregateId, actorIdentity.AggregateId, StringComparison.Ordinal))
                 {
-                    await WriteAdvisoryStatusAsync(command, CommandStatus.Completed, eventCount: cached.EventCount)
+                    if (definitiveStatusStore is not IConditionalCommandStatusStore conditionalStatusStore)
+                    {
+                        ReportRecoveryRetention(command.MessageId, "advisory_status_conditional_write_unsupported");
+                        return;
+                    }
+
+                    string? expectedETag;
+                    if (observation.Outcome == CommandStatusObservationOutcome.NotFound)
+                    {
+                        expectedETag = null;
+                    }
+                    else
+                    {
+                        if (string.IsNullOrWhiteSpace(observation.ETag))
+                        {
+                            ReportRecoveryRetention(command.MessageId, "advisory_status_etag_missing");
+                            return;
+                        }
+
+                        expectedETag = observation.ETag;
+                    }
+
+                    await TryWriteReplayRepairStatusAsync(
+                            conditionalStatusStore,
+                            actorIdentity,
+                            command,
+                            cached.EventCount,
+                            expectedETag)
                         .ConfigureAwait(false);
                 }
             }
@@ -228,6 +255,56 @@ public partial class AggregateActor
         catch (Exception exception) when (exception is not (OperationCanceledException or ActorStateRemediationException))
         {
             ReportRecoveryRetention(command.MessageId, "advisory_lookup_failed");
+        }
+    }
+
+    private async Task TryWriteReplayRepairStatusAsync(
+        IConditionalCommandStatusStore conditionalStatusStore,
+        AggregateIdentity actorIdentity,
+        CommandEnvelope command,
+        int eventCount,
+        string? expectedETag)
+    {
+        var repairRecord = new CommandStatusRecord(
+            CommandStatus.Completed,
+            DateTimeOffset.UtcNow,
+            actorIdentity.AggregateId,
+            EventCount: eventCount,
+            RejectionEventType: null,
+            FailureReason: null,
+            TimeoutDuration: null,
+            MessageId: command.MessageId,
+            CorrelationId: command.CorrelationId,
+            Retryable: null,
+            RecoveryReasonCode: null,
+            DrainAttemptCount: null)
+        {
+            Domain = actorIdentity.Domain,
+            CommittedEventSequence = null,
+        };
+
+        try
+        {
+            bool written = await conditionalStatusStore
+                .TryWriteStatusAsync(actorIdentity.TenantId, command.MessageId, repairRecord, expectedETag)
+                .ConfigureAwait(false);
+            if (!written)
+            {
+                ReportRecoveryRetention(command.MessageId, "advisory_status_concurrent_update");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Conditional advisory status repair write failed: CorrelationId={CorrelationId}, Status={Status}",
+                command.CorrelationId,
+                CommandStatus.Completed);
+            ReportRecoveryRetention(command.MessageId, "advisory_status_write_failed");
         }
     }
 

@@ -3,6 +3,7 @@ using Dapr.Actors.Runtime;
 
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Server.Actors;
+using Hexalith.EventStore.Server.Commands;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -94,10 +95,11 @@ public class AggregateActorIdempotencyTests {
 
         // Assert
         result.ShouldBe(original);
-        // Exact replay of a published command fills an absent advisory status so readers
-        // can observe Completed without re-executing the domain. Existing non-placeholder
-        // statuses stay untouched (see CommandRecoveryIntegrityTests).
-        await ctx.StatusStore.Received(1).WriteStatusAsync(
+        // Exact replay of a published command fills an absent advisory status conditionally so readers
+        // can observe Completed without re-executing the domain or clobbering concurrent updates.
+        // Existing non-placeholder statuses stay untouched (see CommandRecoveryIntegrityTests).
+        IConditionalCommandStatusStore conditionalStatusStore = ctx.StatusStore.ShouldBeAssignableTo<IConditionalCommandStatusStore>();
+        _ = await conditionalStatusStore.Received(1).TryWriteStatusAsync(
             envelope.TenantId,
             envelope.MessageId,
             Arg.Is<CommandStatusRecord>(s =>
@@ -107,6 +109,12 @@ public class AggregateActorIdempotencyTests {
                 && s.CorrelationId == envelope.CorrelationId
                 && s.AggregateId == envelope.AggregateId
                 && s.Domain == envelope.Domain),
+            expectedETag: null,
+            Arg.Any<CancellationToken>());
+        await ctx.StatusStore.DidNotReceive().WriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
             Arg.Any<CancellationToken>());
     }
 

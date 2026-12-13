@@ -621,10 +621,10 @@ public class SubmitCommandHandlerIdempotencyAdmissionTests
             stored = call.Arg<CommandStatusRecord>();
             return Task.CompletedTask;
         });
-        _ = dapr.GetStateAsync<CommandStatusRecord>("statestore", statusKey,
+        _ = dapr.GetStateAndETagAsync<CommandStatusRecord>("statestore", statusKey,
             consistencyMode: Arg.Any<ConsistencyMode?>(), metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => clock.GetUtcNow() < expiresAt ? stored! : null!);
+            .Returns(_ => clock.GetUtcNow() < expiresAt ? (stored!, "etag-1") : (null!, string.Empty));
         var statusStore = new DaprCommandStatusStore(dapr, Options.Create(new CommandStatusOptions { TtlSeconds = 90_000 }),
             NullLogger<DaprCommandStatusStore>.Instance);
         var handler = new SubmitCommandHandler(statusStore, context.ArchiveStore, context.Router,

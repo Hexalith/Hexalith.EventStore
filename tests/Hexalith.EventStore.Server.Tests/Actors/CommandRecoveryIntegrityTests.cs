@@ -121,7 +121,7 @@ public class CommandRecoveryIntegrityTests
             "http" => new HttpRequestException("Sidecar connection reset"),
             _ => new IOException("Transient state store read error"),
         };
-        _ = daprClient.GetStateAsync<CommandStatusRecord>(
+        _ = daprClient.GetStateAndETagAsync<CommandStatusRecord>(
                 Arg.Any<string>(),
                 Arg.Any<string>(),
                 consistencyMode: Arg.Any<ConsistencyMode?>(),
@@ -146,6 +146,14 @@ public class CommandRecoveryIntegrityTests
             stateOptions: Arg.Any<StateOptions?>(),
             metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
             cancellationToken: Arg.Any<CancellationToken>());
+        _ = await daprClient.DidNotReceive().TrySaveStateAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            Arg.Any<string>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
         int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
             .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
         diagnostics.ShouldNotBeEmpty();
@@ -156,12 +164,13 @@ public class CommandRecoveryIntegrityTests
     }
 
     [Theory]
-    [InlineData("missing", true)]
-    [InlineData("received-placeholder", true)]
-    [InlineData("completed-with-sequence", false)]
+    [InlineData("missing", true, "")]
+    [InlineData("received-placeholder", true, "etag-received-1")]
+    [InlineData("completed-with-sequence", false, "etag-completed-1")]
     public async Task CompletedReplayWithDaprDefinitiveObservation_RepairsOnlyAbsentOrPlaceholderAndPreservesTerminalSequence(
         string observedState,
-        bool expectRepairWrite)
+        bool expectRepairWrite,
+        string observedETag)
     {
         var state = new FaultInjectingActorStateManager();
         var original = CreateActor(state, new InMemoryCommandStatusStore());
@@ -197,14 +206,24 @@ public class CommandRecoveryIntegrityTests
             },
         };
 
+        string statusKey = CommandStatusConstants.BuildKey(command.TenantId, command.MessageId);
         DaprClient daprClient = Substitute.For<DaprClient>();
-        _ = daprClient.GetStateAsync<CommandStatusRecord>(
+        _ = daprClient.GetStateAndETagAsync<CommandStatusRecord>(
                 "statestore",
-                CommandStatusConstants.BuildKey(command.TenantId, command.MessageId),
+                statusKey,
                 consistencyMode: Arg.Any<ConsistencyMode?>(),
                 metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
                 cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(storedRecord!);
+            .Returns((storedRecord!, observedETag));
+        _ = daprClient.TrySaveStateAsync(
+                "statestore",
+                statusKey,
+                Arg.Any<CommandStatusRecord>(),
+                observedETag,
+                Arg.Is<StateOptions>(opts => opts.Concurrency == ConcurrencyMode.FirstWrite),
+                Arg.Is<IReadOnlyDictionary<string, string>>(m => m["ttlInSeconds"] == "86400"),
+                Arg.Any<CancellationToken>())
+            .Returns(true);
         var daprStore = new DaprCommandStatusStore(
             daprClient,
             Options.Create(new CommandStatusOptions()),
@@ -214,11 +233,18 @@ public class CommandRecoveryIntegrityTests
         CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
 
         replay.Accepted.ShouldBeTrue();
+        await daprClient.DidNotReceive().SaveStateAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
         if (expectRepairWrite)
         {
-            await daprClient.Received(1).SaveStateAsync(
+            _ = await daprClient.Received(1).TrySaveStateAsync(
                 "statestore",
-                CommandStatusConstants.BuildKey(command.TenantId, command.MessageId),
+                statusKey,
                 Arg.Is<CommandStatusRecord>(record =>
                     record.Status == CommandStatus.Completed
                     && record.EventCount == 2
@@ -227,16 +253,18 @@ public class CommandRecoveryIntegrityTests
                     && record.CorrelationId == command.CorrelationId
                     && record.AggregateId == command.AggregateId
                     && record.CommittedEventSequence == null),
-                stateOptions: Arg.Any<StateOptions?>(),
-                metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-                cancellationToken: Arg.Any<CancellationToken>());
+                observedETag,
+                Arg.Is<StateOptions>(opts => opts.Concurrency == ConcurrencyMode.FirstWrite),
+                Arg.Is<IReadOnlyDictionary<string, string>>(m => m["ttlInSeconds"] == "86400"),
+                Arg.Any<CancellationToken>());
         }
         else
         {
-            await daprClient.DidNotReceive().SaveStateAsync(
+            _ = await daprClient.DidNotReceive().TrySaveStateAsync(
                 Arg.Any<string>(),
                 Arg.Any<string>(),
                 Arg.Any<CommandStatusRecord>(),
+                Arg.Any<string>(),
                 stateOptions: Arg.Any<StateOptions?>(),
                 metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
                 cancellationToken: Arg.Any<CancellationToken>());
@@ -252,7 +280,7 @@ public class CommandRecoveryIntegrityTests
         (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
 
         DaprClient daprClient = Substitute.For<DaprClient>();
-        _ = daprClient.GetStateAsync<CommandStatusRecord>(
+        _ = daprClient.GetStateAndETagAsync<CommandStatusRecord>(
                 Arg.Any<string>(),
                 Arg.Any<string>(),
                 consistencyMode: Arg.Any<ConsistencyMode?>(),
@@ -274,6 +302,430 @@ public class CommandRecoveryIntegrityTests
             stateOptions: Arg.Any<StateOptions?>(),
             metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
             cancellationToken: Arg.Any<CancellationToken>());
+        _ = await daprClient.DidNotReceive().TrySaveStateAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            Arg.Any<string>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task CompletedReplayWithConcurrentUpdateAfterNotFound_InMemory_DoesNotOverwriteRicherStatus()
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(command.MessageId)).ShouldBeFalse();
+
+        var backingStore = new InMemoryCommandStatusStore();
+        var concurrentCompleted = new CommandStatusRecord(
+            CommandStatus.Completed,
+            DateTimeOffset.UtcNow,
+            command.AggregateId,
+            2,
+            null,
+            null,
+            null,
+            command.MessageId,
+            command.CorrelationId)
+        {
+            Domain = command.Domain,
+            CommittedEventSequence = 2,
+        };
+        var racingStore = new ConcurrentUpdateStatusStore(
+            backingStore,
+            async observation =>
+            {
+                observation.Outcome.ShouldBe(CommandStatusObservationOutcome.NotFound);
+                await backingStore.WriteStatusAsync(command.TenantId, command.MessageId, concurrentCompleted)
+                    .ConfigureAwait(false);
+            });
+        var captureLogger = new SnapshotCaptureLogger();
+
+        var restarted = CreateActor(state, racingStore, logger: captureLogger);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
+
+        replay.Accepted.ShouldBeTrue();
+        replay.EventCount.ShouldBe(2);
+        racingStore.ConditionalWriteCount.ShouldBe(1);
+        racingStore.LastConditionalWriteResult.ShouldBe(false);
+        racingStore.UnconditionalWriteCount.ShouldBe(0);
+        CommandStatusRecord persisted = (await backingStore.ReadStatusAsync(command.TenantId, command.MessageId)).ShouldNotBeNull();
+        persisted.ShouldBe(concurrentCompleted);
+        persisted.CommittedEventSequence.ShouldBe(2);
+        backingStore.GetStatusHistory(command.TenantId, command.MessageId).Count.ShouldBe(1);
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_status_concurrent_update", StringComparison.Ordinal))
+            .ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("completed-with-sequence")]
+    [InlineData("rejected")]
+    public async Task CompletedReplayWithConcurrentUpdateAfterReceivedPlaceholder_InMemory_DoesNotOverwriteRicherStatus(string concurrentTransition)
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(command.MessageId)).ShouldBeFalse();
+
+        var backingStore = new InMemoryCommandStatusStore();
+        var placeholder = new CommandStatusRecord(
+            CommandStatus.Received,
+            DateTimeOffset.UtcNow,
+            command.AggregateId,
+            null,
+            null,
+            null,
+            null,
+            command.MessageId,
+            command.CorrelationId);
+        await backingStore.WriteStatusAsync(command.TenantId, command.MessageId, placeholder);
+
+        CommandStatusRecord concurrentUpdate = concurrentTransition switch
+        {
+            "completed-with-sequence" => new CommandStatusRecord(
+                CommandStatus.Completed,
+                DateTimeOffset.UtcNow,
+                command.AggregateId,
+                2,
+                null,
+                null,
+                null,
+                command.MessageId,
+                command.CorrelationId)
+            {
+                Domain = command.Domain,
+                CommittedEventSequence = 2,
+            },
+            _ => new CommandStatusRecord(
+                CommandStatus.Rejected,
+                DateTimeOffset.UtcNow,
+                command.AggregateId,
+                0,
+                "OrderRejected",
+                "DomainRejected",
+                null,
+                command.MessageId,
+                command.CorrelationId)
+            {
+                Domain = command.Domain,
+            },
+        };
+
+        var racingStore = new ConcurrentUpdateStatusStore(
+            backingStore,
+            async observation =>
+            {
+                observation.Outcome.ShouldBe(CommandStatusObservationOutcome.Found);
+                observation.ETag.ShouldNotBeNullOrWhiteSpace();
+                await backingStore.WriteStatusAsync(command.TenantId, command.MessageId, concurrentUpdate)
+                    .ConfigureAwait(false);
+            });
+        var captureLogger = new SnapshotCaptureLogger();
+
+        var restarted = CreateActor(state, racingStore, logger: captureLogger);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
+
+        replay.Accepted.ShouldBeTrue();
+        replay.EventCount.ShouldBe(2);
+        racingStore.ConditionalWriteCount.ShouldBe(1);
+        racingStore.LastConditionalWriteResult.ShouldBe(false);
+        racingStore.UnconditionalWriteCount.ShouldBe(0);
+        CommandStatusRecord persisted = (await backingStore.ReadStatusAsync(command.TenantId, command.MessageId)).ShouldNotBeNull();
+        persisted.ShouldBe(concurrentUpdate);
+        backingStore.GetStatusHistory(command.TenantId, command.MessageId).Count.ShouldBe(2);
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_status_concurrent_update", StringComparison.Ordinal))
+            .ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("missing", "")]
+    [InlineData("received-placeholder", "etag-received-1")]
+    public async Task CompletedReplayWithDaprConcurrentUpdate_DoesNotOverwriteAndEmitsRetentionTelemetry(
+        string observedState,
+        string observedETag)
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+
+        CommandStatusRecord? storedRecord = observedState == "missing"
+            ? null
+            : new CommandStatusRecord(
+                CommandStatus.Received,
+                DateTimeOffset.UtcNow,
+                command.AggregateId,
+                null,
+                null,
+                null,
+                null,
+                command.MessageId,
+                command.CorrelationId);
+        string statusKey = CommandStatusConstants.BuildKey(command.TenantId, command.MessageId);
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        _ = daprClient.GetStateAndETagAsync<CommandStatusRecord>(
+                "statestore",
+                statusKey,
+                consistencyMode: Arg.Any<ConsistencyMode?>(),
+                metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((storedRecord!, observedETag));
+        _ = daprClient.TrySaveStateAsync(
+                "statestore",
+                statusKey,
+                Arg.Any<CommandStatusRecord>(),
+                observedETag,
+                Arg.Is<StateOptions>(opts => opts.Concurrency == ConcurrencyMode.FirstWrite),
+                Arg.Any<IReadOnlyDictionary<string, string>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(false);
+        var daprStore = new DaprCommandStatusStore(
+            daprClient,
+            Options.Create(new CommandStatusOptions()),
+            NullLogger<DaprCommandStatusStore>.Instance);
+        var captureLogger = new SnapshotCaptureLogger();
+
+        var restarted = CreateActor(state, daprStore, logger: captureLogger);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
+
+        replay.Accepted.ShouldBeTrue();
+        _ = await daprClient.Received(1).TrySaveStateAsync(
+            "statestore",
+            statusKey,
+            Arg.Any<CommandStatusRecord>(),
+            observedETag,
+            Arg.Is<StateOptions>(opts => opts.Concurrency == ConcurrencyMode.FirstWrite),
+            Arg.Any<IReadOnlyDictionary<string, string>>(),
+            Arg.Any<CancellationToken>());
+        await daprClient.DidNotReceive().SaveStateAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_status_concurrent_update", StringComparison.Ordinal))
+            .ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task CompletedReplayWithMissingETagOnReceivedPlaceholder_FailsClosedWithoutWritingStatus(string missingETag)
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+
+        var placeholder = new CommandStatusRecord(
+            CommandStatus.Received,
+            DateTimeOffset.UtcNow,
+            command.AggregateId,
+            null,
+            null,
+            null,
+            null,
+            command.MessageId,
+            command.CorrelationId);
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        _ = daprClient.GetStateAndETagAsync<CommandStatusRecord>(
+                "statestore",
+                CommandStatusConstants.BuildKey(command.TenantId, command.MessageId),
+                consistencyMode: Arg.Any<ConsistencyMode?>(),
+                metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns((placeholder, missingETag));
+        var daprStore = new DaprCommandStatusStore(
+            daprClient,
+            Options.Create(new CommandStatusOptions()),
+            NullLogger<DaprCommandStatusStore>.Instance);
+        var captureLogger = new SnapshotCaptureLogger();
+
+        var restarted = CreateActor(state, daprStore, logger: captureLogger);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
+
+        replay.Accepted.ShouldBeTrue();
+        _ = await daprClient.DidNotReceive().TrySaveStateAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            Arg.Any<string>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+        await daprClient.DidNotReceive().SaveStateAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_status_etag_missing", StringComparison.Ordinal))
+            .ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletedReplayWithDefinitiveOnlyStatusStore_FailsClosedWithoutUnconditionalOverwrite(bool seedReceivedPlaceholder)
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+
+        IDefinitiveCommandStatusStore definitiveOnlyStore = Substitute.For<IDefinitiveCommandStatusStore>();
+        CommandStatusObservation observation = seedReceivedPlaceholder
+            ? CommandStatusObservation.Found(
+                new CommandStatusRecord(
+                    CommandStatus.Received,
+                    DateTimeOffset.UtcNow,
+                    command.AggregateId,
+                    null,
+                    null,
+                    null,
+                    null,
+                    command.MessageId,
+                    command.CorrelationId),
+                "etag-1")
+            : CommandStatusObservation.NotFound();
+        _ = definitiveOnlyStore.ObserveStatusAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(observation);
+        var captureLogger = new SnapshotCaptureLogger();
+
+        var restarted = CreateActor(state, definitiveOnlyStore, logger: captureLogger);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
+
+        replay.Accepted.ShouldBeTrue();
+        await definitiveOnlyStore.DidNotReceive().WriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            Arg.Any<CancellationToken>());
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_status_conditional_write_unsupported", StringComparison.Ordinal))
+            .ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task CompletedReplayWithConditionalWriteTransientFailure_FailsClosedWithoutUnconditionalOverwrite()
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+
+        IConditionalCommandStatusStore failingStore = Substitute.For<IConditionalCommandStatusStore>();
+        _ = failingStore.ObserveStatusAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(CommandStatusObservation.NotFound());
+        _ = failingStore.TryWriteStatusAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CommandStatusRecord>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .ThrowsAsync(new IOException("Transient state store write failure"));
+        var captureLogger = new SnapshotCaptureLogger();
+
+        var restarted = CreateActor(state, failingStore, logger: captureLogger);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
+
+        replay.Accepted.ShouldBeTrue();
+        await failingStore.DidNotReceive().WriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            Arg.Any<CancellationToken>());
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_status_write_failed", StringComparison.Ordinal))
+            .ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task CompletedReplayWithConditionalWriteCanceled_PropagatesOperationCanceledWithoutUnconditionalOverwrite()
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+
+        IConditionalCommandStatusStore cancelingStore = Substitute.For<IConditionalCommandStatusStore>();
+        _ = cancelingStore.ObserveStatusAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(CommandStatusObservation.NotFound());
+        _ = cancelingStore.TryWriteStatusAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CommandStatusRecord>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .ThrowsAsync(new OperationCanceledException("Replay canceled during conditional status write"));
+
+        var restarted = CreateActor(state, cancelingStore);
+        _ = await Should.ThrowAsync<OperationCanceledException>(() => restarted.Actor.ProcessCommandAsync(command));
+
+        await cancelingStore.DidNotReceive().WriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task InMemoryCommandStatusStore_ConditionalWriteSemantics_EnforcesCreateIfAbsentAndETagMatching()
+    {
+        var store = new InMemoryCommandStatusStore();
+        var received = new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow, "agg-001", null, null, null, null, "msg-1", "corr-1");
+        var completed = new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-001", 2, null, null, null, "msg-1", "corr-1")
+        {
+            Domain = "test-domain",
+            CommittedEventSequence = 2,
+        };
+        var staleRepair = new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, "agg-001", 2, null, null, null, "msg-1", "corr-1")
+        {
+            Domain = "test-domain",
+        };
+
+        (await store.ObserveStatusAsync("test-tenant", "msg-1")).ShouldBe(CommandStatusObservation.NotFound());
+        (await store.TryWriteStatusAsync("test-tenant", "msg-1", received, expectedETag: "nonexistent")).ShouldBeFalse();
+        (await store.TryWriteStatusAsync("test-tenant", "msg-1", received, expectedETag: null)).ShouldBeTrue();
+        (await store.TryWriteStatusAsync("test-tenant", "msg-1", staleRepair, expectedETag: null)).ShouldBeFalse();
+
+        CommandStatusObservation observedReceived = await store.ObserveStatusAsync("test-tenant", "msg-1");
+        observedReceived.Outcome.ShouldBe(CommandStatusObservationOutcome.Found);
+        observedReceived.ETag.ShouldNotBeNullOrWhiteSpace();
+        string receivedETag = observedReceived.ETag!;
+
+        (await store.TryWriteStatusAsync("test-tenant", "msg-1", completed, expectedETag: receivedETag)).ShouldBeTrue();
+        (await store.TryWriteStatusAsync("test-tenant", "msg-1", staleRepair, expectedETag: receivedETag)).ShouldBeFalse();
+
+        CommandStatusObservation observedCompleted = await store.ObserveStatusAsync("test-tenant", "msg-1");
+        observedCompleted.Record.ShouldBe(completed);
+        observedCompleted.ETag.ShouldNotBe(receivedETag);
+        store.GetStatusHistory("test-tenant", "msg-1").Count.ShouldBe(2);
+
+        _ = await Should.ThrowAsync<ArgumentException>(() => store.TryWriteStatusAsync("test-tenant", "msg-1", staleRepair, expectedETag: string.Empty));
+        _ = await Should.ThrowAsync<ArgumentException>(() => store.TryWriteStatusAsync("test-tenant", "msg-1", staleRepair, expectedETag: "   "));
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        _ = await Should.ThrowAsync<OperationCanceledException>(() => store.TryWriteStatusAsync("test-tenant", "msg-1", staleRepair, expectedETag: null, cts.Token));
     }
 
     [Fact]

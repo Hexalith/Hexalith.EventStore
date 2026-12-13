@@ -98,9 +98,16 @@ internal static class AggregateActorTestHelper {
         ICommandAggregateTypeResolver aggregateTypeResolver = Substitute.For<ICommandAggregateTypeResolver>();
         _ = aggregateTypeResolver.ResolveAsync(Arg.Any<CommandEnvelope>(), Arg.Any<CancellationToken>())
             .Returns((string?)null);
-        IDefinitiveCommandStatusStore commandStatusStore = Substitute.For<IDefinitiveCommandStatusStore>();
+        IConditionalCommandStatusStore commandStatusStore = Substitute.For<IConditionalCommandStatusStore>();
         _ = commandStatusStore.ObserveStatusAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(CommandStatusObservation.NotFound());
+        _ = commandStatusStore.TryWriteStatusAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CommandStatusRecord>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(true);
         eventPublisher ??= Substitute.For<IEventPublisher>();
         var host = ActorHost.CreateForTest<AggregateActor>(
             new ActorTestOptions { ActorId = new ActorId(actorId), TimerManager = timerManager ?? Substitute.For<ActorTimerManager>() });
