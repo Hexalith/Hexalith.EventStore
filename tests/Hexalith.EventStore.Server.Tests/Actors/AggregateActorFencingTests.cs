@@ -5,8 +5,11 @@ using Dapr.Actors;
 using Dapr.Actors.Client;
 
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Contracts.Results;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.Server.DomainServices;
+using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 
@@ -187,6 +190,234 @@ public class AggregateActorFencingTests
         await authority.DidNotReceive().ValidateAuthorityAsync(Arg.Any<IdempotencyAdmissionAuthorityRequest>());
         actorContext.StateManager.ReceivedCalls().ShouldBeEmpty();
         _ = actorContext.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task ProcessFencedCommandAsync_SafeDenialAfterFenceLost_RejectsWithoutPersistingDenial()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        bool fenceCurrent = true;
+        IIdempotencyAdmissionActor authority = Substitute.For<IIdempotencyAdmissionActor>();
+        _ = authority.EvaluateAuthorityAsync(Arg.Any<IdempotencyAdmissionAuthorityRequest>())
+            .Returns(_ => fenceCurrent
+                ? IdempotencyAdmissionAuthorityDecision.Current
+                : IdempotencyAdmissionAuthorityDecision.Stale);
+        IdempotencyExecutionContextProtector protector = CreateProtector(authority);
+        ActorTestContext actorContext = AggregateActorTestHelper.CreateActor(
+            executionContextProtector: protector,
+            stateManager: stateManager);
+        CommandEnvelope envelope = AggregateActorTestHelper.CreateTestEnvelope(
+            correlationId: "trace-safe-denial-fence-lost");
+        IdempotencyExecutionContext executionContext = await protector.ProtectAsync(
+            "test-tenant:v1:key-digest",
+            7,
+            "v1",
+            ToSubmitCommand(envelope));
+        _ = actorContext.Invoker.InvokeAsync(
+                Arg.Any<CommandEnvelope>(),
+                Arg.Any<object?>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<DomainResult>>(_ =>
+            {
+                fenceCurrent = false;
+                return Task.FromException<DomainResult>(new DomainServiceSafeDenialException(403));
+            });
+
+        InvalidOperationException denial = await Should.ThrowAsync<InvalidOperationException>(() =>
+            actorContext.Actor.ProcessFencedCommandAsync(new FencedCommandEnvelope(envelope, executionContext)));
+
+        denial.Message.ShouldBe("The idempotency execution authority is no longer current.");
+        await authority.Received(3).EvaluateAuthorityAsync(Arg.Is<IdempotencyAdmissionAuthorityRequest>(request =>
+            request.FencingToken == 7
+            && request.ExecutionMessageId == envelope.MessageId
+            && request.ExecutionCorrelationId == envelope.CorrelationId
+            && request.Purpose == IdempotencyExecutionPurpose.Execute));
+        stateManager.CommittedState.ShouldNotContainKey($"idempotency:{envelope.MessageId}");
+        stateManager.CommittedState.Values.OfType<TerminalAdvisoryIntent>().ShouldBeEmpty();
+        stateManager.CommittedState.Values.OfType<TerminalAdvisoryRepairIndex>().ShouldBeEmpty();
+        await actorContext.StatusStore.DidNotReceive().WriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Is<CommandStatusRecord>(record =>
+                record.Status == CommandStatus.Rejected || record.Status == CommandStatus.Completed),
+            Arg.Any<CancellationToken>());
+        await ((IConditionalCommandStatusStore)actorContext.StatusStore).DidNotReceive().TryWriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Is<CommandStatusRecord>(record =>
+                record.Status == CommandStatus.Rejected || record.Status == CommandStatus.Completed),
+            Arg.Any<string?>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ProcessFencedCommandAsync_SafeDenialAfterFenceLost_DoesNotCorruptWinningExecutorState()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        bool fenceCurrent = true;
+        IIdempotencyAdmissionActor authority = Substitute.For<IIdempotencyAdmissionActor>();
+        _ = authority.EvaluateAuthorityAsync(Arg.Any<IdempotencyAdmissionAuthorityRequest>())
+            .Returns(_ => fenceCurrent
+                ? IdempotencyAdmissionAuthorityDecision.Current
+                : IdempotencyAdmissionAuthorityDecision.Stale);
+        IdempotencyExecutionContextProtector protector = CreateProtector(authority);
+        ActorTestContext actorContext = AggregateActorTestHelper.CreateActor(
+            executionContextProtector: protector,
+            stateManager: stateManager);
+        CommandEnvelope envelope = AggregateActorTestHelper.CreateTestEnvelope(
+            correlationId: "trace-safe-denial-winner-preserved");
+        IdempotencyExecutionContext executionContext = await protector.ProtectAsync(
+            "test-tenant:v1:key-digest",
+            7,
+            "v1",
+            ToSubmitCommand(envelope));
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var winningRecord = new IdempotencyRecord(
+            envelope.CausationId ?? envelope.MessageId,
+            "trace-winner",
+            Accepted: true,
+            ErrorMessage: null,
+            ProcessedAt: now,
+            EventCount: 1,
+            ResultPayload: "{\"winner\":true}",
+            MessageId: envelope.MessageId,
+            CommandType: envelope.CommandType,
+            ExpiresAt: now.AddHours(1),
+            Disposition: IdempotencyRecordDisposition.Terminal);
+        var winningMetadata = new AggregateMetadata(1, now, null);
+        var winningPipelineState = new PipelineState(
+            envelope.CorrelationId,
+            CommandStatus.EventsStored,
+            envelope.CommandType,
+            now.AddMilliseconds(50),
+            EventCount: 1,
+            RejectionEventType: null,
+            MessageId: envelope.MessageId,
+            CausationId: envelope.CausationId ?? envelope.MessageId,
+            StartSequence: 1,
+            EndSequence: 1);
+        string idempotencyKey = $"idempotency:{envelope.MessageId}";
+        string metadataKey = envelope.AggregateIdentity.MetadataKey;
+        string winnerPipelineKey = $"{envelope.AggregateIdentity.PipelineKeyPrefix}{envelope.CorrelationId}";
+        _ = actorContext.Invoker.InvokeAsync(
+                Arg.Any<CommandEnvelope>(),
+                Arg.Any<object?>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<DomainResult>>(async _ =>
+            {
+                fenceCurrent = false;
+                await stateManager.InjectConcurrentWinnerAsync(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [idempotencyKey] = winningRecord,
+                    [metadataKey] = winningMetadata,
+                    [winnerPipelineKey] = winningPipelineState,
+                }).ConfigureAwait(false);
+                throw new DomainServiceSafeDenialException(403);
+            });
+
+        InvalidOperationException denial = await Should.ThrowAsync<InvalidOperationException>(() =>
+            actorContext.Actor.ProcessFencedCommandAsync(new FencedCommandEnvelope(envelope, executionContext)));
+
+        denial.Message.ShouldBe("The idempotency execution authority is no longer current.");
+        stateManager.CommittedState.ShouldContainKey(idempotencyKey);
+        stateManager.CommittedState[idempotencyKey].ShouldBe(winningRecord);
+        stateManager.CommittedState.ShouldContainKey(metadataKey);
+        stateManager.CommittedState[metadataKey].ShouldBe(winningMetadata);
+        stateManager.CommittedState.ShouldContainKey(winnerPipelineKey);
+        stateManager.CommittedState[winnerPipelineKey].ShouldBe(winningPipelineState);
+        stateManager.CommittedState.Values.OfType<TerminalAdvisoryIntent>().ShouldBeEmpty();
+        await actorContext.StatusStore.DidNotReceive().WriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Is<CommandStatusRecord>(record =>
+                record.Status == CommandStatus.Rejected || record.Status == CommandStatus.Completed),
+            Arg.Any<CancellationToken>());
+        await ((IConditionalCommandStatusStore)actorContext.StatusStore).DidNotReceive().TryWriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Is<CommandStatusRecord>(record =>
+                record.Status == CommandStatus.Rejected || record.Status == CommandStatus.Completed),
+            Arg.Any<string?>(),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ProcessFencedCommandAsync_SafeDenialWithCurrentFence_CompletesTerminally()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        IIdempotencyAdmissionActor authority = Substitute.For<IIdempotencyAdmissionActor>();
+        _ = authority.EvaluateAuthorityAsync(Arg.Any<IdempotencyAdmissionAuthorityRequest>())
+            .Returns(IdempotencyAdmissionAuthorityDecision.Current);
+        IdempotencyExecutionContextProtector protector = CreateProtector(authority);
+        ActorTestContext actorContext = AggregateActorTestHelper.CreateActor(
+            executionContextProtector: protector,
+            stateManager: stateManager);
+        CommandEnvelope envelope = AggregateActorTestHelper.CreateTestEnvelope(
+            correlationId: "trace-safe-denial-current-fence");
+        IdempotencyExecutionContext executionContext = await protector.ProtectAsync(
+            "test-tenant:v1:key-digest",
+            7,
+            "v1",
+            ToSubmitCommand(envelope));
+        _ = actorContext.Invoker.InvokeAsync(
+                Arg.Any<CommandEnvelope>(),
+                Arg.Any<object?>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<DomainResult>>(_ =>
+                Task.FromException<DomainResult>(new DomainServiceSafeDenialException(403)));
+
+        CommandProcessingResult result = await actorContext.Actor.ProcessFencedCommandAsync(
+            new FencedCommandEnvelope(envelope, executionContext));
+
+        result.Accepted.ShouldBeFalse();
+        result.EventCount.ShouldBe(0);
+        result.ErrorMessage.ShouldBe("domain_service_safe_denial_403");
+        result.FailureReason.ShouldBe("DomainRejected");
+        result.ResultPayloadWithheld.ShouldBeTrue();
+        await authority.Received(3).EvaluateAuthorityAsync(Arg.Is<IdempotencyAdmissionAuthorityRequest>(request =>
+            request.FencingToken == 7
+            && request.ExecutionMessageId == envelope.MessageId
+            && request.ExecutionCorrelationId == envelope.CorrelationId
+            && request.Purpose == IdempotencyExecutionPurpose.Execute));
+        string idempotencyKey = $"idempotency:{envelope.MessageId}";
+        stateManager.CommittedState.ShouldContainKey(idempotencyKey);
+        IdempotencyRecord recorded = stateManager.CommittedState[idempotencyKey].ShouldBeOfType<IdempotencyRecord>();
+        recorded.Accepted.ShouldBeFalse();
+        recorded.ErrorMessage.ShouldBe("domain_service_safe_denial_403");
+        recorded.Disposition.ShouldBe(IdempotencyRecordDisposition.Terminal);
+        stateManager.CommittedState.ShouldNotContainKey(
+            $"{envelope.AggregateIdentity.PipelineKeyPrefix}{envelope.CorrelationId}");
+    }
+
+    [Fact]
+    public async Task ProcessCommandAsync_SafeDenialUnfenced_CompletesTerminally()
+    {
+        var stateManager = new FaultInjectingActorStateManager();
+        ActorTestContext actorContext = AggregateActorTestHelper.CreateActor(stateManager: stateManager);
+        CommandEnvelope envelope = AggregateActorTestHelper.CreateTestEnvelope(
+            correlationId: "trace-safe-denial-unfenced");
+        _ = actorContext.Invoker.InvokeAsync(
+                Arg.Any<CommandEnvelope>(),
+                Arg.Any<object?>(),
+                Arg.Any<CancellationToken>())
+            .Returns<Task<DomainResult>>(_ =>
+                Task.FromException<DomainResult>(new DomainServiceSafeDenialException(401)));
+
+        CommandProcessingResult result = await actorContext.Actor.ProcessCommandAsync(envelope);
+
+        result.Accepted.ShouldBeFalse();
+        result.EventCount.ShouldBe(0);
+        result.ErrorMessage.ShouldBe("domain_service_safe_denial_401");
+        result.FailureReason.ShouldBe("DomainRejected");
+        result.ResultPayloadWithheld.ShouldBeTrue();
+        string idempotencyKey = $"idempotency:{envelope.MessageId}";
+        stateManager.CommittedState.ShouldContainKey(idempotencyKey);
+        IdempotencyRecord recorded = stateManager.CommittedState[idempotencyKey].ShouldBeOfType<IdempotencyRecord>();
+        recorded.Accepted.ShouldBeFalse();
+        recorded.ErrorMessage.ShouldBe("domain_service_safe_denial_401");
+        recorded.Disposition.ShouldBe(IdempotencyRecordDisposition.Terminal);
+        stateManager.CommittedState.ShouldNotContainKey(
+            $"{envelope.AggregateIdentity.PipelineKeyPrefix}{envelope.CorrelationId}");
     }
 
     [Fact]

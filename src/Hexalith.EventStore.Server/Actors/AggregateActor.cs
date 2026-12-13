@@ -1573,6 +1573,7 @@ public partial class AggregateActor(
                         { AdmissionDeferredBeforeProcessing = true };
                     }
                     catch (DomainServiceSafeDenialException denial) {
+                        await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false);
                         _ = (activity?.SetStatus(ActivityStatusCode.Error, denial.SafeResultCode));
                         return await CompleteTerminalAsync(
                             command, causationId, idempotencyChecker, stateMachine, pipelineKeyPrefix,
