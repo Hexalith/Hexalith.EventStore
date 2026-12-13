@@ -24,7 +24,7 @@ public interface IAggregateActor : IActor {
     /// <returns>The exact command processing result.</returns>
     Task<CommandProcessingResult> ProcessFencedCommandAsync(FencedCommandEnvelope request);
 
-    /// <summary>Reads authoritative aggregate idempotency outcome under a signed fence without executing work.</summary>
+    /// <summary>Reads authoritative aggregate idempotency outcome under a signed fence without executing domain work, repairing matching terminal advisory status on exact terminal replay.</summary>
     Task<IdempotencyCheckResult> ReconcileFencedCommandAsync(FencedCommandEnvelope request);
 
     /// <summary>

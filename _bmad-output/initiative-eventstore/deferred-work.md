@@ -6988,6 +6988,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Reconcile exact replay status repair with fenced command reconciliation.
   evidence: The fenced actor method returns the inspected terminal result without running the direct command replay repair. The gateway returns 503 for a receipt-only result when the original status cannot be refreshed.
+  status: done 2026-12-13
+  resolution: Updated `AggregateActor.ReconcileFencedCommandAsync` to invoke `RepairMatchingTerminalAdvisoryAsync(request.Command, cached)` after fence, tenant, cache-barrier, and exact idempotency inspection confirm `IdempotencyCheckOutcome.ExactTerminalDuplicate` with an exact `request.Command.CorrelationId == cached.CorrelationId` match (and updated `IAggregateActor.ReconcileFencedCommandAsync` XML documentation). Preserves all fencing (`ValidateReconciliationAsync`), exact actor identity binding (`TryMatchActorIdentity`), pending `TerminalAdvisoryIntent` repair (preserving `CommittedEventSequence`), definitive observation (`IDefinitiveCommandStatusStore`), conditional status writes (`IConditionalCommandStatusStore`), and fail-closed gateway 503 behavior when status cannot be refreshed; gateway `SubmitCommandHandler.TryRefreshReconciledStatusAsync` now observes and renews the repaired `Completed` status instead of returning 503 for repairable receipt-only recoveries. Regression tests added in `CommandRecoveryIntegrityTests` and `SubmitCommandHandlerIdempotencyAdmissionTests`.
 
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Verify aggregate identity binding for the command replay status fallback.

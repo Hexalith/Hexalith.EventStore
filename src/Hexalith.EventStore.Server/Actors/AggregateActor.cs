@@ -455,9 +455,17 @@ public partial class AggregateActor(
             StateManager,
             Host.LoggerFactory.CreateLogger<IdempotencyChecker>(),
             IdempotencyTimeProvider);
-        return await checker
+        IdempotencyCheckResult inspection = await checker
             .InspectAsync(CreateCommandProcessingIdentity(request.Command))
             .ConfigureAwait(false);
+        if (inspection.Outcome == IdempotencyCheckOutcome.ExactTerminalDuplicate
+            && inspection.Result is { } cached
+            && string.Equals(request.Command.CorrelationId, cached.CorrelationId, StringComparison.Ordinal))
+        {
+            await RepairMatchingTerminalAdvisoryAsync(request.Command, cached).ConfigureAwait(false);
+        }
+
+        return inspection;
     }
 
     /// <inheritdoc/>

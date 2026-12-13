@@ -1,16 +1,26 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
+using Dapr;
+using Dapr.Actors;
+using Dapr.Actors.Client;
+using Dapr.Actors.Runtime;
 using Dapr.Client;
 
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.Contracts.Results;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.Server.Configuration;
+using Hexalith.EventStore.Server.DomainServices;
+using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Projections;
+using Hexalith.EventStore.Server.Tests.Actors;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.Testing.Fakes;
 
@@ -20,6 +30,7 @@ using Microsoft.Extensions.Time.Testing;
 
 
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 
 using Shouldly;
 
@@ -687,6 +698,271 @@ public class SubmitCommandHandlerIdempotencyAdmissionTests
         await context.Router.DidNotReceiveWithAnyArgs().RouteFencedCommandAsync(default!, default!, default);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handle_ReceiptOnlyUnknownOutcome_WithPendingTerminalAdvisoryIntent_RepairsAndCompletesWithout503(
+        bool seedReceivedPlaceholder)
+    {
+        const string messageId = "01J00000000000000000000011";
+        const string originalCorrelation = "trace-original";
+        TestContext context = CreateContext(
+            IdempotencyAdmissionDecision.UnknownProviderOutcome,
+            executionMessageId: messageId,
+            executionCorrelationId: originalCorrelation);
+        SubmitCommand executionCommand = context.Command with
+        {
+            MessageId = messageId,
+            CorrelationId = originalCorrelation,
+            IdempotencyKey = null,
+        };
+        var state = new FaultInjectingActorStateManager();
+        ICommandStatusStore failingStore = Substitute.For<ICommandStatusStore>();
+        failingStore.WriteStatusAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CommandStatusRecord>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.ArgAt<CommandStatusRecord>(2).Status == CommandStatus.Completed
+                ? Task.FromException(new IOException("status unavailable"))
+                : Task.CompletedTask);
+        AggregateActor initialActor = CreateRealReconciliationActor(state, failingStore, executionCommand);
+        CommandProcessingResult committed = await initialActor.ProcessCommandAsync(executionCommand.ToCommandEnvelope());
+        committed.Accepted.ShouldBeTrue();
+        committed.EventCount.ShouldBe(2);
+        committed.ResultPayload.ShouldBeNull();
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(messageId)).ShouldBeTrue();
+
+        if (seedReceivedPlaceholder)
+        {
+            await context.StatusStore.WriteStatusAsync(
+                executionCommand.Tenant,
+                messageId,
+                new CommandStatusRecord(
+                    CommandStatus.Received,
+                    DateTimeOffset.UtcNow,
+                    executionCommand.AggregateId,
+                    null,
+                    null,
+                    null,
+                    null,
+                    messageId,
+                    originalCorrelation));
+        }
+
+        IdempotencyExecutionContextProtector protector = CreateRealReconciliationProtector();
+        IdempotencyExecutionContext signedFence = await protector.ProtectAsync(
+            "tenant-a:v1:digest",
+            3,
+            "v1",
+            executionCommand);
+        AggregateActor reconciliationActor = CreateRealReconciliationActor(state, context.StatusStore, executionCommand, protector);
+        _ = context.Router.ReconcileFencedCommandAsync(
+                Arg.Any<SubmitCommand>(),
+                Arg.Any<IdempotencyExecutionContext>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => reconciliationActor.ReconcileFencedCommandAsync(
+                new FencedCommandEnvelope(call.ArgAt<SubmitCommand>(0).ToCommandEnvelope(), signedFence)));
+
+        SubmitCommandResult result = await context.Handler.Handle(context.Command, CancellationToken.None);
+
+        result.MessageId.ShouldBe(messageId);
+        result.CorrelationId.ShouldBe(context.Command.CorrelationId);
+        CommandStatusRecord status = (await context.StatusStore.ReadStatusAsync(executionCommand.Tenant, messageId)).ShouldNotBeNull();
+        status.Status.ShouldBe(CommandStatus.Completed);
+        status.Domain.ShouldBe(executionCommand.Domain);
+        status.AggregateId.ShouldBe(executionCommand.AggregateId);
+        status.MessageId.ShouldBe(messageId);
+        status.CorrelationId.ShouldBe(originalCorrelation);
+        status.EventCount.ShouldBe(2);
+        status.CommittedEventSequence.ShouldBe(2);
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(messageId)).ShouldBeFalse();
+        await context.Coordinator.Received(1).CompleteAsync(
+            Arg.Any<IdempotencyAdmissionSession>(),
+            Arg.Any<SubmitCommand>(),
+            committed,
+            Arg.Any<CancellationToken>());
+        await context.Router.DidNotReceiveWithAnyArgs().RouteFencedCommandAsync(default!, default!, default);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Handle_ReceiptOnlyUnknownOutcome_WithMissingOrReceivedStatusFallback_RepairsAndCompletesWithout503(
+        bool seedReceivedPlaceholder)
+    {
+        const string messageId = "01J00000000000000000000012";
+        const string originalCorrelation = "trace-original-fallback";
+        TestContext context = CreateContext(
+            IdempotencyAdmissionDecision.UnknownProviderOutcome,
+            executionMessageId: messageId,
+            executionCorrelationId: originalCorrelation);
+        SubmitCommand executionCommand = context.Command with
+        {
+            MessageId = messageId,
+            CorrelationId = originalCorrelation,
+            IdempotencyKey = null,
+        };
+        var state = new FaultInjectingActorStateManager();
+        AggregateActor initialActor = CreateRealReconciliationActor(state, new InMemoryCommandStatusStore(), executionCommand);
+        CommandProcessingResult committed = await initialActor.ProcessCommandAsync(executionCommand.ToCommandEnvelope());
+        committed.Accepted.ShouldBeTrue();
+        committed.EventCount.ShouldBe(2);
+        committed.ResultPayload.ShouldBeNull();
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(messageId)).ShouldBeFalse();
+
+        if (seedReceivedPlaceholder)
+        {
+            await context.StatusStore.WriteStatusAsync(
+                executionCommand.Tenant,
+                messageId,
+                new CommandStatusRecord(
+                    CommandStatus.Received,
+                    DateTimeOffset.UtcNow,
+                    executionCommand.AggregateId,
+                    null,
+                    null,
+                    null,
+                    null,
+                    messageId,
+                    originalCorrelation));
+        }
+
+        IdempotencyExecutionContextProtector protector = CreateRealReconciliationProtector();
+        IdempotencyExecutionContext signedFence = await protector.ProtectAsync(
+            "tenant-a:v1:digest",
+            3,
+            "v1",
+            executionCommand);
+        AggregateActor reconciliationActor = CreateRealReconciliationActor(state, context.StatusStore, executionCommand, protector);
+        _ = context.Router.ReconcileFencedCommandAsync(
+                Arg.Any<SubmitCommand>(),
+                Arg.Any<IdempotencyExecutionContext>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => reconciliationActor.ReconcileFencedCommandAsync(
+                new FencedCommandEnvelope(call.ArgAt<SubmitCommand>(0).ToCommandEnvelope(), signedFence)));
+
+        SubmitCommandResult result = await context.Handler.Handle(context.Command, CancellationToken.None);
+
+        result.MessageId.ShouldBe(messageId);
+        result.CorrelationId.ShouldBe(context.Command.CorrelationId);
+        CommandStatusRecord status = (await context.StatusStore.ReadStatusAsync(executionCommand.Tenant, messageId)).ShouldNotBeNull();
+        status.Status.ShouldBe(CommandStatus.Completed);
+        status.Domain.ShouldBe(executionCommand.Domain);
+        status.AggregateId.ShouldBe(executionCommand.AggregateId);
+        status.MessageId.ShouldBe(messageId);
+        status.CorrelationId.ShouldBe(originalCorrelation);
+        status.EventCount.ShouldBe(2);
+        status.CommittedEventSequence.ShouldBeNull();
+        await context.Coordinator.Received(1).CompleteAsync(
+            Arg.Any<IdempotencyAdmissionSession>(),
+            Arg.Any<SubmitCommand>(),
+            committed,
+            Arg.Any<CancellationToken>());
+        await context.Router.DidNotReceiveWithAnyArgs().RouteFencedCommandAsync(default!, default!, default);
+    }
+
+    [Theory]
+    [InlineData("store-outage")]
+    [InlineData("publish-failed-status")]
+    public async Task Handle_ReceiptOnlyUnknownOutcome_WhenActorCannotRepairStatus_Returns503AndStaysRecoverable(string scenario)
+    {
+        const string messageId = "01J00000000000000000000013";
+        const string originalCorrelation = "trace-original-unrepairable";
+        TestContext context = CreateContext(
+            IdempotencyAdmissionDecision.UnknownProviderOutcome,
+            executionMessageId: messageId,
+            executionCorrelationId: originalCorrelation);
+        SubmitCommand executionCommand = context.Command with
+        {
+            MessageId = messageId,
+            CorrelationId = originalCorrelation,
+            IdempotencyKey = null,
+        };
+        var state = new FaultInjectingActorStateManager();
+        AggregateActor initialActor = CreateRealReconciliationActor(state, new InMemoryCommandStatusStore(), executionCommand);
+        (await initialActor.ProcessCommandAsync(executionCommand.ToCommandEnvelope())).Accepted.ShouldBeTrue();
+
+        ICommandStatusStore sharedStatusStore;
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        if (scenario == "store-outage")
+        {
+            _ = daprClient.GetStateAndETagAsync<CommandStatusRecord>(
+                    Arg.Any<string>(),
+                    Arg.Any<string>(),
+                    consistencyMode: Arg.Any<ConsistencyMode?>(),
+                    metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+                    cancellationToken: Arg.Any<CancellationToken>())
+                .ThrowsAsync(new DaprException("status store outage"));
+            sharedStatusStore = new DaprCommandStatusStore(
+                daprClient,
+                Options.Create(new CommandStatusOptions()),
+                NullLogger<DaprCommandStatusStore>.Instance);
+        }
+        else
+        {
+            var inMemory = new InMemoryCommandStatusStore();
+            await inMemory.WriteStatusAsync(
+                executionCommand.Tenant,
+                messageId,
+                new CommandStatusRecord(
+                    CommandStatus.PublishFailed,
+                    DateTimeOffset.UtcNow,
+                    executionCommand.AggregateId,
+                    EventCount: null,
+                    RejectionEventType: null,
+                    FailureReason: "PubSubUnavailable",
+                    TimeoutDuration: null,
+                    MessageId: messageId,
+                    CorrelationId: originalCorrelation)
+                {
+                    Domain = executionCommand.Domain,
+                });
+            sharedStatusStore = inMemory;
+        }
+
+        IdempotencyExecutionContextProtector protector = CreateRealReconciliationProtector();
+        IdempotencyExecutionContext signedFence = await protector.ProtectAsync(
+            "tenant-a:v1:digest",
+            3,
+            "v1",
+            executionCommand);
+        AggregateActor reconciliationActor = CreateRealReconciliationActor(state, sharedStatusStore, executionCommand, protector);
+        _ = context.Router.ReconcileFencedCommandAsync(
+                Arg.Any<SubmitCommand>(),
+                Arg.Any<IdempotencyExecutionContext>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => reconciliationActor.ReconcileFencedCommandAsync(
+                new FencedCommandEnvelope(call.ArgAt<SubmitCommand>(0).ToCommandEnvelope(), signedFence)));
+        var handler = new SubmitCommandHandler(
+            sharedStatusStore,
+            context.ArchiveStore,
+            context.Router,
+            NullLogger<SubmitCommandHandler>.Instance,
+            context.Coordinator);
+
+        var failure = await Should.ThrowAsync<IdempotencyAdmissionFailureException>(
+            () => handler.Handle(context.Command, CancellationToken.None));
+
+        failure.StatusCode.ShouldBe(503);
+        failure.Code.ShouldBe("idempotency_reconciliation_unavailable");
+        failure.Retryable.ShouldBeTrue();
+        await context.Coordinator.DidNotReceiveWithAnyArgs().CompleteAsync(default!, default!, default!, default);
+        await context.Router.DidNotReceiveWithAnyArgs().RouteFencedCommandAsync(default!, default!, default);
+        if (scenario == "store-outage")
+        {
+            _ = await daprClient.DidNotReceive().TrySaveStateAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CommandStatusRecord>(),
+                Arg.Any<string>(),
+                stateOptions: Arg.Any<StateOptions?>(),
+                metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+                cancellationToken: Arg.Any<CancellationToken>());
+        }
+        else
+        {
+            CommandStatusRecord persisted = (await sharedStatusStore.ReadStatusAsync(executionCommand.Tenant, messageId)).ShouldNotBeNull();
+            persisted.Status.ShouldBe(CommandStatus.PublishFailed);
+        }
+    }
+
     [Fact]
     public async Task Handle_UnknownOutcomeWithoutAuthoritativeResult_RemainsFailClosed()
     {
@@ -1050,6 +1326,59 @@ public class SubmitCommandHandlerIdempotencyAdmissionTests
             "folder-a",
             "CreateFolderCommand",
             "proof");
+
+    private static AggregateActor CreateRealReconciliationActor(
+        IActorStateManager state,
+        ICommandStatusStore statusStore,
+        SubmitCommand command,
+        IdempotencyExecutionContextProtector? protector = null)
+    {
+        var identity = new AggregateIdentity(command.Tenant, command.Domain, command.AggregateId);
+        var host = ActorHost.CreateForTest<AggregateActor>(new ActorTestOptions
+        {
+            ActorId = new ActorId(identity.ActorId),
+            TimerManager = Substitute.For<ActorTimerManager>(),
+        });
+        IDomainServiceInvoker invoker = Substitute.For<IDomainServiceInvoker>();
+        _ = invoker.InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>())
+            .Returns(DomainResult.Success([new CommandRecoveryEvent(), new CommandRecoveryEvent()]));
+        var actor = new AggregateActor(
+            host,
+            NullLogger<AggregateActor>.Instance,
+            invoker,
+            new FakeSnapshotManager(),
+            new NoOpEventPayloadProtectionService(),
+            statusStore,
+            new FakeEventPublisher(),
+            Options.Create(new EventDrainOptions()),
+            Options.Create(new BackpressureOptions()),
+            Substitute.For<IDeadLetterPublisher>(),
+            executionContextProtector: protector);
+        ActorStateManagerTestHelper.SetStateManager(actor, state);
+        return actor;
+    }
+
+    private static IdempotencyExecutionContextProtector CreateRealReconciliationProtector()
+    {
+        IActorProxyFactory factory = Substitute.For<IActorProxyFactory>();
+        IIdempotencyAdmissionActor authority = Substitute.For<IIdempotencyAdmissionActor>();
+        _ = factory.CreateActorProxy<IIdempotencyAdmissionActor>(
+                Arg.Any<ActorId>(),
+                IdempotencyAdmissionActor.ActorTypeName)
+            .Returns(authority);
+        _ = authority.ValidateAuthorityAsync(Arg.Is<IdempotencyAdmissionAuthorityRequest>(request =>
+                request.Purpose == IdempotencyExecutionPurpose.Reconcile))
+            .Returns(Task.CompletedTask);
+        return new IdempotencyExecutionContextProtector(
+            new StaticIdempotencyDigestKeyProvider(
+                "v1",
+                new Dictionary<string, byte[]>(StringComparer.Ordinal)
+                {
+                    ["v1"] = Encoding.UTF8.GetBytes("0123456789abcdef0123456789abcdef"),
+                },
+                []),
+            factory);
+    }
 
     private sealed record TestContext(
         SubmitCommandHandler Handler,
