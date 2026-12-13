@@ -874,27 +874,14 @@ public sealed class ProcessReconciler(
         }
     }
 
-    private async Task<T> WithDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_options.OperationTimeout);
-        return await operation(deadline.Token).WaitAsync(_options.OperationTimeout, cancellationToken).ConfigureAwait(false);
-    }
+    private Task<T> WithDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
+        => ProcessReadDeadline.RunDeadlineAsync(operation, _options.OperationTimeout, cancellationToken);
 
-    private async Task<T> WithRepairDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
-    {
-        TimeSpan quantum = _options.OperationTimeout * 16;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(quantum);
-        return await operation(deadline.Token).WaitAsync(quantum, cancellationToken).ConfigureAwait(false);
-    }
+    private Task<T> WithRepairDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
+        => ProcessReadDeadline.RunDeadlineAsync(operation, _options.OperationTimeout * 16, cancellationToken);
 
-    private async Task WithDeadline(Func<CancellationToken, Task> operation, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_options.OperationTimeout);
-        await operation(deadline.Token).WaitAsync(_options.OperationTimeout, cancellationToken).ConfigureAwait(false);
-    }
+    private Task WithDeadline(Func<CancellationToken, Task> operation, CancellationToken cancellationToken)
+        => ProcessReadDeadline.RunDeadlineAsync(operation, _options.OperationTimeout, cancellationToken);
 
     private Task<T> WithReadDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
         => ProcessReadDeadline.RunAsync(operation, _options.OperationTimeout, cancellationToken);

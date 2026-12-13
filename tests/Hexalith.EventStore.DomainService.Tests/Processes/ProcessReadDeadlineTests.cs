@@ -5,6 +5,8 @@ using System.Runtime.CompilerServices;
 using Hexalith.EventStore.Client.Effects;
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Processes;
+using Hexalith.EventStore.Contracts.Effects;
+using Hexalith.EventStore.Contracts.Processes;
 using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.Testing.Fakes;
@@ -473,6 +475,294 @@ public sealed class ProcessReadDeadlineTests
             try { await Task.WhenAll(blocked); }
             catch (TimeoutException) { }
             await DrainAdapterWorkersAsync();
+        }
+    }
+
+    /// <summary>Exhausted effect workers fail fast without starving adapter or control workers and persist read pressure.</summary>
+    [Fact]
+    public async Task EffectSlotExhaustionLeavesControlAndAdapterWorkersAvailable()
+    {
+        using ManualResetEventSlim release = new();
+        Task<int>[] blocked = Enumerable.Range(0, 16)
+            .Select(_ => ProcessReadDeadline.RunEffectAsync(_ =>
+            {
+                release.Wait();
+                return Task.FromResult(1);
+            }, TimeSpan.FromMilliseconds(100), CancellationToken.None))
+            .ToArray();
+        try
+        {
+            await Should.ThrowAsync<TimeoutException>(() => Task.WhenAll(blocked));
+            Stopwatch elapsed = Stopwatch.StartNew();
+            await Should.ThrowAsync<ProcessReadAdmissionException>(() =>
+                ProcessReadDeadline.RunEffectAsync(_ => Task.FromResult(1), TimeSpan.FromSeconds(1), CancellationToken.None));
+            elapsed.Elapsed.ShouldBeLessThan(TimeSpan.FromMilliseconds(400));
+
+            (await ProcessReadDeadline.RunAsync(_ => Task.FromResult(2), TimeSpan.FromSeconds(1), CancellationToken.None)).ShouldBe(2);
+            (await ProcessReadDeadline.RunControlAsync(_ => Task.FromResult(3), TimeSpan.FromSeconds(1), CancellationToken.None)).ShouldBe(3);
+
+            InMemoryReadModelStore store = new();
+            EventStoreProcessOptions options = new() { RetryLimit = 1 };
+            ProcessSource source = new("tenant-a", "sample", "exhausted-effect-slots");
+            ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+            IEventStoreGatewayClient gateway = Substitute.For<IEventStoreGatewayClient>();
+            gateway.ReadWorkloadStreamAsync(Arg.Any<StreamReadRequest>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(new StreamReadPage(
+                    source.Tenant,
+                    source.Domain,
+                    source.Aggregate,
+                    [new StreamReadEvent(1, "SyntheticEvent", [123], "json", 1, "message-1", null, null, DateTimeOffset.UtcNow, null)],
+                    new StreamReadMetadata(0, null, 1, 1, 1, false, null))));
+            IProcessTranslator translator = Substitute.For<IProcessTranslator>();
+            translator.TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>())
+                .Returns(new ValueTask<IReadOnlyList<ProcessEffect>>([new ProcessEffect(EffectKindCatalog.Registry, "sample", "target", 0, "Do", [1])]));
+            CheckpointedProcessRunner runner = new(
+                gateway,
+                translator,
+                Substitute.For<IProcessDelegationProvider>(),
+                Substitute.For<ITrustedEffectSubmitter>(),
+                checkpoints,
+                Options.Create(options));
+
+            ProcessRunResult result = await runner.RunAsync(source);
+
+            result.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            result.ReasonCode.ShouldBe("read-worker-exhausted");
+            ProcessSourceState persisted = await checkpoints.GetAsync(source);
+            persisted.Checkpoint.ShouldBe(0);
+            persisted.Attempts.ShouldBe(0);
+            persisted.ReasonCode.ShouldBe("read-worker-exhausted");
+        }
+        finally
+        {
+            release.Set();
+            try { await Task.WhenAll(blocked); }
+            catch (TimeoutException) { }
+            await DrainEffectWorkersAsync();
+        }
+    }
+
+    /// <summary>Synchronous faults arriving after timeout in effect and deadline helpers are observed without unobserved exceptions.</summary>
+    /// <param name="mode">The helper overload to exercise ("effect", "deadline-result", or "deadline-void").</param>
+    [Theory]
+    [InlineData("effect")]
+    [InlineData("deadline-result")]
+    [InlineData("deadline-void")]
+    public async Task LateSynchronousFaultAfterTimeoutIsObservedWithoutUnobservedException(string mode)
+    {
+        bool unobservedWorker = false;
+        bool controlCollected = false;
+        string marker = $"synthetic-late-sync-fault-{mode}";
+        string controlMarker = $"synthetic-unobserved-sync-control-{mode}";
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            string[] messages = args.Exception.Flatten().InnerExceptions.Select(exception => exception.Message).ToArray();
+            if (messages.Contains(marker, StringComparer.Ordinal)) unobservedWorker = true;
+            if (messages.Contains(controlMarker, StringComparer.Ordinal)) controlCollected = true;
+            if (messages.Contains(marker, StringComparer.Ordinal)
+                || messages.Contains(controlMarker, StringComparer.Ordinal)) args.SetObserved();
+        }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await CompleteLateSynchronousFaultAsync(mode, marker);
+            CreateUnobservedControl(controlMarker);
+            for (int attempt = 0; attempt < 50 && !controlCollected; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                await Task.Delay(10);
+            }
+            controlCollected.ShouldBeTrue();
+            unobservedWorker.ShouldBeFalse();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    /// <summary>RunDeadlineAsync bounds synchronous blocking on both generic and void overloads and preserves exact synchronous exceptions.</summary>
+    [Fact]
+    public async Task RunDeadlineAsyncBoundsSynchronousBlockingAndPreservesExactExceptions()
+    {
+        using ManualResetEventSlim voidRelease = new();
+        TaskCompletionSource voidCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource voidExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await Should.ThrowAsync<TimeoutException>(() => ProcessReadDeadline.RunDeadlineAsync(
+                ct =>
+                {
+                    using CancellationTokenRegistration registration = ct.Register(() => voidCanceled.TrySetResult());
+                    try
+                    {
+                        voidRelease.Wait();
+                        return Task.CompletedTask;
+                    }
+                    finally
+                    {
+                        voidExited.TrySetResult();
+                    }
+                },
+                TimeSpan.FromMilliseconds(100),
+                CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)));
+            await voidCanceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            voidRelease.Set();
+            await voidExited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        using CancellationTokenSource outer = new();
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource cancelExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim cancelRelease = new();
+        try
+        {
+            Task blockedVoid = ProcessReadDeadline.RunDeadlineAsync(
+                _ =>
+                {
+                    entered.TrySetResult();
+                    try
+                    {
+                        cancelRelease.Wait();
+                        return Task.CompletedTask;
+                    }
+                    finally
+                    {
+                        cancelExited.TrySetResult();
+                    }
+                },
+                TimeSpan.FromSeconds(5),
+                outer.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            outer.Cancel();
+            (await Should.ThrowAsync<OperationCanceledException>(() => blockedVoid.WaitAsync(TimeSpan.FromSeconds(2))))
+                .CancellationToken.ShouldBe(outer.Token);
+        }
+        finally
+        {
+            cancelRelease.Set();
+            await cancelExited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        ProcessEvidenceUnavailableException genericException = await Should.ThrowAsync<ProcessEvidenceUnavailableException>(() =>
+            ProcessReadDeadline.RunDeadlineAsync<int>(
+                _ => throw new ProcessEvidenceUnavailableException(new HttpRequestException("synthetic")),
+                TimeSpan.FromSeconds(1),
+                CancellationToken.None));
+        genericException.InnerException.ShouldBeOfType<HttpRequestException>();
+
+        HttpRequestException voidException = await Should.ThrowAsync<HttpRequestException>(() =>
+            ProcessReadDeadline.RunDeadlineAsync(
+                _ => throw new HttpRequestException("synthetic void conflict", null, System.Net.HttpStatusCode.Conflict),
+                TimeSpan.FromSeconds(1),
+                CancellationToken.None));
+        voidException.StatusCode.ShouldBe(System.Net.HttpStatusCode.Conflict);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task CompleteLateSynchronousFaultAsync(string mode, string marker)
+    {
+        using ManualResetEventSlim release = new();
+        TaskCompletionSource exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            if (mode == "effect")
+            {
+                await Should.ThrowAsync<TimeoutException>(() => ProcessReadDeadline.RunEffectAsync<int>(_ =>
+                {
+                    try
+                    {
+                        release.Wait();
+                        throw new InvalidOperationException(marker);
+                    }
+                    finally
+                    {
+                        exited.TrySetResult();
+                    }
+                }, TimeSpan.FromMilliseconds(100), CancellationToken.None));
+            }
+            else if (mode == "deadline-result")
+            {
+                await Should.ThrowAsync<TimeoutException>(() => ProcessReadDeadline.RunDeadlineAsync<int>(_ =>
+                {
+                    try
+                    {
+                        release.Wait();
+                        throw new InvalidOperationException(marker);
+                    }
+                    finally
+                    {
+                        exited.TrySetResult();
+                    }
+                }, TimeSpan.FromMilliseconds(100), CancellationToken.None));
+            }
+            else
+            {
+                await Should.ThrowAsync<TimeoutException>(() => ProcessReadDeadline.RunDeadlineAsync(_ =>
+                {
+                    try
+                    {
+                        release.Wait();
+                        throw new InvalidOperationException(marker);
+                    }
+                    finally
+                    {
+                        exited.TrySetResult();
+                    }
+                }, TimeSpan.FromMilliseconds(100), CancellationToken.None));
+            }
+        }
+        finally
+        {
+            release.Set();
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        await Task.Delay(100);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CreateUnobservedControl(string marker)
+        => _ = Task.FromException<int>(new InvalidOperationException(marker));
+
+    // Deadline wrappers can finish before their underlying workers return the static slots.
+    // Hold every slot simultaneously, then await normal completion, before another test runs.
+    private static async Task DrainEffectWorkersAsync()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5));
+        TaskCompletionSource<int> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<Task<int>> workers = [];
+        try
+        {
+            while (workers.Count < 16)
+            {
+                TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Task<int> worker = ProcessReadDeadline.RunEffectAsync(_ =>
+                {
+                    entered.SetResult();
+                    return release.Task;
+                }, TimeSpan.FromSeconds(5), deadline.Token);
+                await Task.WhenAny(worker, entered.Task).WaitAsync(deadline.Token);
+                if (!entered.Task.IsCompleted)
+                {
+                    await Should.ThrowAsync<ProcessReadAdmissionException>(() => worker);
+                    await Task.Delay(10, deadline.Token);
+                    continue;
+                }
+
+                workers.Add(worker);
+            }
+
+            workers.Count.ShouldBe(16);
+        }
+        finally
+        {
+            release.SetResult(1);
+            await Task.WhenAll(workers);
         }
     }
 

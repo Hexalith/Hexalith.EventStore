@@ -6029,6 +6029,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Bound synchronous delegation-provider and submitter calls in the process runner.
   evidence: R8-BH8: CheckpointedProcessRunner.WithDeadline invokes operation(deadline.Token) before attaching WaitAsync; an implementation blocking before returning a Task can hold reconciliation beyond OperationTimeout. This is independent process work.
+  status: done 2026-12-13
+  resolution: Added bounded `ProcessReadDeadline.RunEffectAsync` (dedicated 16-worker `EffectWorkers` pool isolated from adapter and control pools) for `CheckpointedProcessRunner` delegation (`IProcessDelegationProvider.CreateAsync`) and submission (`ITrustedEffectSubmitter.SubmitAsync`) calls—catching `ProcessReadAdmissionException` on delegation via `RecordReadPressureAsync`—and added `ProcessReadDeadline.RunDeadlineAsync` (`Task<T>` and `Task` overloads) for `CheckpointedProcessRunner.WithDeadline` and `ProcessReconciler.WithDeadline`/`WithRepairDeadline` so operations invoke via `Task.Run` before attaching `WaitAsync`, signal an unlinked `CancellationTokenSource` via `CancelAsync()` on timeout/cancellation, preserve exact synchronous exception types, and observe abandoned completions before CTS disposal. Added 25 regression test cases across `ProcessRunnerEdgeTests` and `ProcessReadDeadlineTests`; verified `Hexalith.EventStore.DomainService.Tests` (2013 passed, 0 failed, 9 skipped).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Include returned process-effect collection access and copying inside translation deadline and cancellation handling.

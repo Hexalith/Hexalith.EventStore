@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 
@@ -1586,6 +1587,434 @@ public sealed class ProcessRunnerEdgeTests
         persisted.Checkpoint.ShouldBe(0);
         persisted.PendingPlan.ShouldBeNull();
         await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>A delegation provider that blocks synchronously before returning a task times out within OperationTimeout without hanging.</summary>
+    /// <param name="cooperative">Whether the blocking provider observes the operation cancellation token.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SynchronouslyBlockingDelegationProviderTimesOutWithinOperationTimeout(bool cooperative)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            OperationTimeout = TimeSpan.FromMilliseconds(100),
+            SourceServiceQuantum = TimeSpan.FromMilliseconds(800),
+            MaxEffectsPerEnvelope = 1,
+        };
+        using ManualResetEventSlim release = new();
+        TaskCompletionSource exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IProcessDelegationProvider delegation = Substitute.For<IProcessDelegationProvider>();
+        delegation.CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                CancellationToken token = call.Arg<CancellationToken>();
+                try
+                {
+                    if (cooperative)
+                    {
+                        release.Wait(token);
+                    }
+                    else
+                    {
+                        release.Wait();
+                    }
+
+                    return Task.FromResult(new TrustedEffectContext("synthetic", "process", call.ArgAt<string>(1), "token"));
+                }
+                finally
+                {
+                    exited.TrySetResult();
+                }
+            });
+        ITrustedEffectSubmitter submitter = Submitter();
+
+        try
+        {
+            ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator([Effect([1])]), delegation, submitter)
+                .RunAsync(Source).WaitAsync(TimeSpan.FromSeconds(2));
+
+            result.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            result.Checkpoint.ShouldBe(0);
+            result.ReasonCode.ShouldBe("delegation-unavailable");
+            ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+            persisted.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            persisted.ReasonCode.ShouldBe("delegation-unavailable");
+            persisted.Checkpoint.ShouldBe(0);
+            persisted.FailureSequence.ShouldBe(1);
+            persisted.Attempts.ShouldBe(1);
+            persisted.PendingPlan.ShouldNotBeNull().Sequence.ShouldBe(1);
+            persisted.Owner.ShouldBeNull();
+            persisted.LeaseUntil.ShouldBeNull();
+            await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+
+            if (cooperative)
+            {
+                await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+        }
+        finally
+        {
+            release.Set();
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        ProcessRunResult recovered = await Runner(store, options, Gateway(OneEventPage()), Translator([Effect([1])]), Delegation(), submitter).RunAsync(Source);
+        recovered.Status.ShouldBe(ProcessSourceStatus.Active);
+        recovered.Checkpoint.ShouldBe(1);
+    }
+
+    /// <summary>A submitter that blocks synchronously before returning a task times out within OperationTimeout and replays deterministically.</summary>
+    /// <param name="cooperative">Whether the blocking submitter observes the operation cancellation token.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SynchronouslyBlockingSubmitterTimesOutWithinOperationTimeout(bool cooperative)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            OperationTimeout = TimeSpan.FromMilliseconds(100),
+            SourceServiceQuantum = TimeSpan.FromMilliseconds(800),
+            MaxEffectsPerEnvelope = 1,
+        };
+        using ManualResetEventSlim release = new();
+        TaskCompletionSource exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<string> submittedEffectIds = [];
+        ITrustedEffectSubmitter blockingSubmitter = Substitute.For<ITrustedEffectSubmitter>();
+        blockingSubmitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                TrustedEffectSubmission submission = call.Arg<TrustedEffectSubmission>();
+                string effectId = EffectIdentityCodec.ComputeEffectId(submission.Identity);
+                submittedEffectIds.Add(effectId);
+                CancellationToken token = call.Arg<CancellationToken>();
+                try
+                {
+                    if (cooperative)
+                    {
+                        release.Wait(token);
+                    }
+                    else
+                    {
+                        release.Wait();
+                    }
+
+                    return Task.FromResult(new TrustedEffectResult(effectId, TrustedEffectDisposition.Success, false, null));
+                }
+                finally
+                {
+                    exited.TrySetResult();
+                }
+            });
+
+        try
+        {
+            ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator([Effect([1])]), Delegation(), blockingSubmitter)
+                .RunAsync(Source).WaitAsync(TimeSpan.FromSeconds(2));
+
+            result.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            result.Checkpoint.ShouldBe(0);
+            result.ReasonCode.ShouldBe("effect-unknown");
+            ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+            persisted.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            persisted.ReasonCode.ShouldBe("effect-unknown");
+            persisted.Checkpoint.ShouldBe(0);
+            persisted.FailureSequence.ShouldBe(1);
+            persisted.Attempts.ShouldBe(1);
+            persisted.PendingPlan.ShouldNotBeNull().Sequence.ShouldBe(1);
+            persisted.Owner.ShouldBeNull();
+            persisted.LeaseUntil.ShouldBeNull();
+
+            if (cooperative)
+            {
+                await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+        }
+        finally
+        {
+            release.Set();
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        ITrustedEffectSubmitter replaySubmitter = Substitute.For<ITrustedEffectSubmitter>();
+        replaySubmitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                string effectId = EffectIdentityCodec.ComputeEffectId(call.Arg<TrustedEffectSubmission>().Identity);
+                submittedEffectIds.Add(effectId);
+                return Task.FromResult(new TrustedEffectResult(effectId, TrustedEffectDisposition.Success, true, null));
+            });
+
+        ProcessRunResult replayed = await Runner(store, options, Gateway(OneEventPage()), Translator([]), Delegation(), replaySubmitter).RunAsync(Source);
+        replayed.Status.ShouldBe(ProcessSourceStatus.Active);
+        replayed.Checkpoint.ShouldBe(1);
+        submittedEffectIds.Count.ShouldBe(2);
+        submittedEffectIds[1].ShouldBe(submittedEffectIds[0]);
+    }
+
+    /// <summary>Synchronous exceptions from delegation providers and submitters preserve exact exception types and runner classification.</summary>
+    /// <param name="stage">The pipeline stage throwing synchronously ("delegation" or "submitter").</param>
+    /// <param name="exceptionKind">The exception kind thrown synchronously before returning a task.</param>
+    /// <param name="expectedStatus">The expected persisted source status.</param>
+    /// <param name="expectedReason">The expected persisted reason code.</param>
+    /// <param name="expectedAttempts">The expected persisted retry attempt count.</param>
+    [Theory]
+    [InlineData("delegation", "http-conflict", ProcessSourceStatus.Retrying, "delegation-unavailable", 1)]
+    [InlineData("delegation", "evidence-unavailable", ProcessSourceStatus.Retrying, "delegation-unavailable", 1)]
+    [InlineData("delegation", "timeout", ProcessSourceStatus.Retrying, "delegation-unavailable", 1)]
+    [InlineData("delegation", "internal-cancel", ProcessSourceStatus.Retrying, "delegation-unavailable", 1)]
+    [InlineData("delegation", "admission", ProcessSourceStatus.Retrying, "read-worker-exhausted", 0)]
+    [InlineData("submitter", "http-conflict", ProcessSourceStatus.Quarantined, "effect-conflict", 0)]
+    [InlineData("submitter", "body-size-refusal", ProcessSourceStatus.Quarantined, "effect-request-too-large", 0)]
+    [InlineData("submitter", "http-transient", ProcessSourceStatus.Retrying, "effect-unknown", 1)]
+    [InlineData("submitter", "evidence-unavailable", ProcessSourceStatus.Retrying, "effect-unknown", 1)]
+    [InlineData("submitter", "timeout", ProcessSourceStatus.Retrying, "effect-unknown", 1)]
+    [InlineData("submitter", "internal-cancel", ProcessSourceStatus.Retrying, "effect-unknown", 1)]
+    [InlineData("submitter", "admission", ProcessSourceStatus.Retrying, "read-worker-exhausted", 0)]
+    public async Task SynchronousExceptionsFromDelegationAndSubmitterPreserveRunnerClassification(
+        string stage,
+        string exceptionKind,
+        ProcessSourceStatus expectedStatus,
+        string expectedReason,
+        int expectedAttempts)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new();
+        IProcessDelegationProvider delegation = Delegation();
+        ITrustedEffectSubmitter submitter = Submitter();
+
+        Exception CreateException() => exceptionKind switch
+        {
+            "http-conflict" => new HttpRequestException("synthetic conflict", null, HttpStatusCode.Conflict),
+            "body-size-refusal" => new HttpRequestException(HttpRequestError.ConfigurationLimitExceeded,
+                "Trusted effect request exceeds the gateway body limit.", null, HttpStatusCode.RequestEntityTooLarge),
+            "http-transient" => new HttpRequestException("synthetic transient failure"),
+            "evidence-unavailable" => new ProcessEvidenceUnavailableException(new HttpRequestException("synthetic outage")),
+            "timeout" => new TimeoutException("synthetic synchronous timeout"),
+            "internal-cancel" => new OperationCanceledException("synthetic internal cancellation"),
+            "admission" => new ProcessReadAdmissionException(),
+            _ => throw new InvalidOperationException("Unknown exception kind."),
+        };
+
+        if (stage == "delegation")
+        {
+            delegation.CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns<Task<TrustedEffectContext>>(_ => throw CreateException());
+        }
+        else
+        {
+            submitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+                .Returns<Task<TrustedEffectResult>>(_ => throw CreateException());
+        }
+
+        ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator([Effect([1])]), delegation, submitter).RunAsync(Source);
+
+        result.Status.ShouldBe(expectedStatus);
+        result.ReasonCode.ShouldBe(expectedReason);
+        result.Checkpoint.ShouldBe(0);
+        ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+        persisted.Status.ShouldBe(expectedStatus);
+        persisted.ReasonCode.ShouldBe(expectedReason);
+        persisted.Attempts.ShouldBe(expectedAttempts);
+        persisted.FailureSequence.ShouldBe(1);
+        persisted.Checkpoint.ShouldBe(0);
+        persisted.Owner.ShouldBeNull();
+        if (stage == "delegation")
+        {
+            await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+        }
+    }
+
+    /// <summary>Outer cancellation interrupts a synchronously blocking delegation provider or submitter promptly without recording failure.</summary>
+    /// <param name="stage">The pipeline stage that blocks synchronously ("delegation" or "submitter").</param>
+    [Theory]
+    [InlineData("delegation")]
+    [InlineData("submitter")]
+    public async Task CallerCancellationInterruptsSynchronouslyBlockingDelegationOrSubmitterPromptly(string stage)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { OperationTimeout = TimeSpan.FromSeconds(5) };
+        ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+        await checkpoints.EnsureCandidateAsync(Source);
+        ProcessSourceState initial = new(1, Source, 0, ProcessSourceStatus.Incomplete, 0, null, null,
+            null, null, 0, 0, DateTimeOffset.UtcNow);
+        store.SeedRaw(options.StateStoreName, ProcessStateKeys.Source(Source), initial);
+
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource providerCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim release = new();
+
+        IProcessDelegationProvider delegation = Delegation();
+        ITrustedEffectSubmitter submitter = Submitter();
+        if (stage == "delegation")
+        {
+            delegation.CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    CancellationToken token = call.Arg<CancellationToken>();
+                    using CancellationTokenRegistration registration = token.Register(() => providerCanceled.TrySetResult());
+                    entered.TrySetResult();
+                    try
+                    {
+                        release.Wait();
+                        return Task.FromResult(new TrustedEffectContext("synthetic", "process", call.ArgAt<string>(1), "token"));
+                    }
+                    finally
+                    {
+                        exited.TrySetResult();
+                    }
+                });
+        }
+        else
+        {
+            submitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    CancellationToken token = call.Arg<CancellationToken>();
+                    using CancellationTokenRegistration registration = token.Register(() => providerCanceled.TrySetResult());
+                    entered.TrySetResult();
+                    try
+                    {
+                        release.Wait();
+                        string effectId = EffectIdentityCodec.ComputeEffectId(call.Arg<TrustedEffectSubmission>().Identity);
+                        return Task.FromResult(new TrustedEffectResult(effectId, TrustedEffectDisposition.Success, false, null));
+                    }
+                    finally
+                    {
+                        exited.TrySetResult();
+                    }
+                });
+        }
+
+        CheckpointedProcessRunner runner = new(Gateway(OneEventPage()), Translator([Effect([1])]), delegation, submitter,
+            checkpoints, Options.Create(options));
+        using CancellationTokenSource cancellation = new();
+
+        try
+        {
+            Task<ProcessRunResult> running = runner.RunAsync(Source, cancellation.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            cancellation.Cancel();
+            (await Should.ThrowAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(2))))
+                .CancellationToken.ShouldBe(cancellation.Token);
+            await providerCanceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            ProcessSourceState after = await checkpoints.GetAsync(Source);
+            after.Checkpoint.ShouldBe(initial.Checkpoint);
+            after.Status.ShouldBe(initial.Status);
+            after.Attempts.ShouldBe(initial.Attempts);
+            after.ReasonCode.ShouldBe(initial.ReasonCode);
+            after.PendingPlan.ShouldNotBeNull().Sequence.ShouldBe(1);
+            after.Owner.ShouldBeNull();
+            after.LeaseUntil.ShouldBeNull();
+            if (stage == "delegation")
+            {
+                await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+            }
+        }
+        finally
+        {
+            release.Set();
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    /// <summary>A synchronously blocking delegation provider or submitter cannot hold ProcessReconciler.RunPassAsync beyond OperationTimeout.</summary>
+    /// <param name="stage">The pipeline stage that blocks synchronously ("delegation" or "submitter").</param>
+    [Theory]
+    [InlineData("delegation")]
+    [InlineData("submitter")]
+    public async Task SynchronouslyBlockingEffectAdapterDoesNotHoldReconciliationBeyondTimeout(string stage)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            OperationTimeout = TimeSpan.FromMilliseconds(100),
+            LeaseDuration = TimeSpan.FromSeconds(2),
+            SourceServiceQuantum = TimeSpan.FromMilliseconds(800),
+            MaxEffectsPerEnvelope = 1,
+            SourcesPerPass = 2,
+            SupportedCandidateCount = 1,
+        };
+        ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+        ProcessSweepStore sweeps = new(store, Options.Create(options), TimeProvider.System);
+        IProcessSourceCatalog catalog = Substitute.For<IProcessSourceCatalog>();
+        catalog.ListAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new ProcessSourcePage([Source], null)));
+
+        using ManualResetEventSlim release = new();
+        TaskCompletionSource exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IProcessDelegationProvider delegation = Delegation();
+        ITrustedEffectSubmitter submitter = Submitter();
+        if (stage == "delegation")
+        {
+            delegation.CreateAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    try
+                    {
+                        release.Wait();
+                        return Task.FromResult(new TrustedEffectContext("synthetic", "process", call.ArgAt<string>(1), "token"));
+                    }
+                    finally
+                    {
+                        exited.TrySetResult();
+                    }
+                });
+        }
+        else
+        {
+            submitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    try
+                    {
+                        release.Wait();
+                        string effectId = EffectIdentityCodec.ComputeEffectId(call.Arg<TrustedEffectSubmission>().Identity);
+                        return Task.FromResult(new TrustedEffectResult(effectId, TrustedEffectDisposition.Success, false, null));
+                    }
+                    finally
+                    {
+                        exited.TrySetResult();
+                    }
+                });
+        }
+
+        CheckpointedProcessRunner runner = new(Gateway(OneEventPage()), Translator([Effect([1])]), delegation, submitter,
+            checkpoints, Options.Create(options));
+        var services = new ServiceCollection();
+        services.AddSingleton(catalog);
+        services.AddSingleton(runner);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        using ProcessReconciler reconciler = new(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            sweeps,
+            checkpoints,
+            Options.Create(options),
+            TimeProvider.System);
+
+        try
+        {
+            ProcessReconciliationPass pass = await reconciler.RunPassAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+            pass.Sources.ShouldBeGreaterThanOrEqualTo(1);
+            pass.Unresolved.ShouldBe(1);
+            string expectedReason = stage == "delegation" ? "delegation-unavailable" : "effect-unknown";
+            ProcessSourceState persisted = await checkpoints.GetAsync(Source);
+            persisted.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            persisted.ReasonCode.ShouldBe(expectedReason);
+            persisted.Attempts.ShouldBe(1);
+            persisted.Owner.ShouldBeNull();
+            (await sweeps.GetAsync()).Reasons.ShouldContainKey(expectedReason);
+        }
+        finally
+        {
+            release.Set();
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
     }
 
     private static CheckpointedProcessRunner Runner(InMemoryReadModelStore store, EventStoreProcessOptions options,

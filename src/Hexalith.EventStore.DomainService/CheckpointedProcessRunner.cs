@@ -240,7 +240,12 @@ public sealed class CheckpointedProcessRunner(
                     TrustedEffectContext context;
                     try
                     {
-                        context = await WithDeadline(ct => _delegation.CreateAsync(submission, streamEvent.MessageId, ct), cancellationToken).ConfigureAwait(false);
+                        context = await WithEffectDeadline(ct => _delegation.CreateAsync(submission, streamEvent.MessageId, ct), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (ProcessReadAdmissionException)
+                    {
+                        owned = await RecordReadPressureAsync(owned, streamEvent.SequenceNumber, sweepOwner, cancellationToken).ConfigureAwait(false);
+                        return Result(owned, processed);
                     }
                     catch (Exception exception) when (IsOperational(exception, cancellationToken))
                     {
@@ -259,7 +264,7 @@ public sealed class CheckpointedProcessRunner(
                         // Delegation may consume almost the whole operation deadline. Fence the
                         // source again immediately before handing the effect to the target.
                         owned = await WithDeadline(ct => _checkpoints.RenewAsync(owned, ct), cancellationToken).ConfigureAwait(false);
-                        TrustedEffectResult? receipt = await WithDeadline(ct => _submitter.SubmitAsync(submission, context, ct), cancellationToken).ConfigureAwait(false);
+                        TrustedEffectResult? receipt = await WithEffectDeadline(ct => _submitter.SubmitAsync(submission, context, ct), cancellationToken).ConfigureAwait(false);
                         if (receipt is null || receipt.EffectId != EffectIdentityCodec.ComputeEffectId(submission.Identity)
                             || !Enum.IsDefined(receipt.Disposition))
                         {
@@ -461,19 +466,14 @@ public sealed class CheckpointedProcessRunner(
 
     private static ProcessRunResult Result(ProcessSourceState state, int processed) => new(state.Checkpoint, state.Status, processed, state.ReasonCode);
 
-    private async Task<T> WithDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_options.OperationTimeout);
-        return await operation(deadline.Token).WaitAsync(_options.OperationTimeout, cancellationToken).ConfigureAwait(false);
-    }
+    private Task<T> WithDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
+        => ProcessReadDeadline.RunDeadlineAsync(operation, _options.OperationTimeout, cancellationToken);
 
-    private async Task WithDeadline(Func<CancellationToken, Task> operation, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_options.OperationTimeout);
-        await operation(deadline.Token).WaitAsync(_options.OperationTimeout, cancellationToken).ConfigureAwait(false);
-    }
+    private Task WithDeadline(Func<CancellationToken, Task> operation, CancellationToken cancellationToken)
+        => ProcessReadDeadline.RunDeadlineAsync(operation, _options.OperationTimeout, cancellationToken);
+
+    private Task<T> WithEffectDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
+        => ProcessReadDeadline.RunEffectAsync(operation, _options.OperationTimeout, cancellationToken);
 
     private Task<T> WithReadDeadline<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
         => ProcessReadDeadline.RunAsync(operation, _options.OperationTimeout, cancellationToken);
