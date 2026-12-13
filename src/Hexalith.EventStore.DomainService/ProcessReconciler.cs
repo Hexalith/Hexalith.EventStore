@@ -83,10 +83,12 @@ public sealed class ProcessReconciler(
         {
             if (beforeRepair.NextPublicationRepair)
                 repaired = await RecoverOnePublicationAsync(cancellationToken).ConfigureAwait(false)
-                    || await RecoverOneDispositionAsync(cancellationToken).ConfigureAwait(false);
+                    || await RecoverOneDispositionAsync(cancellationToken).ConfigureAwait(false)
+                    || await RecoverOneTransitionAsync(beforeRepair, cancellationToken).ConfigureAwait(false);
             else
                 repaired = await RecoverOneDispositionAsync(cancellationToken).ConfigureAwait(false)
-                    || await RecoverOnePublicationAsync(cancellationToken).ConfigureAwait(false);
+                    || await RecoverOnePublicationAsync(cancellationToken).ConfigureAwait(false)
+                    || await RecoverOneTransitionAsync(beforeRepair, cancellationToken).ConfigureAwait(false);
         }
         ProcessSweepState? state = await WithDeadline(ct => _sweeps.AcquireAsync(ct), cancellationToken).ConfigureAwait(false);
         if (state is null)
@@ -613,7 +615,9 @@ public sealed class ProcessReconciler(
 
         ProcessSourceState before = await WithDeadline(ct => _checkpoints.GetAsync(source, ct), cancellationToken).ConfigureAwait(false);
         bool transitionNeedsCoverage = state.PendingTransitions.TryGetValue(key, out ProcessPendingTransition? transition)
-            && before.LastTransitionToken == transition.Token;
+            && (before.LastTransitionToken == transition.Token
+                || before.Owner is null
+                || before.LeaseUntil <= _time.GetUtcNow());
         if (before.ObservedCycle == state.Cycle && !transitionNeedsCoverage)
             return await _sweeps.CoverAsync(state, source, cancellationToken).ConfigureAwait(false);
 
@@ -631,13 +635,13 @@ public sealed class ProcessReconciler(
         ProcessSourceState observation = await WithDeadline(ct => _checkpoints.GetAsync(source, ct), cancellationToken).ConfigureAwait(false);
         bool unresolved = result.Unresolved || observation.Status != ProcessSourceStatus.Active;
         bool alreadyUnresolvedThisCycle = observation.ObservedCycle == state.Cycle && observation.ObservedUnresolved;
-        bool needsMarker = observation.ObservedCycle < state.Cycle
-            || unresolved && !alreadyUnresolvedThisCycle
-            || state.PendingTransitions.TryGetValue(key, out transition)
-                && observation.LastTransitionToken == transition.Token
-            || state.PendingObservations.ContainsKey(key);
         state = await _sweeps.UpdateOwnedAsync(state, current =>
         {
+            bool needsMarker = observation.ObservedCycle < current.Cycle
+                || unresolved && !alreadyUnresolvedThisCycle
+                || current.PendingTransitions.TryGetValue(key, out ProcessPendingTransition? currentTransition)
+                    && observation.LastTransitionToken == currentTransition.Token
+                || current.PendingObservations.ContainsKey(key);
             if (!needsMarker) return current;
             current.PendingObservations.TryGetValue(key, out ProcessPendingObservation? pending);
             if (pending is null && current.PendingObservations.Count >= 4096)
@@ -659,7 +663,8 @@ public sealed class ProcessReconciler(
                 },
             };
         }, cancellationToken).ConfigureAwait(false);
-        if (needsMarker) return await FinishObservationAsync(state, state.PendingObservations[key], cancellationToken).ConfigureAwait(false);
+        if (state.PendingObservations.TryGetValue(key, out ProcessPendingObservation? recorded))
+            return await FinishObservationAsync(state, recorded, cancellationToken).ConfigureAwait(false);
         return await _sweeps.CoverAsync(state, source, cancellationToken).ConfigureAwait(false);
     }
 
@@ -829,6 +834,38 @@ public sealed class ProcessReconciler(
             _diagnostics?.RecordFailure("repair-publication", exception);
         }
         return true;
+    }
+
+    private async Task<bool> RecoverOneTransitionAsync(ProcessSweepState beforeRepair, CancellationToken cancellationToken)
+    {
+        if (beforeRepair.PendingTransitions.Count == 0) return false;
+        DateTimeOffset now = _time.GetUtcNow();
+        DateTimeOffset legalLeaseEnd = now + EventStoreProcessOptions.MaximumLeaseDuration + TimeSpan.FromMinutes(1);
+        if (beforeRepair.Owner is not null && beforeRepair.LeaseUntil is { } leaseUntil && leaseUntil > now && leaseUntil <= legalLeaseEnd)
+            return false;
+        string[] keys = [.. beforeRepair.PendingTransitions.Keys.OrderBy(static key => key, StringComparer.Ordinal)];
+        string key = keys[(int)(beforeRepair.Fence % keys.Length)];
+        ProcessPendingTransition pending = beforeRepair.PendingTransitions[key];
+        try
+        {
+            return await WithRepairDeadline(async ct =>
+            {
+                bool repaired = await _checkpoints.FenceAbandonedTransitionAsync(pending, ct).ConfigureAwait(false);
+                if (!beforeRepair.PendingPublications.ContainsKey(key)
+                    && !await _checkpoints.ContainsCandidateAsync(pending.Source, ct).ConfigureAwait(false))
+                {
+                    _ = await _checkpoints.EnsureCandidateAsync(pending.Source, null, ct).ConfigureAwait(false);
+                    repaired = true;
+                }
+                return repaired;
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsRecoverable(exception, cancellationToken))
+        {
+            // Prepared transition evidence stays durable and readiness stays degraded for the next pass.
+            _diagnostics?.RecordFailure("repair-transition", exception);
+            return false;
+        }
     }
 
     /// <inheritdoc/>

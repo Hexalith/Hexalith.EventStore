@@ -54,17 +54,12 @@ public sealed class ProcessCheckpointStore(
                 Fence = checked(current.Fence + 1),
                 UpdatedAt = now,
             };
-            if (priorHandoff is not null && priorHandoff.Generation >= current.LastTransitionGeneration
-                && priorHandoff.Token != current.LastTransitionToken)
+            if (priorHandoff is not null && await IsCurrentAbandonedTransitionAsync(source, current, priorHandoff, cancellationToken).ConfigureAwait(false))
             {
-                ProcessSweepState sweep = await _sweeps.GetAsync(cancellationToken).ConfigureAwait(false);
-                if (sweep.PendingTransitions.GetValueOrDefault(ProcessStateKeys.SourceId(source)) == priorHandoff)
-                {
-                    // The successful lease CAS fences every in-flight write from the expired
-                    // owner. Keep its surviving checkpoint and status available for fresh
-                    // observation, plus the exact handoff the sweep still needs to cover.
-                    next = next with { LastTransitionGeneration = priorHandoff.Generation, LastTransitionToken = priorHandoff.Token };
-                }
+                // The successful lease CAS fences every in-flight write from the expired
+                // owner. Keep its surviving checkpoint and status available for fresh
+                // observation, plus the exact handoff the sweep still needs to cover.
+                next = next with { LastTransitionGeneration = priorHandoff.Generation, LastTransitionToken = priorHandoff.Token };
             }
             if (await SaveAsync(source, next, entry.ETag, cancellationToken).ConfigureAwait(false))
             {
@@ -73,6 +68,46 @@ public sealed class ProcessCheckpointStore(
         }
 
         throw new InvalidOperationException("Process source ownership CAS exhausted.");
+    }
+
+    /// <summary>Fences an abandoned transition preparation once no live owner holds the source.</summary>
+    internal async Task<bool> FenceAbandonedTransitionAsync(ProcessPendingTransition handoff, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(handoff);
+        ProcessSource source = handoff.Source;
+        source.Validate();
+        for (int attempt = 0; attempt < _options.WriteAttempts; attempt++)
+        {
+            ReadModelEntry<ProcessSourceState> entry = await ReadEntryAsync(source, cancellationToken).ConfigureAwait(false);
+            ProcessSourceState current = entry.Value ?? Initial(source);
+            current.Validate(source);
+            DateTimeOffset now = _time.GetUtcNow();
+            if (current.Owner is not null && current.LeaseUntil > now)
+            {
+                return false;
+            }
+
+            if (!await IsCurrentAbandonedTransitionAsync(source, current, handoff, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            ProcessSourceState next = current with
+            {
+                Owner = null,
+                LeaseUntil = null,
+                Fence = checked(current.Fence + 1),
+                LastTransitionGeneration = handoff.Generation,
+                LastTransitionToken = handoff.Token,
+                UpdatedAt = now,
+            };
+            if (await SaveAsync(source, next, entry.ETag, cancellationToken).ConfigureAwait(false))
+            {
+                return true;
+            }
+        }
+
+        throw new InvalidOperationException("Process abandoned transition fence CAS exhausted.");
     }
 
     /// <summary>Renews a live lease and verifies its fence before external work.</summary>
@@ -95,19 +130,20 @@ public sealed class ProcessCheckpointStore(
             }
 
             ProcessSourceState next = update(current) with { UpdatedAt = _time.GetUtcNow() };
-            if (next.Status != current.Status || next.Checkpoint != current.Checkpoint
-                || next.Attempts != current.Attempts || next.FailureSequence != current.FailureSequence
-                || next.ReasonCode != current.ReasonCode)
-            {
-                ProcessPendingTransition transition = await _sweeps.InvalidateSourceAsync(owned.Source, sweepOwner, cancellationToken).ConfigureAwait(false);
-                next = next with { LastTransitionGeneration = transition.Generation, LastTransitionToken = transition.Token };
-            }
             if (next.Checkpoint < current.Checkpoint || next.Source != current.Source || next.Owner != current.Owner || next.Fence != current.Fence)
             {
                 throw new InvalidOperationException("A process checkpoint may not regress or change ownership.");
             }
 
             next.Validate(owned.Source);
+            if (next.Status != current.Status || next.Checkpoint != current.Checkpoint
+                || next.Attempts != current.Attempts || next.FailureSequence != current.FailureSequence
+                || next.ReasonCode != current.ReasonCode)
+            {
+                ProcessPendingTransition transition = await _sweeps.InvalidateSourceAsync(owned.Source, sweepOwner, cancellationToken).ConfigureAwait(false);
+                next = next with { LastTransitionGeneration = transition.Generation, LastTransitionToken = transition.Token };
+                next.Validate(owned.Source);
+            }
             if (await SaveAsync(owned.Source, next, entry.ETag, cancellationToken).ConfigureAwait(false))
             {
                 return next;
@@ -293,6 +329,21 @@ public sealed class ProcessCheckpointStore(
     }
 
     private ProcessSourceState Initial(ProcessSource source) => new(1, source, 0, ProcessSourceStatus.Active, 0, null, null, null, null, 0, 0, _time.GetUtcNow());
+
+    private async Task<bool> IsCurrentAbandonedTransitionAsync(
+        ProcessSource source,
+        ProcessSourceState current,
+        ProcessPendingTransition handoff,
+        CancellationToken cancellationToken)
+    {
+        if (handoff.Generation < current.LastTransitionGeneration || handoff.Token == current.LastTransitionToken)
+        {
+            return false;
+        }
+
+        ProcessSweepState sweep = await _sweeps.GetAsync(cancellationToken).ConfigureAwait(false);
+        return sweep.PendingTransitions.GetValueOrDefault(ProcessStateKeys.SourceId(source)) == handoff;
+    }
 
     private Task<ReadModelEntry<ProcessSourceState>> ReadEntryAsync(ProcessSource source, CancellationToken cancellationToken)
         => ReadAsync<ProcessSourceState>(_options.StateStoreName, ProcessStateKeys.Source(source), cancellationToken);
