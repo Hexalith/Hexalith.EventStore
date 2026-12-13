@@ -4812,6 +4812,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-4-admin-surface-safety-hygiene.md`
   summary: Prevent payload-protection write-result cloning from bypassing constructor invariants.
   evidence: `PayloadProtectionWriteResult` and `SnapshotProtectionWriteResult` expose init-only record members, so `with` expressions can produce invalid result/context pairs without rerunning validation; this belongs to the separate payload-protection workstream.
+  status: done 2026-12-13
+  resolution: Removed `init` setters from `PayloadProtectionWriteResult` and `SnapshotProtectionWriteResult` (making `ProtectionResult` and `CompletionContext` get-only) and added private validating copy constructors so `with` expressions, object initializers, and clone paths cannot produce invalid result/context pairs while preserving positional constructor, `Deconstruct`, value equality, and `ToString()` compatibility. Added 18 regression tests in `PayloadProtectionWriteResultTests`; verified `Hexalith.EventStore.Contracts.Tests` (1847 passed, 0 failed, 2 skipped) and `Hexalith.EventStore.PayloadProtection.Tests` (1258 passed, 0 failed).
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-4-admin-surface-safety-hygiene.md`
   summary: Require coherent v2 format, carrier, metadata, and completion-context evidence at payload-protection write seams.
   evidence: Event and snapshot write results classify v2 when either of two independent markers says v2, allowing contradictory bytes or state and metadata to cross the seam; this belongs to the separate payload-protection workstream.

@@ -9,17 +9,30 @@ namespace Hexalith.EventStore.Contracts.Security;
 /// <param name="CompletionContext">The required v2 reservation context, or <see langword="null"/> for non-v2 results.</param>
 public sealed record SnapshotProtectionWriteResult(
     SnapshotProtectionResult ProtectionResult,
-    PayloadProtectionCompletionContext? CompletionContext) {
+    PayloadProtectionCompletionContext? CompletionContext)
+{
+    private SnapshotProtectionWriteResult(SnapshotProtectionWriteResult original)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ProtectionResult = Validate(original.ProtectionResult, original.CompletionContext);
+        CompletionContext = original.CompletionContext;
+    }
+
     /// <summary>Gets the validated transformed snapshot state and metadata.</summary>
-    public SnapshotProtectionResult ProtectionResult { get; init; } = Validate(ProtectionResult, CompletionContext);
+    public SnapshotProtectionResult ProtectionResult { get; } = Validate(ProtectionResult, CompletionContext);
+
+    /// <summary>Gets the required v2 reservation context, or <see langword="null"/> for non-v2 results.</summary>
+    public PayloadProtectionCompletionContext? CompletionContext { get; } = CompletionContext;
 
     private static SnapshotProtectionResult Validate(
         SnapshotProtectionResult ProtectionResult,
-        PayloadProtectionCompletionContext? CompletionContext) {
+        PayloadProtectionCompletionContext? CompletionContext)
+    {
         ArgumentNullException.ThrowIfNull(ProtectionResult);
         bool isV2 = ProtectionResult.State is ProtectedSnapshotPayloadV2
             || string.Equals(ProtectionResult.Metadata?.Scheme, "hexalith-pdenc-v2", StringComparison.Ordinal);
-        if (isV2 == (CompletionContext is null)) {
+        if (isV2 == (CompletionContext is null))
+        {
             throw new ArgumentException("The completion context must be present exactly for pdenc-v2 results.", nameof(CompletionContext));
         }
 
