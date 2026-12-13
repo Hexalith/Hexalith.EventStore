@@ -198,5 +198,79 @@ public class FakeDomainServiceInvokerTests {
         sut.SetupHandler("A", (_, _) => Task.FromResult(DomainResult.NoOp()));
     }
 
+    [Fact]
+    public async Task InvokeAsync_SixArgumentOverload_PreservesAndRecordsHumanAuthorityReceipt() {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var sut = new FakeDomainServiceInvoker();
+        Hexalith.EventStore.Server.DomainServices.IDomainServiceInvoker invoker = sut;
+        var expected = DomainResult.NoOp();
+        object state = new();
+        sut.SetupResponse("AuthorizedCommand", expected);
+
+        CommandEnvelope command = new CommandEnvelopeBuilder().WithCommandType("AuthorizedCommand").Build();
+        DomainResult result = await invoker.InvokeAsync(command, state, true, "profile-v1", "signed-human-receipt", ct);
+
+        Assert.Same(expected, result);
+        Assert.Same(command, Assert.Single(sut.Invocations));
+        (CommandEnvelope RecordedCommand, object? RecordedState) stateEntry = Assert.Single(sut.InvocationsWithState);
+        Assert.Same(command, stateEntry.RecordedCommand);
+        Assert.Same(state, stateEntry.RecordedState);
+        Assert.Equal("signed-human-receipt", Assert.Single(sut.ReceivedHumanAuthorityReceipts));
+        (CommandEnvelope AuthCommand, object? AuthState, string? Receipt) authEntry = Assert.Single(sut.InvocationsWithHumanAuthority);
+        Assert.Same(command, authEntry.AuthCommand);
+        Assert.Same(state, authEntry.AuthState);
+        Assert.Equal("signed-human-receipt", authEntry.Receipt);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_SixArgumentOverload_PreservesSnapshotParametersAndReceiptForSnapshotHandler() {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var sut = new FakeDomainServiceInvoker();
+        Hexalith.EventStore.Server.DomainServices.IDomainServiceInvoker invoker = sut;
+        var expected = DomainResult.NoOp();
+        bool capturedInclude = false;
+        string? capturedProfile = null;
+        CommandEnvelope command = new CommandEnvelopeBuilder().WithCommandType("SnapshotAuthorized").Build();
+        sut.SetupAggregateSnapshotHandler(
+            command.AggregateIdentity,
+            (_, _, includePostCommandState, snapshotCaptureProfileId) => {
+                capturedInclude = includePostCommandState;
+                capturedProfile = snapshotCaptureProfileId;
+                return Task.FromResult(expected);
+            });
+
+        DomainResult result = await invoker.InvokeAsync(command, null, true, "qualified-v1", "receipt-token", ct);
+
+        Assert.Same(expected, result);
+        Assert.True(capturedInclude);
+        Assert.Equal("qualified-v1", capturedProfile);
+        Assert.Single(sut.Invocations);
+        Assert.Equal("receipt-token", Assert.Single(sut.ReceivedHumanAuthorityReceipts));
+    }
+
+    [Fact]
+    public async Task InvokeAsync_SixArgumentOverload_WithNullReceipt_DoesNotRecordReceiptAndClearsOnClearAll() {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var sut = new FakeDomainServiceInvoker();
+        Hexalith.EventStore.Server.DomainServices.IDomainServiceInvoker invoker = sut;
+        sut.SetupDefaultResponse(DomainResult.NoOp());
+
+        CommandEnvelope cmdWithoutReceipt = new CommandEnvelopeBuilder().WithCommandType("NoReceipt").Build();
+        CommandEnvelope cmdWithReceipt = new CommandEnvelopeBuilder().WithCommandType("WithReceipt").Build();
+
+        _ = await invoker.InvokeAsync(cmdWithoutReceipt, null, false, null, null, ct);
+        Assert.Empty(sut.ReceivedHumanAuthorityReceipts);
+        Assert.Null(Assert.Single(sut.InvocationsWithHumanAuthority).HumanAuthorityReceipt);
+
+        _ = await invoker.InvokeAsync(cmdWithReceipt, null, false, null, "receipt-2", ct);
+        Assert.Equal("receipt-2", Assert.Single(sut.ReceivedHumanAuthorityReceipts));
+        Assert.Equal(2, sut.InvocationsWithHumanAuthority.Count);
+
+        sut.ClearAll();
+
+        Assert.Empty(sut.ReceivedHumanAuthorityReceipts);
+        Assert.Empty(sut.InvocationsWithHumanAuthority);
+    }
+
     private sealed record TestEvent : IEventPayload;
 }

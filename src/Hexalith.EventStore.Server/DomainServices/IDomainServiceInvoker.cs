@@ -34,10 +34,28 @@ public interface IDomainServiceInvoker {
         string? snapshotCaptureProfileId, CancellationToken cancellationToken = default)
         => InvokeAsync(command, currentState, includePostCommandState, cancellationToken);
 
-    /// <summary>Invokes with ephemeral, separately signed human authority.</summary>
+    /// <summary>
+    /// Invokes a domain service with ephemeral, separately signed human authority; unsupported invokers fail closed when a receipt is supplied.
+    /// </summary>
+    /// <param name="command">The command envelope to process.</param>
+    /// <param name="currentState">The current aggregate state, or <see langword="null"/> for new aggregates.</param>
+    /// <param name="includePostCommandState">Whether folded-state evidence is requested.</param>
+    /// <param name="snapshotCaptureProfileId">The deployment-owned capture qualification identifier, or <see langword="null"/>.</param>
+    /// <param name="humanAuthorityReceipt">
+    /// The ephemeral signed human-authority receipt, or <see langword="null"/> when no receipt is present.
+    /// When non-<see langword="null"/>, the default implementation throws <see cref="InvalidOperationException"/> rather than dropping the receipt.
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A <see cref="DomainResult"/> containing the resulting domain events.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown by the default implementation when <paramref name="humanAuthorityReceipt"/> is not <see langword="null"/>,
+    /// because an invoker that does not override this overload cannot convey signed human authority.
+    /// </exception>
     Task<DomainResult> InvokeAsync(CommandEnvelope command, object? currentState, bool includePostCommandState,
         string? snapshotCaptureProfileId, string? humanAuthorityReceipt, CancellationToken cancellationToken = default)
-        => InvokeAsync(command, currentState, includePostCommandState, snapshotCaptureProfileId, cancellationToken);
+        => humanAuthorityReceipt is not null
+            ? throw new InvalidOperationException("The domain-service invoker cannot convey signed human authority.")
+            : InvokeAsync(command, currentState, includePostCommandState, snapshotCaptureProfileId, cancellationToken);
 
     /// <summary>
     /// Invokes a domain service to process the specified command against the current aggregate state.

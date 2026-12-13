@@ -22,7 +22,8 @@ public sealed class FakeDomainServiceInvoker : IDomainServiceInvoker {
         return InvokeAsync(command, currentState, includePostCommandState, snapshotCaptureProfileId, cancellationToken);
     }
 
-    private readonly ConcurrentQueue<(CommandEnvelope Command, object? CurrentState)> _invocations = new();
+    private readonly ConcurrentQueue<(CommandEnvelope Command, object? CurrentState, string? HumanAuthorityReceipt)> _invocations = new();
+    private readonly ConcurrentQueue<string> _receivedHumanAuthorityReceipts = new();
     private readonly ConcurrentDictionary<string, Func<CommandEnvelope, object?, Task<DomainResult>>> _aggregateHandlers = new();
     private readonly ConcurrentDictionary<string, Func<CommandEnvelope, object?, bool, string?, Task<DomainResult>>> _aggregateSnapshotHandlers = new();
     private readonly ConcurrentDictionary<string, DomainResult> _commandTypeResponses = new();
@@ -30,12 +31,20 @@ public sealed class FakeDomainServiceInvoker : IDomainServiceInvoker {
     private readonly ConcurrentDictionary<string, DomainResult> _tenantDomainResponses = new();
     private DomainResult? _defaultResponse;
 
-    /// <summary>Gets the list of all commands that were passed to <see cref="InvokeAsync"/>.</summary>
+    /// <summary>Gets the list of all commands that were passed to <see cref="InvokeAsync(CommandEnvelope, object?, CancellationToken)"/> or its overloads.</summary>
     public IReadOnlyList<CommandEnvelope> Invocations => [.. _invocations.Select(i => i.Command)];
 
-    /// <summary>Gets the list of all (command, currentState) pairs passed to <see cref="InvokeAsync"/>.
+    /// <summary>Gets the list of all (command, currentState) pairs passed to <see cref="InvokeAsync(CommandEnvelope, object?, CancellationToken)"/> or its overloads.
     /// Use this to inspect the exact state the AggregateActor passes to the domain service.</summary>
-    public IReadOnlyList<(CommandEnvelope Command, object? CurrentState)> InvocationsWithState => [.. _invocations];
+    public IReadOnlyList<(CommandEnvelope Command, object? CurrentState)> InvocationsWithState
+        => [.. _invocations.Select(i => (i.Command, i.CurrentState))];
+
+    /// <summary>Gets the list of all (command, currentState, humanAuthorityReceipt) tuples passed to this invoker.</summary>
+    public IReadOnlyList<(CommandEnvelope Command, object? CurrentState, string? HumanAuthorityReceipt)> InvocationsWithHumanAuthority
+        => [.. _invocations];
+
+    /// <summary>Gets the non-null ephemeral human-authority receipts passed to this invoker.</summary>
+    public IReadOnlyList<string> ReceivedHumanAuthorityReceipts => [.. _receivedHumanAuthorityReceipts];
 
     /// <summary>
     /// Configures a canned response for a specific command type.
@@ -156,55 +165,74 @@ public sealed class FakeDomainServiceInvoker : IDomainServiceInvoker {
         _aggregateSnapshotHandlers.Clear();
         _tenantDomainResponses.Clear();
         _invocations.Clear();
+        _receivedHumanAuthorityReceipts.Clear();
         _defaultResponse = null;
     }
 
     /// <inheritdoc/>
-    public async Task<DomainResult> InvokeAsync(CommandEnvelope command, object? currentState, CancellationToken cancellationToken = default) {
-        ArgumentNullException.ThrowIfNull(command);
-        _invocations.Enqueue((command, currentState));
+    public Task<DomainResult> InvokeAsync(CommandEnvelope command, object? currentState, CancellationToken cancellationToken = default)
+        => InvokeCoreAsync(command, currentState, includePostCommandState: false, snapshotCaptureProfileId: null, humanAuthorityReceipt: null, cancellationToken);
 
-        if (_aggregateSnapshotHandlers.TryGetValue(command.AggregateIdentity.ActorId,
-            out Func<CommandEnvelope, object?, bool, string?, Task<DomainResult>>? snapshotHandler)) {
-            return await snapshotHandler(command, currentState, false, null).ConfigureAwait(false);
+    /// <inheritdoc/>
+    public Task<DomainResult> InvokeAsync(CommandEnvelope command, object? currentState,
+        bool includePostCommandState, string? snapshotCaptureProfileId, CancellationToken cancellationToken = default)
+        => InvokeCoreAsync(command, currentState, includePostCommandState, snapshotCaptureProfileId, humanAuthorityReceipt: null, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<DomainResult> InvokeAsync(CommandEnvelope command, object? currentState,
+        bool includePostCommandState, string? snapshotCaptureProfileId, string? humanAuthorityReceipt, CancellationToken cancellationToken = default)
+        => InvokeCoreAsync(command, currentState, includePostCommandState, snapshotCaptureProfileId, humanAuthorityReceipt, cancellationToken);
+
+    private async Task<DomainResult> InvokeCoreAsync(
+        CommandEnvelope command,
+        object? currentState,
+        bool includePostCommandState,
+        string? snapshotCaptureProfileId,
+        string? humanAuthorityReceipt,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        _ = cancellationToken;
+        _invocations.Enqueue((command, currentState, humanAuthorityReceipt));
+        if (humanAuthorityReceipt is not null)
+        {
+            _receivedHumanAuthorityReceipts.Enqueue(humanAuthorityReceipt);
         }
 
-        if (_aggregateHandlers.TryGetValue(command.AggregateIdentity.ActorId, out Func<CommandEnvelope, object?, Task<DomainResult>>? aggregateHandler)) {
+        if (_aggregateSnapshotHandlers.TryGetValue(command.AggregateIdentity.ActorId,
+            out Func<CommandEnvelope, object?, bool, string?, Task<DomainResult>>? snapshotHandler))
+        {
+            return await snapshotHandler(command, currentState, includePostCommandState, snapshotCaptureProfileId).ConfigureAwait(false);
+        }
+
+        if (_aggregateHandlers.TryGetValue(command.AggregateIdentity.ActorId, out Func<CommandEnvelope, object?, Task<DomainResult>>? aggregateHandler))
+        {
             return await aggregateHandler(command, currentState).ConfigureAwait(false);
         }
 
-        if (_commandTypeHandlers.TryGetValue(command.CommandType, out Func<CommandEnvelope, object?, Task<DomainResult>>? handler)) {
+        if (_commandTypeHandlers.TryGetValue(command.CommandType, out Func<CommandEnvelope, object?, Task<DomainResult>>? handler))
+        {
             return await handler(command, currentState).ConfigureAwait(false);
         }
 
-        if (_commandTypeResponses.TryGetValue(command.CommandType, out DomainResult? commandTypeResult)) {
+        if (_commandTypeResponses.TryGetValue(command.CommandType, out DomainResult? commandTypeResult))
+        {
             return commandTypeResult;
         }
 
         string tenantDomainKey = $"{command.TenantId}:{command.Domain}";
-        if (_tenantDomainResponses.TryGetValue(tenantDomainKey, out DomainResult? tenantDomainResult)) {
+        if (_tenantDomainResponses.TryGetValue(tenantDomainKey, out DomainResult? tenantDomainResult))
+        {
             return tenantDomainResult;
         }
 
-        if (_defaultResponse is not null) {
+        if (_defaultResponse is not null)
+        {
             return _defaultResponse;
         }
 
         throw new InvalidOperationException(
             $"No response configured for command type '{command.CommandType}'. " +
             $"Use SetupResponse or SetupDefaultResponse to configure a response.");
-    }
-
-    /// <inheritdoc/>
-    public Task<DomainResult> InvokeAsync(CommandEnvelope command, object? currentState,
-        bool includePostCommandState, string? snapshotCaptureProfileId, CancellationToken cancellationToken = default) {
-        ArgumentNullException.ThrowIfNull(command);
-        if (_aggregateSnapshotHandlers.TryGetValue(command.AggregateIdentity.ActorId,
-            out Func<CommandEnvelope, object?, bool, string?, Task<DomainResult>>? handler)) {
-            _invocations.Enqueue((command, currentState));
-            return handler(command, currentState, includePostCommandState, snapshotCaptureProfileId);
-        }
-
-        return InvokeAsync(command, currentState, cancellationToken);
     }
 }

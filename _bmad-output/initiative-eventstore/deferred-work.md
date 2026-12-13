@@ -5971,6 +5971,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Prevent the default six-argument IDomainServiceInvoker overload from silently dropping the human-authority receipt.
   evidence: IDomainServiceInvoker.cs:27 delegates to the five-argument overload without humanAuthorityReceipt, and FakeDomainServiceInvoker does not override it, so a custom invoker loses the receipt with no error. Introduced by 8eec9712 signed-authority work.
+  status: done 2026-12-13
+  resolution: Updated the default six-argument `IDomainServiceInvoker.InvokeAsync` overload to fail closed with `InvalidOperationException` whenever `humanAuthorityReceipt` is non-null (delegating to the five-argument overload only when `humanAuthorityReceipt` is null) and documented this behavior in XML docs. Updated `FakeDomainServiceInvoker` to override the six-argument overload, record received receipts in `ReceivedHumanAuthorityReceipts` and `InvocationsWithHumanAuthority` without double-enqueuing, and clear them in `ClearAll()`. Added regression tests in `LegacyInvokerDelegationTests` (with `LegacyOnlyDomainServiceInvoker` and `FiveArgOnlyDomainServiceInvoker`) and `FakeDomainServiceInvokerTests`, and verified `DaprDomainServiceInvokerTests`, `Hexalith.EventStore.Server.Tests`, and `Hexalith.EventStore.Testing.Tests`.
 
 ## Deferred from: Story 6.2 independent review, iteration 2 (2026-10-12)
 
