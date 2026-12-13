@@ -441,6 +441,7 @@ public partial class QueriesController : ControllerBase {
                 : new StringValues(ifNoneMatch);
 
         bool conditionalMatch = producerETag is not null
+            && metadata.Paging is null
             && (string.IsNullOrEmpty(metadata.ProjectionVersion) || projectionVersionHeader is not null)
             && (metadata.WarningCodes is not { Count: > 0 } || warningCodes is not null)
             && TryEvaluateConditionalValidators(request, conditionalHeaders, correlationId, out List<string> conditionalValidators)

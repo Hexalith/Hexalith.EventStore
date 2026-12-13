@@ -39,8 +39,8 @@ internal sealed class StatefulQueryRouter(ProviderStateCoordinator coordinator) 
                 query.AggregateId,
                 2,
                 1),
-            "query-etag-match" => Success(_rowPayload, 1, StatefulETagService.CacheETag),
-            "query-etag-no-cache" => Success(_rowPayload, 1, StatefulETagService.CallerETag),
+            "query-etag-match" => Success(_rowPayload, totalCount: null, StatefulETagService.CacheETag),
+            "query-etag-no-cache" => Success(_rowPayload, totalCount: null, StatefulETagService.CallerETag),
             "query-fresh-data" => Success(_rowPayload, 1, StatefulETagService.QueryETag),
             "query-auth-tenant" => Success(_rowPayload, 1),
             "query-large-valid-metadata" => Success(_rowPayload, 73, StatefulETagService.QueryETag),
@@ -49,17 +49,21 @@ internal sealed class StatefulQueryRouter(ProviderStateCoordinator coordinator) 
         return Task.FromResult(result);
     }
 
-    private static QueryRouterResult Success(JsonElement payload, long totalCount, string? etag = null)
+    private static QueryRouterResult Success(JsonElement payload, long? totalCount, string? etag = null)
         => new(
             true,
             payload,
             false,
             ProjectionType: "orders",
-            Metadata: new QueryResponseMetadata(ETag: etag, Paging: new QueryPagingMetadata(
-                PageSize: 25,
-                Offset: 0,
-                TotalCount: totalCount,
-                HasMore: totalCount > 25))
+            Metadata: new QueryResponseMetadata(
+                ETag: etag,
+                Paging: totalCount is { } count
+                    ? new QueryPagingMetadata(
+                        PageSize: 25,
+                        Offset: 0,
+                        TotalCount: count,
+                        HasMore: count > 25)
+                    : null)
             {
                 Provenance = QueryResponseProvenance.ProjectionBacked,
                 Lifecycle = ProjectionLifecycleState.Current,

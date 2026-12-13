@@ -560,6 +560,139 @@ public sealed class QueryResponseProvenancePersistenceTests(
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConditionalRevalidation_WithDefaultProducerPaging_Retains200AndPreservesPagingAcrossTransports(
+        bool hasProducerPaging)
+    {
+        const string StoreName = "test-readmodels";
+        const string Key = "default-paging:index";
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        DateTimeOffset now = new(2026, 12, 13, 8, 30, 0, TimeSpan.Zero);
+        var thresholds = ReadModelFreshnessThresholds.Create(
+            TimeSpan.FromMinutes(1),
+            TimeSpan.FromMinutes(5));
+        QueryPagingMetadata? expectedPaging = hasProducerPaging
+            ? new QueryPagingMetadata(PageSize: 50, Offset: 0, NextCursor: "cursor-page-2", TotalCount: 120, HasMore: true)
+            : null;
+        var store = new InMemoryReadModelStore();
+        var persistedModel = new PersistedFreshnessReadModel(
+            Value: 42,
+            ProjectedAt: now.AddMinutes(-1),
+            ProjectionVersion: "model-v42");
+        await store.SaveAsync(StoreName, Key, persistedModel, cancellationToken);
+        ReadModelEntry<PersistedFreshnessReadModel> persistedEntry = await store
+            .GetAsync<PersistedFreshnessReadModel>(StoreName, Key, cancellationToken);
+        string expectedETag = persistedEntry.ETag.ShouldNotBeNull();
+
+        IProjectionActorInvoker invoker = Substitute.For<IProjectionActorInvoker>();
+        _ = invoker.InvokeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                CancellationToken requestCancellationToken = call.ArgAt<CancellationToken>(3);
+                ReadModelEntry<PersistedFreshnessReadModel> read = await store
+                    .GetAsync<PersistedFreshnessReadModel>(StoreName, Key, requestCancellationToken)
+                    .ConfigureAwait(false);
+                PersistedFreshnessReadModel model = read.Value.ShouldNotBeNull();
+                QueryResponseMetadata metadata = model.ToQueryResponseMetadata(thresholds, now, read.ETag) with
+                {
+                    Paging = expectedPaging,
+                    WarningCodes = [QueryWarningCodes.DegradedSearch],
+                };
+                return QueryResult.FromPayload(
+                    JsonSerializer.SerializeToElement(new { model.Value }),
+                    "counter",
+                    metadata);
+            });
+        var router = new QueryRouter(invoker, NullLogger<QueryRouter>.Instance);
+        IETagService eTagService = Substitute.For<IETagService>();
+        using WebApplicationFactory<EventStoreProgram> configuredFactory = CreateKestrelFactory(router, eTagService);
+        using HttpClient httpClient = CreateAuthorizedClient(configuredFactory);
+        var client = new EventStoreGatewayClient(httpClient, Options.Create(new EventStoreGatewayClientOptions()));
+        SubmitQueryRequest request = CreateCounterQuery();
+        request.Paging.ShouldBeNull();
+
+        // Initial unconditional read establishes the producer-bound ETag and paging metadata.
+        EventStoreQueryResult initial = await client.SubmitQueryAsync(request, cancellationToken: cancellationToken);
+        initial.IsNotModified.ShouldBeFalse();
+        initial.ETag.ShouldBe(expectedETag);
+        initial.Metadata.ShouldNotBeNull().Paging.ShouldBe(expectedPaging);
+
+        // Conditional raw HTTP request with matching If-None-Match and no explicit request paging.
+        using var rawConditionalRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v1/queries")
+        {
+            Content = JsonContent.Create(request),
+        };
+        rawConditionalRequest.Headers.IfNoneMatch.Add(new EntityTagHeaderValue($"\"{expectedETag}\""));
+        using HttpResponseMessage rawConditional = await httpClient.SendAsync(rawConditionalRequest, cancellationToken);
+        rawConditional.Headers.ETag.ShouldNotBeNull().Tag.ShouldBe($"\"{expectedETag}\"");
+        rawConditional.Headers.GetValues(QueryResponseProvenancePolicy.HeaderName).Single().ShouldBe("ProjectionBacked");
+        rawConditional.Headers.GetValues(ProjectionLifecyclePolicy.HeaderName).Single().ShouldBe("Current");
+        if (hasProducerPaging)
+        {
+            rawConditional.StatusCode.ShouldBe(HttpStatusCode.OK);
+            SubmitQueryResponse rawBody = (await rawConditional.Content.ReadFromJsonAsync<SubmitQueryResponse>(cancellationToken))
+                .ShouldNotBeNull();
+            rawBody.Payload.GetProperty("Value").GetInt32().ShouldBe(42);
+            QueryResponseMetadata rawMetadata = rawBody.Metadata.ShouldNotBeNull();
+            rawMetadata.ETag.ShouldBe(expectedETag);
+            rawMetadata.IsNotModified.ShouldBe(false);
+            rawMetadata.Paging.ShouldBe(expectedPaging);
+            rawMetadata.WarningCodes.ShouldBe([QueryWarningCodes.DegradedSearch]);
+        }
+        else
+        {
+            rawConditional.StatusCode.ShouldBe(HttpStatusCode.NotModified);
+            (await rawConditional.Content.ReadAsByteArrayAsync(cancellationToken)).ShouldBeEmpty();
+        }
+
+        // Conditional untyped gateway client request.
+        EventStoreQueryResult untypedConditional = await client.SubmitQueryAsync(request, initial.ETag, cancellationToken);
+        untypedConditional.IsNotModified.ShouldBe(!hasProducerPaging);
+        untypedConditional.ETag.ShouldBe(expectedETag);
+        QueryResponseMetadata untypedMetadata = untypedConditional.Metadata.ShouldNotBeNull();
+        untypedMetadata.Provenance.ShouldBe(QueryResponseProvenance.ProjectionBacked);
+        untypedMetadata.Lifecycle.ShouldBe(ProjectionLifecycleState.Current);
+        untypedMetadata.ProjectionVersion.ShouldBe("model-v42");
+        untypedMetadata.ServedAt.ShouldBe(now);
+        untypedMetadata.WarningCodes.ShouldBe([QueryWarningCodes.DegradedSearch]);
+        untypedMetadata.Paging.ShouldBe(expectedPaging);
+        if (hasProducerPaging)
+        {
+            untypedConditional.Payload.ShouldNotBeNull().GetProperty("Value").GetInt32().ShouldBe(42);
+        }
+        else
+        {
+            untypedConditional.Payload.ShouldBeNull();
+        }
+
+        // Conditional typed gateway client request.
+        EventStoreQueryResult<PersistedPayload> typedConditional = await client.SubmitQueryAsync<PersistedPayload>(
+            request, initial.ETag, cancellationToken);
+        typedConditional.IsNotModified.ShouldBe(!hasProducerPaging);
+        typedConditional.ETag.ShouldBe(expectedETag);
+        QueryResponseMetadata typedMetadata = typedConditional.Metadata.ShouldNotBeNull();
+        typedMetadata.Provenance.ShouldBe(QueryResponseProvenance.ProjectionBacked);
+        typedMetadata.Lifecycle.ShouldBe(ProjectionLifecycleState.Current);
+        typedMetadata.ProjectionVersion.ShouldBe("model-v42");
+        typedMetadata.ServedAt.ShouldBe(now);
+        typedMetadata.WarningCodes.ShouldBe([QueryWarningCodes.DegradedSearch]);
+        typedMetadata.Paging.ShouldBe(expectedPaging);
+        if (hasProducerPaging)
+        {
+            typedConditional.Payload.ShouldNotBeNull().Value.ShouldBe(42);
+        }
+        else
+        {
+            typedConditional.Payload.ShouldBeNull();
+        }
+
+        _ = await invoker.Received(4).InvokeAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>());
+        eTagService.ReceivedCalls().ShouldBeEmpty();
+    }
+
     private static byte[] DecodeChunkedBody(ReadOnlySpan<byte> chunkedBody)
     {
         using var decoded = new MemoryStream();

@@ -6970,6 +6970,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Define how conditional revalidation preserves producer paging metadata when the request has no explicit paging inputs.
   evidence: The existing gateway can return `304` for an otherwise eligible request while the selected response has paging metadata. The bodyless carrier and the client omit paging in that case. Story 2.18 preserves the existing guard for explicit request paging.
+  status: done 2026-12-13
+  resolution: Added `metadata.Paging is null` to `QueriesController.Submit`'s `conditionalMatch` eligibility guard alongside the existing lossless `ProjectionVersion` and `WarningCodes` carrier guards, failing open to `200 OK` (preserving the full payload, strong `ETag` header + metadata, provenance/lifecycle headers, `IsNotModified = false`, and producer `Metadata.Paging`) whenever the selected response carries producer paging metadata — even when the request omits explicit paging inputs or supplies an empty `QueryPagingOptions`. Updated `docs/reference/query-api.md` to document the fail-open `200 OK` behavior for producer paging metadata on conditional requests, aligned `StatefulQueryRouter` (`query-etag-match` and `query-etag-no-cache` unpaged `304` Pact states), and added controller and Kestrel/`EventStoreGatewayClient` regression tests in `QueriesControllerTests` and `QueryResponseProvenancePersistenceTests`.
 
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Distinguish opaque dotted validators from self-routing validators during mixed-projection detection.

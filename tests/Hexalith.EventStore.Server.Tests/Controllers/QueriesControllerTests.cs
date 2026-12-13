@@ -2040,6 +2040,132 @@ public partial class QueriesControllerTests {
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
+    [Theory]
+    [InlineData("omitted-request-paging", "cursor-page")]
+    [InlineData("empty-request-paging", "offset-page")]
+    [InlineData("omitted-request-paging", "minimal-page-size")]
+    public async Task Submit_ProducerPagingMetadataWithoutRequestPaging_Retains200PayloadAndPagingMetadata(
+        string requestPagingShape,
+        string producerPagingShape) {
+        string producerETag = GenerateTestETag();
+        DateTimeOffset servedAt = new(2026, 12, 13, 8, 30, 0, TimeSpan.Zero);
+        QueryPagingMetadata expectedPaging = producerPagingShape switch {
+            "cursor-page" => new QueryPagingMetadata(PageSize: 50, Offset: 0, NextCursor: "cursor-page-2", TotalCount: 120, HasMore: true),
+            "offset-page" => new QueryPagingMetadata(PageSize: 25, Offset: 0, TotalCount: 12, HasMore: false),
+            _ => new QueryPagingMetadata(PageSize: QueryPolicyLimits.DefaultPageSize),
+        };
+        JsonElement payload = JsonSerializer.SerializeToElement(new { items = new[] { "item-1", "item-2" } });
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(
+                payload,
+                metadata: new QueryResponseMetadata(
+                    ETag: producerETag,
+                    IsStale: false,
+                    ProjectionVersion: "model-v42",
+                    ServedAt: servedAt,
+                    Paging: expectedPaging,
+                    WarningCodes: [QueryWarningCodes.DegradedSearch]) {
+                    Lifecycle = ProjectionLifecycleState.Current,
+                }));
+        IETagService eTagService = Substitute.For<IETagService>();
+        QueriesController controller = CreateController(mediator, eTagService);
+        SubmitQueryRequest request = requestPagingShape == "empty-request-paging"
+            ? CreateTestRequest() with { Paging = new QueryPagingOptions() }
+            : CreateTestRequest();
+
+        IActionResult actionResult = await controller.Submit(request, $"\"{producerETag}\"", CancellationToken.None);
+
+        SubmitQueryResponse response = actionResult.ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<SubmitQueryResponse>();
+        response.Payload.GetProperty("items").GetArrayLength().ShouldBe(2);
+        QueryResponseMetadata metadata = response.Metadata.ShouldNotBeNull();
+        metadata.ETag.ShouldBe(producerETag);
+        metadata.IsNotModified.ShouldBe(false);
+        metadata.Provenance.ShouldBe(QueryResponseProvenance.ProjectionBacked);
+        metadata.Lifecycle.ShouldBe(ProjectionLifecycleState.Current);
+        metadata.ProjectionVersion.ShouldBe("model-v42");
+        metadata.ServedAt.ShouldBe(servedAt);
+        metadata.WarningCodes.ShouldBe([QueryWarningCodes.DegradedSearch]);
+        metadata.Paging.ShouldBe(expectedPaging);
+        controller.Response.Headers.ETag.ToString().ShouldBe($"\"{producerETag}\"");
+        controller.Response.Headers[QueryResponseProvenancePolicy.HeaderName].ToString().ShouldBe("ProjectionBacked");
+        controller.Response.Headers[ProjectionLifecyclePolicy.HeaderName].ToString().ShouldBe("Current");
+        controller.Response.Headers["X-Hexalith-Projection-Version"].ToString().ShouldBe("model-v42");
+        controller.Response.Headers["X-Hexalith-Served-At"].ToString().ShouldBe(servedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        controller.Response.Headers["X-Hexalith-Warning-Codes"].ToString().ShouldBe(QueryWarningCodes.DegradedSearch);
+        _ = await mediator.Received(1).Send(Arg.Is<SubmitQuery>(q => q.Paging == null), Arg.Any<CancellationToken>());
+        _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Submit_NoProducerPagingMetadataWithoutRequestPaging_StillReturns304(bool includeEmptyRequestPaging) {
+        string producerETag = GenerateTestETag();
+        DateTimeOffset servedAt = new(2026, 12, 13, 8, 30, 0, TimeSpan.Zero);
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(
+                metadata: new QueryResponseMetadata(
+                    ETag: producerETag,
+                    IsStale: false,
+                    ProjectionVersion: "model-v42",
+                    ServedAt: servedAt,
+                    Paging: null,
+                    WarningCodes: [QueryWarningCodes.DegradedSearch]) {
+                    Lifecycle = ProjectionLifecycleState.Current,
+                }));
+        IETagService eTagService = Substitute.For<IETagService>();
+        QueriesController controller = CreateController(mediator, eTagService);
+        SubmitQueryRequest request = includeEmptyRequestPaging
+            ? CreateTestRequest() with { Paging = new QueryPagingOptions() }
+            : CreateTestRequest();
+
+        IActionResult actionResult = await controller.Submit(request, $"\"{producerETag}\"", CancellationToken.None);
+
+        actionResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(StatusCodes.Status304NotModified);
+        controller.Response.Headers.ETag.ToString().ShouldBe($"\"{producerETag}\"");
+        controller.Response.Headers[QueryResponseProvenancePolicy.HeaderName].ToString().ShouldBe("ProjectionBacked");
+        controller.Response.Headers[ProjectionLifecyclePolicy.HeaderName].ToString().ShouldBe("Current");
+        controller.Response.Headers["X-Hexalith-Projection-Version"].ToString().ShouldBe("model-v42");
+        controller.Response.Headers["X-Hexalith-Served-At"].ToString().ShouldBe(servedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        controller.Response.Headers["X-Hexalith-Warning-Codes"].ToString().ShouldBe(QueryWarningCodes.DegradedSearch);
+        _ = await mediator.Received(1).Send(Arg.Is<SubmitQuery>(q => q.Paging == null), Arg.Any<CancellationToken>());
+        _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
+    }
+
+    [Fact]
+    public async Task Submit_ExplicitRequestPagingWithProducerPagingMetadata_Returns200AndPreservesETagAndPaging() {
+        string producerETag = GenerateTestETag();
+        var producerPaging = new QueryPagingMetadata(PageSize: 10, Offset: 20, NextCursor: "next-30", TotalCount: 99, HasMore: true);
+        IMediator mediator = Substitute.For<IMediator>();
+        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+            .Returns(CreateProjectionResult(
+                JsonSerializer.SerializeToElement(new { count = 10 }),
+                metadata: new QueryResponseMetadata(ETag: producerETag, Paging: producerPaging) {
+                    Lifecycle = ProjectionLifecycleState.Current,
+                }));
+        IETagService eTagService = Substitute.For<IETagService>();
+        QueriesController controller = CreateController(mediator, eTagService);
+        SubmitQueryRequest request = CreateTestRequest() with {
+            Paging = new QueryPagingOptions(PageSize: 10, Offset: 20),
+        };
+
+        IActionResult actionResult = await controller.Submit(request, $"\"{producerETag}\"", CancellationToken.None);
+
+        SubmitQueryResponse response = actionResult.ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<SubmitQueryResponse>();
+        response.Payload.GetProperty("count").GetInt32().ShouldBe(10);
+        QueryResponseMetadata metadata = response.Metadata.ShouldNotBeNull();
+        metadata.ETag.ShouldBe(producerETag);
+        metadata.IsNotModified.ShouldBe(false);
+        metadata.Paging.ShouldBe(producerPaging);
+        controller.Response.Headers.ETag.ToString().ShouldBe($"\"{producerETag}\"");
+        _ = await mediator.Received(1).Send(
+            Arg.Is<SubmitQuery>(q => q.Paging != null && q.Paging.PageSize == 10 && q.Paging.Offset == 20),
+            Arg.Any<CancellationToken>());
+        _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
+    }
+
     [Fact]
     public async Task Submit_InvalidProducerETag_LogsSafeDiagnosticWithoutRawValidator() {
         const string SecretToken = "secret-weak-validator";
