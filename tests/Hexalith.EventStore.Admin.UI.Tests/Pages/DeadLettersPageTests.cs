@@ -3,6 +3,7 @@ using AngleSharp.Dom;
 using Bunit;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.DeadLetters;
+using Hexalith.EventStore.Admin.UI.Models;
 using Hexalith.EventStore.Admin.UI.Pages;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
 using Hexalith.EventStore.Admin.UI.Tests.Services;
@@ -328,8 +329,8 @@ public class DeadLettersPageTests : AdminUITestContext {
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-a"), TimeSpan.FromSeconds(5));
         SelectRowCheckbox(cut, entries[0].MessageId);
         ClickButton(cut, "Retry Selected");
-        GetSelectedIds(cut.Instance).Clear();
-        GetSelectedIds(cut.Instance).Add("missing-message");
+        GetSelectedKeys(cut.Instance).Clear();
+        GetSelectedKeys(cut.Instance).Add(new DeadLetterKey("tenant-a", "missing-message"));
 
         await InvokeDialogButtonAsync(cut, "Retry");
 
@@ -350,7 +351,7 @@ public class DeadLettersPageTests : AdminUITestContext {
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-a"), TimeSpan.FromSeconds(5));
         SelectRowCheckbox(cut, entries[0].MessageId);
         ClickButton(cut, "Retry Selected");
-        GetSelectedIds(cut.Instance).Clear();
+        GetSelectedKeys(cut.Instance).Clear();
 
         await InvokeDialogButtonAsync(cut, "Retry");
 
@@ -370,7 +371,7 @@ public class DeadLettersPageTests : AdminUITestContext {
         IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-a"), TimeSpan.FromSeconds(5));
         SelectRowCheckbox(cut, entries[0].MessageId);
-        GetSelectedIds(cut.Instance).Add("missing-message");
+        GetSelectedKeys(cut.Instance).Add(new DeadLetterKey("tenant-a", "missing-message"));
         ClickButton(cut, "Retry Selected");
         cut.Find("[data-confirmation-fact='target']").TextContent
             .ShouldContain("2 selected dead-letter command(s)");
@@ -417,10 +418,10 @@ public class DeadLettersPageTests : AdminUITestContext {
             "tenant-b", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
         _ = _mockDeadLetterApi.DidNotReceive().RetryDeadLettersAsync(
             "tenant-c", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
-        HashSet<string> selectedIds = GetSelectedIds(cut.Instance);
-        selectedIds.ShouldNotContain("msg-a");
-        selectedIds.ShouldContain("msg-b");
-        selectedIds.ShouldContain("msg-c");
+        HashSet<DeadLetterKey> selectedKeys = GetSelectedKeys(cut.Instance);
+        selectedKeys.ShouldNotContain(new DeadLetterKey("tenant-a", "msg-a"));
+        selectedKeys.ShouldContain(new DeadLetterKey("tenant-b", "msg-b"));
+        selectedKeys.ShouldContain(new DeadLetterKey("tenant-c", "msg-c"));
         Services.GetRequiredService<TestToastService>().LastOptions!.Message!.ToString().ShouldContain("2 were not accepted");
         cut.Markup.ShouldNotContain("Retry Dead Letters");
         cut.Markup.ShouldNotContain("secret-value");
@@ -668,8 +669,8 @@ public class DeadLettersPageTests : AdminUITestContext {
             "tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
         _ = await _mockDeadLetterApi.Received(1).RetryDeadLettersAsync(
             "tenant-b", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>());
-        GetSelectedIds(cut.Instance).ShouldNotContain("msg-1");
-        GetSelectedIds(cut.Instance).ShouldContain("msg-2");
+        GetSelectedKeys(cut.Instance).ShouldNotContain(new DeadLetterKey("tenant-a", "msg-1"));
+        GetSelectedKeys(cut.Instance).ShouldContain(new DeadLetterKey("tenant-b", "msg-2"));
     }
 
     [Fact]
@@ -831,7 +832,7 @@ public class DeadLettersPageTests : AdminUITestContext {
         cut.Markup.ShouldContain("op-failed-123");
         cut.Markup.ShouldContain(entries[0].MessageId);
         cut.Markup.ShouldContain(entries[0].TenantId);
-        GetSelectedIds(cut.Instance).ShouldContain(entries[0].MessageId);
+        GetSelectedKeys(cut.Instance).ShouldContain(DeadLetterKey.FromEntry(entries[0]));
         cut.Markup.ShouldContain(confirmText);
         cut.Markup.ShouldNotContain("secret-value");
         cut.Markup.ShouldNotContain("redis://internal-host:6379");
@@ -892,12 +893,12 @@ public class DeadLettersPageTests : AdminUITestContext {
         await InvokeDialogButtonAsync(cut, "Retry");
 
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("Retry failed"), TimeSpan.FromSeconds(5));
-        GetSelectedIds(cut.Instance).ShouldContain(entries[0].MessageId);
+        GetSelectedKeys(cut.Instance).ShouldContain(DeadLetterKey.FromEntry(entries[0]));
 
         await InvokeDialogButtonAsync(cut, "Retry");
 
         cut.WaitForAssertion(() => cut.Markup.ShouldNotContain("Retry failed"), TimeSpan.FromSeconds(5));
-        GetSelectedIds(cut.Instance).ShouldBeEmpty();
+        GetSelectedKeys(cut.Instance).ShouldBeEmpty();
     }
 
     [Fact]
@@ -924,7 +925,254 @@ public class DeadLettersPageTests : AdminUITestContext {
         await action;
     }
 
+    // ===== Cross-tenant composite key (TenantId, MessageId) tests =====
+
+    [Fact]
+    public void DeadLetters_InitialLoad_RetainsEntriesWithSameMessageIdAcrossTenantsAndDeduplicatesExactDuplicate()
+    {
+        // Arrange — two tenants share the exact same MessageId, plus one exact duplicate in tenant-a
+        List<DeadLetterEntry> entries =
+        [
+            new("msg-shared-001", "tenant-a", "counter", "agg-a", "corr-a",
+                "Timeout error in tenant-a", DateTimeOffset.UtcNow.AddHours(-1), 1,
+                "Hexalith.Counter.Commands.IncrementCounter"),
+            new("msg-shared-001", "tenant-b", "orders", "agg-b", "corr-b",
+                "Deserialization error in tenant-b", DateTimeOffset.UtcNow.AddHours(-2), 2,
+                "Hexalith.Orders.Commands.SubmitOrder"),
+            new("msg-shared-001", "tenant-a", "counter", "agg-a", "corr-a",
+                "Timeout error in tenant-a", DateTimeOffset.UtcNow.AddHours(-1), 1,
+                "Hexalith.Counter.Commands.IncrementCounter"),
+        ];
+        SetupEntries(entries, 2);
+
+        // Act
+        IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Showing 2 of 2 entries"), TimeSpan.FromSeconds(5));
+
+        // Assert — both cross-tenant entries loaded; exact same-tenant duplicate dropped
+        cut.Markup.ShouldContain("tenant-a");
+        cut.Markup.ShouldContain("tenant-b");
+        cut.Markup.ShouldContain("Select msg-shared-001 (tenant-a)");
+        cut.Markup.ShouldContain("Select msg-shared-001 (tenant-b)");
+        cut.FindAll("fluent-checkbox[aria-label='Select msg-shared-001 (tenant-a)']").Count.ShouldBe(1);
+        cut.FindAll("fluent-checkbox[aria-label='Select msg-shared-001 (tenant-b)']").Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task DeadLetters_LoadMore_RetainsCrossTenantCollidingMessageIdAndDeduplicatesSameTenantDuplicate()
+    {
+        // Arrange — page 1 has tenant-a; page 2 has tenant-b with the SAME MessageId plus a duplicate of tenant-a
+        DeadLetterEntry tenantAEntry = new("msg-shared-001", "tenant-a", "counter", "agg-a", "corr-a",
+            "Timeout error in tenant-a", DateTimeOffset.UtcNow.AddHours(-1), 1,
+            "Hexalith.Counter.Commands.IncrementCounter");
+        DeadLetterEntry tenantBEntry = new("msg-shared-001", "tenant-b", "orders", "agg-b", "corr-b",
+            "Deserialization error in tenant-b", DateTimeOffset.UtcNow.AddHours(-2), 2,
+            "Hexalith.Orders.Commands.SubmitOrder");
+
+        _ = _mockDeadLetterApi.GetDeadLettersAsync(
+            Arg.Any<string?>(), Arg.Any<int>(), Arg.Is<string?>(s => s == null), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new PagedResult<DeadLetterEntry>([tenantAEntry], 2, "page2-token")));
+        _ = _mockDeadLetterApi.GetDeadLettersAsync(
+            Arg.Any<string?>(), Arg.Any<int>(), Arg.Is<string?>(s => s == "page2-token"), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new PagedResult<DeadLetterEntry>([tenantAEntry, tenantBEntry], 2, null)));
+
+        IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Load More"), TimeSpan.FromSeconds(5));
+        cut.Markup.ShouldContain("Showing 1 of 2 entries");
+
+        // Act — click Load More
+        IRenderedComponent<FluentButton> loadMoreBtn = cut.FindComponents<FluentButton>()
+            .First(b => b.Markup.Contains("Load More"));
+        await loadMoreBtn.InvokeAsync(loadMoreBtn.Instance.OnClick.InvokeAsync);
+
+        // Assert — both cross-tenant entries loaded without dropping tenant-b or duplicating tenant-a
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Showing 2 of 2 entries"), TimeSpan.FromSeconds(5));
+        cut.Markup.ShouldContain("tenant-a");
+        cut.Markup.ShouldContain("tenant-b");
+        cut.FindAll("fluent-checkbox[aria-label='Select msg-shared-001 (tenant-a)']").Count.ShouldBe(1);
+        cut.FindAll("fluent-checkbox[aria-label='Select msg-shared-001 (tenant-b)']").Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task DeadLetters_Selection_IsolatesEntriesWithSameMessageIdAcrossTenants()
+    {
+        // Arrange
+        List<DeadLetterEntry> entries = CreateCollidingEntries();
+        SetupEntries(entries, 2);
+
+        IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-b"), TimeSpan.FromSeconds(5));
+
+        // Act 1 — select only tenant-a's entry
+        await SetRowCheckboxAsync(cut, "tenant-a", "msg-shared-001", true);
+
+        // Assert 1 — only tenant-a selected; tenant-b remains unselected; header is indeterminate
+        GetSelectedKeys(cut.Instance).ShouldBe([new DeadLetterKey("tenant-a", "msg-shared-001")]);
+        FindRowCheckbox(cut, "tenant-a", "msg-shared-001").Instance.Value.ShouldBeTrue();
+        FindRowCheckbox(cut, "tenant-b", "msg-shared-001").Instance.Value.ShouldBeFalse();
+        FindHeaderCheckbox(cut).Instance.CheckState.ShouldBeNull();
+
+        ClickButton(cut, "Retry Selected");
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Retry Dead Letters"), TimeSpan.FromSeconds(5));
+        cut.Find("[data-confirmation-fact='target']").TextContent
+            .ShouldBe("1 selected dead-letter command(s) across 1 tenant(s)");
+        await InvokeDialogButtonAsync(cut, "Cancel");
+
+        // Act 2 — also select tenant-b's entry
+        await SetRowCheckboxAsync(cut, "tenant-b", "msg-shared-001", true);
+
+        // Assert 2 — both selected; header checked; SelectedTenantCount == 2
+        GetSelectedKeys(cut.Instance).Count.ShouldBe(2);
+        FindRowCheckbox(cut, "tenant-a", "msg-shared-001").Instance.Value.ShouldBeTrue();
+        FindRowCheckbox(cut, "tenant-b", "msg-shared-001").Instance.Value.ShouldBeTrue();
+        FindHeaderCheckbox(cut).Instance.CheckState.ShouldBe(true);
+
+        ClickButton(cut, "Retry Selected");
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Retry Dead Letters"), TimeSpan.FromSeconds(5));
+        cut.Find("[data-confirmation-fact='target']").TextContent
+            .ShouldBe("2 selected dead-letter command(s) across 2 tenant(s)");
+        await InvokeDialogButtonAsync(cut, "Cancel");
+
+        // Act 3 — deselect tenant-a's entry
+        await SetRowCheckboxAsync(cut, "tenant-a", "msg-shared-001", false);
+
+        // Assert 3 — only tenant-b remains selected
+        GetSelectedKeys(cut.Instance).ShouldBe([new DeadLetterKey("tenant-b", "msg-shared-001")]);
+        FindRowCheckbox(cut, "tenant-a", "msg-shared-001").Instance.Value.ShouldBeFalse();
+        FindRowCheckbox(cut, "tenant-b", "msg-shared-001").Instance.Value.ShouldBeTrue();
+        FindHeaderCheckbox(cut).Instance.CheckState.ShouldBeNull();
+    }
+
+    [Fact]
+    public void DeadLetters_RowExpansion_IsolatesEntriesWithSameMessageIdAcrossTenants()
+    {
+        // Arrange
+        List<DeadLetterEntry> entries = CreateCollidingEntries();
+        SetupEntries(entries, 2);
+
+        IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-b"), TimeSpan.FromSeconds(5));
+
+        // Act — click tenant-a's row
+        IElement row = cut.FindAll("tr")
+            .First(r => r.TextContent.Contains("tenant-a", StringComparison.Ordinal));
+        row.Click();
+
+        // Assert — only tenant-a's detail card expands (corr-tenant-a shown, corr-tenant-b not shown)
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("corr-tenant-a"), TimeSpan.FromSeconds(5));
+        cut.FindAll("[aria-label='Dead-letter entry details']").Count.ShouldBe(1);
+        cut.Markup.ShouldNotContain("corr-tenant-b");
+    }
+
+    [Theory]
+    [InlineData("retry", "Retry Selected", "Retry Dead Letters", "Retry")]
+    [InlineData("skip", "Skip Selected", "Skip Dead Letters", "Skip")]
+    [InlineData("archive", "Archive Selected", "Archive Dead Letters", "Archive")]
+    public async Task DeadLetters_BulkAction_TargetsOnlySelectedTenantWhenMessageIdCollides(
+        string action,
+        string openButton,
+        string dialogTitle,
+        string confirmText)
+    {
+        // Arrange
+        List<DeadLetterEntry> entries = CreateCollidingEntries();
+        SetupEntries(entries, 2);
+        SetupBulkSuccess(action);
+
+        IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-b"), TimeSpan.FromSeconds(5));
+
+        // Act — select only tenant-b's colliding entry and confirm bulk action
+        await SetRowCheckboxAsync(cut, "tenant-b", "msg-shared-001", true);
+        ClickButton(cut, openButton);
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain(dialogTitle), TimeSpan.FromSeconds(5));
+        cut.Find("[data-confirmation-fact='target']").TextContent
+            .ShouldBe("1 selected dead-letter command(s) across 1 tenant(s)");
+
+        await InvokeDialogButtonAsync(cut, confirmText);
+
+        // Assert — only tenant-b called with ["msg-shared-001"]; tenant-a never called
+        await AssertBulkCalledWithMessageIdsAsync(action, "tenant-b", ["msg-shared-001"], 1);
+        await AssertBulkCallCountAsync(action, "tenant-a", 0);
+    }
+
+    [Theory]
+    [InlineData("retry", "Retry Selected", "Retry Dead Letters", "Retry")]
+    [InlineData("skip", "Skip Selected", "Skip Dead Letters", "Skip")]
+    [InlineData("archive", "Archive Selected", "Archive Dead Letters", "Archive")]
+    public async Task DeadLetters_BulkAction_TargetsBothTenantsWhenBothCollidingEntriesSelected(
+        string action,
+        string openButton,
+        string dialogTitle,
+        string confirmText)
+    {
+        // Arrange
+        List<DeadLetterEntry> entries = CreateCollidingEntries();
+        SetupEntries(entries, 2);
+        SetupBulkSuccess(action);
+
+        IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-b"), TimeSpan.FromSeconds(5));
+
+        // Act — select both colliding entries across tenant-a and tenant-b
+        await SetRowCheckboxAsync(cut, "tenant-a", "msg-shared-001", true);
+        await SetRowCheckboxAsync(cut, "tenant-b", "msg-shared-001", true);
+        ClickButton(cut, openButton);
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain(dialogTitle), TimeSpan.FromSeconds(5));
+        cut.Find("[data-confirmation-fact='target']").TextContent
+            .ShouldBe("2 selected dead-letter command(s) across 2 tenant(s)");
+
+        await InvokeDialogButtonAsync(cut, confirmText);
+
+        // Assert — both tenants called with ["msg-shared-001"]
+        await AssertBulkCalledWithMessageIdsAsync(action, "tenant-a", ["msg-shared-001"], 1);
+        await AssertBulkCalledWithMessageIdsAsync(action, "tenant-b", ["msg-shared-001"], 1);
+    }
+
+    [Fact]
+    public async Task DeadLetters_PartialFailure_RetainsOnlyFailedTenantKeyWhenMessageIdCollides()
+    {
+        // Arrange — both tenants have the same MessageId; tenant-a succeeds, tenant-b fails
+        List<DeadLetterEntry> entries = CreateCollidingEntries();
+        SetupEntries(entries, 2);
+
+        _ = _mockDeadLetterApi.RetryDeadLettersAsync(
+            "tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<AdminOperationResult?>(new AdminOperationResult(true, "op-a", "OK", null)));
+        _ = _mockDeadLetterApi.RetryDeadLettersAsync(
+            "tenant-b", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<AdminOperationResult?>(new AdminOperationResult(false, "op-b", "Tenant B rejected", "DLQ_REJECTED")));
+
+        IRenderedComponent<DeadLetters> cut = Render<DeadLetters>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("tenant-b"), TimeSpan.FromSeconds(5));
+
+        SelectAllVisible(cut, true);
+        ClickButton(cut, "Retry Selected");
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Retry Dead Letters"), TimeSpan.FromSeconds(5));
+
+        // Act
+        await InvokeDialogButtonAsync(cut, "Retry");
+
+        // Assert — only (tenant-b, msg-shared-001) remains selected; (tenant-a, msg-shared-001) is cleared
+        HashSet<DeadLetterKey> selectedKeys = GetSelectedKeys(cut.Instance);
+        selectedKeys.ShouldBe([new DeadLetterKey("tenant-b", "msg-shared-001")]);
+        FindRowCheckbox(cut, "tenant-a", "msg-shared-001").Instance.Value.ShouldBeFalse();
+        FindRowCheckbox(cut, "tenant-b", "msg-shared-001").Instance.Value.ShouldBeTrue();
+        string toast = Services.GetRequiredService<TestToastService>().LastOptions!.Message!.ToString()!;
+        toast.ShouldContain("tenant-b:msg-shared-001");
+    }
+
     // ===== Helpers =====
+
+    private static List<DeadLetterEntry> CreateCollidingEntries() =>
+    [
+        new("msg-shared-001", "tenant-a", "counter", "agg-tenant-a", "corr-tenant-a",
+            "Timeout error in tenant-a", DateTimeOffset.UtcNow.AddHours(-1), 1,
+            "Hexalith.Counter.Commands.IncrementCounter"),
+        new("msg-shared-001", "tenant-b", "orders", "agg-tenant-b", "corr-tenant-b",
+            "Deserialization error in tenant-b", DateTimeOffset.UtcNow.AddHours(-2), 4,
+            "Hexalith.Orders.Commands.SubmitOrder"),
+    ];
 
     private static List<DeadLetterEntry> CreateSampleEntries() =>
     [
@@ -973,7 +1221,7 @@ public class DeadLettersPageTests : AdminUITestContext {
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("Retry Dead Letters"), TimeSpan.FromSeconds(5));
         if (scenario == "stale-selection")
         {
-            _ = GetSelectedIds(cut.Instance).Add("missing-message");
+            _ = GetSelectedKeys(cut.Instance).Add(new DeadLetterKey("tenant-a", "missing-message"));
         }
 
         Exception? fault = await RunWithAsynchronousFocusInteropAsync(() => InvokeDialogButtonAsync(cut, "Retry"));
@@ -1056,10 +1304,88 @@ public class DeadLettersPageTests : AdminUITestContext {
         }
     }
 
-    private static HashSet<string> GetSelectedIds(DeadLetters page) {
-        System.Reflection.FieldInfo field = typeof(DeadLetters).GetField("_selectedIds", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
-            ?? throw new InvalidOperationException("_selectedIds field missing.");
-        return (HashSet<string>)field.GetValue(page)!;
+    private static IRenderedComponent<FluentCheckbox> FindRowCheckbox(
+        IRenderedComponent<DeadLetters> cut,
+        string tenantId,
+        string messageId) =>
+        cut.FindComponents<FluentCheckbox>()
+            .First(c => c.Markup.Contains($"Select {messageId} ({tenantId})", StringComparison.Ordinal));
+
+    private static IRenderedComponent<FluentCheckbox> FindHeaderCheckbox(IRenderedComponent<DeadLetters> cut) =>
+        cut.FindComponents<FluentCheckbox>()
+            .First(c => c.Markup.Contains("Select all visible entries", StringComparison.Ordinal));
+
+    private static Task SetRowCheckboxAsync(
+        IRenderedComponent<DeadLetters> cut,
+        string tenantId,
+        string messageId,
+        bool isSelected)
+    {
+        IRenderedComponent<FluentCheckbox> checkbox = FindRowCheckbox(cut, tenantId, messageId);
+        return checkbox.InvokeAsync(() => checkbox.Instance.ValueChanged.InvokeAsync(isSelected));
+    }
+
+    private void SetupBulkSuccess(string action)
+    {
+        AdminOperationResult ok = new(true, "op-ok", "OK", null);
+        switch (action)
+        {
+            case "retry":
+                _ = _mockDeadLetterApi.RetryDeadLettersAsync(
+                    Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+                    .Returns(Task.FromResult<AdminOperationResult?>(ok));
+                break;
+            case "skip":
+                _ = _mockDeadLetterApi.SkipDeadLettersAsync(
+                    Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+                    .Returns(Task.FromResult<AdminOperationResult?>(ok));
+                break;
+            case "archive":
+                _ = _mockDeadLetterApi.ArchiveDeadLettersAsync(
+                    Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
+                    .Returns(Task.FromResult<AdminOperationResult?>(ok));
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown action '{action}'.");
+        }
+    }
+
+    private async Task AssertBulkCalledWithMessageIdsAsync(
+        string action,
+        string tenantId,
+        IReadOnlyList<string> expectedMessageIds,
+        int count)
+    {
+        switch (action)
+        {
+            case "retry":
+                _ = await _mockDeadLetterApi.Received(count).RetryDeadLettersAsync(
+                    tenantId,
+                    Arg.Is<IReadOnlyList<string>>(ids => ids.SequenceEqual(expectedMessageIds, StringComparer.Ordinal)),
+                    Arg.Any<CancellationToken>());
+                break;
+            case "skip":
+                _ = await _mockDeadLetterApi.Received(count).SkipDeadLettersAsync(
+                    tenantId,
+                    Arg.Is<IReadOnlyList<string>>(ids => ids.SequenceEqual(expectedMessageIds, StringComparer.Ordinal)),
+                    Arg.Any<CancellationToken>());
+                break;
+            case "archive":
+                _ = await _mockDeadLetterApi.Received(count).ArchiveDeadLettersAsync(
+                    tenantId,
+                    Arg.Is<IReadOnlyList<string>>(ids => ids.SequenceEqual(expectedMessageIds, StringComparer.Ordinal)),
+                    Arg.Any<CancellationToken>());
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown action '{action}'.");
+        }
+    }
+
+    private static HashSet<DeadLetterKey> GetSelectedKeys(DeadLetters page)
+    {
+        System.Reflection.FieldInfo field = typeof(DeadLetters).GetField("_selectedKeys", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new InvalidOperationException("_selectedKeys field missing.");
+        return (HashSet<DeadLetterKey>)field.GetValue(page)!;
     }
 
     private void SetupReadOnlyUser() {

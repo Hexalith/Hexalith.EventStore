@@ -3,6 +3,7 @@
 @using Hexalith.EventStore.Admin.Abstractions.Models.Common
 @using Hexalith.EventStore.Admin.Abstractions.Models.DeadLetters
 @using Hexalith.EventStore.Admin.UI.Components.Shared
+@using Hexalith.EventStore.Admin.UI.Models
 @using Hexalith.EventStore.Admin.UI.Services
 @using Hexalith.EventStore.Admin.UI.Services.Exceptions
 
@@ -122,11 +123,11 @@
     else
     {
         @* Selection summary bar *@
-        @if (_selectedIds.Count > 0)
+        @if (_selectedKeys.Count > 0)
         {
             <div style="display: flex; align-items: center; gap: 12px; padding: 8px 16px; margin-bottom: 8px; background: var(--colorNeutralBackground2); border-radius: 4px;"
                  aria-live="polite">
-                <strong>@_selectedIds.Count</strong> <span>selected</span>
+                <strong>@_selectedKeys.Count</strong> <span>selected</span>
                 <AuthorizedView MinimumRole="AdminRole.Operator">
                     <FluentButton Appearance="ButtonAppearance.Primary" Size="ButtonSize.Small"
                                   id="dead-letter-retry-selected"
@@ -170,9 +171,9 @@
                 </HeaderCellItemTemplate>
                 <ChildContent>
                     <div @onclick:stopPropagation="true">
-                        <FluentCheckbox Value="@_selectedIds.Contains(context.MessageId)"
-                                        ValueChanged="@(selected => OnRowCheckChanged(context.MessageId, selected))"
-                                        aria-label="@($"Select {context.MessageId}")" />
+                        <FluentCheckbox Value="@_selectedKeys.Contains(DeadLetterKey.FromEntry(context))"
+                                        ValueChanged="@(selected => OnRowCheckChanged(DeadLetterKey.FromEntry(context), selected))"
+                                        aria-label="@($"Select {context.MessageId} ({context.TenantId})")" />
                     </div>
                 </ChildContent>
             </TemplateColumn>
@@ -197,7 +198,7 @@
                 {
                     <span title="@SafeFailureText(context)">@Truncate(SafeFailureText(context), 60)</span>
                 }
-                @if (_expandedEntry?.MessageId == context.MessageId)
+                @if (_expandedKey == DeadLetterKey.FromEntry(context))
                 {
                     <FluentCard Style="margin-top: 8px; padding: 12px;" aria-label="Dead-letter entry details">
                         <div style="display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 13px;">
@@ -269,10 +270,10 @@
                 <h3 style="margin: 0;">Retry Dead Letters</h3>
             </TitleTemplate>
             <ChildContent>
-                <ConfirmationFacts Target="@Text["DeadLetterTarget", _selectedIds.Count, SelectedTenantCount]"
+                <ConfirmationFacts Target="@Text["DeadLetterTarget", _selectedKeys.Count, SelectedTenantCount]"
                                    Impact="@Text["DeadLetterRetryImpact"]"
                                    RequiredPermission="@Text["PermissionOperator"]" />
-                <p>Retry @_selectedIds.Count dead-letter command(s)? These commands will be resubmitted for processing.</p>
+                <p>Retry @_selectedKeys.Count dead-letter command(s)? These commands will be resubmitted for processing.</p>
                 @if (_isOperating)
                 {
                     <p style="font-size: 13px; color: var(--colorNeutralForeground3);">
@@ -322,10 +323,10 @@
                 <h3 style="margin: 0;">Skip Dead Letters</h3>
             </TitleTemplate>
             <ChildContent>
-                <ConfirmationFacts Target="@Text["DeadLetterTarget", _selectedIds.Count, SelectedTenantCount]"
+                <ConfirmationFacts Target="@Text["DeadLetterTarget", _selectedKeys.Count, SelectedTenantCount]"
                                    Impact="@Text["DeadLetterSkipImpact"]"
                                    RequiredPermission="@Text["PermissionOperator"]" />
-                <p>Skip @_selectedIds.Count dead-letter command(s)? These commands will be <strong>permanently</strong> removed from the dead-letter queue and will NOT be retried.</p>
+                <p>Skip @_selectedKeys.Count dead-letter command(s)? These commands will be <strong>permanently</strong> removed from the dead-letter queue and will NOT be retried.</p>
                 @if (_isOperating)
                 {
                     <p style="font-size: 13px; color: var(--colorNeutralForeground3);">
@@ -375,10 +376,10 @@
                 <h3 style="margin: 0;">Archive Dead Letters</h3>
             </TitleTemplate>
             <ChildContent>
-                <ConfirmationFacts Target="@Text["DeadLetterTarget", _selectedIds.Count, SelectedTenantCount]"
+                <ConfirmationFacts Target="@Text["DeadLetterTarget", _selectedKeys.Count, SelectedTenantCount]"
                                    Impact="@Text["DeadLetterArchiveImpact"]"
                                    RequiredPermission="@Text["PermissionOperator"]" />
-                <p>Archive @_selectedIds.Count dead-letter command(s)? These commands will be moved to the archive. They can be reviewed later but will no longer appear in the active queue.</p>
+                <p>Archive @_selectedKeys.Count dead-letter command(s)? These commands will be moved to the archive. They can be reviewed later but will no longer appear in the active queue.</p>
                 @if (_isOperating)
                 {
                     <p style="font-size: 13px; color: var(--colorNeutralForeground3);">
@@ -434,9 +435,9 @@
     private Timer? _searchDebounceTimer;
     private CancellationTokenSource? _loadCts;
     private bool _isOperating;
-    private DeadLetterEntry? _expandedEntry;
-    private HashSet<string> _selectedIds = [];
-    private HashSet<string> _loadedMessageIds = [];
+    private DeadLetterKey? _expandedKey;
+    private HashSet<DeadLetterKey> _selectedKeys = [];
+    private HashSet<DeadLetterKey> _loadedKeys = [];
     private string? _continuationToken;
     private int _totalCount;
     private string? _failureCategory = "All";
@@ -461,10 +462,10 @@
     private bool _isAnyDialogOpen => _showRetryDialog || _showSkipDialog || _showArchiveDialog;
 
     // Computed properties
-    private int TenantsAffected => _allEntries.Select(e => e.TenantId).Distinct().Count();
+    private int TenantsAffected => _allEntries.Select(e => e.TenantId).Distinct(StringComparer.Ordinal).Count();
 
     private int SelectedTenantCount => _allEntries
-        .Where(entry => _selectedIds.Contains(entry.MessageId))
+        .Where(entry => _selectedKeys.Contains(DeadLetterKey.FromEntry(entry)))
         .Select(entry => entry.TenantId)
         .Distinct(StringComparer.Ordinal)
         .Count();
@@ -483,12 +484,12 @@
     {
         get
         {
-            if (_filteredEntries.Count == 0 || _selectedIds.Count == 0)
+            if (_filteredEntries.Count == 0 || _selectedKeys.Count == 0)
             {
                 return false;
             }
 
-            int selectedVisible = _filteredEntries.Count(e => _selectedIds.Contains(e.MessageId));
+            int selectedVisible = _filteredEntries.Count(e => _selectedKeys.Contains(DeadLetterKey.FromEntry(e)));
             if (selectedVisible == 0)
             {
                 return false;
@@ -538,10 +539,10 @@
         _isLoading = _allEntries.Count == 0;
         _allEntries = [];
         _filteredEntries = [];
-        _loadedMessageIds = [];
+        _loadedKeys = [];
         _continuationToken = null;
         _totalCount = 0;
-        _expandedEntry = null;
+        _expandedKey = null;
 
         try
         {
@@ -550,7 +551,7 @@
                 .ConfigureAwait(false);
             foreach (DeadLetterEntry entry in result.Items)
             {
-                if (_loadedMessageIds.Add(entry.MessageId))
+                if (_loadedKeys.Add(DeadLetterKey.FromEntry(entry)))
                 {
                     _allEntries.Add(entry);
                 }
@@ -615,7 +616,7 @@
                 .ConfigureAwait(false);
             foreach (DeadLetterEntry entry in result.Items)
             {
-                if (_loadedMessageIds.Add(entry.MessageId))
+                if (_loadedKeys.Add(DeadLetterKey.FromEntry(entry)))
                 {
                     _allEntries.Add(entry);
                 }
@@ -670,7 +671,7 @@
 
     private async Task OnManualRefresh()
     {
-        _selectedIds = [];
+        _selectedKeys = [];
         await LoadDataAsync();
     }
 
@@ -697,7 +698,7 @@
             _tenantFilter = string.IsNullOrWhiteSpace(_tenantFilterInput)
                 ? null
                 : _tenantFilterInput.Trim();
-            _selectedIds = [];
+            _selectedKeys = [];
             UpdateUrl();
             await LoadDataAsync();
         });
@@ -726,7 +727,7 @@
             _searchFilter = string.IsNullOrWhiteSpace(_searchFilterInput)
                 ? null
                 : _searchFilterInput.Trim();
-            _selectedIds = [];
+            _selectedKeys = [];
             UpdateFilteredEntries();
             UpdateUrl();
             StateHasChanged();
@@ -751,7 +752,7 @@
             _searchFilter = _searchFilterInput;
         }
 
-        _selectedIds = [];
+        _selectedKeys = [];
         UpdateFilteredEntries();
         UpdateUrl();
     }
@@ -805,11 +806,12 @@
     {
         if (entry is null)
         {
-            _expandedEntry = null;
+            _expandedKey = null;
             return;
         }
 
-        _expandedEntry = _expandedEntry == entry ? null : entry;
+        DeadLetterKey key = DeadLetterKey.FromEntry(entry);
+        _expandedKey = _expandedKey == key ? null : key;
     }
 
     // Selection
@@ -820,27 +822,27 @@
         {
             foreach (DeadLetterEntry entry in _filteredEntries)
             {
-                _ = _selectedIds.Add(entry.MessageId);
+                _ = _selectedKeys.Add(DeadLetterKey.FromEntry(entry));
             }
         }
         else
         {
             foreach (DeadLetterEntry entry in _filteredEntries)
             {
-                _ = _selectedIds.Remove(entry.MessageId);
+                _ = _selectedKeys.Remove(DeadLetterKey.FromEntry(entry));
             }
         }
     }
 
-    private void OnRowCheckChanged(string messageId, bool selected)
+    private void OnRowCheckChanged(DeadLetterKey key, bool selected)
     {
         if (selected)
         {
-            _ = _selectedIds.Add(messageId);
+            _ = _selectedKeys.Add(key);
         }
         else
         {
-            _ = _selectedIds.Remove(messageId);
+            _ = _selectedKeys.Remove(key);
         }
     }
 
@@ -921,10 +923,10 @@
         StateHasChanged();
 
         IReadOnlyList<DeadLetterEntry> matchedEntries = _allEntries
-            .Where(e => _selectedIds.Contains(e.MessageId))
+            .Where(e => _selectedKeys.Contains(DeadLetterKey.FromEntry(e)))
             .ToList();
 
-        if (_selectedIds.Count == 0 || matchedEntries.Count != _selectedIds.Count)
+        if (_selectedKeys.Count == 0 || matchedEntries.Count != _selectedKeys.Count)
         {
             string message = matchedEntries.Count == 0
                 ? "No selected dead-letter commands are available to submit."
@@ -938,7 +940,7 @@
         }
 
         IReadOnlyList<IGrouping<string, DeadLetterEntry>> tenantGroups = matchedEntries
-            .GroupBy(e => e.TenantId)
+            .GroupBy(e => e.TenantId, StringComparer.Ordinal)
             .ToList();
 
         _bulkProgressTotal = tenantGroups.Count;
@@ -1009,7 +1011,7 @@
                 // Full success
                 await ToastService.ShowSuccessAsync(
                     $"{capitalizedAction} request accepted for {successCount} dead-letter command(s).").ConfigureAwait(false);
-                _selectedIds = [];
+                _selectedKeys = [];
                 await CloseAllDialogsAsync().ConfigureAwait(false);
                 await LoadDataAsync().ConfigureAwait(false);
             }
@@ -1017,11 +1019,10 @@
             {
                 // Partial failure
                 BulkActionFailureState failureState = BulkActionFailureState.Create(actionName, failures);
-                _selectedIds = failures
-                    .SelectMany(f => f.MessageIds)
-                    .Distinct(StringComparer.Ordinal)
-                    .ToHashSet(StringComparer.Ordinal);
-                string failedIds = BuildFailedMessageSummary(_selectedIds);
+                _selectedKeys = failures
+                    .SelectMany(f => f.MessageIds.Select(messageId => new DeadLetterKey(f.TenantId, messageId)))
+                    .ToHashSet();
+                string failedIds = BuildFailedMessageSummary(_selectedKeys);
                 await ToastService.ShowWarningAsync(
                     $"{capitalizedAction} request accepted for {successCount} commands. {failCount} were not accepted: {failureState.Message}. {failedIds}").ConfigureAwait(false);
                 await CloseAllDialogsAsync().ConfigureAwait(false);
@@ -1145,9 +1146,12 @@
         return sanitized.Length <= 240 ? sanitized : sanitized[..240] + "...";
     }
 
-    private static string BuildFailedMessageSummary(IEnumerable<string> messageIds)
+    private static string BuildFailedMessageSummary(IEnumerable<DeadLetterKey> failedKeys)
     {
-        string[] ids = messageIds.Take(4).Select(id => Truncate(Sanitize(id), 80)).ToArray();
+        string[] ids = failedKeys
+            .Take(4)
+            .Select(key => Truncate(Sanitize($"{key.TenantId}:{key.MessageId}"), 80))
+            .ToArray();
         string summary = ids.Length == 0
             ? "Failed message IDs are unavailable."
             : $"Failed message IDs: {string.Join(", ", ids)}.";
@@ -1163,8 +1167,8 @@
             List<(string Label, string Value)> details =
             [
                 ("Action", action),
-                ("Tenants", string.Join(", ", failures.Select(f => f.TenantId).Distinct())),
-                ("Message IDs", string.Join(", ", failures.SelectMany(f => f.MessageIds).Distinct())),
+                ("Tenants", string.Join(", ", failures.Select(f => f.TenantId).Distinct(StringComparer.Ordinal))),
+                ("Message IDs", string.Join(", ", failures.SelectMany(f => f.MessageIds).Distinct(StringComparer.Ordinal))),
             ];
 
             string? status = failures.Select(f => f.Status).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));

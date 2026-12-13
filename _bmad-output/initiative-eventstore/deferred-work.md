@@ -4755,6 +4755,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-4-admin-surface-safety-hygiene.md`
   summary: Key dead-letter UI loading and selection by tenant plus message identifier.
   evidence: The page's pre-existing `_loadedMessageIds` and `_selectedIds` sets use `MessageId` alone, so a cross-tenant identifier collision can drop or ambiguously select an entry; correcting the selection model is separate from this story's confirmation patch.
+  status: done 2026-12-13
+  resolution: Introduced ordinal composite key `DeadLetterKey(TenantId, MessageId)` in `src/Hexalith.EventStore.Admin.UI/Models/DeadLetterKey.cs` and updated `DeadLetters.razor` loading deduplication (`_loadedKeys`), selection (`_selectedKeys`), row expansion (`_expandedKey`), `SelectedTenantCount`, `HeaderCheckState`, bulk-action resolution, and partial-failure retention to key by `(TenantId, MessageId)`. Added unit tests in `DeadLetterKeyTests` and bUnit regression tests in `DeadLettersPageTests` covering cross-tenant `MessageId` collisions across initial load, Load More, selection/deselection, row expansion, and retry/skip/archive bulk actions; verified `Hexalith.EventStore.Admin.UI.Tests` (1159 passed, 0 failed, 0 skipped).
 - source_spec: `_bmad-output/implementation-artifacts/spec-5-4-admin-surface-safety-hygiene.md`
   summary: Keep dead-letter support text within its declared 240-character bound including ellipses.
   evidence: The pre-existing `Sanitize` and `BuildFailedMessageSummary` paths take 240 characters and then append `...`, producing 243-character output.
