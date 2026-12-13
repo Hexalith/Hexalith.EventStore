@@ -6990,6 +6990,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_spec: `spec-2-18-bind-conditional-queries-to-the-returned-representation.md`
   summary: Verify aggregate identity binding for the command replay status fallback.
   evidence: Medium, unverified. The lookup uses tenant and command identity and the fallback lacks the adjacent branch's full actor identity check. Confirm whether a compatibility or local caller can reach the fallback with a mismatched aggregate actor.
+  status: done 2026-12-13
+  resolution: Confirmed that direct actor proxy, compatibility, and local `ProcessCommandAsync` / `ProcessAuthorizedCommandAsync` / `ProcessFencedCommandAsync` callers only pass `TenantValidator` (tenant segment only) before idempotency lookup, so a same-tenant command with a mismatched `Domain` or `AggregateId` (or non-canonical casing) could reach the `RepairMatchingTerminalAdvisoryAsync` fallback branch. Added `TryMatchActorIdentity` enforcing exact `command.AggregateIdentity.ActorId == Host.Id.GetId()` and canonical ordinal `TenantId`/`Domain`/`AggregateId` binding across both branches, failing closed on the fallback branch with `ReportRecoveryRetention(command.MessageId, "advisory_actor_identity_mismatch")` before observing or writing status, and hardened the observed `CommandStatus.Received` placeholder check against `actorIdentity` and all non-placeholder metadata fields (`TimeoutDuration`, `Retryable`, `RecoveryReasonCode`, `DrainAttemptCount`). Regression tests added in `CommandRecoveryIntegrityTests`.
 
 ## Deferred from: code review of spec-2-15-messageid-only-command-status-identity.md (2026-11-28)
 

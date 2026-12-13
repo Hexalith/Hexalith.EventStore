@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 using Dapr.Actors.Runtime;
 
 using Hexalith.EventStore.Contracts.Commands;
@@ -141,6 +143,29 @@ public partial class AggregateActor
             && string.Equals(intent.Status.AggregateId, intent.AggregateId, StringComparison.Ordinal);
     }
 
+    private bool TryMatchActorIdentity(
+        CommandEnvelope command,
+        [NotNullWhen(true)] out AggregateIdentity? actorIdentity)
+    {
+        if (!string.Equals(command.AggregateIdentity.ActorId, Host.Id.GetId(), StringComparison.Ordinal))
+        {
+            actorIdentity = null;
+            return false;
+        }
+
+        AggregateIdentity identity = GetAggregateIdentityFromActorId();
+        if (!string.Equals(command.TenantId, identity.TenantId, StringComparison.Ordinal)
+            || !string.Equals(command.Domain, identity.Domain, StringComparison.Ordinal)
+            || !string.Equals(command.AggregateId, identity.AggregateId, StringComparison.Ordinal))
+        {
+            actorIdentity = null;
+            return false;
+        }
+
+        actorIdentity = identity;
+        return true;
+    }
+
     private async Task RepairMatchingTerminalAdvisoryAsync(CommandEnvelope command, CommandProcessingResult cached)
     {
         try
@@ -149,7 +174,7 @@ public partial class AggregateActor
                 .TryGetStateAsync<TerminalAdvisoryIntent>(TerminalAdvisoryIntent.GetStateKey(command.MessageId))
                 .ConfigureAwait(false);
             if (state.HasValue && state.Value is { } intent && TerminalAdvisoryMatchesActor(intent)
-                && string.Equals(command.AggregateIdentity.ActorId, Host.Id.GetId(), StringComparison.Ordinal)
+                && TryMatchActorIdentity(command, out _)
                 && string.Equals(intent.CorrelationId, cached.CorrelationId, StringComparison.Ordinal)
                 && TerminalAdvisoryMatchesResult(intent, cached)
                 && CreateCommandProcessingIdentity(command).Matches(intent.MessageId, intent.CausationId, intent.CommandType))
@@ -164,6 +189,12 @@ public partial class AggregateActor
                          RejectionEventType: null, FailureReason: null, ResultPayloadWithheld: false }
                 && string.Equals(command.CorrelationId, cached.CorrelationId, StringComparison.Ordinal))
             {
+                if (!TryMatchActorIdentity(command, out AggregateIdentity? actorIdentity))
+                {
+                    ReportRecoveryRetention(command.MessageId, "advisory_actor_identity_mismatch");
+                    return;
+                }
+
                 // The exact terminal duplicate proves publication, but the retained result
                 // does not carry the committed range. Readers must verify that separately.
                 if (commandStatusStore is not IDefinitiveCommandStatusStore definitiveStatusStore)
@@ -173,7 +204,7 @@ public partial class AggregateActor
                 }
 
                 CommandStatusObservation? observation = await definitiveStatusStore
-                    .ObserveStatusAsync(command.TenantId, command.MessageId).ConfigureAwait(false);
+                    .ObserveStatusAsync(actorIdentity.TenantId, command.MessageId).ConfigureAwait(false);
                 if (observation is not { IsDefinitive: true })
                 {
                     ReportRecoveryRetention(command.MessageId, "advisory_status_read_failed");
@@ -182,10 +213,12 @@ public partial class AggregateActor
 
                 if (observation.Outcome == CommandStatusObservationOutcome.NotFound
                     || observation.Record is { Status: CommandStatus.Received, Domain: null,
-                        EventCount: null, CommittedEventSequence: null, RejectionEventType: null, FailureReason: null } observed
-                    && observed.MessageId == command.MessageId
-                    && observed.CorrelationId == command.CorrelationId
-                    && observed.AggregateId == command.AggregateId)
+                        EventCount: null, CommittedEventSequence: null, RejectionEventType: null,
+                        FailureReason: null, TimeoutDuration: null, Retryable: null,
+                        RecoveryReasonCode: null, DrainAttemptCount: null } observed
+                    && string.Equals(observed.MessageId, command.MessageId, StringComparison.Ordinal)
+                    && string.Equals(observed.CorrelationId, command.CorrelationId, StringComparison.Ordinal)
+                    && string.Equals(observed.AggregateId, actorIdentity.AggregateId, StringComparison.Ordinal))
                 {
                     await WriteAdvisoryStatusAsync(command, CommandStatus.Completed, eventCount: cached.EventCount)
                         .ConfigureAwait(false);

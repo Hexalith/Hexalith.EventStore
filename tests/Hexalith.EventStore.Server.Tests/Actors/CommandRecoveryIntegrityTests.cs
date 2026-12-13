@@ -337,6 +337,163 @@ public class CommandRecoveryIntegrityTests
     }
 
     [Theory]
+    [InlineData("domain")]
+    [InlineData("aggregate")]
+    [InlineData("domain-and-aggregate")]
+    [InlineData("domain-case")]
+    [InlineData("aggregate-case")]
+    public async Task CompletedReplayFallbackWithMismatchedAggregateIdentity_DoesNotObserveOrWriteAdvisoryStatus(string mismatch)
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(command.MessageId)).ShouldBeFalse();
+
+        CommandEnvelope mismatched = mismatch switch
+        {
+            "domain" => command with { Domain = "other-domain" },
+            "aggregate" => command with { AggregateId = "agg-999" },
+            "domain-and-aggregate" => command with { Domain = "other-domain", AggregateId = "agg-999" },
+            "domain-case" => command with { Domain = "TEST-DOMAIN" },
+            _ => command with { AggregateId = "AGG-001" },
+        };
+
+        IDefinitiveCommandStatusStore statusStore = Substitute.For<IDefinitiveCommandStatusStore>();
+        _ = statusStore.ObserveStatusAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(CommandStatusObservation.NotFound());
+        var captureLogger = new SnapshotCaptureLogger();
+
+        var restarted = CreateActor(state, statusStore, logger: captureLogger);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(mismatched);
+
+        replay.Accepted.ShouldBeTrue();
+        replay.EventCount.ShouldBe(2);
+        _ = await statusStore.DidNotReceive().ObserveStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+        _ = await statusStore.DidNotReceive().ReadStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
+        await statusStore.DidNotReceive().WriteStatusAsync(
+            Arg.Any<string>(),
+            Arg.Any<string>(),
+            Arg.Any<CommandStatusRecord>(),
+            Arg.Any<CancellationToken>());
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.ShouldNotBeEmpty();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_actor_identity_mismatch", StringComparison.Ordinal))
+            .ShouldBeTrue();
+        restarted.Publisher.PublishCalls.ShouldBeEmpty();
+        await restarted.Invoker.DidNotReceive().InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletedReplayFallbackLocalCaller_RefusesMismatchedIdentityThenRepairsMatchingReplay(bool seedReceivedPlaceholder)
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(command.MessageId)).ShouldBeFalse();
+
+        var statuses = new InMemoryCommandStatusStore();
+        CommandStatusRecord? placeholder = null;
+        if (seedReceivedPlaceholder)
+        {
+            placeholder = new CommandStatusRecord(
+                CommandStatus.Received,
+                DateTimeOffset.UtcNow,
+                command.AggregateId,
+                null,
+                null,
+                null,
+                null,
+                command.MessageId,
+                command.CorrelationId);
+            await statuses.WriteStatusAsync(command.TenantId, command.MessageId, placeholder);
+        }
+
+        CommandEnvelope mismatched = command with { Domain = "other-domain", AggregateId = "agg-999" };
+        var captureLogger = new SnapshotCaptureLogger();
+        var restarted = CreateActor(state, statuses, logger: captureLogger);
+        CommandProcessingResult mismatchedReplay = await restarted.Actor.ProcessCommandAsync(mismatched, CancellationToken.None);
+
+        mismatchedReplay.Accepted.ShouldBeTrue();
+        (await statuses.ReadStatusAsync(command.TenantId, command.MessageId)).ShouldBe(placeholder);
+        statuses.GetStatusHistory(command.TenantId, command.MessageId).Count.ShouldBe(seedReceivedPlaceholder ? 1 : 0);
+        int[] diagnostics = Enumerable.Range(0, captureLogger.EventIds.Count)
+            .Where(index => captureLogger.EventIds[index].Id == 8030).ToArray();
+        diagnostics.Any(index => captureLogger.Messages[index].Contains("Reason=advisory_actor_identity_mismatch", StringComparison.Ordinal))
+            .ShouldBeTrue();
+
+        CommandProcessingResult validReplay = await restarted.Actor.ProcessCommandAsync(command, CancellationToken.None);
+
+        validReplay.Accepted.ShouldBeTrue();
+        CommandStatusRecord repaired = (await statuses.ReadStatusAsync(command.TenantId, command.MessageId)).ShouldNotBeNull();
+        repaired.Status.ShouldBe(CommandStatus.Completed);
+        repaired.Domain.ShouldBe(command.Domain);
+        repaired.AggregateId.ShouldBe(command.AggregateId);
+        repaired.MessageId.ShouldBe(command.MessageId);
+        repaired.CorrelationId.ShouldBe(command.CorrelationId);
+        repaired.EventCount.ShouldBe(2);
+        repaired.CommittedEventSequence.ShouldBeNull();
+        statuses.GetStatusHistory(command.TenantId, command.MessageId).Count.ShouldBe(seedReceivedPlaceholder ? 2 : 1);
+    }
+
+    [Theory]
+    [InlineData("aggregate")]
+    [InlineData("domain")]
+    [InlineData("message-id")]
+    [InlineData("correlation-id")]
+    [InlineData("timeout")]
+    [InlineData("retryable")]
+    [InlineData("recovery-reason")]
+    [InlineData("drain-attempts")]
+    public async Task CompletedReplayFallbackWithMismatchedObservedReceivedRecord_DoesNotOverwriteStatus(string mismatch)
+    {
+        var state = new FaultInjectingActorStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = Command();
+        (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+        state.CommittedState.ContainsKey(TerminalAdvisoryIntent.GetStateKey(command.MessageId)).ShouldBeFalse();
+
+        var observed = new CommandStatusRecord(
+            CommandStatus.Received,
+            DateTimeOffset.UtcNow,
+            mismatch == "aggregate" ? "agg-999" : command.AggregateId,
+            null,
+            null,
+            null,
+            mismatch == "timeout" ? TimeSpan.FromSeconds(30) : null,
+            mismatch == "message-id" ? "other-command" : command.MessageId,
+            mismatch == "correlation-id" ? "other-correlation" : command.CorrelationId,
+            Retryable: mismatch == "retryable" ? true : null,
+            RecoveryReasonCode: mismatch == "recovery-reason" ? "drain_pending" : null,
+            DrainAttemptCount: mismatch == "drain-attempts" ? 1 : null)
+        {
+            Domain = mismatch == "domain" ? "other-domain" : null,
+        };
+
+        var statuses = new InMemoryCommandStatusStore();
+        await statuses.WriteStatusAsync(command.TenantId, command.MessageId, observed);
+
+        var restarted = CreateActor(state, statuses);
+        CommandProcessingResult replay = await restarted.Actor.ProcessCommandAsync(command);
+
+        replay.Accepted.ShouldBeTrue();
+        (await statuses.ReadStatusAsync(command.TenantId, command.MessageId)).ShouldBe(observed);
+        statuses.GetStatusHistory(command.TenantId, command.MessageId).Count.ShouldBe(1);
+        restarted.Publisher.PublishCalls.ShouldBeEmpty();
+        await restarted.Invoker.DidNotReceive().InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ExpiredCommand_PreservesCommittedIdentityAndCannotExecuteAfterRecreation(bool legacyKey)
