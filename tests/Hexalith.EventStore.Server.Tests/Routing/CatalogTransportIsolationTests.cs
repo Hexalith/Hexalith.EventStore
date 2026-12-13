@@ -1289,7 +1289,7 @@ public sealed class CatalogTransportIsolationTests
         using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
 
         using var request = new HttpRequestMessage(HttpMethod.Post, $"http://localhost:{port}/start");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "origin-secret");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
         request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, "caller-root");
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "999");
@@ -1359,7 +1359,7 @@ public sealed class CatalogTransportIsolationTests
         using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
 
         using var request = new HttpRequestMessage(HttpMethod.Get, $"http://example.com:{port}/start");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "origin-secret");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
         request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
 
         using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
@@ -1367,7 +1367,7 @@ public sealed class CatalogTransportIsolationTests
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBe("\"landed\"");
         startHost.ShouldBe("example.com");
-        startAuthorization.ShouldBe("Bearer origin-secret");
+        startAuthorization.ShouldBe("Bearer redacted-token");
         landingHost.ShouldBe("other.example.com");
         landingHadAuthorization.ShouldBeFalse();
         landingHadProxyAuthorization.ShouldBeFalse();
@@ -1386,7 +1386,7 @@ public sealed class CatalogTransportIsolationTests
         bool synchronous,
         string headerSource)
     {
-        string expectedAuth = headerSource == "raw" ? "RawCustomScheme opaque-token-value" : "Bearer same-host-secret";
+        string expectedAuth = headerSource == "raw" ? "RawCustomScheme opaque-token-value" : "Bearer redacted-token";
         string expectedProxyAuth = "Basic " + Convert.ToBase64String("proxy-user:proxy-pass"u8);
 
         var observations = new List<(string Label, string Path, bool HasAuth, string AuthValue, bool HasProxyAuth, string ProxyAuthValue)>();
@@ -1430,14 +1430,14 @@ public sealed class CatalogTransportIsolationTests
             activeLabel = label;
             if (headerSource == "default")
             {
-                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "same-host-secret");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
                 client.DefaultRequestHeaders.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("proxy-user:proxy-pass"u8));
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Get, "/same");
             if (headerSource == "request")
             {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "same-host-secret");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
                 request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("proxy-user:proxy-pass"u8));
             }
             else if (headerSource == "raw")
@@ -1542,7 +1542,7 @@ public sealed class CatalogTransportIsolationTests
             {
                 Content = new StringContent("payload", Encoding.UTF8, "text/plain"),
             };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "status-code-secret");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
             request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
             using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
             return response.StatusCode;
@@ -1631,7 +1631,7 @@ public sealed class CatalogTransportIsolationTests
         {
             activeLabel = label;
             using var request = new HttpRequestMessage(HttpMethod.Post, "/start");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "multi-hop-secret");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
             request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
             using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
             return response.StatusCode;
@@ -1670,7 +1670,7 @@ public sealed class CatalogTransportIsolationTests
     [InlineData(true)]
     public async Task SameHostOrdinaryRedirectCredentialsBehaviorMatchesNativeSocketsHttpHandler(bool useCredentialCache)
     {
-        string expectedBasic = "Basic " + Convert.ToBase64String("cred-user:cred-pass"u8);
+        string expectedBasic = "Basic " + Convert.ToBase64String("<username>:<password>"u8);
         var protectedAuthHeaders = new List<(string Label, string AuthHeader)>();
         string activeLabel = string.Empty;
 
@@ -1703,14 +1703,14 @@ public sealed class CatalogTransportIsolationTests
 
         ICredentials CreateCredentials()
         {
-            var networkCredential = new NetworkCredential("cred-user", "cred-pass");
+            var credentials = new NetworkCredential("<username>", "<password>");
             if (!useCredentialCache)
             {
-                return networkCredential;
+                return credentials;
             }
 
             var cache = new CredentialCache();
-            cache.Add(baseAddress, "Basic", networkCredential);
+            cache.Add(baseAddress, "Basic", credentials);
             return cache;
         }
 
@@ -1718,7 +1718,7 @@ public sealed class CatalogTransportIsolationTests
         {
             activeLabel = label;
             using var request = new HttpRequestMessage(HttpMethod.Get, "/same");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "initial-bearer-secret");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
             using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
             return response.StatusCode;
         }
@@ -1814,7 +1814,7 @@ public sealed class CatalogTransportIsolationTests
         using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient("isolation");
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "/same");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "same-host-origin-secret");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "redacted-token");
         request.Headers.ProxyAuthorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String("user:pass"u8));
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.RootHeader, "caller-root");
         request.Headers.TryAddWithoutValidation(RouteCatalogInvocationHandler.EpochHeader, "999");
@@ -1822,7 +1822,7 @@ public sealed class CatalogTransportIsolationTests
         using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
 
         response.StatusCode.ShouldBe(HttpStatusCode.NoContent);
-        startAuthorization.ShouldBe("Bearer same-host-origin-secret");
+        startAuthorization.ShouldBe("Bearer redacted-token");
         declaredHits.ShouldBe(1);
         declaredRootHeader.ShouldBe(fixture.Candidate().RootDigest);
         declaredHadAuthorization.ShouldBeFalse();
