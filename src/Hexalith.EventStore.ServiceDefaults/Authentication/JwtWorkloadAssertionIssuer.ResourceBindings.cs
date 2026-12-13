@@ -12,21 +12,22 @@ public sealed partial class JwtWorkloadAssertionIssuer
     {
         string encoded = WorkloadAuthorizationDetails.Encode(request);
         if (WorkloadAuthorizationDetails.Decode(encoded) is null) return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        HttpClient client = httpClientFactory.CreateClient(HttpClientName);
+        using var deadline = new WorkloadIssuanceDeadline(client, clock, cancellationToken);
         try
         {
-            string? endpoint = await ResolveTokenEndpointAsync(contract, issuer, cancellationToken).ConfigureAwait(false);
+            string? endpoint = await ResolveTokenEndpointAsync(contract, issuer, client, deadline.Token).ConfigureAwait(false);
             if (endpoint is null) return null;
-            HttpClient client = httpClientFactory.CreateClient(HttpClientName);
-            using var requestDeadline = CreateTokenRequestDeadline(client, cancellationToken);
             using var form = new FormUrlEncodedContent(new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["grant_type"] = "client_credentials", ["client_id"] = issuer.ClientId!, ["client_secret"] = issuer.ClientSecret!,
                 ["scope"] = issuer.BuildScope(request.Audience, request.Operation), ["authorization_details"] = encoded,
             });
             using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint)) { Content = form };
-            using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, requestDeadline.Token).ConfigureAwait(false);
+            using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) { LogTokenRequestFailed(logger, (int)response.StatusCode); return null; }
-            using JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, requestDeadline.Token).ConfigureAwait(false);
+            using JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, deadline.Token).ConfigureAwait(false);
             if (!document.RootElement.TryGetProperty("access_token", out JsonElement accessToken) || accessToken.ValueKind != JsonValueKind.String
                 || string.IsNullOrWhiteSpace(accessToken.GetString())) return null;
             string token = accessToken.GetString()!;
@@ -34,7 +35,7 @@ public sealed partial class JwtWorkloadAssertionIssuer
                 || GetTokenScopeFailure(token, request.Audience, request.Operation) is not null) return null;
 
             // Bound assertions are validated before use. The receiver independently validates them again.
-            OpenIdConnectConfiguration? metadata = await GetAuthorityMetadataAsync(contract, cancellationToken, requireSigningKeys: true).ConfigureAwait(false);
+            OpenIdConnectConfiguration? metadata = await GetAuthorityMetadataAsync(contract, client, deadline.Token, requireSigningKeys: true).ConfigureAwait(false);
             if (metadata is null || metadata.SigningKeys.Count == 0) return null;
             var parameters = new TokenValidationParameters
             {

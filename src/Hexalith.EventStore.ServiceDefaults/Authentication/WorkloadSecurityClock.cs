@@ -28,4 +28,9 @@ public sealed class WorkloadSecurityClock
     /// <summary>Gets the current UTC time.</summary>
     /// <returns>The current UTC time.</returns>
     public DateTimeOffset GetUtcNow() => _timeProvider.GetUtcNow();
+
+    /// <summary>Creates a cancellation token source that cancels after <paramref name="timeout"/> on this security clock.</summary>
+    /// <param name="timeout">The positive timeout duration.</param>
+    /// <returns>A timer-backed cancellation token source.</returns>
+    internal CancellationTokenSource CreateTimeoutSource(TimeSpan timeout) => new(timeout, _timeProvider);
 }

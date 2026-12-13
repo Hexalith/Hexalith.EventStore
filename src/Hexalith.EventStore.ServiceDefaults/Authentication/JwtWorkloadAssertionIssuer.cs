@@ -8,7 +8,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
-using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 
@@ -229,82 +228,87 @@ public sealed partial class JwtWorkloadAssertionIssuer(
             return cached;
         }
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        HttpClient client = httpClientFactory.CreateClient(HttpClientName);
+        using var deadline = new WorkloadIssuanceDeadline(client, clock, cancellationToken);
         try
         {
-            if (TryGetCached(key, out cached))
+            await _gate.WaitAsync(deadline.Token).ConfigureAwait(false);
+            try
             {
-                return cached;
-            }
-
-            string? endpoint = await ResolveTokenEndpointAsync(contract, issuer, cancellationToken).ConfigureAwait(false);
-            if (endpoint is null)
-            {
-                return null;
-            }
-
-            using var form = new FormUrlEncodedContent(new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["grant_type"] = "client_credentials",
-                ["client_id"] = issuer.ClientId!,
-                ["client_secret"] = issuer.ClientSecret!,
-                ["scope"] = issuer.BuildScope(audience, operation),
-            });
-            HttpClient client = httpClientFactory.CreateClient(HttpClientName);
-            using var requestDeadline = CreateTokenRequestDeadline(client, cancellationToken);
-            using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint)) { Content = form };
-            using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, requestDeadline.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                LogTokenRequestFailed(logger, (int)response.StatusCode);
-                return null;
-            }
-
-            using (JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, requestDeadline.Token).ConfigureAwait(false))
-            {
-                if (!document.RootElement.TryGetProperty("access_token", out JsonElement tokenElement)
-                    || tokenElement.ValueKind != JsonValueKind.String
-                    || string.IsNullOrWhiteSpace(tokenElement.GetString()))
+                if (TryGetCached(key, out cached))
                 {
-                    LogIssuerUnavailable(logger, "token-response-invalid");
+                    return cached;
+                }
+
+                string? endpoint = await ResolveTokenEndpointAsync(contract, issuer, client, deadline.Token).ConfigureAwait(false);
+                if (endpoint is null)
+                {
                     return null;
                 }
 
-                string issuedAssertion = tokenElement.GetString()!;
-
-                // Never attach a token broader than, or different from, the requested audience and operation.
-                string? scopeFailure = GetTokenScopeFailure(issuedAssertion, audience, operation);
-                if (scopeFailure is not null)
+                using var form = new FormUrlEncodedContent(new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    LogIssuerUnavailable(logger, scopeFailure);
+                    ["grant_type"] = "client_credentials",
+                    ["client_id"] = issuer.ClientId!,
+                    ["client_secret"] = issuer.ClientSecret!,
+                    ["scope"] = issuer.BuildScope(audience, operation),
+                });
+                using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint)) { Content = form };
+                using HttpResponseMessage response = await client.SendAsync(tokenRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    LogTokenRequestFailed(logger, (int)response.StatusCode);
                     return null;
                 }
 
-                DateTimeOffset now = clock.GetUtcNow();
-                TimeSpan lifetime = GetLifetime(document.RootElement, issuedAssertion, now);
-                if (lifetime <= TimeSpan.Zero)
+                using (JsonDocument document = await ReadBoundedTokenResponseAsync(response.Content, deadline.Token).ConfigureAwait(false))
                 {
-                    LogIssuerUnavailable(logger, "token-expired");
-                    return null;
-                }
+                    if (!document.RootElement.TryGetProperty("access_token", out JsonElement tokenElement)
+                        || tokenElement.ValueKind != JsonValueKind.String
+                        || string.IsNullOrWhiteSpace(tokenElement.GetString()))
+                    {
+                        LogIssuerUnavailable(logger, "token-response-invalid");
+                        return null;
+                    }
 
-                TimeSpan margin = lifetime > MinimumRefreshMargin * 2 ? MinimumRefreshMargin : lifetime / 2;
-                _cache[key] = new CachedAssertion(issuedAssertion, now.Add(lifetime - margin));
-                return issuedAssertion;
+                    string issuedAssertion = tokenElement.GetString()!;
+
+                    // Never attach a token broader than, or different from, the requested audience and operation.
+                    string? scopeFailure = GetTokenScopeFailure(issuedAssertion, audience, operation);
+                    if (scopeFailure is not null)
+                    {
+                        LogIssuerUnavailable(logger, scopeFailure);
+                        return null;
+                    }
+
+                    DateTimeOffset now = clock.GetUtcNow();
+                    TimeSpan lifetime = GetLifetime(document.RootElement, issuedAssertion, now);
+                    if (lifetime <= TimeSpan.Zero)
+                    {
+                        LogIssuerUnavailable(logger, "token-expired");
+                        return null;
+                    }
+
+                    TimeSpan margin = lifetime > MinimumRefreshMargin * 2 ? MinimumRefreshMargin : lifetime / 2;
+                    _cache[key] = new CachedAssertion(issuedAssertion, now.Add(lifetime - margin));
+                    return issuedAssertion;
+                }
+            }
+            finally
+            {
+                _ = _gate.Release();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or IOException or InvalidDataException or InvalidOperationException or OperationCanceledException)
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or IOException or InvalidDataException or InvalidOperationException
+            or OperationCanceledException or ArgumentException or SecurityTokenException)
         {
             LogIssuerUnavailable(logger, "token-endpoint-unavailable");
             return null;
-        }
-        finally
-        {
-            _ = _gate.Release();
         }
     }
 
@@ -364,12 +368,13 @@ public sealed partial class JwtWorkloadAssertionIssuer(
     private async Task<string?> ResolveTokenEndpointAsync(
         JwtBearerAuthenticationOptions contract,
         WorkloadAssertionIssuerOptions issuer,
+        HttpClient client,
         CancellationToken cancellationToken)
     {
         string? endpoint = issuer.TokenEndpoint;
         if (string.IsNullOrWhiteSpace(endpoint))
         {
-            OpenIdConnectConfiguration? metadata = await GetAuthorityMetadataAsync(contract, cancellationToken, issuer.EnableResourceBindingRequests).ConfigureAwait(false);
+            OpenIdConnectConfiguration? metadata = await GetAuthorityMetadataAsync(contract, client, cancellationToken, issuer.EnableResourceBindingRequests).ConfigureAwait(false);
             endpoint = metadata?.TokenEndpoint;
         }
         if (!IsValidTokenEndpoint(endpoint))
@@ -384,8 +389,11 @@ public sealed partial class JwtWorkloadAssertionIssuer(
         && string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Fragment)
         && (uri.Scheme == Uri.UriSchemeHttps || environment.IsDevelopment() && uri.Scheme == Uri.UriSchemeHttp);
 
-    private async Task<OpenIdConnectConfiguration?> GetAuthorityMetadataAsync(JwtBearerAuthenticationOptions contract,
-        CancellationToken cancellationToken, bool requireSigningKeys = false)
+    private async Task<OpenIdConnectConfiguration?> GetAuthorityMetadataAsync(
+        JwtBearerAuthenticationOptions contract,
+        HttpClient client,
+        CancellationToken cancellationToken,
+        bool requireSigningKeys = false)
     {
         string key = JsonSerializer.Serialize(new { contract.Authority, contract.Issuer, contract.RequireHttpsMetadata, contract.AllowedAlgorithms, requireSigningKeys });
         await _metadataGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -395,16 +403,16 @@ public sealed partial class JwtWorkloadAssertionIssuer(
             if (_authorityMetadata is { } cached && cached.Key == key && now < cached.RefreshAfter) return cached.Metadata;
             // Keep one trust snapshot, not an unbounded authority registry. Expired/changed trust never falls back.
             _authorityMetadata = null;
-            HttpClient client = httpClientFactory.CreateClient(HttpClientName);
             OpenIdConnectConfiguration metadata = await OpenIdConnectConfigurationRetriever.GetAsync(
                 contract.Authority!.Trim().TrimEnd('/') + "/.well-known/openid-configuration",
-                new HttpDocumentRetriever(client) { RequireHttps = contract.RequireHttpsMetadata }, cancellationToken).ConfigureAwait(false);
+                new BoundedHttpDocumentRetriever(client, contract.RequireHttpsMetadata),
+                cancellationToken).ConfigureAwait(false);
             if (metadata.Issuer != contract.Issuer.Trim() || !IsValidTokenEndpoint(metadata.TokenEndpoint)
                 || requireSigningKeys && metadata.SigningKeys.Count == 0) return null;
             _authorityMetadata = (key, metadata, now.AddMinutes(5));
             return metadata;
         }
-        finally { _metadataGate.Release(); }
+        finally { _ = _metadataGate.Release(); }
     }
 
     private static string GetIssuerConfigurationKey(JwtBearerAuthenticationOptions contract, WorkloadAssertionIssuerOptions issuer)
@@ -413,14 +421,6 @@ public sealed partial class JwtWorkloadAssertionIssuer(
             contract.Authority, contract.Issuer, contract.RequireHttpsMetadata, contract.AllowedAlgorithms,
             issuer.ClientId, issuer.ClientSecret, issuer.TokenEndpoint, issuer.AudienceScopePrefix, issuer.OperationScopePrefix,
         }))));
-
-    private static CancellationTokenSource CreateTokenRequestDeadline(HttpClient client, CancellationToken cancellationToken)
-    {
-        // ResponseHeadersRead ends HttpClient's own deadline at the headers. Keep a finite budget through body consumption.
-        var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(client.Timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromSeconds(100) : client.Timeout);
-        return deadline;
-    }
 
     private static async Task<JsonDocument> ReadBoundedTokenResponseAsync(HttpContent content, CancellationToken cancellationToken)
     {
