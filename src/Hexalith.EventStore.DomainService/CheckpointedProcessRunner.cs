@@ -154,7 +154,7 @@ public sealed class CheckpointedProcessRunner(
                 {
                     if (owned.PendingPlan is { } retained)
                     {
-                        effects = CaptureEffects(source, streamEvent, retained.Effects);
+                        effects = CaptureEffects(source, streamEvent, retained.Effects, cancellationToken);
                         if (retained.Sequence != streamEvent.SequenceNumber || retained.EvidenceDigest != EvidenceDigest(streamEvent, effects))
                             throw new InvalidOperationException("Retained process plan differs from committed source evidence.");
                     }
@@ -351,20 +351,49 @@ public sealed class CheckpointedProcessRunner(
         }
     }
 
-    private async Task<IReadOnlyList<ProcessEffect>> CaptureEnvelopeAsync(ProcessSource source, StreamReadEvent streamEvent, CancellationToken cancellationToken)
-    {
-        IReadOnlyList<ProcessEffect> translated = await WithReadDeadline(ct => _translator.TranslateAsync(source, streamEvent, ct).AsTask(), cancellationToken).ConfigureAwait(false);
-        return CaptureEffects(source, streamEvent, translated);
-    }
+    private Task<IReadOnlyList<ProcessEffect>> CaptureEnvelopeAsync(ProcessSource source, StreamReadEvent streamEvent, CancellationToken cancellationToken)
+        => WithReadDeadline(async ct =>
+        {
+            IReadOnlyList<ProcessEffect> translated = await _translator.TranslateAsync(source, streamEvent, ct).ConfigureAwait(false);
+            return CaptureEffects(source, streamEvent, translated, cancellationToken, ct);
+        }, cancellationToken);
 
-    private IReadOnlyList<ProcessEffect> CaptureEffects(ProcessSource source, StreamReadEvent streamEvent, IReadOnlyList<ProcessEffect> translated)
+    private IReadOnlyList<ProcessEffect> CaptureEffects(
+        ProcessSource source,
+        StreamReadEvent streamEvent,
+        IReadOnlyList<ProcessEffect> translated,
+        CancellationToken cancellationToken,
+        CancellationToken deadlineToken = default)
     {
-        if (translated is null || translated.Count > _options.MaxEffectsPerEnvelope) throw new InvalidOperationException("Process translation exceeds effect limits.");
+        ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
+        if (translated is null)
+        {
+            throw new InvalidOperationException("Process translation exceeds effect limits.");
+        }
+
+        int declaredCount = translated.Count;
+        ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
+        if (declaredCount < 0 || declaredCount > _options.MaxEffectsPerEnvelope)
+        {
+            throw new InvalidOperationException("Process translation exceeds effect limits.");
+        }
+
         int envelopeBytes = 0;
         var ordinals = new HashSet<(string, string, string, long)>();
-        var effects = new List<ProcessEffect>(translated.Count);
-        foreach (ProcessEffect effect in translated)
+        var effects = new List<ProcessEffect>(declaredCount);
+        using IEnumerator<ProcessEffect> enumerator = translated.GetEnumerator()
+            ?? throw new InvalidOperationException("Process translation contains invalid or duplicate effects.");
+        while (true)
         {
+            ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
+            if (!enumerator.MoveNext())
+            {
+                break;
+            }
+
+            ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
+            ProcessEffect effect = enumerator.Current;
+            ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
             if (effect is null || effect.CommandPayload is null || string.IsNullOrWhiteSpace(effect.CommandType)
                 || !ordinals.Add((effect.Kind, effect.TargetDomain, effect.TargetAggregate, effect.Ordinal)))
             {
@@ -379,7 +408,14 @@ public sealed class CheckpointedProcessRunner(
             effects.Add(effect with { CommandPayload = [.. effect.CommandPayload] });
         }
 
+        ThrowIfCaptureCanceled(cancellationToken, deadlineToken);
         return effects;
+    }
+
+    private static void ThrowIfCaptureCanceled(CancellationToken cancellationToken, CancellationToken deadlineToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        deadlineToken.ThrowIfCancellationRequested();
     }
 
     private static TrustedEffectSubmission CreateSubmission(ProcessSource source, long sequence, ProcessEffect effect)

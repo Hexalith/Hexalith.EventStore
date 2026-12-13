@@ -1182,6 +1182,199 @@ public sealed class ProcessRunnerEdgeTests
         submitter.ReceivedCalls().ShouldBeEmpty();
     }
 
+    /// <summary>A blocking or lazy returned effect collection is bounded by the translation read deadline.</summary>
+    /// <param name="stage">The collection access or enumeration stage that blocks synchronously.</param>
+    [Theory]
+    [InlineData("count")]
+    [InlineData("get-enumerator")]
+    [InlineData("move-next")]
+    [InlineData("current")]
+    public async Task BlockingTranslatedEffectCollectionTimesOutInsideTranslationDeadline(string stage)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new()
+        {
+            OperationTimeout = TimeSpan.FromMilliseconds(100),
+            SourceServiceQuantum = TimeSpan.FromMilliseconds(800),
+            MaxEffectsPerEnvelope = 2,
+        };
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ProcessEffect[] items =
+        [
+            Effect([1]),
+            Effect([2]) with { Ordinal = 1 },
+        ];
+        BlockingProcessEffectList collection = new(
+            items,
+            onCount: stage == "count" ? () => release.Task.GetAwaiter().GetResult() : null,
+            onGetEnumerator: stage == "get-enumerator" ? () => release.Task.GetAwaiter().GetResult() : null,
+            onMoveNext: stage == "move-next" ? index => { if (index == 1) release.Task.GetAwaiter().GetResult(); } : null,
+            onCurrent: stage == "current" ? index => { if (index == 0) release.Task.GetAwaiter().GetResult(); } : null);
+        ITrustedEffectSubmitter submitter = Submitter();
+
+        try
+        {
+            ProcessRunResult result = await Runner(store, options, Gateway(OneEventPage()), Translator(collection), Delegation(), submitter)
+                .RunAsync(Source).WaitAsync(TimeSpan.FromSeconds(2));
+
+            result.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            result.Checkpoint.ShouldBe(0);
+            result.ReasonCode.ShouldBe("translation-timeout");
+            ProcessSourceState persisted = await new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System).GetAsync(Source);
+            persisted.Checkpoint.ShouldBe(0);
+            persisted.Status.ShouldBe(ProcessSourceStatus.Retrying);
+            persisted.ReasonCode.ShouldBe("translation-timeout");
+            persisted.FailureSequence.ShouldBe(1);
+            persisted.Attempts.ShouldBe(1);
+            persisted.PendingPlan.ShouldBeNull();
+            persisted.Owner.ShouldBeNull();
+            await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        ProcessRunResult recovered = await Runner(store, options, Gateway(OneEventPage()), Translator([Effect([1])]), Delegation(), submitter).RunAsync(Source);
+        recovered.Status.ShouldBe(ProcessSourceStatus.Active);
+        recovered.Checkpoint.ShouldBe(1);
+    }
+
+    /// <summary>Caller cancellation interrupts a blocking returned effect collection promptly without recording failure.</summary>
+    /// <param name="stage">The collection stage that blocks synchronously while waiting for cancellation.</param>
+    [Theory]
+    [InlineData("count")]
+    [InlineData("move-next")]
+    public async Task CallerCancellationDuringBlockingTranslatedCollectionCancelsPromptly(string stage)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { OperationTimeout = TimeSpan.FromSeconds(5), MaxEffectsPerEnvelope = 2 };
+        ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+        await checkpoints.EnsureCandidateAsync(Source);
+        ProcessSourceState initial = new(1, Source, 0, ProcessSourceStatus.Incomplete, 0, null, null,
+            null, null, 0, 0, DateTimeOffset.UtcNow);
+        store.SeedRaw(options.StateStoreName, ProcessStateKeys.Source(Source), initial);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        BlockingProcessEffectList collection = new(
+            [Effect([1]), Effect([2]) with { Ordinal = 1 }],
+            onCount: stage == "count"
+                ? () =>
+                {
+                    entered.TrySetResult();
+                    release.Task.GetAwaiter().GetResult();
+                }
+                : null,
+            onMoveNext: stage == "move-next"
+                ? index =>
+                {
+                    if (index == 0)
+                    {
+                        entered.TrySetResult();
+                        release.Task.GetAwaiter().GetResult();
+                    }
+                }
+                : null);
+        ITrustedEffectSubmitter submitter = Submitter();
+        CheckpointedProcessRunner runner = new(Gateway(OneEventPage()), Translator(collection), Delegation(), submitter,
+            checkpoints, Options.Create(options));
+        using CancellationTokenSource cancellation = new();
+
+        try
+        {
+            Task<ProcessRunResult> running = runner.RunAsync(Source, cancellation.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            cancellation.Cancel();
+            await Should.ThrowAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromSeconds(2)));
+
+            ProcessSourceState after = await checkpoints.GetAsync(Source);
+            after.Checkpoint.ShouldBe(initial.Checkpoint);
+            after.Status.ShouldBe(initial.Status);
+            after.Attempts.ShouldBe(initial.Attempts);
+            after.ReasonCode.ShouldBe(initial.ReasonCode);
+            after.PendingPlan.ShouldBeNull();
+            after.Owner.ShouldBeNull();
+            after.LeaseUntil.ShouldBeNull();
+            await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    /// <summary>Caller cancellation observed before or during synchronous effect collection enumeration stops capture immediately.</summary>
+    /// <param name="stage">The synchronous capture stage at which caller cancellation is triggered.</param>
+    [Theory]
+    [InlineData("before-count")]
+    [InlineData("during-count")]
+    [InlineData("during-move-next")]
+    [InlineData("during-current")]
+    public async Task CallerCancellationObservedDuringSynchronousCollectionEnumerationStopsCapture(string stage)
+    {
+        InMemoryReadModelStore store = new();
+        EventStoreProcessOptions options = new() { OperationTimeout = TimeSpan.FromSeconds(5), MaxEffectsPerEnvelope = 2 };
+        ProcessCheckpointStore checkpoints = new(store, Options.Create(options), TimeProvider.System);
+        await checkpoints.EnsureCandidateAsync(Source);
+        ProcessSourceState initial = new(1, Source, 0, ProcessSourceStatus.Incomplete, 0, null, null,
+            null, null, 0, 0, DateTimeOffset.UtcNow);
+        store.SeedRaw(options.StateStoreName, ProcessStateKeys.Source(Source), initial);
+        using CancellationTokenSource cancellation = new();
+        BlockingProcessEffectList collection = new(
+            [Effect([1]), Effect([2]) with { Ordinal = 1 }],
+            onCount: stage == "during-count" ? () => cancellation.Cancel() : null,
+            onMoveNext: stage == "during-move-next" ? index => { if (index == 0) cancellation.Cancel(); } : null,
+            onCurrent: stage == "during-current" ? index => { if (index == 0) cancellation.Cancel(); } : null);
+        IProcessTranslator translator = Substitute.For<IProcessTranslator>();
+        translator.TranslateAsync(Arg.Any<ProcessSource>(), Arg.Any<StreamReadEvent>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (stage == "before-count")
+                {
+                    cancellation.Cancel();
+                }
+
+                return new ValueTask<IReadOnlyList<ProcessEffect>>(collection);
+            });
+        ITrustedEffectSubmitter submitter = Submitter();
+        CheckpointedProcessRunner runner = new(Gateway(OneEventPage()), translator, Delegation(), submitter,
+            checkpoints, Options.Create(options));
+
+        await Should.ThrowAsync<OperationCanceledException>(() => runner.RunAsync(Source, cancellation.Token).WaitAsync(TimeSpan.FromSeconds(2)));
+
+        switch (stage)
+        {
+            case "before-count":
+                collection.CountReads.ShouldBe(0);
+                collection.GetEnumeratorCalls.ShouldBe(0);
+                break;
+            case "during-count":
+                collection.CountReads.ShouldBe(1);
+                collection.GetEnumeratorCalls.ShouldBe(0);
+                break;
+            case "during-move-next":
+                collection.MoveNextCalls.ShouldBe(1);
+                collection.CurrentReads.ShouldBe(0);
+                break;
+            case "during-current":
+                collection.MoveNextCalls.ShouldBe(1);
+                collection.CurrentReads.ShouldBe(1);
+                break;
+            default:
+                throw new InvalidOperationException("Unknown cancellation stage.");
+        }
+
+        ProcessSourceState after = await checkpoints.GetAsync(Source);
+        after.Checkpoint.ShouldBe(initial.Checkpoint);
+        after.Status.ShouldBe(initial.Status);
+        after.Attempts.ShouldBe(initial.Attempts);
+        after.ReasonCode.ShouldBe(initial.ReasonCode);
+        after.PendingPlan.ShouldBeNull();
+        after.Owner.ShouldBeNull();
+        after.LeaseUntil.ShouldBeNull();
+        await submitter.DidNotReceive().SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>());
+    }
+
     private static CheckpointedProcessRunner Runner(InMemoryReadModelStore store, EventStoreProcessOptions options,
         IEventStoreGatewayClient gateway, IProcessTranslator translator, IProcessDelegationProvider delegation, ITrustedEffectSubmitter submitter)
         => new(gateway, translator, delegation, submitter, new ProcessCheckpointStore(store, Options.Create(options), TimeProvider.System), Options.Create(options));

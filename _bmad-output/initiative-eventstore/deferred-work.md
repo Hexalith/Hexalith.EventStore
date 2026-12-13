@@ -6000,6 +6000,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Include returned process-effect collection access and copying inside translation deadline and cancellation handling.
   evidence: R8-BH9: CaptureEnvelopeAsync awaits the bounded translator then reads translated.Count and enumerates outside the deadline with no caller-cancellation observation during copying; a blocking/lazy returned collection can hold the independent runner.
+  status: done 2026-12-13
+  resolution: Moved `CaptureEffects` inside `CaptureEnvelopeAsync`'s single `WithReadDeadline` invocation (executed via `ProcessReadDeadline.RunAsync` on a bounded background worker so synchronous blocking in `.Count`, `GetEnumerator()`, `MoveNext()`, `Current`, or `Dispose()` cannot stall the caller past `OperationTimeout`). Updated `CaptureEffects` to accept both caller and deadline `CancellationToken`s, read `translated.Count` once, reject negative counts and null enumerators fail-closed, and observe cancellation before collection access and across every enumeration/copy step (also passing caller cancellation on the retained-plan path). Added `BlockingProcessEffectList`, `BlockingProcessEffectEnumerator`, and 10 regression test cases in `ProcessRunnerEdgeTests` covering deadline timeouts across `.Count`/`GetEnumerator`/`MoveNext`/`Current`, prompt caller cancellation during blocking collections, and immediate cancellation observation during synchronous enumeration.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-2-folded-snapshot-implementation.md`
   summary: Enforce process effect limits against the number actually yielded by a translator collection.
