@@ -6089,6 +6089,8 @@ status: open
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Contain reminder catalog scope and DI-resolution failures inside the hosted discovery boundary.
   evidence: CreateScope/GetService execute outside the discovery try block. Constructor or scope-factory exceptions escape RunPass; ExecuteAsync catches only shutdown cancellation and can fault the host.
+  status: done 2026-12-13
+  resolution: Moved catalog scope creation (`CreateAsyncScope`), `IReminderTargetCatalog` DI resolution (`GetService<IReminderTargetCatalog>()`), and async scope disposal inside the catalog discovery `try`/`catch` boundary in `ReminderReconciler.RunPassAsync`, preserving indexed convergence, prior unfinished `:catalog` cursors, fail-closed `Incomplete` / readiness degradation, and redacted `ReminderLog.ScanFailed` diagnostics while keeping shutdown `OperationCanceledException` propagation intact; added a defensive non-cancellation `catch` in `ReminderReconciler.ExecuteAsync` so unexpected pass exceptions retry on the short delay instead of faulting the host. Added regression tests in `ReminderTargetCatalogTests` (with `ThrowingReminderTargetCatalog` / `ThrowingReminderTargetCatalogGate` fixtures) covering scope-factory exceptions, DI constructor exceptions, scope-disposal failures, spurious non-shutdown cancellation, recovery on subsequent passes, and clean host shutdown.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-6-4-projection-cost-and-sequence-guard-implementation.md`
   summary: Audit malformed trusted-effect identity denials before the identity codec can throw.

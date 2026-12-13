@@ -185,117 +185,175 @@ internal sealed class ReminderReconciler(
         // independent budget, durable keyset continuation, and isolated bounded provider admission.
         if (scopes is not null)
         {
-            using IServiceScope scope = scopes.CreateScope();
-            IReminderTargetCatalog? catalog = scope.ServiceProvider.GetService<IReminderTargetCatalog>();
-            if (catalog is not null)
+            string? after = null;
+            ReminderCatalogDiscoveryState? owned = null;
+            bool unavailable = false;
+            bool complete = false;
+            bool budgetYielded = false;
+            bool catalogAttempted = false;
+            long discoveryStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            TimeSpan Remaining()
             {
-                string? after = null;
-                ReminderCatalogDiscoveryState? owned = null;
-                bool unavailable = false;
-                bool complete = false;
-                bool budgetYielded = false;
-                long discoveryStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                TimeSpan Remaining()
+                TimeSpan remaining = _options.CatalogServiceBudget - System.Diagnostics.Stopwatch.GetElapsedTime(discoveryStarted);
+                if (remaining <= TimeSpan.Zero)
                 {
-                    TimeSpan remaining = _options.CatalogServiceBudget - System.Diagnostics.Stopwatch.GetElapsedTime(discoveryStarted);
-                    if (remaining <= TimeSpan.Zero) { budgetYielded = true; throw new TimeoutException(); }
-                    return remaining < _options.CatalogOperationTimeout ? remaining : _options.CatalogOperationTimeout;
+                    budgetYielded = true;
+                    throw new TimeoutException();
                 }
-                try
+
+                return remaining < _options.CatalogOperationTimeout ? remaining : _options.CatalogOperationTimeout;
+            }
+
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                AsyncServiceScope scope = scopes.CreateAsyncScope();
+                await using (scope.ConfigureAwait(false))
                 {
-                    owned = await ProcessReadDeadline.RunControlAsync(ct => _index.ClaimDiscoveryAsync(false, ct),
-                        Remaining(), cancellationToken).ConfigureAwait(false);
-                    after = owned.AfterKey;
-                    if (after is not null)
+                    IReminderTargetCatalog? catalog = scope.ServiceProvider.GetService<IReminderTargetCatalog>();
+                    if (catalog is not null)
                     {
-                        string[] parts = after.Split('\0');
-                        if (parts.Length != 3) throw new InvalidOperationException("Reminder catalog continuation is invalid.");
-                        new ProcessSource(parts[0], parts[1], parts[2]).Validate();
-                    }
-                    unavailable = owned.IsIncomplete;
-                    for (int pageNumber = 0; pageNumber < _options.CatalogPagesPerPass; pageNumber++)
-                    {
-                        if (System.Diagnostics.Stopwatch.GetElapsedTime(discoveryStarted) >= _options.CatalogServiceBudget) break;
-                        ProcessSourcePage page = await ProcessReadDeadline.RunAsync(
-                            ct => catalog.ListAsync(after, _options.CatalogPageSize, ct), Remaining(), cancellationToken).ConfigureAwait(false);
-                        if (page?.Sources is null || page.Sources.Count > _options.CatalogPageSize)
-                            throw new InvalidOperationException("Reminder catalog page is invalid.");
-                        string? prior = after;
-                        foreach (ProcessSource source in page.Sources)
+                        catalogAttempted = true;
+                        owned = await ProcessReadDeadline.RunControlAsync(ct => _index.ClaimDiscoveryAsync(false, ct),
+                            Remaining(), cancellationToken).ConfigureAwait(false);
+                        after = owned.AfterKey;
+                        if (after is not null)
                         {
-                            source.Validate();
-                            if (prior is not null && string.CompareOrdinal(source.CatalogKey, prior) <= 0)
-                                throw new InvalidOperationException("Reminder catalog keys do not advance.");
-                            prior = source.CatalogKey;
+                            string[] parts = after.Split('\0');
+                            if (parts.Length != 3)
+                            {
+                                throw new InvalidOperationException("Reminder catalog continuation is invalid.");
+                            }
+
+                            new ProcessSource(parts[0], parts[1], parts[2]).Validate();
                         }
-                        if (page.NextKey is not null && (page.Sources.Count == 0 || page.NextKey != prior))
-                            throw new InvalidOperationException("Reminder catalog continuation is invalid.");
-                        unavailable |= page.IsIncomplete;
-                        bool consumedPage = true;
-                        foreach (ProcessSource source in page.Sources)
+
+                        unavailable = owned.IsIncomplete;
+                        for (int pageNumber = 0; pageNumber < _options.CatalogPagesPerPass; pageNumber++)
                         {
                             if (System.Diagnostics.Stopwatch.GetElapsedTime(discoveryStarted) >= _options.CatalogServiceBudget)
                             {
-                                consumedPage = false;
                                 break;
                             }
-                            var target = new ReminderTarget(source.Tenant, source.Domain, source.Aggregate);
-                            string actor = ReminderCoordinator.ComputeActorId(target);
-                            if (!observed.Contains(actor, StringComparer.Ordinal))
+
+                            ProcessSourcePage page = await ProcessReadDeadline.RunAsync(
+                                ct => catalog.ListAsync(after, _options.CatalogPageSize, ct), Remaining(), cancellationToken).ConfigureAwait(false);
+                            if (page?.Sources is null || page.Sources.Count > _options.CatalogPageSize)
                             {
-                                try
-                                {
-                                    // Authoritative convergence publishes only retained work. Terminal or
-                                    // no-intent sources cannot fill the index before active sources arrive.
-                                    ReminderConvergenceResult result = await ProcessReadDeadline.RunConvergenceAsync(_index.AdmissionScope, actor,
-                                        ct => _registrar.ConvergeAsync(target, ct), Remaining(), cancellationToken).ConfigureAwait(false);
-                                    observed.Add(actor);
-                                    candidates++;
-                                    armed += result.Armed;
-                                    submitted += result.Submitted;
-                                    cancelled += result.Cancelled;
-                                    unresolved += result.Unresolved;
-                                    quarantined += result.Quarantined;
-                                }
-                                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                                catch (Exception exception)
-                                {
-                                    unavailable = true;
-                                    ReminderLog.CandidateFailed(_logger, actor, FailureReason(exception), exception.GetType().Name);
-                                    // Do not abort later targets or tenants. The next cursor write includes
-                                    // this incomplete claim atomically, so no persisted continuation skips it.
-                                    // A budget exit uses the same bounded failure-evidence cleanup below.
-                                }
+                                throw new InvalidOperationException("Reminder catalog page is invalid.");
                             }
-                            after = source.CatalogKey;
+
+                            string? prior = after;
+                            foreach (ProcessSource source in page.Sources)
+                            {
+                                source.Validate();
+                                if (prior is not null && string.CompareOrdinal(source.CatalogKey, prior) <= 0)
+                                {
+                                    throw new InvalidOperationException("Reminder catalog keys do not advance.");
+                                }
+
+                                prior = source.CatalogKey;
+                            }
+
+                            if (page.NextKey is not null && (page.Sources.Count == 0 || page.NextKey != prior))
+                            {
+                                throw new InvalidOperationException("Reminder catalog continuation is invalid.");
+                            }
+
+                            unavailable |= page.IsIncomplete;
+                            bool consumedPage = true;
+                            foreach (ProcessSource source in page.Sources)
+                            {
+                                if (System.Diagnostics.Stopwatch.GetElapsedTime(discoveryStarted) >= _options.CatalogServiceBudget)
+                                {
+                                    consumedPage = false;
+                                    break;
+                                }
+
+                                var target = new ReminderTarget(source.Tenant, source.Domain, source.Aggregate);
+                                string actor = ReminderCoordinator.ComputeActorId(target);
+                                if (!observed.Contains(actor, StringComparer.Ordinal))
+                                {
+                                    try
+                                    {
+                                        // Authoritative convergence publishes only retained work. Terminal or
+                                        // no-intent sources cannot fill the index before active sources arrive.
+                                        ReminderConvergenceResult result = await ProcessReadDeadline.RunConvergenceAsync(_index.AdmissionScope, actor,
+                                            ct => _registrar.ConvergeAsync(target, ct), Remaining(), cancellationToken).ConfigureAwait(false);
+                                        observed.Add(actor);
+                                        candidates++;
+                                        armed += result.Armed;
+                                        submitted += result.Submitted;
+                                        cancelled += result.Cancelled;
+                                        unresolved += result.Unresolved;
+                                        quarantined += result.Quarantined;
+                                    }
+                                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                                    {
+                                        throw;
+                                    }
+                                    catch (Exception exception)
+                                    {
+                                        unavailable = true;
+                                        ReminderLog.CandidateFailed(_logger, actor, FailureReason(exception), exception.GetType().Name);
+                                        // Do not abort later targets or tenants. The next cursor write includes
+                                        // this incomplete claim atomically, so no persisted continuation skips it.
+                                        // A budget exit uses the same bounded failure-evidence cleanup below.
+                                    }
+                                }
+
+                                after = source.CatalogKey;
+                            }
+
+                            bool atEnd = consumedPage && page.NextKey is null;
+                            complete = atEnd && !unavailable;
+                            string? nextAfter = atEnd ? null : after;
+                            owned = await WriteOwnedAsync(false, owned, complete, nextAfter, unavailable,
+                                Remaining(), cancellationToken).ConfigureAwait(false);
+                            after = nextAfter;
+                            if (atEnd || !consumedPage)
+                            {
+                                break;
+                            }
                         }
-                        bool atEnd = consumedPage && page.NextKey is null;
-                        complete = atEnd && !unavailable;
-                        string? nextAfter = atEnd ? null : after;
-                        owned = await WriteOwnedAsync(false, owned, complete, nextAfter, unavailable,
-                            Remaining(), cancellationToken).ConfigureAwait(false);
-                        after = nextAfter;
-                        if (atEnd || !consumedPage) break;
                     }
-                    if (!complete) incomplete++;
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch (Exception exception)
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                complete = false;
+                catalogAttempted = true;
+                try
                 {
-                    incomplete++;
-                    try
+                    // A failed later page must preserve every earlier incomplete/publication claim.
+                    TimeSpan cleanup = _options.CatalogOperationTimeout < TimeSpan.FromMilliseconds(500)
+                        ? _options.CatalogOperationTimeout
+                        : TimeSpan.FromMilliseconds(500);
+                    if (owned is not null)
                     {
-                        // A failed later page must preserve every earlier incomplete/publication claim.
-                        TimeSpan cleanup = _options.CatalogOperationTimeout < TimeSpan.FromMilliseconds(500)
-                            ? _options.CatalogOperationTimeout : TimeSpan.FromMilliseconds(500);
-                        if (owned is not null)
-                            await WriteOwnedAsync(false, owned, false, after, unavailable || !budgetYielded,
-                                cleanup, cancellationToken).ConfigureAwait(false);
+                        await WriteOwnedAsync(false, owned, false, after, unavailable || !budgetYielded,
+                            cleanup, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                    catch (Exception) { /* The previous unfinished marker remains authoritative. */ }
-                    ReminderLog.ScanFailed(_logger, "target-catalog", "catalog-unavailable", exception.GetType().Name);
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    /* The previous unfinished marker remains authoritative. */
+                }
+
+                ReminderLog.ScanFailed(_logger, "target-catalog", "catalog-unavailable", exception.GetType().Name);
+            }
+
+            if (catalogAttempted && !complete)
+            {
+                incomplete++;
             }
         }
 
@@ -332,6 +390,11 @@ internal sealed class ReminderReconciler(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
+            }
+            catch (Exception exception)
+            {
+                ReminderLog.ScanFailed(_logger, "hosted-pass", FailureReason(exception), exception.GetType().Name);
+                pass = new ReminderReconciliationPass(0, 0, 0, 0, 0, 0, 0, 1);
             }
 
             TimeSpan delay = pass.Incomplete > pass.CapacityLimitedTenants && _options.RetryInitialDelay < _options.ReconciliationInterval

@@ -1,9 +1,12 @@
+using System.Threading.Channels;
+
 using Hexalith.EventStore.Client.Processes;
 using Hexalith.EventStore.Client.Reminders;
 using Hexalith.EventStore.Contracts.Reminders;
 using Hexalith.EventStore.DomainService.Tests.Fixtures;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -333,6 +336,355 @@ public sealed class ReminderTargetCatalogTests
         pages.ShouldBe(3);
         harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName,
             ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":catalog")!.Complete.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// Scope-factory failures during catalog discovery are contained without escaping <see cref="ReminderReconciler.RunPassAsync"/>
+    /// or faulting the hosted service, preserve indexed convergence, retry on the short cadence, and recover once healthy.
+    /// </summary>
+    [Fact]
+    public async Task ScopeFactoryFailureIsContainedInPassAndHostedServiceRecovers()
+    {
+        const string secretMessage = "Synthetic scope-factory secret failure.";
+        var harness = new ReminderTestHarness();
+        harness.Options.RetryInitialDelay = TimeSpan.FromMilliseconds(25);
+        harness.Options.ReconciliationInterval = TimeSpan.FromHours(1);
+
+        ReminderTarget indexedTarget = ReminderTestHarness.Target("indexed-due");
+        ReminderIntent indexedIntent = ReminderTestHarness.Intent(indexedTarget, harness.Time.Now.AddHours(1));
+        harness.Source.Set(indexedTarget, indexedIntent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(indexedTarget);
+        harness.SchedulerFor(ReminderTestHarness.ActorId(indexedTarget)).Lose(ReminderTestHarness.Name(indexedIntent));
+        harness.Time.Advance(TimeSpan.FromHours(2));
+
+        ReminderTarget catalogTarget = ReminderTestHarness.Target("catalog-only", "tenant-b");
+        harness.Source.Set(catalogTarget, ReminderTestHarness.Intent(catalogTarget, harness.Time.Now.AddHours(1)));
+        IReminderTargetCatalog catalog = Substitute.For<IReminderTargetCatalog>();
+        catalog.ListAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new ProcessSourcePage([new ProcessSource(catalogTarget.Tenant, catalogTarget.Domain, catalogTarget.Aggregate)], null));
+        using ServiceProvider realServices = new ServiceCollection().AddSingleton(catalog).BuildServiceProvider();
+        IServiceScopeFactory realScopes = realServices.GetRequiredService<IServiceScopeFactory>();
+
+        bool failScope = true;
+        IServiceScopeFactory scopes = Substitute.For<IServiceScopeFactory>();
+        scopes.CreateScope().Returns(_ =>
+        {
+            if (Volatile.Read(ref failScope))
+            {
+                throw new InvalidOperationException(secretMessage);
+            }
+
+            return realScopes.CreateScope();
+        });
+
+        var logger = new ReminderDiagnosticLogger<ReminderReconciler>();
+        (TimeProvider time, Channel<(TimeSpan DueTime, TimeSpan Period, Action Fire)> timers) = CreateControllableTimer(harness);
+        using var reconciler = new ReminderReconciler(
+            harness.CreateIndex(),
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            time,
+            logger,
+            scopes);
+
+        await reconciler.StartAsync(CancellationToken.None);
+        try
+        {
+            (TimeSpan DueTime, TimeSpan Period, Action Fire) first = await timers.Reader
+                .ReadAsync(TestContext.Current.CancellationToken)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+
+            reconciler.ExecuteTask.ShouldNotBeNull().IsCompleted.ShouldBeFalse();
+            first.DueTime.ShouldBe(harness.Options.RetryInitialDelay);
+            first.Period.ShouldBe(Timeout.InfiniteTimeSpan);
+            harness.Submitter.Receipts.ShouldHaveSingleItem();
+            harness.ItemState(ReminderTestHarness.ActorId(catalogTarget)).ShouldBeNull();
+            harness.Status.Snapshot().PassCompleted.ShouldBeTrue();
+            harness.Status.Snapshot().IncompleteScans.ShouldBe(1);
+
+            var scanFailure = logger.Entries.Single(static entry => entry.EventId.Id == 200212);
+            scanFailure.Level.ShouldBe(LogLevel.Warning);
+            scanFailure.Fields["Scope"].ShouldBe("target-catalog");
+            scanFailure.Fields["ReasonCode"].ShouldBe("catalog-unavailable");
+            scanFailure.Fields["ExceptionType"].ShouldBe(nameof(InvalidOperationException));
+            scanFailure.Exception.ShouldBeNull();
+            logger.Entries.Select(static entry => entry.Message)
+                .Concat(logger.Entries.SelectMany(static entry => entry.Fields.Values).Select(static value => value?.ToString() ?? string.Empty))
+                .ShouldAllBe(value => !value.Contains(secretMessage, StringComparison.Ordinal));
+
+            Volatile.Write(ref failScope, false);
+            harness.Time.Advance(first.DueTime);
+            first.Fire();
+
+            (TimeSpan DueTime, TimeSpan Period, Action Fire) second = await timers.Reader
+                .ReadAsync(TestContext.Current.CancellationToken)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+
+            reconciler.ExecuteTask.IsCompleted.ShouldBeFalse();
+            second.DueTime.ShouldBe(harness.Options.ReconciliationInterval);
+            harness.ItemState(ReminderTestHarness.ActorId(catalogTarget)).ShouldNotBeNull();
+            harness.Status.Snapshot().IncompleteScans.ShouldBe(0);
+            harness.Store.Snapshot<ReminderCatalogDiscoveryState>(
+                harness.Options.StateStoreName,
+                ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":catalog")!
+                .Complete.ShouldBeTrue();
+        }
+        finally
+        {
+            await reconciler.StopAsync(CancellationToken.None);
+        }
+
+        reconciler.ExecuteTask.ShouldNotBeNull().Status.ShouldBe(TaskStatus.RanToCompletion);
+    }
+
+    /// <summary>
+    /// Constructor exceptions while resolving <see cref="IReminderTargetCatalog"/> from DI are contained inside
+    /// discovery, preserve prior unfinished catalog cursors, keep the hosted service alive, and recover on retry.
+    /// </summary>
+    [Fact]
+    public async Task CatalogResolutionConstructorFailureIsContainedAndHostedServiceRecovers()
+    {
+        var harness = new ReminderTestHarness();
+        harness.Options.RetryInitialDelay = TimeSpan.FromMilliseconds(25);
+        harness.Options.ReconciliationInterval = TimeSpan.FromHours(1);
+
+        ReminderTarget target = ReminderTestHarness.Target("item-0002");
+        harness.Source.Set(target, ReminderTestHarness.Intent(target, harness.Time.Now.AddHours(1)));
+        string? observedAfterKey = null;
+        IReminderTargetCatalog innerCatalog = Substitute.For<IReminderTargetCatalog>();
+        innerCatalog.ListAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                observedAfterKey = call.ArgAt<string?>(0);
+                return Task.FromResult(new ProcessSourcePage([new ProcessSource(target.Tenant, target.Domain, target.Aggregate)], null));
+            });
+
+        var gate = new ThrowingReminderTargetCatalogGate(innerCatalog) { FailuresRemaining = 2 };
+        using ServiceProvider services = new ServiceCollection()
+            .AddSingleton(gate)
+            .AddScoped<IReminderTargetCatalog, ThrowingReminderTargetCatalog>()
+            .BuildServiceProvider();
+
+        string catalogKey = ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":catalog";
+        var priorUnfinished = new ReminderCatalogDiscoveryState(false, "tenant-a\0widget\0item-0001", "catalog-incomplete")
+        {
+            Generation = 1,
+            Owner = "prior-owner",
+        };
+        harness.Store.SeedRaw(harness.Options.StateStoreName, catalogKey, priorUnfinished);
+
+        var logger = new ReminderDiagnosticLogger<ReminderReconciler>();
+        (TimeProvider time, Channel<(TimeSpan DueTime, TimeSpan Period, Action Fire)> timers) = CreateControllableTimer(harness);
+        using var reconciler = new ReminderReconciler(
+            harness.CreateIndex(),
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            time,
+            logger,
+            services.GetRequiredService<IServiceScopeFactory>());
+
+        ReminderReconciliationPass directPass = await reconciler.RunPassAsync(TestContext.Current.CancellationToken);
+        directPass.Incomplete.ShouldBe(1);
+        harness.Status.Snapshot().IncompleteScans.ShouldBe(1);
+        harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, catalogKey).ShouldBe(priorUnfinished);
+
+        await reconciler.StartAsync(CancellationToken.None);
+        try
+        {
+            (TimeSpan DueTime, TimeSpan Period, Action Fire) failedPassTimer = await timers.Reader
+                .ReadAsync(TestContext.Current.CancellationToken)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+
+            reconciler.ExecuteTask.ShouldNotBeNull().IsCompleted.ShouldBeFalse();
+            failedPassTimer.DueTime.ShouldBe(harness.Options.RetryInitialDelay);
+            harness.Status.Snapshot().IncompleteScans.ShouldBe(1);
+            harness.ItemState(ReminderTestHarness.ActorId(target)).ShouldBeNull();
+            harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, catalogKey).ShouldBe(priorUnfinished);
+
+            logger.Entries.Where(static entry => entry.EventId.Id == 200212).Count().ShouldBe(2);
+            logger.Entries.Where(static entry => entry.EventId.Id == 200212).ShouldAllBe(entry =>
+                Equals(entry.Fields["Scope"], "target-catalog")
+                && Equals(entry.Fields["ReasonCode"], "catalog-unavailable")
+                && Equals(entry.Fields["ExceptionType"], nameof(InvalidOperationException))
+                && entry.Exception == null);
+            logger.Entries.Select(static entry => entry.Message)
+                .Concat(logger.Entries.SelectMany(static entry => entry.Fields.Values).Select(static value => value?.ToString() ?? string.Empty))
+                .ShouldAllBe(static value => !value.Contains("Synthetic catalog constructor secret.", StringComparison.Ordinal));
+
+            harness.Time.Advance(failedPassTimer.DueTime);
+            failedPassTimer.Fire();
+
+            (TimeSpan DueTime, TimeSpan Period, Action Fire) recoveredTimer = await timers.Reader
+                .ReadAsync(TestContext.Current.CancellationToken)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+
+            reconciler.ExecuteTask.IsCompleted.ShouldBeFalse();
+            recoveredTimer.DueTime.ShouldBe(harness.Options.ReconciliationInterval);
+            observedAfterKey.ShouldBe(priorUnfinished.AfterKey);
+            harness.Status.Snapshot().IncompleteScans.ShouldBe(0);
+            harness.ItemState(ReminderTestHarness.ActorId(target)).ShouldNotBeNull();
+            harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, catalogKey)!
+                .Complete.ShouldBeTrue();
+        }
+        finally
+        {
+            await reconciler.StopAsync(CancellationToken.None);
+        }
+
+        reconciler.ExecuteTask.ShouldNotBeNull().Status.ShouldBe(TaskStatus.RanToCompletion);
+    }
+
+    /// <summary>
+    /// Scope disposal failures after catalog discovery are contained inside the discovery boundary, mark the pass
+    /// incomplete, and allow subsequent passes to recover.
+    /// </summary>
+    [Fact]
+    public async Task CatalogScopeDisposalFailureIsContainedAndRecoversOnNextPass()
+    {
+        const string secretDisposalMessage = "Synthetic scope disposal secret.";
+        var harness = new ReminderTestHarness();
+        IReminderTargetCatalog catalog = Substitute.For<IReminderTargetCatalog>();
+        catalog.ListAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new ProcessSourcePage([], null));
+
+        bool failDispose = true;
+        IServiceProvider provider = Substitute.For<IServiceProvider>();
+        provider.GetService(typeof(IReminderTargetCatalog)).Returns(catalog);
+        IServiceScopeFactory scopes = Substitute.For<IServiceScopeFactory>();
+        scopes.CreateScope().Returns(_ =>
+        {
+            IServiceScope scope = Substitute.For<IServiceScope>();
+            scope.ServiceProvider.Returns(provider);
+            scope.When(static s => s.Dispose()).Do(_ =>
+            {
+                if (failDispose)
+                {
+                    throw new InvalidOperationException(secretDisposalMessage);
+                }
+            });
+            return scope;
+        });
+
+        var logger = new ReminderDiagnosticLogger<ReminderReconciler>();
+        using var reconciler = new ReminderReconciler(
+            harness.CreateIndex(),
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            harness.Time,
+            logger,
+            scopes);
+
+        ReminderReconciliationPass failedPass = await reconciler.RunPassAsync(TestContext.Current.CancellationToken);
+        failedPass.Incomplete.ShouldBe(1);
+        harness.Status.Snapshot().IncompleteScans.ShouldBe(1);
+        string catalogKey = ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":catalog";
+        harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, catalogKey)!
+            .Complete.ShouldBeFalse();
+        var scanFailure = logger.Entries.Single(static entry => entry.EventId.Id == 200212);
+        scanFailure.Fields["Scope"].ShouldBe("target-catalog");
+        scanFailure.Fields["ReasonCode"].ShouldBe("catalog-unavailable");
+        scanFailure.Fields["ExceptionType"].ShouldBe(nameof(InvalidOperationException));
+        scanFailure.Message.ShouldNotContain(secretDisposalMessage);
+
+        failDispose = false;
+        ReminderReconciliationPass recoveredPass = await reconciler.RunPassAsync(TestContext.Current.CancellationToken);
+        recoveredPass.Incomplete.ShouldBe(0);
+        harness.Status.Snapshot().IncompleteScans.ShouldBe(0);
+        harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName, catalogKey)!
+            .Complete.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// Non-shutdown <see cref="OperationCanceledException"/> from scope creation is contained as an incomplete pass,
+    /// while host shutdown cancellation still terminates <see cref="ReminderReconciler"/> cleanly.
+    /// </summary>
+    [Fact]
+    public async Task SpuriousScopeCancellationIsContainedWhileShutdownCancellationStopsHostedService()
+    {
+        var harness = new ReminderTestHarness();
+        harness.Options.RetryInitialDelay = TimeSpan.FromMilliseconds(25);
+        harness.Options.ReconciliationInterval = TimeSpan.FromHours(1);
+
+        var enteredCatalog = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IReminderTargetCatalog blockingCatalog = Substitute.For<IReminderTargetCatalog>();
+        blockingCatalog.ListAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                enteredCatalog.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
+                return new ProcessSourcePage([], null);
+            });
+        using ServiceProvider realServices = new ServiceCollection().AddSingleton(blockingCatalog).BuildServiceProvider();
+        IServiceScopeFactory realScopes = realServices.GetRequiredService<IServiceScopeFactory>();
+
+        int attempts = 0;
+        IServiceScopeFactory scopes = Substitute.For<IServiceScopeFactory>();
+        scopes.CreateScope().Returns(_ =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new OperationCanceledException("Spurious internal timeout during scope creation.");
+            }
+
+            return realScopes.CreateScope();
+        });
+
+        (TimeProvider time, Channel<(TimeSpan DueTime, TimeSpan Period, Action Fire)> timers) = CreateControllableTimer(harness);
+        using var reconciler = new ReminderReconciler(
+            harness.CreateIndex(),
+            harness.CreateRegistrar(),
+            harness.Status,
+            Options.Create(harness.Options),
+            time,
+            NullLogger<ReminderReconciler>.Instance,
+            scopes);
+
+        await reconciler.StartAsync(CancellationToken.None);
+        try
+        {
+            (TimeSpan DueTime, TimeSpan Period, Action Fire) first = await timers.Reader
+                .ReadAsync(TestContext.Current.CancellationToken)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+
+            reconciler.ExecuteTask.ShouldNotBeNull().IsCompleted.ShouldBeFalse();
+            first.DueTime.ShouldBe(harness.Options.RetryInitialDelay);
+            harness.Status.Snapshot().IncompleteScans.ShouldBe(1);
+
+            harness.Time.Advance(first.DueTime);
+            first.Fire();
+            await enteredCatalog.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            await reconciler.StopAsync(CancellationToken.None);
+        }
+
+        reconciler.ExecuteTask.ShouldNotBeNull().Status.ShouldBe(TaskStatus.RanToCompletion);
+    }
+
+    private static (TimeProvider Time, Channel<(TimeSpan DueTime, TimeSpan Period, Action Fire)> Timers) CreateControllableTimer(
+        ReminderTestHarness harness)
+    {
+        var timers = Channel.CreateUnbounded<(TimeSpan DueTime, TimeSpan Period, Action Fire)>();
+        TimeProvider time = Substitute.For<TimeProvider>();
+        time.GetUtcNow().Returns(_ => harness.Time.Now);
+        time.CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())
+            .Returns(call =>
+            {
+                TimerCallback callback = call.ArgAt<TimerCallback>(0);
+                object? state = call.ArgAt<object?>(1);
+                _ = timers.Writer.TryWrite((call.ArgAt<TimeSpan>(2), call.ArgAt<TimeSpan>(3), () => callback(state)));
+                return Substitute.For<ITimer>();
+            });
+        return (time, timers);
     }
 
 }
