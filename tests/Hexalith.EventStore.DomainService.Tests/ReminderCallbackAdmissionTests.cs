@@ -493,6 +493,237 @@ public sealed class ReminderCallbackAdmissionTests
         harness.Submitter.Calls.ShouldBeEmpty();
     }
 
+    /// <summary>
+    /// Normalizing corrupt stored state on callback restores a lost discovery index before cancelling the last
+    /// reminder, so reconciliation after a restart still discovers and reports the retained quarantine.
+    /// </summary>
+    /// <param name="corruption">The stored-state corruption mode.</param>
+    [Theory]
+    [InlineData("tampered-tuple")]
+    [InlineData("duplicate-entries")]
+    [InlineData("unparseable-name")]
+    public async Task CorruptStateCallbackRestoresLostDiscoveryIndex(string corruption)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry original = stored.Entries.Single();
+        ReminderItemState corrupt = corruption switch
+        {
+            "tampered-tuple" => stored with { Entries = [original with { DueUtc = original.DueUtc.AddDays(1) }] },
+            "duplicate-entries" => stored with { Entries = [original, original] },
+            "unparseable-name" => stored with { Entries = [original with { ReminderName = "not-a-valid-reminder-name" }] },
+            _ => throw new InvalidOperationException($"Unknown corruption '{corruption}'."),
+        };
+        harness.SeedItemState(actorId, corrupt);
+
+        // Simulate a lost discovery index (both tenant registry and tenant candidates restored from an older backup).
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+            new ReminderTenantRegistry([]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, ReminderTestHarness.Tenant),
+            new ReminderTenantCandidates(ReminderTestHarness.Tenant, []));
+        harness.Time.Advance(TimeSpan.FromHours(1));
+
+        ReminderDisposition? disposition = await harness.FireAsync(actorId, name);
+
+        if (corruption == "unparseable-name")
+        {
+            disposition.ShouldBeNull();
+        }
+        else
+        {
+            disposition.ShouldBe(ReminderDisposition.Quarantined);
+        }
+
+        harness.Submitter.Calls.ShouldBeEmpty();
+        harness.SchedulerFor(actorId).Armed.ShouldNotContainKey(name);
+        harness.Tenants().ShouldBe([ReminderTestHarness.Tenant]);
+        harness.Candidates().ShouldBe([new ReminderCandidate(Item.Domain, Item.Aggregate, actorId)]);
+
+        ReminderItemState quarantined = harness.ItemState(actorId).ShouldNotBeNull();
+        quarantined.Entries.ShouldBeEmpty();
+        int expectedQuarantined = corruption == "duplicate-entries" ? 2 : 1;
+        quarantined.Quarantine.Count.ShouldBe(expectedQuarantined);
+        if (corruption != "unparseable-name")
+        {
+            quarantined.Quarantine.ShouldAllBe(record =>
+                harness.Disposition(actorId, record.EvidenceDigest) != null
+                && harness.Disposition(actorId, record.EvidenceDigest)!.Disposition == ReminderDisposition.Quarantined);
+        }
+
+        // After a host restart, reconciliation discovers the quarantined item from the restored index.
+        var restartedStatus = new ReminderRuntimeStatus();
+        ReminderReconciliationPass pass = await harness.CreateReconciler(restartedStatus).RunPassAsync(CancellationToken.None);
+        pass.Quarantined.ShouldBe(expectedQuarantined);
+        restartedStatus.Snapshot().Quarantined.ShouldBe(expectedQuarantined);
+        quarantined.Quarantine.ShouldAllBe(record =>
+            harness.Disposition(actorId, record.EvidenceDigest) != null
+            && harness.Disposition(actorId, record.EvidenceDigest)!.Disposition == ReminderDisposition.Quarantined);
+    }
+
+    /// <summary>
+    /// When corrupt state is normalized on callback but a lost discovery index cannot be restored, the callback fails
+    /// closed and keeps the last reminder armed until the index recovers.
+    /// </summary>
+    [Fact]
+    public async Task CorruptStateCallbackKeepsReminderWhenLostIndexCannotBeRestored()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderTarget other = ReminderTestHarness.Target("item-2");
+        harness.Source.Set(other, ReminderTestHarness.Intent(other, harness.Time.Now.AddHours(3)));
+        _ = await harness.CreateRegistrar().ConvergeAsync(other);
+
+        ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry original = stored.Entries.Single();
+        harness.SeedItemState(actorId, stored with { Entries = [original with { DueUtc = original.DueUtc.AddDays(1) }] });
+        harness.Options.MaxCandidatesPerTenant = 1;
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, ReminderTestHarness.Tenant),
+            new ReminderTenantCandidates(
+                ReminderTestHarness.Tenant,
+                [new ReminderCandidate(other.Domain, other.Aggregate, ReminderTestHarness.ActorId(other))]));
+        harness.Time.Advance(TimeSpan.FromHours(1));
+
+        ReminderDisposition? blocked = await harness.FireAsync(actorId, name);
+
+        blocked.ShouldBe(ReminderDisposition.Retrying);
+        harness.SchedulerFor(actorId).Armed.ShouldContainKey(name);
+        harness.SchedulerFor(actorId).Cancelled.ShouldNotContain(name);
+        harness.Status.Snapshot().Unresolved.ShouldBeGreaterThanOrEqualTo(1);
+        harness.Status.Snapshot().Quarantined.ShouldBe(1);
+
+        // Once index capacity recovers, the next firing restores discovery, audits the quarantine, and cancels.
+        harness.Options.MaxCandidatesPerTenant = 2;
+        ReminderDisposition? recovered = await harness.FireAsync(actorId, name);
+
+        recovered.ShouldBe(ReminderDisposition.Quarantined);
+        harness.SchedulerFor(actorId).Armed.ShouldNotContainKey(name);
+        harness.Candidates().ShouldContain(new ReminderCandidate(Item.Domain, Item.Aggregate, actorId));
+        ReminderQuarantineRecord evidence = harness.ItemState(actorId).ShouldNotBeNull().Quarantine.ShouldHaveSingleItem();
+        harness.Disposition(actorId, evidence.EvidenceDigest).ShouldNotBeNull().Disposition.ShouldBe(ReminderDisposition.Quarantined);
+
+        var restartedStatus = new ReminderRuntimeStatus();
+        ReminderReconciliationPass pass = await harness.CreateReconciler(restartedStatus).RunPassAsync(CancellationToken.None);
+        pass.Quarantined.ShouldBe(1);
+        restartedStatus.Snapshot().Quarantined.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Quarantining a witness during callback settlement or receiving a callback for an already-quarantined witness
+    /// restores a lost discovery index before cancelling the reminder.
+    /// </summary>
+    /// <param name="alreadyQuarantined">Whether the witness is already persisted as quarantined before the callback fires.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CallbackQuarantineRestoresLostDiscoveryIndex(bool alreadyQuarantined)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        if (alreadyQuarantined)
+        {
+            ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+            ReminderEntry original = stored.Entries.Single();
+            harness.SeedItemState(actorId, stored with
+            {
+                Entries = [original with { Status = ReminderEntryStatus.Quarantined, LastReasonCode = "translation-failed" }],
+            });
+        }
+        else
+        {
+            harness.Source.Translator = _ => throw new FormatException("synthetic undecodable payload");
+        }
+
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+            new ReminderTenantRegistry([]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, ReminderTestHarness.Tenant),
+            new ReminderTenantCandidates(ReminderTestHarness.Tenant, []));
+        harness.Time.Advance(TimeSpan.FromHours(1));
+
+        ReminderDisposition? disposition = await harness.FireAsync(actorId, name);
+
+        disposition.ShouldBe(ReminderDisposition.Quarantined);
+        harness.SchedulerFor(actorId).Armed.ShouldNotContainKey(name);
+        harness.Tenants().ShouldBe([ReminderTestHarness.Tenant]);
+        harness.Candidates().ShouldBe([new ReminderCandidate(Item.Domain, Item.Aggregate, actorId)]);
+
+        var restartedStatus = new ReminderRuntimeStatus();
+        ReminderReconciliationPass pass = await harness.CreateReconciler(restartedStatus).RunPassAsync(CancellationToken.None);
+        pass.Quarantined.ShouldBe(1);
+        restartedStatus.Snapshot().Quarantined.ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Submitting a valid witness whose state also normalized a corrupt sibling restores a lost discovery index before
+    /// cancelling the valid reminder, keeping the sibling's quarantine discoverable.
+    /// </summary>
+    [Fact]
+    public async Task CallbackSubmissionWithRepairedSiblingRestoresLostDiscoveryIndex()
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent valid = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1), revision: 1, sequence: 3);
+        ReminderIntent sibling = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(2), revision: 2, sequence: 4);
+        string validName = ReminderTestHarness.Name(valid);
+        harness.Source.Set(Item, valid, sibling);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderItemState stored = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry validEntry = stored.Entries.Single(entry => entry.ReminderName == validName);
+        ReminderEntry corruptSibling = stored.Entries.Single(entry => entry.ReminderName != validName) with { Attempts = -1 };
+        harness.SeedItemState(actorId, stored with { Entries = [validEntry, corruptSibling] });
+        harness.Source.Set(Item, valid);
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName),
+            new ReminderTenantRegistry([]));
+        harness.Store.SeedRaw(
+            harness.Options.StateStoreName,
+            ReminderStateKeys.TenantCandidates(harness.Options.ActorTypeName, ReminderTestHarness.Tenant),
+            new ReminderTenantCandidates(ReminderTestHarness.Tenant, []));
+        harness.Time.Advance(TimeSpan.FromHours(1));
+
+        ReminderDisposition? disposition = await harness.FireAsync(actorId, validName);
+
+        disposition.ShouldBe(ReminderDisposition.Submitted);
+        harness.SchedulerFor(actorId).Armed.ShouldNotContainKey(validName);
+        harness.Tenants().ShouldBe([ReminderTestHarness.Tenant]);
+        harness.Candidates().ShouldBe([new ReminderCandidate(Item.Domain, Item.Aggregate, actorId)]);
+        ReminderItemState retained = harness.ItemState(actorId).ShouldNotBeNull();
+        retained.Entries.ShouldBeEmpty();
+        retained.Quarantine.ShouldHaveSingleItem().ReasonCode.ShouldBe("stored-entry-invalid");
+
+        var restartedStatus = new ReminderRuntimeStatus();
+        ReminderReconciliationPass pass = await harness.CreateReconciler(restartedStatus).RunPassAsync(CancellationToken.None);
+        pass.Quarantined.ShouldBe(1);
+        restartedStatus.Snapshot().Quarantined.ShouldBe(1);
+    }
+
     /// <summary>A kind whose purpose is not configured is denied before submission and the work is retained.</summary>
     [Fact]
     public async Task UnconfiguredPurposeIsDeniedAndRetained()

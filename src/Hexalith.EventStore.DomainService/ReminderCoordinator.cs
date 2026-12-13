@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -256,6 +257,39 @@ internal sealed class ReminderCoordinator
             : state.Entries.Count(static e => e.Status == ReminderEntryStatus.Quarantined) + state.Quarantine.Count;
 
     private static bool HasWork(ReminderItemState state) => state.Entries.Count > 0 || state.Quarantine.Count > 0;
+
+    private static int IncrementAttempts(int attempts)
+        => attempts == int.MaxValue ? int.MaxValue : checked(attempts + 1);
+
+    private static bool TryGetDiscoverableTarget(
+        ReminderItemState state,
+        string actorId,
+        [NotNullWhen(true)] out ReminderTarget? target)
+    {
+        if (string.IsNullOrWhiteSpace(state.Tenant)
+            || string.IsNullOrWhiteSpace(state.Domain)
+            || string.IsNullOrWhiteSpace(state.Aggregate))
+        {
+            target = null;
+            return false;
+        }
+
+        var candidate = new ReminderTarget(state.Tenant, state.Domain, state.Aggregate);
+        try
+        {
+            if (string.Equals(ComputeActorId(candidate), actorId, StringComparison.Ordinal))
+            {
+                target = candidate;
+                return true;
+            }
+        }
+        catch (ArgumentException)
+        {
+        }
+
+        target = null;
+        return false;
+    }
 
     private static string? ValidateIntent(ReminderIntent? intent, ReminderTarget target)
     {
@@ -775,7 +809,7 @@ internal sealed class ReminderCoordinator
                 entryUpdates[entry.ReminderName] = entry with
                 {
                     Status = ReminderEntryStatus.Retrying,
-                    Attempts = entry.Attempts + 1,
+                    Attempts = IncrementAttempts(entry.Attempts),
                     LastReasonCode = reasonCode,
                     UpdatedAt = _time.GetUtcNow(),
                 };
@@ -800,7 +834,7 @@ internal sealed class ReminderCoordinator
                 entryUpdates[original.ReminderName] = original with
                 {
                     Status = ReminderEntryStatus.Retrying,
-                    Attempts = original.Attempts + 1,
+                    Attempts = IncrementAttempts(original.Attempts),
                     LastReasonCode = "audit-unavailable",
                     UpdatedAt = _time.GetUtcNow(),
                 };
@@ -943,7 +977,7 @@ internal sealed class ReminderCoordinator
                         : entry with
                         {
                             Status = ReminderEntryStatus.Pending,
-                            Attempts = entry.Attempts + 1,
+                            Attempts = IncrementAttempts(entry.Attempts),
                             LastReasonCode = "audit-unavailable",
                             UpdatedAt = _time.GetUtcNow(),
                         };
@@ -1051,28 +1085,49 @@ internal sealed class ReminderCoordinator
             e => string.Equals(e.ReminderName, reminderName, StringComparison.Ordinal));
         if (state is null || entry is null)
         {
-            ReminderQuarantineRecord? repaired = state?.Quarantine.FirstOrDefault(
-                record => string.Equals(record.ReminderName, reminderName, StringComparison.Ordinal));
-            if (state is not null && repaired is not null)
+            List<ReminderQuarantineRecord> repaired = state is null
+                ? []
+                : [.. state.Quarantine.Where(record => string.Equals(record.ReminderName, reminderName, StringComparison.Ordinal))];
+            if (state is not null && repaired.Count > 0)
             {
-                bool audited = await TryWriteDispositionAsync(
-                    state,
-                    actorId,
-                    repaired.EvidenceDigest,
-                    ReminderDisposition.Quarantined,
-                    repaired.ReasonCode,
-                    null,
-                    null,
-                    0,
-                    _time.GetUtcNow(),
-                    cancellationToken).ConfigureAwait(false);
+                await EnsureDiscoveryAsync(state, actorId, cancellationToken).ConfigureAwait(false);
+                bool audited = true;
+                DateTimeOffset repairedNow = _time.GetUtcNow();
+                foreach (ReminderQuarantineRecord record in repaired)
+                {
+                    if (!await TryWriteDispositionAsync(
+                        state,
+                        actorId,
+                        record.EvidenceDigest,
+                        ReminderDisposition.Quarantined,
+                        record.ReasonCode,
+                        null,
+                        null,
+                        0,
+                        repairedNow,
+                        cancellationToken).ConfigureAwait(false))
+                    {
+                        audited = false;
+                    }
+                }
+
                 if (audited)
                 {
                     _ = await TryCancelAsync(scheduler, actorId, reminderName, loggedName, cancellationToken).ConfigureAwait(false);
                 }
 
-                _status.RecordItem(actorId, CountUnresolved(state), CountQuarantined(state));
+                _status.RecordItem(
+                    actorId,
+                    audited ? CountUnresolved(state) : Math.Max(CountUnresolved(state), 1),
+                    CountQuarantined(state));
                 return audited ? ReminderDisposition.Quarantined : ReminderDisposition.Retrying;
+            }
+
+            if (state is not null)
+            {
+                // Restore a lost discovery index before cancelling an orphan/unmatched reminder when retained
+                // quarantine or other witnesses remain durable in this item's state.
+                await EnsureDiscoveryAsync(state, actorId, cancellationToken).ConfigureAwait(false);
             }
 
             // No witness: nothing is disclosed or mutated, and the scheduler stops firing it.
@@ -1089,6 +1144,7 @@ internal sealed class ReminderCoordinator
         DateTimeOffset now = _time.GetUtcNow();
         if (entry.Status == ReminderEntryStatus.Quarantined)
         {
+            await EnsureDiscoveryAsync(state, actorId, cancellationToken).ConfigureAwait(false);
             _ = await TryCancelAsync(scheduler, actorId, reminderName, loggedName, cancellationToken).ConfigureAwait(false);
             _status.RecordItem(actorId, CountUnresolved(state), CountQuarantined(state));
             return ReminderDisposition.Quarantined;
@@ -1240,7 +1296,7 @@ internal sealed class ReminderCoordinator
                     ? candidate with
                     {
                         Status = ReminderEntryStatus.Retrying,
-                        Attempts = candidate.Attempts + 1,
+                        Attempts = IncrementAttempts(candidate.Attempts),
                         LastReasonCode = "audit-unavailable",
                         UpdatedAt = _time.GetUtcNow(),
                     }
@@ -1279,7 +1335,7 @@ internal sealed class ReminderCoordinator
                     ? candidate with
                     {
                         Status = ReminderEntryStatus.Retrying,
-                        Attempts = candidate.Attempts + 1,
+                        Attempts = IncrementAttempts(candidate.Attempts),
                         LastReasonCode = "cancel-failed",
                         UpdatedAt = _time.GetUtcNow(),
                     }
@@ -1323,6 +1379,14 @@ internal sealed class ReminderCoordinator
         IReminderScheduler scheduler,
         CancellationToken cancellationToken)
     {
+        bool ensuredDiscovery = outcome.Disposition == ReminderDisposition.Quarantined
+            || (outcome.Disposition == ReminderDisposition.Submitted
+                && (state.Quarantine.Count > 0 || state.Entries.Count > 1));
+        if (ensuredDiscovery)
+        {
+            await EnsureDiscoveryAsync(state, actorId, cancellationToken).ConfigureAwait(false);
+        }
+
         var toCancel = new List<string>();
         var toRearm = new List<(string Name, TimeSpan DueTime)>();
         (ReminderEntry? settled, ReminderDisposition applied) = await SettleAsync(
@@ -1341,6 +1405,10 @@ internal sealed class ReminderCoordinator
         {
             unresolved += await ReleaseDiscoveryIfIdleAsync(actorId, new ReminderTarget(state.Tenant, state.Domain, state.Aggregate), cancellationToken)
                 .ConfigureAwait(false);
+        }
+        else if (!ensuredDiscovery)
+        {
+            await EnsureDiscoveryAsync(persisted, actorId, cancellationToken).ConfigureAwait(false);
         }
 
         _status.RecordItem(actorId, unresolved, CountQuarantined(persisted));
@@ -1397,7 +1465,7 @@ internal sealed class ReminderCoordinator
                 return Retry(entry, "audit-unavailable", toRearm, actorId);
 
             default:
-                int attempts = entry.Attempts + 1;
+                int attempts = IncrementAttempts(entry.Attempts);
                 _ = await TryWriteDispositionAsync(state, actorId, entry.ReminderName, outcome.Disposition, outcome.ReasonCode, outcome.EffectId, null, attempts, now, cancellationToken)
                     .ConfigureAwait(false);
                 if (outcome.Disposition == ReminderDisposition.Denied)
@@ -1417,7 +1485,7 @@ internal sealed class ReminderCoordinator
         string actorId)
     {
         DateTimeOffset now = _time.GetUtcNow();
-        int attempts = entry.Attempts + 1;
+        int attempts = IncrementAttempts(entry.Attempts);
         ReminderLog.Retrying(_logger, actorId, entry.ReminderName, reasonCode, attempts);
         toRearm.Add((entry.ReminderName, Backoff(attempts)));
         return (
@@ -1575,6 +1643,24 @@ internal sealed class ReminderCoordinator
 
         await _index.RemoveCandidateAsync(target, actorId, cancellationToken).ConfigureAwait(false);
         return 0;
+    }
+
+    private async Task EnsureDiscoveryAsync(ReminderItemState state, string actorId, CancellationToken cancellationToken)
+    {
+        if (!HasWork(state) || !TryGetDiscoverableTarget(state, actorId, out ReminderTarget? target))
+        {
+            return;
+        }
+
+        try
+        {
+            await _index.EnsureCandidateAsync(target, actorId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ReminderFailClosedException)
+        {
+            _status.RecordItem(actorId, Math.Max(CountUnresolved(state), 1), CountQuarantined(state));
+            throw;
+        }
     }
 
     private async Task<(ReminderItemState? State, string? ETag)> LoadAsync(

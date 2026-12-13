@@ -1862,4 +1862,146 @@ public sealed class ReminderCoordinatorTests
         state.Quarantine.ShouldHaveSingleItem().ReasonCode.ShouldBe("actor-collision");
         harness.SchedulerFor(actorId).Armed.ShouldBeEmpty();
     }
+
+    /// <summary>
+    /// Attempt counters at <see cref="int.MaxValue"/> saturate instead of wrapping negative on every increment path,
+    /// so subsequent loads accept the witness and recovery succeeds cleanly.
+    /// </summary>
+    /// <param name="path">The coordinator retry increment path under test.</param>
+    [Theory]
+    [InlineData("obsolete-audit-failed")]
+    [InlineData("quarantine-audit-failed")]
+    [InlineData("registered-audit-failed")]
+    [InlineData("stale-audit-failed")]
+    [InlineData("stale-cancel-failed")]
+    [InlineData("settle-retrying")]
+    [InlineData("settle-denied")]
+    [InlineData("settle-cancel-failed")]
+    public async Task AttemptsAtIntMaxValueSaturatesAndReloadsCleanly(string path)
+    {
+        var harness = new ReminderTestHarness();
+        string actorId = ReminderTestHarness.ActorId(Item);
+        ReminderIntent intent = ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(1));
+        string name = ReminderTestHarness.Name(intent);
+        harness.Source.Set(Item, intent);
+        _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+
+        ReminderItemState seeded = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry entry = seeded.Entries.ShouldHaveSingleItem();
+        ReminderEntryStatus initialStatus = path == "registered-audit-failed"
+            ? ReminderEntryStatus.Pending
+            : ReminderEntryStatus.Armed;
+        harness.SeedItemState(actorId, seeded with
+        {
+            Entries = [entry with { Status = initialStatus, Attempts = int.MaxValue }],
+        });
+
+        switch (path)
+        {
+            case "obsolete-audit-failed":
+                harness.Source.Set(Item);
+                harness.CoordinatorStore.FailDispositionWrites = true;
+                _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+                break;
+
+            case "quarantine-audit-failed":
+                harness.Source.Set(Item, intent with { SourceSequence = 9 });
+                harness.CoordinatorStore.FailDispositionWrites = true;
+                _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+                break;
+
+            case "registered-audit-failed":
+                harness.CoordinatorStore.FailDispositionWrites = true;
+                _ = await harness.CreateRegistrar().ConvergeAsync(Item);
+                break;
+
+            case "stale-audit-failed":
+                harness.Source.Set(Item, ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(8), revision: 2, sequence: 6));
+                harness.Time.Advance(TimeSpan.FromHours(1));
+                harness.CoordinatorStore.FailDispositionWrites = true;
+                (await harness.FireAsync(actorId, name)).ShouldBe(ReminderDisposition.Retrying);
+                break;
+
+            case "stale-cancel-failed":
+                harness.Source.Set(Item, ReminderTestHarness.Intent(Item, harness.Time.Now.AddHours(8), revision: 2, sequence: 6));
+                harness.Time.Advance(TimeSpan.FromHours(1));
+                harness.SchedulerFor(actorId).CancelFailure = new InvalidOperationException("Synthetic Scheduler outage.");
+                (await harness.FireAsync(actorId, name)).ShouldBe(ReminderDisposition.Retrying);
+                break;
+
+            case "settle-retrying":
+                harness.Time.Advance(TimeSpan.FromHours(1));
+                harness.Submitter.FailuresRemaining = 1;
+                (await harness.FireAsync(actorId, name)).ShouldBe(ReminderDisposition.Retrying);
+                break;
+
+            case "settle-denied":
+                harness.Time.Advance(TimeSpan.FromHours(1));
+                harness.Options.Purposes.Clear();
+                (await harness.FireAsync(actorId, name)).ShouldBe(ReminderDisposition.Denied);
+                harness.Disposition(actorId, name).ShouldNotBeNull().Attempts.ShouldBe(int.MaxValue);
+                break;
+
+            case "settle-cancel-failed":
+                harness.Time.Advance(TimeSpan.FromHours(1));
+                harness.SchedulerFor(actorId).CancelFailure = new InvalidOperationException("Synthetic Scheduler outage.");
+                (await harness.FireAsync(actorId, name)).ShouldBe(ReminderDisposition.Retrying);
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unknown path '{path}'.");
+        }
+
+        ReminderItemState afterFailure = harness.ItemState(actorId).ShouldNotBeNull();
+        ReminderEntry retained = afterFailure.Entries.Single(candidate => candidate.ReminderName == name);
+        retained.Attempts.ShouldBe(int.MaxValue);
+        afterFailure.Quarantine.ShouldNotContain(record => record.ReasonCode == "stored-entry-invalid");
+
+        // Recover the fault and reload through a fresh coordinator to verify LoadAsync accepts the saturated counter.
+        harness.CoordinatorStore.FailDispositionWrites = false;
+        harness.SchedulerFor(actorId).CancelFailure = null;
+        harness.Submitter.FailuresRemaining = 0;
+        harness.Options.Purposes[EffectKindCatalog.DateResume] = ReminderTestHarness.DatePurpose;
+        harness.Time.Advance(harness.Options.RetryMaxDelay);
+
+        switch (path)
+        {
+            case "obsolete-audit-failed":
+                _ = await harness.CreateRegistrar(new ReminderRuntimeStatus()).ConvergeAsync(Item);
+                harness.ItemState(actorId).ShouldBeNull();
+                break;
+
+            case "quarantine-audit-failed":
+                _ = await harness.CreateRegistrar(new ReminderRuntimeStatus()).ConvergeAsync(Item);
+                ReminderItemState quarantined = harness.ItemState(actorId).ShouldNotBeNull();
+                quarantined.Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Quarantined);
+                quarantined.Entries.ShouldHaveSingleItem().Attempts.ShouldBe(int.MaxValue);
+                quarantined.Quarantine.ShouldNotContain(record => record.ReasonCode == "stored-entry-invalid");
+                break;
+
+            case "registered-audit-failed":
+                _ = await harness.CreateRegistrar(new ReminderRuntimeStatus()).ConvergeAsync(Item);
+                ReminderItemState armed = harness.ItemState(actorId).ShouldNotBeNull();
+                armed.Entries.ShouldHaveSingleItem().Status.ShouldBe(ReminderEntryStatus.Armed);
+                armed.Entries.ShouldHaveSingleItem().Attempts.ShouldBe(int.MaxValue);
+                armed.Quarantine.ShouldBeEmpty();
+                break;
+
+            case "stale-audit-failed":
+            case "stale-cancel-failed":
+                (await harness.FireAsync(actorId, name, new ReminderRuntimeStatus())).ShouldBe(ReminderDisposition.Stale);
+                ReminderItemState replaced = harness.ItemState(actorId).ShouldNotBeNull();
+                replaced.Entries.ShouldHaveSingleItem().ReminderName.ShouldNotBe(name);
+                replaced.Quarantine.ShouldBeEmpty();
+                break;
+
+            case "settle-retrying":
+            case "settle-denied":
+            case "settle-cancel-failed":
+                (await harness.FireAsync(actorId, name, new ReminderRuntimeStatus())).ShouldBe(ReminderDisposition.Submitted);
+                harness.ItemState(actorId).ShouldBeNull();
+                harness.Disposition(actorId, name).ShouldNotBeNull().Attempts.ShouldBe(int.MaxValue);
+                break;
+        }
+    }
 }
