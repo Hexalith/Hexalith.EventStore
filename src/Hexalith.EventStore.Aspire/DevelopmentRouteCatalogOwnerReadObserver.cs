@@ -26,8 +26,10 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
     private readonly Dictionary<IDotnetProgramResource, SemaphoreSlim> _credentialInitialization = [];
     private readonly Dictionary<IDotnetProgramResource, EnvironmentCallbackAnnotation[]> _credentialCallbacks = [];
     private readonly Dictionary<IDotnetProgramResource, ExecutableResource> _executables = [];
-    private readonly Dictionary<IDotnetProgramResource, Task> _publications = [];
+    private readonly ConcurrentDictionary<IDotnetProgramResource, byte> _published = [];
+    private readonly Dictionary<IDotnetProgramResource, SemaphoreSlim> _publicationLocks = [];
     private readonly List<(IDotnetProgramResource Receiver, IDotnetProgramResource[] Owners, string Path)> _receivers = [];
+    private Func<Stream, ReadOnlyMemory<byte>, CancellationToken, Task> _receiptContentWriter = WriteReceiptContentAsync;
     private ResourceNotificationService? _notifications;
 
     internal DevelopmentRouteCatalogOwnerReadObserver(IDistributedApplicationBuilder builder, IReadOnlyList<DevelopmentRouteCatalogReceiver<TProject>> receivers,
@@ -41,7 +43,9 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
                 throw new InvalidOperationException("Native owner reads require actual selected peers and the explicit technical receiver profile.");
             var selected = receiver.ActorStateOwners.Select(owner => (IDotnetProgramResource)owner.Resource).ToArray();
             string path = Path.Combine(directory, receiver.Project.Resource.Name + ".actor-state-owners.json");
-            _receivers.Add(((IDotnetProgramResource)receiver.Project.Resource, selected, path));
+            var target = (IDotnetProgramResource)receiver.Project.Resource;
+            _receivers.Add((target, selected, path));
+            if (!_publicationLocks.ContainsKey(target)) _publicationLocks.Add(target, new SemaphoreSlim(1, 1));
             foreach (var owner in receiver.ActorStateOwners)
             {
                 var resource = (IDotnetProgramResource)owner.Resource;
@@ -96,6 +100,17 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
                 if (!context.EnvironmentVariables.ContainsKey("AdminServer__EventStoreAppId") && selected.Length == 1)
                     context.EnvironmentVariables["AdminServer__EventStoreAppId"] = _owners[selected[0]].AppId;
             });
+        }
+    }
+
+    /// <summary>Gets or sets the writer used to persist serialized receipt bytes into a staged file stream.</summary>
+    internal Func<Stream, ReadOnlyMemory<byte>, CancellationToken, Task> ReceiptContentWriter
+    {
+        get => _receiptContentWriter;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _receiptContentWriter = value;
         }
     }
 
@@ -173,13 +188,7 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
         {
             foreach (var owner in receiver.Owners) await RequireActualAsync(owner, token).ConfigureAwait(false);
             _ = await EnvironmentAsync(receiver.Receiver, token).ConfigureAwait(false);
-            Task publication;
-            lock (_publications)
-            {
-                if (!_publications.TryGetValue(receiver.Receiver, out publication!))
-                    _publications.Add(receiver.Receiver, publication = PublishAsync(receiver.Owners, receiver.Path, token));
-            }
-            await publication.ConfigureAwait(false);
+            await EnsurePublishedAsync(receiver.Receiver, receiver.Owners, receiver.Path, token).ConfigureAwait(false);
         }
     }
 
@@ -213,19 +222,73 @@ internal sealed class DevelopmentRouteCatalogOwnerReadObserver<TProject> : IDist
             throw new InvalidOperationException("The actual owner CLI API credential changed before execution.");
     }
 
-    private async Task PublishAsync(IDotnetProgramResource[] owners, string path, CancellationToken token)
+    private async Task EnsurePublishedAsync(IDotnetProgramResource receiver, IDotnetProgramResource[] owners, string path, CancellationToken token)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(owners.Select(owner => new DevelopmentActorStateOwnerObservation(_owners[owner].AppId, Endpoint(_owners[owner].Port), true)).ToArray());
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.Asynchronous };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        token.ThrowIfCancellationRequested();
+        if (_published.ContainsKey(receiver)) return;
+        var gate = _publicationLocks[receiver];
+        await gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var output = new FileStream(path, options);
-            await using var dispose = output.ConfigureAwait(false);
-            await output.WriteAsync(bytes, token).ConfigureAwait(false);
-            await output.FlushAsync(token).ConfigureAwait(false);
+            if (_published.ContainsKey(receiver)) return;
+            await PublishAsync(owners, path, token).ConfigureAwait(false);
+            _published.TryAdd(receiver, 0);
         }
-        catch (IOException exception) { throw new InvalidOperationException("The owned owner-read receipt already exists or is not a new regular file.", exception); }
+        finally { gate.Release(); }
+    }
+
+    private async Task PublishAsync(IDotnetProgramResource[] owners, string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        ThrowIfReceiptTargetExists(path);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(owners.Select(owner => new DevelopmentActorStateOwnerObservation(_owners[owner].AppId, Endpoint(_owners[owner].Port), true)).ToArray());
+        string directory = Path.GetDirectoryName(path)
+            ?? throw new InvalidOperationException("The owned owner-read receipt path has no parent directory.");
+        string tempPath = Path.Combine(directory, Path.GetFileName(path) + "." + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)) + ".tmp");
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.Asynchronous };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        bool staged = false;
+        bool published = false;
+        try
+        {
+            var output = new FileStream(tempPath, options);
+            staged = true;
+            await using (output.ConfigureAwait(false))
+            {
+                await _receiptContentWriter(output, bytes, token).ConfigureAwait(false);
+            }
+            token.ThrowIfCancellationRequested();
+            ThrowIfReceiptTargetExists(path);
+            try
+            {
+                File.Move(tempPath, path, overwrite: false);
+                published = true;
+            }
+            catch (IOException exception) { throw new InvalidOperationException("The owned owner-read receipt already exists or is not a new regular file.", exception); }
+        }
+        finally
+        {
+            if (staged && !published) TryDeleteTemporaryFile(tempPath);
+        }
+    }
+
+    private static async Task WriteReceiptContentAsync(Stream output, ReadOnlyMemory<byte> bytes, CancellationToken token)
+    {
+        await output.WriteAsync(bytes, token).ConfigureAwait(false);
+        await output.FlushAsync(token).ConfigureAwait(false);
+    }
+
+    private static void ThrowIfReceiptTargetExists(string path)
+    {
+        if (Path.Exists(path) || new FileInfo(path).LinkTarget is not null)
+            throw new InvalidOperationException("The owned owner-read receipt already exists or is not a new regular file.");
+    }
+
+    private static void TryDeleteTemporaryFile(string tempPath)
+    {
+        try { File.Delete(tempPath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private async Task<object> CredentialAsync(IDotnetProgramResource owner, CancellationToken token)

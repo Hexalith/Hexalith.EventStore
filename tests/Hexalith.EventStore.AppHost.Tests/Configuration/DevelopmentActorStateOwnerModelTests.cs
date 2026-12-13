@@ -304,6 +304,7 @@ public sealed class DevelopmentActorStateOwnerModelTests
     [InlineData("late-argv-port")]
     [InlineData("late-allocation")]
     [InlineData("receipt-link")]
+    [InlineData("dangling-receipt-link")]
     [InlineData("existing-receipt")]
     [InlineData("localhost-allocation")]
     [InlineData("ipv6-allocation")]
@@ -393,10 +394,10 @@ public sealed class DevelopmentActorStateOwnerModelTests
             }
             string receiptPath = Path.Combine(catalog.Directory, "admin.actor-state-owners.json");
             string outside = Path.Combine(input, "outside-target.txt");
-            if (scenario is "receipt-link" or "existing-receipt")
+            if (scenario is "receipt-link" or "dangling-receipt-link" or "existing-receipt")
             {
-                await File.WriteAllTextAsync(outside, "preserved-outside-bytes", TestContext.Current.CancellationToken);
-                if (scenario == "receipt-link") File.CreateSymbolicLink(receiptPath, outside);
+                if (scenario != "dangling-receipt-link") await File.WriteAllTextAsync(outside, "preserved-outside-bytes", TestContext.Current.CancellationToken);
+                if (scenario is "receipt-link" or "dangling-receipt-link") File.CreateSymbolicLink(receiptPath, outside);
                 else await File.WriteAllTextAsync(receiptPath, "preserved-existing-receipt", TestContext.Current.CancellationToken);
             }
             if (scenario == "late-owner-token")
@@ -416,12 +417,22 @@ public sealed class DevelopmentActorStateOwnerModelTests
                     : scenario is "late-allocation" or "wrong-loopback-address" ? "allocated owner HTTP listener" : "evaluated owner CLI");
                 File.Exists(receiptPath).ShouldBeFalse(); return;
             }
-            if (scenario is "receipt-link" or "existing-receipt")
+            if (scenario is "receipt-link" or "dangling-receipt-link" or "existing-receipt")
             {
                 (await Should.ThrowAsync<InvalidOperationException>(() => eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken)))
                     .Message.ShouldContain("receipt already exists");
-                (await File.ReadAllTextAsync(outside, TestContext.Current.CancellationToken)).ShouldBe("preserved-outside-bytes");
-                (await File.ReadAllTextAsync(receiptPath, TestContext.Current.CancellationToken)).ShouldBe(scenario == "receipt-link" ? "preserved-outside-bytes" : "preserved-existing-receipt"); return;
+                Directory.GetFiles(catalog.Directory, "*.tmp").ShouldBeEmpty();
+                if (scenario == "dangling-receipt-link")
+                {
+                    File.Exists(outside).ShouldBeFalse();
+                    new FileInfo(receiptPath).LinkTarget.ShouldBe(outside);
+                }
+                else
+                {
+                    (await File.ReadAllTextAsync(outside, TestContext.Current.CancellationToken)).ShouldBe("preserved-outside-bytes");
+                    (await File.ReadAllTextAsync(receiptPath, TestContext.Current.CancellationToken)).ShouldBe(scenario == "receipt-link" ? "preserved-outside-bytes" : "preserved-existing-receipt");
+                }
+                return;
             }
             File.Exists(receiptPath).ShouldBeFalse();
             await eventing.PublishAsync(new BeforeResourceStartedEvent(executable, application.Services), TestContext.Current.CancellationToken);
@@ -442,5 +453,265 @@ public sealed class DevelopmentActorStateOwnerModelTests
             (ownerToken is IValueProvider ownerProvider ? await ownerProvider.GetValueAsync(TestContext.Current.CancellationToken) : ownerToken.ToString()).ShouldBe(token);
         }
         finally { Directory.Delete(input, recursive: true); }
+    }
+
+    /// <summary>Ensures a pre-cancelled token at receipt publication creates no files and lets a subsequent attempt succeed.</summary>
+    [Fact(Timeout = 30000)]
+    public async Task PreCancelledPublicationDoesNotCreateReceiptAndAllowsRetry()
+    {
+        string input = Directory.CreateTempSubdirectory("catalog-owner-precancel-").FullName;
+        try
+        {
+            var (application, readiness, catalog, eventing, admin, observer, receiptPath) = await CreateOwnerReadHarnessAsync(input, TestContext.Current.CancellationToken);
+            await using (application)
+            await using (readiness)
+            await using (catalog)
+            {
+                int writeAttempts = 0;
+                var defaultWriter = observer.ReceiptContentWriter;
+                observer.ReceiptContentWriter = (stream, bytes, token) =>
+                {
+                    Interlocked.Increment(ref writeAttempts);
+                    return defaultWriter(stream, bytes, token);
+                };
+                using var firstCancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                int callbackInvocations = 0;
+                admin.Resource.Annotations.Add(new EnvironmentCallbackAnnotation((EnvironmentCallbackContext _) =>
+                {
+                    if (Interlocked.Increment(ref callbackInvocations) == 1) firstCancellation.Cancel();
+                }));
+                await Should.ThrowAsync<OperationCanceledException>(() =>
+                    eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), firstCancellation.Token));
+                Volatile.Read(ref writeAttempts).ShouldBe(0);
+                File.Exists(receiptPath).ShouldBeFalse();
+                Directory.GetFiles(catalog.Directory, "*.tmp").ShouldBeEmpty();
+                await eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken);
+                Volatile.Read(ref writeAttempts).ShouldBe(1);
+                await AssertValidPublishedReceiptAsync(receiptPath, catalog.Directory, TestContext.Current.CancellationToken);
+                await eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken);
+                Volatile.Read(ref writeAttempts).ShouldBe(1, "Subsequent starts after successful publication must reuse the completed publication.");
+            }
+        }
+        finally { Directory.Delete(input, recursive: true); }
+    }
+
+    /// <summary>Ensures interrupted or faulted staged publication cleans up temporary files and allows clean retries without corrupting pre-existing targets.</summary>
+    /// <param name="failureMode">The failure mode to inject during the first publication attempt.</param>
+    [Theory(Timeout = 30000)]
+    [InlineData("cancel-mid-write")]
+    [InlineData("cancel-after-write")]
+    [InlineData("write-io-fault")]
+    [InlineData("concurrent-target-appears")]
+    public async Task InterruptedOrFaultedPublicationCleansUpAndRetriesCleanly(string failureMode)
+    {
+        ArgumentNullException.ThrowIfNull(failureMode);
+        string input = Directory.CreateTempSubdirectory("catalog-owner-retry-").FullName;
+        try
+        {
+            var (application, readiness, catalog, eventing, admin, observer, receiptPath) = await CreateOwnerReadHarnessAsync(input, TestContext.Current.CancellationToken);
+            await using (application)
+            await using (readiness)
+            await using (catalog)
+            {
+                int writeAttempts = 0;
+                var defaultWriter = observer.ReceiptContentWriter;
+                using var firstCancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                observer.ReceiptContentWriter = async (stream, bytes, token) =>
+                {
+                    int attempt = Interlocked.Increment(ref writeAttempts);
+                    if (attempt == 1)
+                    {
+                        if (failureMode == "cancel-mid-write")
+                        {
+                            await stream.WriteAsync(bytes[..Math.Min(16, bytes.Length)], token);
+                            await stream.FlushAsync(token);
+                            File.Exists(receiptPath).ShouldBeFalse();
+                            await firstCancellation.CancelAsync();
+                            token.ThrowIfCancellationRequested();
+                        }
+                        if (failureMode == "cancel-after-write")
+                        {
+                            await defaultWriter(stream, bytes, token);
+                            await firstCancellation.CancelAsync();
+                            return;
+                        }
+                        if (failureMode == "write-io-fault")
+                        {
+                            await stream.WriteAsync(bytes[..Math.Min(16, bytes.Length)], token);
+                            await stream.FlushAsync(token);
+                            throw new IOException("Simulated owner-read receipt write fault.");
+                        }
+                        if (failureMode == "concurrent-target-appears")
+                        {
+                            await defaultWriter(stream, bytes, token);
+                            await File.WriteAllTextAsync(receiptPath, "preserved-late-receipt", TestContext.Current.CancellationToken);
+                            return;
+                        }
+                    }
+                    await defaultWriter(stream, bytes, token);
+                };
+                if (failureMode is "cancel-mid-write" or "cancel-after-write")
+                {
+                    await Should.ThrowAsync<OperationCanceledException>(() =>
+                        eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), firstCancellation.Token));
+                    File.Exists(receiptPath).ShouldBeFalse();
+                    Directory.GetFiles(catalog.Directory, "*.tmp").ShouldBeEmpty();
+                }
+                else if (failureMode == "write-io-fault")
+                {
+                    await Should.ThrowAsync<IOException>(() =>
+                        eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken));
+                    File.Exists(receiptPath).ShouldBeFalse();
+                    Directory.GetFiles(catalog.Directory, "*.tmp").ShouldBeEmpty();
+                }
+                else
+                {
+                    (await Should.ThrowAsync<InvalidOperationException>(() =>
+                        eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken)))
+                        .Message.ShouldContain("receipt already exists");
+                    Directory.GetFiles(catalog.Directory, "*.tmp").ShouldBeEmpty();
+                    (await File.ReadAllTextAsync(receiptPath, TestContext.Current.CancellationToken)).ShouldBe("preserved-late-receipt");
+                    return;
+                }
+                await eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken);
+                Volatile.Read(ref writeAttempts).ShouldBe(2);
+                await AssertValidPublishedReceiptAsync(receiptPath, catalog.Directory, TestContext.Current.CancellationToken);
+                await eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken);
+                Volatile.Read(ref writeAttempts).ShouldBe(2);
+            }
+        }
+        finally { Directory.Delete(input, recursive: true); }
+    }
+
+    /// <summary>Ensures cancellation during staged publication cleans up partial files and does not poison concurrent waiting callers.</summary>
+    [Fact(Timeout = 30000)]
+    public async Task MidPublicationCancellationCleansUpStagedFileAndDoesNotPoisonWaiters()
+    {
+        string input = Directory.CreateTempSubdirectory("catalog-owner-concurrent-").FullName;
+        try
+        {
+            var (application, readiness, catalog, eventing, admin, observer, receiptPath) = await CreateOwnerReadHarnessAsync(input, TestContext.Current.CancellationToken);
+            await using (application)
+            await using (readiness)
+            await using (catalog)
+            {
+                var firstWriteStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var releaseFirstWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                int writeAttempts = 0;
+                var defaultWriter = observer.ReceiptContentWriter;
+                observer.ReceiptContentWriter = async (stream, bytes, token) =>
+                {
+                    int attempt = Interlocked.Increment(ref writeAttempts);
+                    if (attempt == 1)
+                    {
+                        await stream.WriteAsync(bytes[..Math.Min(16, bytes.Length)], token);
+                        await stream.FlushAsync(token);
+                        firstWriteStarted.TrySetResult();
+                        await releaseFirstWrite.Task.WaitAsync(token);
+                    }
+                    await defaultWriter(stream, bytes, token);
+                };
+                using var firstCancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                using var waiterCancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                using var successorCancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                List<Task> pending = [];
+                try
+                {
+                    Task first = eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), EventDispatchBehavior.BlockingConcurrent, firstCancellation.Token);
+                    pending.Add(first);
+                    await firstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                    File.Exists(receiptPath).ShouldBeFalse();
+                    Directory.GetFiles(catalog.Directory, "*.tmp").Length.ShouldBe(1);
+                    Task waiter = eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), EventDispatchBehavior.BlockingConcurrent, waiterCancellation.Token);
+                    pending.Add(waiter);
+                    Task successor = eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), EventDispatchBehavior.BlockingConcurrent, successorCancellation.Token);
+                    pending.Add(successor);
+                    Volatile.Read(ref writeAttempts).ShouldBe(1);
+                    await waiterCancellation.CancelAsync();
+                    await Should.ThrowAsync<OperationCanceledException>(() => waiter);
+                    first.IsCompleted.ShouldBeFalse();
+                    await firstCancellation.CancelAsync();
+                    await Should.ThrowAsync<OperationCanceledException>(() => first);
+                    await successor.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                    Volatile.Read(ref writeAttempts).ShouldBe(2);
+                    await AssertValidPublishedReceiptAsync(receiptPath, catalog.Directory, TestContext.Current.CancellationToken);
+                    await eventing.PublishAsync(new BeforeResourceStartedEvent(admin.Resource, application.Services), TestContext.Current.CancellationToken);
+                    Volatile.Read(ref writeAttempts).ShouldBe(2);
+                }
+                finally
+                {
+                    await firstCancellation.CancelAsync();
+                    await waiterCancellation.CancelAsync();
+                    await successorCancellation.CancelAsync();
+                    releaseFirstWrite.TrySetResult();
+                    await Task.WhenAll(pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+                }
+            }
+        }
+        finally { Directory.Delete(input, recursive: true); }
+    }
+
+    private static async Task<(
+        DistributedApplication Application,
+        DevelopmentCatalogModelReadiness Readiness,
+        DevelopmentRouteCatalogComposition Catalog,
+        IDistributedApplicationEventing Eventing,
+        IResourceBuilder<ProjectResource> Admin,
+        DevelopmentRouteCatalogOwnerReadObserver<ProjectResource> Observer,
+        string ReceiptPath)> CreateOwnerReadHarnessAsync(string input, CancellationToken cancellationToken)
+    {
+        string config = Path.Combine(input, "configuration.json");
+        string state = Path.Combine(input, "state.json");
+        await File.WriteAllTextAsync(config, """{"kind":"Configuration","spec":{"accessControl":{"defaultAction":"deny","trustDomain":"public"}}}""", cancellationToken);
+        await File.WriteAllTextAsync(state, """{"kind":"Component","spec":{"type":"state.redis","metadata":[{"name":"redisHost","value":"localhost:16379"}]}}""", cancellationToken);
+        var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
+        builder.Configuration["DcpPublisher:CliPath"] = Path.Combine(input, "model-only-dcp-not-started");
+        builder.Configuration["DcpPublisher:DashboardPath"] = Path.Combine(input, "model-only-dashboard-not-started");
+        builder.Environment.EnvironmentName = "Development";
+        builder.AddDapr(options => options.DaprPath = Path.Combine(input, "model-only-dapr-not-started"));
+        IResourceBuilder<ProjectResource> Project(string name, string appId, int? port = null) => builder.AddProject<EventStoreProjectMetadata>(name)
+            .WithDaprSidecar(sidecar => sidecar.WithOptions(new DaprSidecarOptions { AppId = appId, Config = config, DaprHttpPort = port }));
+        var gateway = Project("gateway", "gateway-owned", 48123);
+        var domain = Project("domain", "domain-owned");
+        var admin = Project("admin", "admin-owned");
+        admin.WithEnvironment("AdminServer__EventStoreDaprHttpEndpoint", "http://localhost:48123");
+        admin.WithEnvironment("AdminServer__EventStoreAppId", "gateway-owned");
+        var catalog = builder.AddEventStoreDevelopmentRouteCatalog(gateway,
+            [new(domain, typeof(DevelopmentCatalogProbeDeclarations).Assembly, typeof(DevelopmentCatalogProbeDeclarations).Assembly)],
+            [new(gateway, []) { TechnicalHttp = true }, new(domain, [new(gateway, "process", ["POST"])]),
+             new(admin, []) { TechnicalHttp = true, ActorStateOwners = [gateway] }], state, DevelopmentCatalogModelCustody.Create(input));
+        var application = builder.Build();
+        var readiness = await DevelopmentCatalogModelReadiness.StartAsync(application.Services, cancellationToken);
+        var eventing = application.Services.GetRequiredService<IDistributedApplicationEventing>();
+        var notifications = application.Services.GetRequiredService<ResourceNotificationService>();
+        var model = application.Services.GetRequiredService<DistributedApplicationModel>();
+        DevelopmentRouteCatalogOwnerReadObserver<ProjectResource>? observer = null;
+        foreach (var subscriber in application.Services.GetServices<IDistributedApplicationEventingSubscriber>().Where(subscriber =>
+            subscriber.GetType().Name == "DaprDistributedApplicationLifecycleHook" || subscriber is DevelopmentRouteCatalogComponentObserver or DevelopmentRouteCatalogOwnerReadObserver<ProjectResource>))
+        {
+            if (subscriber is DevelopmentRouteCatalogOwnerReadObserver<ProjectResource> ownerObserver) observer = ownerObserver;
+            await subscriber.SubscribeAsync(eventing, builder.ExecutionContext, cancellationToken);
+        }
+        await eventing.PublishAsync(new BeforeStartEvent(application.Services, model), cancellationToken);
+        foreach (var component in model.Resources.OfType<IDaprComponentResource>())
+            await notifications.PublishUpdateAsync(component, snapshot => snapshot with { State = KnownResourceStates.Running });
+        int allocatedPort = 48200;
+        foreach (var executable in model.Resources.OfType<ExecutableResource>())
+            foreach (var endpoint in executable.Annotations.OfType<EndpointAnnotation>())
+                endpoint.AllocatedEndpoint = new AllocatedEndpoint(endpoint, "127.0.0.1", endpoint.Port ?? allocatedPort++,
+                    targetPortExpression: (endpoint.TargetPort ?? allocatedPort++).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return (application, readiness, catalog, eventing, admin, observer!, Path.Combine(catalog.Directory, "admin.actor-state-owners.json"));
+    }
+
+    private static async Task AssertValidPublishedReceiptAsync(string receiptPath, string catalogDirectory, CancellationToken cancellationToken)
+    {
+        File.Exists(receiptPath).ShouldBeTrue();
+        Directory.GetFiles(catalogDirectory, "*.tmp").ShouldBeEmpty();
+        if (!OperatingSystem.IsWindows())
+            File.GetUnixFileMode(receiptPath).ShouldBe(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        string receipt = await File.ReadAllTextAsync(receiptPath, cancellationToken);
+        receipt.ShouldNotContain("ApiToken\"");
+        JsonSerializer.Deserialize<DevelopmentActorStateOwnerObservation[]>(receipt)
+            .ShouldBe([new("gateway-owned", "http://localhost:48123/", true)]);
     }
 }
