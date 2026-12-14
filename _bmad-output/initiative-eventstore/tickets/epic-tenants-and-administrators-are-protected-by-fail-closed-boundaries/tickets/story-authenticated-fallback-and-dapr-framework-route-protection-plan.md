@@ -2,7 +2,7 @@
 title: 5.14 Authenticated fallback and Dapr framework-route protection
 type: feature
 created: '2026-10-29'
-status: built
+status: in-progress
 review: quick
 review_source: pinned
 lenses_ran: [quick]

@@ -20,7 +20,7 @@ verify = "both hosts use one shared canonical parsing/validation contract and pr
 covers = ["R3", "R5", "R6"]
 after = ["5.2"]
 hitl = false
-risk = "low"
+risk = "high"
 v6_key = "7-2-admin-claims-normalization"
 notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 7.2."]
 

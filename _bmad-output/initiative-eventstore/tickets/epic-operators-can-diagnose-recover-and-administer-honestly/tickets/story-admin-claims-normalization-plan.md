@@ -3,7 +3,7 @@ title: Admin Claims Normalization
 type: feature
 ticket: 2
 created: '2026-12-06'
-status: in-review
+status: done
 baseline_revision: '71812b988c76e87d673763e19cdd4771476ed0ec'
 route: full
 route_source: auto
@@ -126,3 +126,8 @@ Count entries before deduplication. Reuse 64 entries and 512 characters from Gat
 - In the same disposable checkout setup, `dotnet tests/Hexalith.EventStore.Contracts.Tests/bin/Debug/net11.0/Hexalith.EventStore.Contracts.Tests.dll -noLogo -method Hexalith.EventStore.Contracts.Tests.Packaging.DaprInfrastructureBoundaryTests.AppSettingsScannerCatchesArrayCredentialsUnscopedAllowedKeysAndNestedObjectSecrets -method Hexalith.EventStore.Contracts.Tests.Packaging.DaprInfrastructureBoundaryTests.NegativeFixturesFailWithExpectedActionableReasonCodes` passed all 12 affected cases, with 0 failures and 0 skips.
 - The only class failure was `LiveInventoryPassesClosedUniverseBuildsGitlinkActorMatrixAndBoundaryScan`. It also failed independently with `run-with-temp dotnet tests/Hexalith.EventStore.Contracts.Tests/bin/Release/net11.0/Hexalith.EventStore.Contracts.Tests.dll -noLogo -method Hexalith.EventStore.Contracts.Tests.Packaging.DaprInfrastructureBoundaryTests.LiveInventoryPassesClosedUniverseBuildsGitlinkActorMatrixAndBoundaryScan`. The unchanged inventory binds Builds `e4c75d97deb0a22ea277dcffe4712f65ba62aad0` and Dapr `1.19.2`, while HEAD pins Builds `2a7c80630e4fe2a13b322fd4c1d9410adf64fa9a` with Dapr `1.19.3`. This is a separate blocker outside the fixture correction.
 - Quick review found no issues in the fixture diff. `git diff --check` passed. The local scan blocker is cleared. This local verification is separate from PR check evidence. Story 7.2 remains `in-review` pending required green PR checks on the exact commit and maintainer approval.
+
+**Hosted CI & acceptance (2026-12-14):**
+
+- Squash-merged to `main` via [PR #431](https://github.com/Hexalith/Hexalith.EventStore/pull/431) (`4aa0de0153824f1e9a34d02889c8bb2c17170609`, 2026-12-06). Its `ci / build-and-test` and `ci / contracts` failures were caused by pre-existing `main` regressions resolved the next day in [PR #434](https://github.com/Hexalith/Hexalith.EventStore/pull/434) (`bb300db28`, 19/19 active checks green: [CI run 47914185684](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47914185684), [Integration Tests run 47914184257](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47914184257)), and `main` remained green at `d05f325e6` ([CI run 49104742669](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/49104742669)).
+- Owner accepted PR `#434` / `d05f325e6` as superseding green hosted CI and closed Story 7.2 to `done` on 2026-12-14 (aligned `risk: high` in Epic 7's breakdown).

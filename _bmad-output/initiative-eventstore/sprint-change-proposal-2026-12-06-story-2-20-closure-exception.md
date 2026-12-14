@@ -3,7 +3,7 @@ title: 'Sprint Change Proposal — One-Time Closure Exception for Story 2.20'
 date: '2026-12-06'
 project: eventstore
 trigger_story: '2.20'
-status: proposed
+status: adopted
 ---
 
 # One-Time Closure Exception for Story 2.20

@@ -3,7 +3,7 @@ title: 'Story 5.16: Declare and verify the Dapr state-store split'
 type: feature
 ticket: 16
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: 3934b7f686d5ab9fd5df7385fb02b427cf5b6d8c
 route: full
 route_source: auto
@@ -154,3 +154,9 @@ run-with-temp bash -o pipefail -ec '
 ```
 
 Exit 0. Debug build produced 0 warnings and 0 errors. The candidate class passed all 36 tests and the two legacy classes passed all 46 tests, with no failures or skips. `git diff --check 3934b7f686d5ab9fd5df7385fb02b427cf5b6d8c` passed. The isolated local AppHost started, its resource state was inspected, and it was stopped before the test edit. That startup check is not runtime parity evidence. No findings were deferred. There is no exact-commit CI or maintainer PR approval for the local patch. Keep the story at built.
+
+### Acceptance & closure (2026-12-14)
+
+- Merged to `main` via [PR #442](https://github.com/Hexalith/Hexalith.EventStore/pull/442) (`9fd66c6a2`, 2026-12-09), including the resumed-review patch.
+- Verified on `main` at `d05f325e690e2a597da658d3c2d6955ee2e1b131` with green [CI run 49104742669](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/49104742669) and green [Release run 49131289415](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/49131289415).
+- Owner accepted and closed Story 5.16 to `done` on 2026-12-14 (candidate-only structural scope; production acceptance remains in Story 5.7 and drift tests in Story 5.8).

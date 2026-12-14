@@ -3,7 +3,7 @@ title: 'Dapr Boundary Inventory And Enforcement'
 type: feature
 ticket: 17
 created: '2026-12-06'
-status: built
+status: done
 baseline_revision: '39f2053ddfbad43c75ff91c4c387600a43632de1'
 route: full
 route_source: auto
@@ -169,3 +169,7 @@ context:
 - Story 4.16: Path C1 PostgreSQL write-once/`StateRevision` CAS trigger prevention, adversarial, failover, and barrier-removal proof.
 - Story 3.21 Phase B & Platform 4.17: `pubsub.kafka/v1` Kubernetes 9/9 + 7/7 rehearsal vectors (Phase A 12/12 passed in run `46700491285`).
 - Stories 8.6 / 8.7 / 8.8 / 7.22: deferred Azure Key Vault live conformance, Dapr/Kubernetes payload custody & Server activation, atomic 14-to-15 packaging, and coordinated restore drills.
+
+**Hosted CI & acceptance (2026-12-14):**
+- Merged to `main` via [PR #426](https://github.com/Hexalith/Hexalith.EventStore/pull/426) (`53fd020f1ce1820fe2a1812911c2f3cc3bfd9b25`, 2026-12-06). Its failing PR checks were caused by pre-existing `main` CI regressions resolved the next day in [PR #434](https://github.com/Hexalith/Hexalith.EventStore/pull/434) (`bb300db28`, 19/19 active checks green: [CI run 47914185684](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47914185684), [Integration Tests run 47914184257](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47914184257)), and `main` remained green at `d05f325e6` ([CI run 49104742669](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/49104742669)).
+- Owner accepted PR `#434` / `d05f325e6` as superseding green hosted CI and closed Story 3.17 to `done` on 2026-12-14 (`conformance_status` intentionally remains `partial-unresolved` for the listed non-3.17 items).

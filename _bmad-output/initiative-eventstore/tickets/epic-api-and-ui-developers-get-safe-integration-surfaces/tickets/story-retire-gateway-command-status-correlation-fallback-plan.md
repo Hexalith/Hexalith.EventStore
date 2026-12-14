@@ -2,7 +2,7 @@
 title: 'Story 2.20: Retire Gateway Command-Status Correlation Fallback'
 type: feature
 created: '2026-12-02'
-status: in-review
+status: done
 review: quick
 review_source: pinned
 lenses_ran: [quick]
@@ -121,6 +121,12 @@ NFR12 classifies this as a breaking HTTP behavior/OpenAPI change, not a patch or
 - **Documentation follow-up.** Regenerated the receipt reference and its linked enum with the pinned DefaultDocumentation `1.2.6` after compiling Contracts with `-p:ApiReferenceBuild=true`. An isolated build of `tests/Hexalith.EventStore.Client.Tests/Hexalith.EventStore.Client.Tests.csproj` with `-m:1 -p:UseHexalithProjectReferences=true` passed with zero warnings and errors. The test assembly with `-noColor -class Hexalith.EventStore.Client.Tests.Gateway.EventStoreGatewayClientTests` passed 110 tests, with zero failures or skips.
 - **One-time exception merged, CI pending.** The sole maintainer [explicitly approved the exception](https://github.com/Hexalith/Hexalith.EventStore/pull/424#issuecomment-7455601419) and merged [PR #424](https://github.com/Hexalith/Hexalith.EventStore/pull/424) on 2026-12-06 at 10:49 UTC as `6c3865fafc3d6266a5057b5cb3d7dd6c7a647228`. Four of seven required checks had passed when verified. `ci / build-and-test`, `ci / tenants-source-mode` and `live-sidecar` were still pending on PR head `93934613c3f833cb7948dbc1a53a2864671e20ab`. The merged proposal also requires those checks to pass before the exception takes effect. It does not waive the compatibility requirements.
 - **Still open.** [Story 3.18 — Public-Surface Compatibility Baseline And Release Gate](../../epic-maintainers-can-release-reproducible-verifiable-artifacts/tickets/tickets.toml) is still planned. Its release-wide inventory, wire/generated baselines, representative package-only applications and enforced policy remain outstanding. OR21 approves the retirement direction, and the v6.0.0 release notes disclose the breaking change. Neither establishes the separately approved SemVer-major proposal required by the frozen plan. Keep 2.20 `in-review` until the implementation PR/checks requirement is addressed and the remaining compatibility requirements are recorded. Do not infer G-COMPAT closure from a published major version.
+
+### Acceptance & closure (2026-12-14)
+
+- **Prerequisites complete:** [Story 2.15](story-messageid-only-command-status-identity-plan.md) and [Story 3.18](../../epic-maintainers-can-release-reproducible-verifiable-artifacts/tickets/story-public-surface-compatibility-baseline-and-release-gate-plan.md) (`65f49f19` / [PR #434](https://github.com/Hexalith/Hexalith.EventStore/pull/434) `bb300db28`) are both `done`, with `docs/architecture/breaking-change-proposals/registry.json` anchored to signed `v6.0.0` (`c1faa0bf`).
+- **Superseding green CI & exception adoption:** Pre-existing `main` check failures on [PR #424](https://github.com/Hexalith/Hexalith.EventStore/pull/424) (`6c3865faf`) were resolved in [PR #434](https://github.com/Hexalith/Hexalith.EventStore/pull/434) (`bb300db28`, 19/19 active checks green: [CI run 47914185684](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47914185684), [Integration Tests run 47914184257](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/47914184257)), and `main` remained green at `d05f325e6` ([CI run 49104742669](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/49104742669)). Owner accepted superseding green CI and marked the [Story 2.20 closure exception](../../../sprint-change-proposal-2026-12-06-story-2-20-closure-exception.md) `adopted`.
+- **Retroactive `v6.0.0` SemVer-major disposition:** Because Story 2.20 already shipped in SemVer-major `v6.0.0` with OR21 direction approval, `v6.0.0` release notes, ApiCompat vs `4.2.0`, package-only consumer proof, and Story 3.18's `v6.0.0`-anchored baseline, the owner retroactively waived the separate pre-release breaking-change proposal artifact without backfilling `docs/architecture/breaking-change-proposals/registry.json` (which governs post-`v6.0.0` / `target_major >= 7` changes) and closed Story 2.20 to `done` on 2026-12-14.
 
 ## Migrated epic acceptance criteria
 

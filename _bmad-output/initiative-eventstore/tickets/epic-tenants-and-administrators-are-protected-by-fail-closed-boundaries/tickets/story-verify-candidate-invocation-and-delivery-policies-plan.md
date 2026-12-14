@@ -3,7 +3,7 @@ title: 'Verify candidate invocation and delivery policies'
 type: feature
 ticket: 17
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: '0d0706f6328f504be1109eb79a16627e92975a70'
 route: full
 route_source: auto
@@ -124,3 +124,9 @@ run-with-temp bash -ec 'ln -s "$PWD/src" "$TMPDIR/src"
 ```
 
 Final post-review rerun used the Server command and the layout-corrected AppHost command above, in that order. Both Debug builds succeeded with 0 warnings and 0 errors. Server had 132 passed (99 Story 5.17 plus 33 unchanged Story 5.16), and AppHost had 3 passed. Both runs had 0 errors, failures, skips or not run, and the combined command exited 0. `git diff --check`, the untracked-file whitespace check, and the scoped comparison to HEAD passed. No Story 5.16 contract, source, deployable configuration, manifest, or Story 5.7 files were edited by this implementation. No commit, push or PR was created. This is local structural and model evidence only.
+
+### Acceptance & closure (2026-12-14)
+
+- Committed in `cef276b8f` and merged to `main` via `d21541551` (2026-12-12).
+- Verified on `main` at `d05f325e690e2a597da658d3c2d6955ee2e1b131` alongside Story 5.16 (`9fd66c6a2`) with green [CI run 49104742669](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/49104742669) and green [Release run 49131289415](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/49131289415).
+- Owner accepted and closed Story 5.17 to `done` on 2026-12-14 (candidate-only structural and model scope; drift tests remain in Story 5.8 and production acceptance in Story 5.7).

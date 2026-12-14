@@ -31,7 +31,7 @@ covers:
 sources:
 - _bmad-output/initiative-eventstore/prd-eventstore/prd-eventstore.md
 - _bmad-output/initiative-eventstore/archive-v6/epics.md
-status: in-progress
+status: done
 ---
 
 # API and UI Developers Get Safe Integration Surfaces
@@ -84,3 +84,5 @@ R25 (parent R53 / NFR16): Integration and higher-tier tests must assert persiste
 ## Notes
 
 - Retrospective: [epic-api-and-ui-developers-get-safe-integration-surfaces-retrospective.md](epic-api-and-ui-developers-get-safe-integration-surfaces-retrospective.md).
+- Decision: 2026-12-14 — Accept [PR #434](https://github.com/Hexalith/Hexalith.EventStore/pull/434) (`bb300db28`, 19/19 active checks green) and `d05f325e6` (`49104742669`) as superseding green CI for the [Story 2.19](../../sprint-change-proposal-2026-12-06-story-2-19-closure-exception.md) and [Story 2.20](../../sprint-change-proposal-2026-12-06-story-2-20-closure-exception.md) closure exceptions, and retroactively waive Story 2.20's separate pre-release SemVer-major breaking-change proposal artifact (the break shipped in `v6.0.0` with OR21, release notes, ApiCompat vs `4.2.0`, package-only consumer proof, and Story 3.18's `v6.0.0`-anchored baseline; `docs/architecture/breaking-change-proposals/registry.json` stays anchored to post-`v6.0.0` / `target_major >= 7` changes).
+- Decision: 2026-12-14 — Close Epic 2 `done` with remaining deferred scope explicitly kept outside Epic 2: Second Wave REST generator hardening (`S1`, `S3`–`S6` under Story 7.18), 23 open Epic 2 entries in `deferred-work.md` (plus Story 2.20's 4 legacy-format deferrals), and Story 2.13's dev/test-only SignalR Redis backplane limit (production remains single-replica). Waive a second retrospective for Stories 2.6–2.20; lessons remain captured in the Epic 3 and Epic 6 retrospectives and `deferred-work.md`.
