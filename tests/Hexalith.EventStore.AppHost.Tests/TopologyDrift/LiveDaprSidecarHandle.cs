@@ -1,0 +1,218 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
+
+/// <summary>
+/// Owns one live local <c>daprd</c> child process, exposes its HTTP endpoint and captured logs,
+/// and guarantees process-tree termination on disposal.
+/// </summary>
+internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
+{
+    private readonly Process _process;
+    private readonly StringBuilder _logs;
+    private readonly object _logLock;
+
+    /// <summary>
+    /// Initializes a live sidecar handle around a started <c>daprd</c> process.
+    /// </summary>
+    /// <param name="appId">The sidecar Dapr app ID.</param>
+    /// <param name="httpPort">The bound loopback Dapr HTTP port.</param>
+    /// <param name="effectiveArgs">The CLI arguments passed to <c>daprd</c>.</param>
+    /// <param name="daprApiToken">Optional <c>DAPR_API_TOKEN</c> required on inbound sidecar HTTP calls.</param>
+    /// <param name="process">The running <c>daprd</c> process.</param>
+    /// <param name="logs">The shared log buffer.</param>
+    /// <param name="logLock">Synchronization lock protecting <paramref name="logs"/>.</param>
+    public LiveDaprSidecarHandle(
+        string appId,
+        int httpPort,
+        IReadOnlyList<string> effectiveArgs,
+        string? daprApiToken,
+        Process process,
+        StringBuilder logs,
+        object logLock)
+    {
+        AppId = appId;
+        HttpPort = httpPort;
+        HttpEndpoint = $"http://127.0.0.1:{httpPort}";
+        EffectiveArgs = effectiveArgs;
+        DaprApiToken = daprApiToken;
+        _process = process;
+        _logs = logs;
+        _logLock = logLock;
+    }
+
+    /// <summary>
+    /// Gets the Dapr application identifier.
+    /// </summary>
+    public string AppId { get; }
+
+    /// <summary>
+    /// Gets the bound Dapr loopback HTTP port.
+    /// </summary>
+    public int HttpPort { get; }
+
+    /// <summary>
+    /// Gets the Dapr loopback HTTP base URL.
+    /// </summary>
+    public string HttpEndpoint { get; }
+
+    /// <summary>
+    /// Gets the effective CLI arguments launched for this sidecar.
+    /// </summary>
+    public IReadOnlyList<string> EffectiveArgs { get; }
+
+    /// <summary>
+    /// Gets the optional <c>DAPR_API_TOKEN</c> configured on this sidecar.
+    /// </summary>
+    public string? DaprApiToken { get; }
+
+    /// <summary>
+    /// Gets a snapshot of the captured stdout/stderr logs from this <c>daprd</c> process.
+    /// </summary>
+    /// <returns>The full captured log text.</returns>
+    public string GetLogsSnapshot()
+    {
+        lock (_logLock)
+        {
+            return _logs.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Queries <c>/v1.0/metadata</c> and <c>/v1.0/healthz</c> on the running sidecar and builds a
+    /// structured <see cref="LiveSidecarObservation"/>.
+    /// </summary>
+    /// <param name="appEndpoint">Optional probe HTTP endpoint to confirm live <c>/alive</c> probes.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The verified <see cref="LiveSidecarObservation"/>.</returns>
+    public async Task<LiveSidecarObservation> ObserveAsync(
+        TopologyProbeHttpEndpoint? appEndpoint = null,
+        CancellationToken cancellationToken = default)
+    {
+        using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(5) };
+        if (!string.IsNullOrEmpty(DaprApiToken))
+        {
+            client.DefaultRequestHeaders.Add("dapr-api-token", DaprApiToken);
+        }
+
+        string metadataJson = await client.GetStringAsync($"{HttpEndpoint}/v1.0/metadata", cancellationToken).ConfigureAwait(false);
+        using JsonDocument doc = JsonDocument.Parse(metadataJson);
+        JsonElement root = doc.RootElement;
+
+        string observedAppId = root.GetProperty("id").GetString() ?? string.Empty;
+        string runtimeVersion = root.TryGetProperty("runtimeVersion", out JsonElement verEl)
+            ? verEl.GetString() ?? string.Empty
+            : string.Empty;
+
+        SortedDictionary<string, string> components = new(StringComparer.Ordinal);
+        if (root.TryGetProperty("components", out JsonElement componentsEl)
+            && componentsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in componentsEl.EnumerateArray())
+            {
+                string name = item.GetProperty("name").GetString() ?? string.Empty;
+                string type = item.GetProperty("type").GetString() ?? string.Empty;
+                string version = item.GetProperty("version").GetString() ?? string.Empty;
+                components[name] = $"{type}/{version}";
+            }
+        }
+
+        List<SubscriptionTopologyEntry> subscriptions = [];
+        if (root.TryGetProperty("subscriptions", out JsonElement subsEl)
+            && subsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement sub in subsEl.EnumerateArray())
+            {
+                string pubsub = sub.GetProperty("pubsubname").GetString() ?? string.Empty;
+                string topic = sub.GetProperty("topic").GetString() ?? string.Empty;
+                string? dlq = sub.TryGetProperty("deadLetterTopic", out JsonElement dlqEl) && dlqEl.ValueKind == JsonValueKind.String
+                    ? dlqEl.GetString()
+                    : null;
+                if (string.IsNullOrEmpty(dlq))
+                {
+                    dlq = null;
+                }
+
+                string route = string.Empty;
+                if (sub.TryGetProperty("rules", out JsonElement rulesEl))
+                {
+                    JsonElement? rulesArray = rulesEl.ValueKind switch
+                    {
+                        JsonValueKind.Array => rulesEl,
+                        JsonValueKind.Object when rulesEl.TryGetProperty("rules", out JsonElement innerRules) && innerRules.ValueKind == JsonValueKind.Array => innerRules,
+                        _ => null,
+                    };
+                    if (rulesArray.HasValue)
+                    {
+                        foreach (JsonElement rule in rulesArray.Value.EnumerateArray())
+                        {
+                            if (rule.TryGetProperty("path", out JsonElement pathEl))
+                            {
+                                route = pathEl.GetString() ?? string.Empty;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                subscriptions.Add(new SubscriptionTopologyEntry(
+                    Name: $"{pubsub}:{topic}",
+                    PubSubName: pubsub,
+                    Topic: topic,
+                    Route: route,
+                    DeadLetterTopic: dlq,
+                    RawPayload: false,
+                    Scopes: [observedAppId]));
+            }
+        }
+
+        subscriptions.Sort(static (a, b) => string.CompareOrdinal(a.SubscriptionKey, b.SubscriptionKey));
+
+        bool healthVerified = false;
+        if (appEndpoint is not null)
+        {
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+            while (DateTimeOffset.UtcNow < deadline && appEndpoint.AliveProbeCount == 0)
+            {
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+            }
+
+            using HttpResponseMessage healthz = await client.GetAsync($"{HttpEndpoint}/v1.0/healthz", cancellationToken).ConfigureAwait(false);
+            healthVerified = healthz.IsSuccessStatusCode && appEndpoint.AliveProbeCount > 0;
+        }
+
+        string rawLogs = GetLogsSnapshot();
+        bool resiliencyLoaded = rawLogs.Contains("Loading Resiliency configuration: resiliency", StringComparison.OrdinalIgnoreCase);
+
+        return new LiveSidecarObservation(
+            AppId: observedAppId,
+            RuntimeVersion: runtimeVersion,
+            EffectiveArgs: EffectiveArgs,
+            LoadedComponents: components,
+            LoadedSubscriptions: subscriptions,
+            AppHealthEndpointVerified: healthVerified,
+            ResiliencyLoaded: resiliencyLoaded,
+            SanitizedLogs: rawLogs.Length > 2000 ? rawLogs[^2000..] : rawLogs);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask DisposeAsync()
+    {
+        if (!_process.HasExited)
+        {
+            try
+            {
+                _process.Kill(entireProcessTree: true);
+                _ = _process.WaitForExit(3000);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        _process.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
