@@ -15,6 +15,11 @@ internal sealed class GuardedTailProductionHttpHandler(IServiceProvider services
     internal bool RejectDispatch { get; set; }
     internal bool RejectReplayCleanup { get; set; }
     internal string? LoseReplayResponseAfterAction { get; set; }
+    private ProjectionDispatchRequest? _lastStage;
+    internal Task<ProjectionDispatchResponse> RetryStageAsync(string fingerprint, string version)
+        => DomainProjectionDispatcher.StageRebuildAsync(services, _lastStage! with { CatalogFingerprint = fingerprint },
+            new ProjectionDispatchOptions(), new DomainProjectionIdentityOptions { AppId = "sample", ServiceVersion = version }, CancellationToken.None);
+
     internal List<int> ReplayPartSizes { get; } = [];
     internal HashSet<string> ReplayPreparationKeys { get; } = new(StringComparer.Ordinal);
     internal int MaximumReplayContextHeaderBytes { get; private set; }
@@ -33,6 +38,11 @@ internal sealed class GuardedTailProductionHttpHandler(IServiceProvider services
             input = Bind(request, input);
             bool reclaimed = await DomainProjectionGuardedReplay.ReclaimAsync(services, input, new ProjectionDispatchOptions(),
                 new DomainProjectionIdentityOptions { AppId = "sample", ServiceVersion = "v1" }, cancellationToken).ConfigureAwait(false);
+            if (LoseReplayResponseAfterAction == "reclaim")
+            {
+                LoseReplayResponseAfterAction = null;
+                return new(HttpStatusCode.ServiceUnavailable);
+            }
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(reclaimed), Encoding.UTF8, "application/json") };
         }
         if (path.EndsWith("/project/rebuild/part/v1", StringComparison.Ordinal))
@@ -50,6 +60,7 @@ internal sealed class GuardedTailProductionHttpHandler(IServiceProvider services
             input = Bind(request, input);
             if (path.EndsWith("/stage/v1", StringComparison.Ordinal))
             {
+                _lastStage = input;
                 ReplayPreparationKeys.Add(DomainProjectionRebuildTransport.Key(input, -2));
                 ReplayPreparationKeys.Add(DomainProjectionRebuildTransport.Key(input, -3));
             }

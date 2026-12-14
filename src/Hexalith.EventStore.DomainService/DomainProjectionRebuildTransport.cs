@@ -393,8 +393,10 @@ internal static class DomainProjectionRebuildTransport
 
     internal static string Key(ProjectionDispatchRequest header, int ordinal)
     {
+        // First-owner preparation follows the SDK batch scope across catalog changes.
+        // The bound request digest still requires the exact original catalog on retry.
         string identity = string.Join('\0', header.Request.TenantId, header.Request.Domain,
-            header.Request.AggregateId, header.DispatchId, header.CatalogFingerprint);
+            header.Request.AggregateId, header.DispatchId, header.Request.RebuildFirstOwner ? "first-owner" : header.CatalogFingerprint);
         return "mapped-rebuild-transport:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))
             + ":" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }

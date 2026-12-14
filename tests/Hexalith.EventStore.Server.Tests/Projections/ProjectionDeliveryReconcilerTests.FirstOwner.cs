@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Contracts.Projections;
+using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Projections;
@@ -33,6 +34,7 @@ public partial class ProjectionDeliveryReconcilerTests
         (await qualification.PublishFirstOwnerAsync(fixture.Identity, route, 3, head.SourceIncarnation, maintenance,
             CancellationToken.None)).ShouldBe(new(false, false, "owner_published", 3));
         fixture.Head.ShouldBe(head);
+        AssertManifestReclaimed(fixture);
         (await store.ReadAsync(fixture.Identity, route)).Etag.ShouldBe(original.Etag);
         (await store.ReadAsync(fixture.Identity, route)).SourceGuard.ShouldBeNull();
         var proof = (await fixture.ReadOnFreshReplicaAsync("owner", route)).Proof.ShouldNotBeNull();
@@ -63,9 +65,65 @@ public partial class ProjectionDeliveryReconcilerTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task FirstOwner_LostAcquisitionReplyReleasesOnlyTheCallersFence(bool promotion, bool cancel)
+    {
+        using var fixture = await CreateOrdinaryFixtureAsync();
+        using var caller = new CancellationTokenSource();
+        string route = fixture.Catalog.OrdinaryProjectionTypes[0];
+        var store = new DaprProjectionDeliveryStateStore(fixture.Backend, Options.Create(new ProjectionOptions()));
+        fixture.AfterRebuildAcquired = promoted =>
+        {
+            if (promoted != promotion) return;
+            if (cancel) caller.Cancel();
+            caller.Token.ThrowIfCancellationRequested();
+            throw new IOException("Lost lifecycle reply.");
+        };
+        Task<ProjectionSourceGuardQualificationResult> PublishAsync() => fixture.CreateQualification(store)
+            .PublishFirstOwnerAsync(fixture.Identity, route, 3, fixture.Head.SourceIncarnation, ValidMaintenance(), caller.Token);
+        if (cancel) await Should.ThrowAsync<OperationCanceledException>(PublishAsync);
+        else (await PublishAsync()).ReasonCode.ShouldBe("delivery_state_unavailable");
+        (await fixture.Lifecycle.ReadSnapshotAsync(fixture.Identity, route)).Phase.ShouldBe(ProjectionLifecyclePhase.Idle);
+        fixture.Http.ReplayPreparationKeys.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(":-2")]
+    [InlineData(":-3")]
+    public async Task FirstOwner_ChangedCatalogCannotReplaceInterruptedPreparation(string ordinal)
+    {
+        using var fixture = await CreateOrdinaryFixtureAsync();
+        string route = fixture.Catalog.OrdinaryProjectionTypes[0];
+        var store = new DaprProjectionDeliveryStateStore(fixture.Backend, Options.Create(new ProjectionOptions()));
+        fixture.Backend.BeforeTrySaveByteState = (key, bytes) =>
+        {
+            if (!key.EndsWith(ordinal, StringComparison.Ordinal)) return;
+            fixture.Backend.SeedByteStore(key, bytes);
+            throw new IOException("Lost preparation reply.");
+        };
+        Task<ProjectionSourceGuardQualificationResult> PublishAsync() => fixture.CreateQualification(store)
+            .PublishFirstOwnerAsync(fixture.Identity, route, 3, fixture.Head.SourceIncarnation, ValidMaintenance(), CancellationToken.None);
+        (await PublishAsync()).ReasonCode.ShouldNotBe("owner_published");
+        fixture.Backend.BeforeTrySaveByteState = null!;
+        var enabled = fixture.Catalog.OrdinaryProjectionTypes.Select(name => new ProjectionDispatchRoute(fixture.Identity.Domain, name));
+        string changed = ProjectionRouteCatalogFingerprint.Compute("sample", "v2",
+            enabled.Select(item => item with { SourceGuard = fixture.Catalog.SourceGuardCapabilities.GetValueOrDefault(item.ProjectionType) }), enabled);
+        var conflict = await Should.ThrowAsync<ProjectionDispatchValidationException>(() => fixture.Http.RetryStageAsync(changed, "v2"));
+        conflict.ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+        (await PublishAsync()).ReasonCode.ShouldBe("owner_published");
+        fixture.Handlers[0].RebuildCalls.ShouldBe(1);
+        AssertManifestReclaimed(fixture);
+    }
+
+    [Theory]
     [InlineData("stage")]
     [InlineData("commit")]
     [InlineData("verify")]
+    [InlineData("reclaim")]
+    [InlineData("rejected-cleanup")]
     public async Task FirstOwner_LostResponseNeverPreparesAnotherManifest(string interrupted)
     {
         using var fixture = await CreateOrdinaryFixtureAsync();
@@ -73,18 +131,26 @@ public partial class ProjectionDeliveryReconcilerTests
         var store = new DaprProjectionDeliveryStateStore(fixture.Backend, Options.Create(new ProjectionOptions()));
         var original = await store.ReadAsync(fixture.Identity, route);
         fixture.Http.LoseReplayResponseAfterAction = interrupted;
+        fixture.Http.RejectReplayCleanup = interrupted == "rejected-cleanup";
         async Task<ProjectionSourceGuardQualificationResult> PublishAsync() => await fixture.CreateQualification(store)
             .PublishFirstOwnerAsync(fixture.Identity, route, 3, fixture.Head.SourceIncarnation, ValidMaintenance(), CancellationToken.None);
         (await PublishAsync()).ReasonCode.ShouldNotBe("owner_published");
         fixture.Handlers[0].RebuildCalls.ShouldBe(1);
         fixture.Handlers[0].ReplayGenerationOverride = "must-not-prepare";
+        if (interrupted == "reclaim") AssertManifestReclaimed(fixture);
+        if (interrupted == "rejected-cleanup") fixture.Http.ReplayPreparationKeys.ShouldAllBe(key => fixture.Backend.ByteStoreContains(key));
+        fixture.Http.RejectReplayCleanup = false;
         var retry = await PublishAsync();
         fixture.Handlers[0].RebuildCalls.ShouldBe(1);
         (await store.ReadAsync(fixture.Identity, route)).Etag.ShouldBe(original.Etag);
         (await store.ReadAsync(fixture.Identity, route)).SourceGuard.ShouldBeNull();
         (await fixture.Lifecycle.ReadSnapshotAsync(fixture.Identity, route)).Phase.ShouldBe(ProjectionLifecyclePhase.Idle);
-        if (interrupted == "stage") retry.ReasonCode.ShouldBe("owner_published");
-        else retry.ReasonCode.ShouldNotBe("owner_published");
+        retry.ReasonCode.ShouldBe("owner_published");
+        AssertManifestReclaimed(fixture);
+        var delayed = await Should.ThrowAsync<ProjectionDispatchValidationException>(() =>
+            fixture.Http.RetryStageAsync(fixture.Catalog.CatalogFingerprint, "v1"));
+        delayed.ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.DeliveryReconciliationRequired);
+        fixture.Handlers[0].RebuildCalls.ShouldBe(1);
         var proof = (await fixture.ReadOnFreshReplicaAsync("owner", route)).Proof.ShouldNotBeNull();
         proof.Selection.OwnerGeneration.ShouldBe(fixture.Head.SourceIncarnation);
         proof.Selection.BatchId.ShouldBe(fixture.Head.HeadMessageId);
@@ -153,6 +219,13 @@ public partial class ProjectionDeliveryReconcilerTests
         }
         if (fault == "race") fixture.Head.HeadSequence.ShouldBe(4);
         if (fault == "conflict") (await fixture.Lifecycle.CompleteRebuildAsync(fixture.Identity, route, "competing")).ShouldBeTrue();
+    }
+
+    private static void AssertManifestReclaimed(GuardedTailProductionHarness fixture)
+    {
+        fixture.Http.ReplayPreparationKeys.Count.ShouldBe(2);
+        fixture.Http.ReplayPreparationKeys.ShouldAllBe(key =>
+            fixture.Backend.ByteStoreContains(key) == key.EndsWith(":-3", StringComparison.Ordinal));
     }
 
     private static async Task<GuardedTailProductionHarness> CreateOrdinaryFixtureAsync()

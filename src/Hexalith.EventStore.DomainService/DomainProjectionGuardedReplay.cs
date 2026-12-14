@@ -290,7 +290,7 @@ internal static class DomainProjectionGuardedReplay
         ProjectionDispatchOptions options, DomainProjectionIdentityOptions identity, CancellationToken cancellationToken)
     {
         var guarded = Resolve(services, completed, options, identity);
-        if (guarded is null || completed.Request.Events.Length != 0 || completed.RebuildTransport is not null
+        if (guarded is null || !completed.Request.RebuildFirstOwner && completed.Request.Events.Length != 0 || completed.RebuildTransport is not null
             || completed.Request.RebuildSourceHeadSequence is not > 0
             || completed.Request.RebuildSourceHeadMessageId != completed.DispatchId) return false;
         IReadModelStore store = services.GetRequiredService<IReadModelStore>();
@@ -301,8 +301,11 @@ internal static class DomainProjectionGuardedReplay
         ReadModelEntry<DomainProjectionReplayManifest> reference = await store.GetAsync<DomainProjectionReplayManifest>(guarded.Value.Store,
             referenceKey, cancellationToken).ConfigureAwait(false);
         if (reference.Value is null)
-            return (await store.GetAsync<byte[]>(guarded.Value.Store, manifestKey, cancellationToken).ConfigureAwait(false)).Value is null;
+            return !completed.Request.RebuildFirstOwner
+                && (await store.GetAsync<byte[]>(guarded.Value.Store, manifestKey, cancellationToken).ConfigureAwait(false)).Value is null;
         DomainProjectionReplayManifest original = reference.Value;
+        if (completed.Request.RebuildFirstOwner && (original.Version == 1 || original.RequestDigest != RequestDigest(completed)))
+            return false;
         if (original.Version is not (1 or 2 or 3) || original.Owners.Length != completed.ProjectionTypes.Count
             || original.Owners.Select(static owner => owner.ProjectionName).Distinct(StringComparer.Ordinal).Count() != original.Owners.Length)
             return false;

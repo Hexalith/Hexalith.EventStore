@@ -109,7 +109,7 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
             // A staged candidate can obscure the original missing selection. Only a
             // digest-matched existing plan may be committed in that case, never prepared.
             bool resume = selected.ReasonCode == "delivery_reconciliation_required";
-            if (publishFirstOwner ? owner is not null || !resume && selected.ReasonCode != "delivery_rebuild_required"
+            if (publishFirstOwner ? owner is null && !resume && selected.ReasonCode != "delivery_rebuild_required"
                 : owner is null || !ProjectionDeliveryIdempotencyCoordinator.ValidOwnerProof(owner, identity, projection)
                     || owner.Selection.AppliedSequence != preserved || owner.Selection.MessageId != original.LastCompletedMessageId)
                 return new(false, false, selected.ReasonCode ?? "delivery_rebuild_required", preserved);
@@ -159,7 +159,7 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
                 if (rechecked != selected || atCheckpoint != head)
                     return new(false, false, "delivery_reconciliation_required", preserved);
                 return await PublishBaselineAsync(identity, projection, catalog, source, before, read, idle,
-                    [.. replay], resume, cancellationToken).ConfigureAwait(false);
+                    [.. replay], resume, owner, cancellationToken).ConfigureAwait(false);
             }
             if (owner is null || rechecked.Proof != owner) return new(false, false, rechecked.ReasonCode ?? "delivery_reconciliation_required", preserved);
             var evidence = new ProjectionDeliveryGuardEvidence(atCheckpoint, catalog.CatalogFingerprint,

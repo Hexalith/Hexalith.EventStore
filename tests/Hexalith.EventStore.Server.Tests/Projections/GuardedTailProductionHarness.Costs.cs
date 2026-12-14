@@ -24,6 +24,7 @@ internal sealed partial class GuardedTailProductionHarness
 {
     internal IProjectionDeliveryRetryScheduler Scheduler => _scheduler;
     internal int TransitionAttempts { get; }
+    internal Action<bool>? AfterRebuildAcquired { get; set; }
 
     internal async Task RunPersistedRetryWorkerAsync()
     {
@@ -138,13 +139,31 @@ internal sealed partial class GuardedTailProductionHarness
                     return released;
                 });
             _lifecycle.BeginRebuildAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => lifecycle.BeginRebuildAsync(new(call.ArgAt<string>(2))));
+                .Returns(async call =>
+                {
+                    bool accepted = await lifecycle.BeginRebuildAsync(new(call.ArgAt<string>(2))).ConfigureAwait(false);
+                    if (accepted) AfterRebuildAcquired?.Invoke(false);
+                    return accepted;
+                });
             _lifecycle.BeginRebuildPromotionAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => lifecycle.BeginRebuildPromotionAsync(new(call.ArgAt<string>(2))));
+                .Returns(async call =>
+                {
+                    bool accepted = await lifecycle.BeginRebuildPromotionAsync(new(call.ArgAt<string>(2))).ConfigureAwait(false);
+                    if (accepted) AfterRebuildAcquired?.Invoke(true);
+                    return accepted;
+                });
             _lifecycle.CompleteRebuildPromotionAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => lifecycle.CompleteRebuildPromotionAsync(new(call.ArgAt<string>(2))));
+                .Returns(call =>
+                {
+                    call.ArgAt<CancellationToken>(3).ThrowIfCancellationRequested();
+                    return lifecycle.CompleteRebuildPromotionAsync(new(call.ArgAt<string>(2)));
+                });
             _lifecycle.CompleteRebuildAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => lifecycle.CompleteRebuildAsync(new(call.ArgAt<string>(2))));
+                .Returns(call =>
+                {
+                    call.ArgAt<CancellationToken>(3).ThrowIfCancellationRequested();
+                    return lifecycle.CompleteRebuildAsync(new(call.ArgAt<string>(2)));
+                });
             Backend.SeedByteStore(ProjectionDeliveryStateKeys.GetStateKey(Identity, route),
                 JsonSerializer.SerializeToUtf8Bytes(Rows[route], JsonSerializerOptions.Web));
             if (activateGuard && Catalog.SourceGuardCapabilities.TryGetValue(route, out var capability))
