@@ -15,7 +15,14 @@ internal sealed class GuardedTailProductionHttpHandler(IServiceProvider services
     internal bool RejectDispatch { get; set; }
     internal bool RejectReplayCleanup { get; set; }
     internal string? LoseReplayResponseAfterAction { get; set; }
+    private ProjectionDispatchRequest? _lastStage;
+    internal Task<ProjectionDispatchResponse> RetryStageAsync(string fingerprint, string version)
+        => DomainProjectionDispatcher.StageRebuildAsync(services, _lastStage! with { CatalogFingerprint = fingerprint },
+            new ProjectionDispatchOptions(), new DomainProjectionIdentityOptions { AppId = "sample", ServiceVersion = version }, CancellationToken.None);
+
     internal List<int> ReplayPartSizes { get; } = [];
+    internal bool OmitStageReplayContext { get; set; }
+    internal Func<Task>? BeforeCommitAsync { get; set; }
     internal HashSet<string> ReplayPreparationKeys { get; } = new(StringComparer.Ordinal);
     internal int MaximumReplayContextHeaderBytes { get; private set; }
 
@@ -33,6 +40,11 @@ internal sealed class GuardedTailProductionHttpHandler(IServiceProvider services
             input = Bind(request, input);
             bool reclaimed = await DomainProjectionGuardedReplay.ReclaimAsync(services, input, new ProjectionDispatchOptions(),
                 new DomainProjectionIdentityOptions { AppId = "sample", ServiceVersion = "v1" }, cancellationToken).ConfigureAwait(false);
+            if (LoseReplayResponseAfterAction == "reclaim")
+            {
+                LoseReplayResponseAfterAction = null;
+                return new(HttpStatusCode.ServiceUnavailable);
+            }
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(reclaimed), Encoding.UTF8, "application/json") };
         }
         if (path.EndsWith("/project/rebuild/part/v1", StringComparison.Ordinal))
@@ -47,14 +59,18 @@ internal sealed class GuardedTailProductionHttpHandler(IServiceProvider services
         if (path.Contains("/project/rebuild/", StringComparison.Ordinal))
         {
             ProjectionDispatchRequest input = JsonSerializer.Deserialize<ProjectionDispatchRequest>(body, JsonSerializerOptions.Web)!;
-            input = Bind(request, input);
+            if (!OmitStageReplayContext || !path.EndsWith("/stage/v1", StringComparison.Ordinal))
+                input = Bind(request, input);
             if (path.EndsWith("/stage/v1", StringComparison.Ordinal))
             {
+                _lastStage = input;
                 ReplayPreparationKeys.Add(DomainProjectionRebuildTransport.Key(input, -2));
                 ReplayPreparationKeys.Add(DomainProjectionRebuildTransport.Key(input, -3));
             }
             var options = new ProjectionDispatchOptions();
             var identity = new DomainProjectionIdentityOptions { AppId = "sample", ServiceVersion = "v1" };
+            if (path.EndsWith("/commit/v1", StringComparison.Ordinal) && BeforeCommitAsync is { } beforeCommit)
+                await beforeCommit().ConfigureAwait(false);
             response = path.EndsWith("/stage/v1", StringComparison.Ordinal)
                 ? await DomainProjectionDispatcher.StageRebuildAsync(services, input, options, identity, cancellationToken).ConfigureAwait(false)
                 : path.EndsWith("/commit/v1", StringComparison.Ordinal)

@@ -148,7 +148,7 @@ internal static class DomainProjectionReplayRecovery
         bool cleanup = false)
     {
         options.Validate(); identity.Validate();
-        if (Encoding.UTF8.GetByteCount(header) > 4096 || request.RebuildTransport is not null
+        if (request.Request.RebuildFirstOwner || Encoding.UTF8.GetByteCount(header) > 4096 || request.RebuildTransport is not null
             || request.Request.RebuildSourceHeadSequence is not > 0 or > 10_000
             || request.Request.RebuildSourceHeadMessageId != request.DispatchId
             || (cleanup ? request.Request.Events.Length != 0 : request.Request.Events.Length == 0

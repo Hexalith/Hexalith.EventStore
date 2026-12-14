@@ -7,6 +7,9 @@ namespace Hexalith.EventStore.Client.Projections;
 /// <summary>Shared read-only selected-owner/receipt verification over serialized SDK state.</summary>
 internal static class ReadModelOwnerProofReader
 {
+    /// <summary>The maximum visible size of the bound selection row.</summary>
+    internal const int MaxSelectionBytes = 16_384;
+
     internal static async Task<ProjectionOwnerProofResult> ReadAsync(IReadModelBatchStateAccessor accessor,
         ReadModelBatchOptions options, ProjectionOwnerProofRequest request, ReadModelOwnerProofBinding binding, CancellationToken cancellationToken)
     {
@@ -21,14 +24,14 @@ internal static class ReadModelOwnerProofReader
         try
         {
             reads++;
-            RawStateEntry model = await accessor.ReadAsync(binding.SelectionKey?.Invoke(request) ?? identity.ActorId + ":" + binding.SelectionSuffix, cancellationToken).ConfigureAwait(false);
+            RawStateEntry model = await accessor.ReadAsync(binding.ResolveSelectionKey(request, identity), cancellationToken).ConfigureAwait(false);
             bytes += model.Value.Length;
             if (!model.Exists) return new(null, "delivery_rebuild_required", reads, bytes);
             if (model.Value.Length > 22_016 || ReadModelBatchEnvelope.IsEnvelope(model.Value.Span))
                 return new(null, "delivery_reconciliation_required", reads, bytes);
             model = ReadModelBatchExpiringValue.Resolve(model, options.TimeProvider);
             if (!model.Exists) return new(null, "delivery_rebuild_required", reads, bytes);
-            if (model.Value.Length > 16_384)
+            if (model.Value.Length > MaxSelectionBytes)
                 return new(null, "delivery_reconciliation_required", reads, bytes);
             ProjectionOwnerSelection? selection = ReadModelOwnerSelectionMetadata.Read(model.Value);
             if (selection is null || selection.TenantId != identity.TenantId || selection.Domain != identity.Domain

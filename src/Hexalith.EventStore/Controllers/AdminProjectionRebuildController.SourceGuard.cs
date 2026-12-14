@@ -10,6 +10,13 @@ namespace Hexalith.EventStore.Controllers;
 
 public sealed partial class AdminProjectionRebuildController
 {
+    /// <summary>Publishes the first selected owner at the exact ordinary checkpoint, without activation.</summary>
+    [HttpPost("{tenantId}/source-guard/{domain}/{aggregateId}/{projectionName}/publish-first-owner")]
+    [ProducesResponseType(typeof(ProjectionSourceGuardQualificationResponse), StatusCodes.Status200OK)]
+    public Task<IActionResult> PublishFirstOwnerAsync(string tenantId, string domain, string aggregateId, string projectionName,
+        [FromBody] ProjectionSourceGuardQualificationRequestBody? body, CancellationToken cancellationToken)
+        => MaintainSourceGuardAsync(tenantId, domain, aggregateId, projectionName, body, false, cancellationToken, publishFirstOwner: true);
+
     /// <summary>Qualifies the existing same-C source/model binding without enabling guarded delivery.</summary>
     [HttpPost("{tenantId}/source-guard/{domain}/{aggregateId}/{projectionName}/qualify")]
     [ProducesResponseType(typeof(ProjectionSourceGuardQualificationResponse), StatusCodes.Status200OK)]
@@ -25,7 +32,7 @@ public sealed partial class AdminProjectionRebuildController
         => MaintainSourceGuardAsync(tenantId, domain, aggregateId, projectionName, body, true, cancellationToken);
 
     private async Task<IActionResult> MaintainSourceGuardAsync(string tenantId, string domain, string aggregateId, string projectionName,
-        ProjectionSourceGuardQualificationRequestBody? body, bool activate, CancellationToken cancellationToken)
+        ProjectionSourceGuardQualificationRequestBody? body, bool activate, CancellationToken cancellationToken, bool publishFirstOwner = false)
     {
         IActionResult? denied = EnsureGlobalAdministrator();
         if (denied is not null) return denied;
@@ -39,7 +46,8 @@ public sealed partial class AdminProjectionRebuildController
             identity = new(tenantId, domain, aggregateId);
             _ = CreateScope(tenantId, domain);
             ProjectionKeySegments.Validate(projectionName, nameof(projectionName));
-            if (body is null) throw new ArgumentException("Maintenance attestations are required.");
+            if (body is null || publishFirstOwner && (body.ExpectedHead <= 0 || string.IsNullOrWhiteSpace(body.ExpectedIncarnation)
+                || body.ExpectedPreviousIncarnation is not null)) throw new ArgumentException("Maintenance attestations are required.");
             maintenance = new(operatorId, body.CutoverCommit, body.BackupReference, body.SpecSha256,
                 body.TrafficStopped, body.BackupRestoreVerified, body.DowngradeProhibited, body.WriterInventory);
             if (!maintenance.IsValid) throw new ArgumentException("Maintenance attestations are incomplete.");
@@ -52,9 +60,12 @@ public sealed partial class AdminProjectionRebuildController
         ProjectionSourceGuardQualification? qualification = services.GetService<ProjectionSourceGuardQualification>();
         if (qualification is null)
             return ProblemWithReason(503, "Service Unavailable", "Source guard maintenance is unavailable.", StreamReplayReasonCodes.ServiceUnavailable);
-        ProjectionSourceGuardQualificationResult result = await qualification.QualifyAsync(identity, projectionName,
-            body.ExpectedHead, body.ExpectedIncarnation, maintenance, activate, body.ExpectedPreviousIncarnation, cancellationToken).ConfigureAwait(false);
-        if (result.Qualified || result.ReasonCode == "empty_no_work")
+        ProjectionSourceGuardQualificationResult result = publishFirstOwner
+            ? await qualification.PublishFirstOwnerAsync(identity, projectionName, body.ExpectedHead, body.ExpectedIncarnation,
+                maintenance, cancellationToken).ConfigureAwait(false)
+            : await qualification.QualifyAsync(identity, projectionName, body.ExpectedHead, body.ExpectedIncarnation,
+                maintenance, activate, body.ExpectedPreviousIncarnation, cancellationToken).ConfigureAwait(false);
+        if (result.Qualified || result.ReasonCode is "empty_no_work" or "owner_published")
             return Ok(new ProjectionSourceGuardQualificationResponse(result.Qualified, result.Activated, result.ReasonCode, result.PreservedSequence));
         return ProblemWithReason(result.ReasonCode == "delivery_state_unavailable" ? 503 : 409,
             "Source guard maintenance incomplete", "The inventoried source and selected model could not be qualified.", result.ReasonCode);
