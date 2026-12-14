@@ -13,21 +13,30 @@ internal sealed record ProjectionReplayTransportContext(int Version, string Head
     IReadOnlyDictionary<string, string>? OwnerGenerations, IReadOnlyDictionary<string, string>? OwnerIdentities)
 {
     internal const string HeaderName = "x-hexalith-projection-replay-context";
+    // A distinct version makes older receivers reject first publication instead of running an ordinary replay.
+    private const int FirstOwnerVersion = 3;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? OwnerBindingFingerprint { get; init; }
 
     internal static ProjectionReplayTransportContext? Capture(ProjectionRequest request)
-        => request.RebuildOwnerBindingFingerprint is not null ? CaptureCanonical(request)
+        => request.RebuildFirstOwner || request.RebuildOwnerBindingFingerprint is not null ? CaptureCanonical(request)
             : request.RebuildSourceHeadMessageId is null && request.RebuildOwnerGenerations is null && request.RebuildOwnerIdentities is null
             ? null : new(1, request.RebuildSourceHeadMessageId!, request.RebuildOwnerGenerations, request.RebuildOwnerIdentities);
 
-    internal static bool HasOwners(ProjectionRequest request)
-        => request.RebuildOwnerGenerations is not null || request.RebuildOwnerBindingFingerprint is not null;
+    /// <summary>Both a bound replay and first publication require a coordinated terminal selection.</summary>
+    internal static bool RequiresOwnerSelection(ProjectionRequest request)
+        => request.RebuildFirstOwner || request.RebuildOwnerGenerations is not null || request.RebuildOwnerBindingFingerprint is not null;
 
     internal static ProjectionReplayTransportContext? CaptureCanonical(ProjectionRequest request)
     {
+        if (request.RebuildFirstOwner)
+        {
+            if (string.IsNullOrWhiteSpace(request.RebuildSourceHeadMessageId) || BindingFingerprint(request) is not null)
+                throw new JsonException();
+            return new(FirstOwnerVersion, Digest(request.RebuildSourceHeadMessageId), null, null);
+        }
         if (request.RebuildSourceHeadMessageId is null && request.RebuildOwnerGenerations is null
             && request.RebuildOwnerIdentities is null && request.RebuildOwnerBindingFingerprint is null) return null;
         if (string.IsNullOrWhiteSpace(request.RebuildSourceHeadMessageId)) throw new JsonException();
@@ -41,6 +50,13 @@ internal sealed record ProjectionReplayTransportContext(int Version, string Head
         {
             if (owners.Any(static owner => owner is null)
                 || owners.Select(static owner => owner.ProjectionName).Distinct(StringComparer.Ordinal).Count() != owners.Count) return false;
+            if (request.RebuildFirstOwner)
+                return BindingFingerprint(request) is null && owners is [{ } owner]
+                    && request.NativeSourceProof is { HeadSequence: > 0, Erased: false, RetainedFloor: 1 } head
+                    && owner.TenantId == request.TenantId && owner.Domain == request.Domain && owner.AggregateId == request.AggregateId
+                    && owner.OwnerGeneration == head.SourceIncarnation && owner.AppliedSequence == head.HeadSequence
+                    && owner.MessageId == head.HeadMessageId && owner.BatchId == head.HeadMessageId
+                    && ReadModelOwnerSelectionMetadata.IsRebuildReceipt(owner.ReceiptProjectionName);
             string? expected = BindingFingerprint(request);
             return expected is not null && expected == ComputeBindings(
                 owners.ToDictionary(static owner => owner.ProjectionName, static owner => owner.OwnerGeneration, StringComparer.Ordinal),
@@ -74,14 +90,16 @@ internal sealed record ProjectionReplayTransportContext(int Version, string Head
 
     internal ProjectionDispatchRequest Apply(ProjectionDispatchRequest request)
     {
-        if (Version == 2)
+        if (Version is 2 or FirstOwnerVersion)
         {
             if (request?.Request is null || request.ProjectionTypes is null || string.IsNullOrWhiteSpace(request.DispatchId)
                 || HeadMessageId != Digest(request.DispatchId) || OwnerGenerations is not null || OwnerIdentities is not null
+                || Version == FirstOwnerVersion && (OwnerBindingFingerprint is not null || request.ProjectionTypes.Count != 1
+                    || request.RebuildTransport is not null || request.Request.NativeSourceProof?.HeadMessageId != request.DispatchId)
                 || OwnerBindingFingerprint is not null && !ValidDigest(OwnerBindingFingerprint)) throw new JsonException();
             ValidateRoutes(request);
             return request with { Request = request.Request with { RebuildSourceHeadMessageId = request.DispatchId,
-                RebuildOwnerGenerations = null, RebuildOwnerIdentities = null,
+                RebuildFirstOwner = Version == FirstOwnerVersion, RebuildOwnerGenerations = null, RebuildOwnerIdentities = null,
                 RebuildOwnerBindingFingerprint = OwnerBindingFingerprint } };
         }
         if (request?.Request is null || request.ProjectionTypes is null
@@ -94,7 +112,7 @@ internal sealed record ProjectionReplayTransportContext(int Version, string Head
                     || string.IsNullOrWhiteSpace(generation) || !OwnerIdentities.TryGetValue(route, out string? owner)
                     || string.IsNullOrWhiteSpace(owner)))) throw new JsonException();
         return request with { Request = request.Request with { RebuildSourceHeadMessageId = HeadMessageId,
-            RebuildOwnerGenerations = OwnerGenerations, RebuildOwnerIdentities = OwnerIdentities, RebuildOwnerBindingFingerprint = null } };
+            RebuildFirstOwner = false, RebuildOwnerGenerations = OwnerGenerations, RebuildOwnerIdentities = OwnerIdentities, RebuildOwnerBindingFingerprint = null } };
     }
 
     private static void ValidateRoutes(ProjectionDispatchRequest request)

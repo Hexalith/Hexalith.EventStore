@@ -37,6 +37,7 @@ internal sealed partial class GuardedTailProductionHarness : IDisposable
     internal List<long> ReturnedSequences { get; } = [];
     internal List<(long After, long Head, int PageSize)> Ranges { get; } = [];
     internal List<GuardedTailProjectionHandler> Handlers { get; } = [];
+    internal IProjectionLifecycleGateway Lifecycle => _lifecycle;
     internal IEventPayloadProtectionService Protection { get; } = Substitute.For<IEventPayloadProtectionService>();
     internal int ProtectedReads { get; private set; }
     internal EventEnvelope[] Events { get; private set; }
@@ -343,7 +344,7 @@ internal sealed partial class GuardedTailProductionHarness : IDisposable
     internal static async Task<GuardedTailProductionHarness> CreateAsync(int head, int baseSequence, int routeCount = 1,
         string handlerSemantics = "single-event-v1", bool sharedLastRoute = false, int receiptLimit = 256,
         bool unguardedLastRoute = false, bool extraDomain = false, int manifestLimit = 1_048_576, bool productionScheduler = false, int transitionAttempts = 8,
-        string ownerGeneration = "generation-1", bool mixedReplay = false)
+        string ownerGeneration = "generation-1", bool mixedReplay = false, bool ordinaryFirstRoute = false)
     {
         var result = new GuardedTailProductionHarness(head, baseSequence, routeCount, handlerSemantics, sharedLastRoute, receiptLimit, unguardedLastRoute, extraDomain, manifestLimit, productionScheduler, transitionAttempts, mixedReplay);
         if (ownerGeneration != "generation-1")
@@ -362,26 +363,37 @@ internal sealed partial class GuardedTailProductionHarness : IDisposable
                 continue;
             }
             EventEnvelope last = result.Events[baseSequence - 1];
-            var selected = new ProjectionOwnerSelection(1, result.Identity.TenantId, result.Identity.Domain, result.Identity.AggregateId,
-                route, "owner-1", ownerGeneration, baseSequence, last.MessageId, last.MessageId, "version-" + baseSequence);
-            var model = new GuardedTailModel(baseSequence, selected.FreshnessVersion, selected);
             string key = result.Identity.ActorId + ":" + route;
-            var batch = new ReadModelBatch(new("models", result.Identity.TenantId, result.Identity.Domain, result.Identity.AggregateId, route, last.MessageId),
-            [ReadModelBatchOperation.Write(key, model, ReadModelBatchConcurrency.LastWrite), ReadModelBatchOperation.Write(key + "-index", model, ReadModelBatchConcurrency.LastWrite)]) { OwnerSelection = selected };
-            if (!(await result.Models.ExecuteAsync(batch).ConfigureAwait(false)).IsSuccess) throw new InvalidOperationException("Fixture seed failed.");
-            ProjectionOwnerProof owner = (await result.Models.ReadOwnerProofAsync(new(result.Identity.TenantId, result.Identity.Domain,
-                result.Identity.AggregateId, route, result.Catalog.CatalogFingerprint), new("models", route)).ConfigureAwait(false)).Proof!;
+            ProjectionOwnerProof? owner = null;
+            if (ordinaryFirstRoute && route == result.Catalog.OrdinaryProjectionTypes[0])
+            {
+                result.Handlers[0].ReplayGenerationOverride = source.SourceIncarnation;
+                result.Handlers[0].ContentFreeRebuildCompletion = true;
+                if (!await result.Models.TrySaveAsync("models", key + "-index", new { Count = baseSequence },
+                    string.Empty).ConfigureAwait(false)) throw new InvalidOperationException("Ordinary fixture seed failed.");
+            }
+            else
+            {
+                var selected = new ProjectionOwnerSelection(1, result.Identity.TenantId, result.Identity.Domain, result.Identity.AggregateId,
+                    route, "owner-1", ownerGeneration, baseSequence, last.MessageId, last.MessageId, "version-" + baseSequence);
+                var model = new GuardedTailModel(baseSequence, selected.FreshnessVersion, selected);
+                var batch = new ReadModelBatch(new("models", result.Identity.TenantId, result.Identity.Domain, result.Identity.AggregateId, route, last.MessageId),
+                [ReadModelBatchOperation.Write(key, model, ReadModelBatchConcurrency.LastWrite), ReadModelBatchOperation.Write(key + "-index", model, ReadModelBatchConcurrency.LastWrite)]) { OwnerSelection = selected };
+                if (!(await result.Models.ExecuteAsync(batch).ConfigureAwait(false)).IsSuccess) throw new InvalidOperationException("Fixture seed failed.");
+                owner = (await result.Models.ReadOwnerProofAsync(new(result.Identity.TenantId, result.Identity.Domain,
+                    result.Identity.AggregateId, route, result.Catalog.CatalogFingerprint), new("models", route)).ConfigureAwait(false)).Proof!;
+            }
             ProjectionDeliveryFingerprintHistory history = ProjectionDeliveryFingerprint.ComputeHistory(result.Identity, route, wire);
             ProjectionDeliveryReceipt[] receipts = [.. history.Events.TakeLast(receiptLimit).Select(static item => new ProjectionDeliveryReceipt(item.SequenceNumber,
                 item.MessageId, item.EventFingerprint, item.PrefixFingerprint))];
-            bool guarded = result.Catalog.SourceGuardCapabilities.TryGetValue(route, out ProjectionSourceGuardCapability? descriptor);
+            bool guarded = result.Catalog.SourceGuardCapabilities.TryGetValue(route, out ProjectionSourceGuardCapability? descriptor) && owner is not null;
             result.Rows[route] = ProjectionDeliveryState.CreateEmpty(result.Identity, route, history.InitialFingerprint, DateTimeOffset.UtcNow) with
             {
                 SchemaVersion = guarded ? 2 : 1, GuardEvidenceVersion = guarded ? 1 : null,
                 LastDeliveredSequence = baseSequence, LastCompletedMessageId = last.MessageId,
                 CompletedPrefixFingerprint = history.PrefixFingerprint, CompletedReceipts = receipts, FirstRetainedSequence = receipts[0].SequenceNumber,
                 CompletedMessageIdDigests = [.. wire.Select(static item => Convert.ToBase64String(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(item.MessageId!))))],
-                GuardEvidence = guarded ? new(source, result.Catalog.CatalogFingerprint, descriptor!.HandlerSemantics, owner, 1) : null,
+                GuardEvidence = guarded ? new(source, result.Catalog.CatalogFingerprint, descriptor!.HandlerSemantics, owner!, 1) : null,
             };
         }
         return result;
@@ -544,7 +556,8 @@ internal sealed partial class GuardedTailProductionHarness : IDisposable
         INamedProjectionRouteCatalog catalogs = Substitute.For<INamedProjectionRouteCatalog>();
         catalogs.Current.Returns(new NamedProjectionRouteCatalogSnapshot([catalog ?? Catalog]));
         return new(states, catalogs, _actors, Options.Create(new EventStoreActorOptions()), _history,
-            _lifecycle, _owners, Options.Create(new ProjectionDeliveryIdempotencyOptions()), Clock);
+            _lifecycle, _owners, Options.Create(new ProjectionDeliveryIdempotencyOptions()), Clock,
+            new DaprProjectionSourceGuardTransport(_invocation, SubstituteClients()));
     }
 
     internal Task<ProjectionOwnerProofResult> ReadOnFreshReplicaAsync(string action, string route, string? fingerprint = null)

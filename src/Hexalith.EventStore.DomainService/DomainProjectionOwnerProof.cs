@@ -33,10 +33,10 @@ public static class DomainProjectionOwnerProof
                 || headMessageId is not null && selection.MessageId != headMessageId
                 || !ReadModelOwnerSelectionMetadata.IsRebuildReceipt(selection.ReceiptProjectionName) || !request.ProjectionTypes.Contains(selection.ProjectionName, StringComparer.Ordinal)))
         {
-            if (!ProjectionReplayTransportContext.HasOwners(request.Request)) return batch;
+            if (!ProjectionReplayTransportContext.RequiresOwnerSelection(request.Request)) return batch;
             throw new ArgumentException("A replay selection is missing from the complete immutable manifest.");
         }
-        if (ProjectionReplayTransportContext.HasOwners(request.Request)
+        if (ProjectionReplayTransportContext.RequiresOwnerSelection(request.Request)
             && (headMessageId is null || selections.Length != enrolled.Length
                 || !ProjectionReplayTransportContext.MatchesOwners(request.Request, selections)
                 || batch.Operations.Any(static operation => operation.Concurrency.Mode != ReadModelBatchConcurrencyMode.ExpectedETag)))
@@ -44,11 +44,30 @@ public static class DomainProjectionOwnerProof
         var bound = new ReadModelBatch(batch.Scope, batch.Operations) { OwnerSelections = selections,
             DiscoverableRecovery = batch.DiscoverableRecovery, RecoveryRequestDigest = batch.RecoveryRequestDigest };
         _ = ReadModelOwnerSelectionMetadata.FromCoordinatedBatch(bound);
+        if (request.Request.RebuildFirstOwner)
+            RequireFirstOwnerBatch(request, bound, enrolled.Single().Binding);
         // Ordinary operator rebuilds retain their configured wider manifest profile.
         // Such output remains unqualified for guarded completion without a bounded receipt.
-        if (!ProjectionReplayTransportContext.HasOwners(request.Request)
+        if (!ProjectionReplayTransportContext.RequiresOwnerSelection(request.Request)
             && ReadModelBatchFingerprint.BuildCanonicalManifest(batch).Length > 1_048_576) return batch;
         return bound;
+    }
+
+    /// <summary>Requires a new selection at the registered key alongside conditional updates of the existing model.</summary>
+    internal static void RequireFirstOwnerBatch(ProjectionDispatchRequest request, ReadModelBatch batch, ReadModelOwnerProofBinding binding)
+    {
+        var scope = new ProjectionOwnerProofRequest(request.Request.TenantId, request.Request.Domain, request.Request.AggregateId,
+            request.ProjectionTypes.Single(), request.CatalogFingerprint);
+        string key = binding.ResolveSelectionKey(scope, new AggregateIdentity(scope.TenantId, scope.Domain, scope.AggregateId));
+        ReadModelBatchOperation? selection = batch.Operations.SingleOrDefault(operation => operation.Key == key);
+        if (batch.Scope.StoreName != binding.StoreName || batch.OwnerSelections is not [{ } owner]
+            || owner.ProjectionName != scope.ProjectionName || batch.Operations.Count < 2
+            || selection is not { Kind: ReadModelBatchOperationKind.Write } || selection.Concurrency != ReadModelBatchConcurrency.CreateOnly
+            || ReadModelOwnerSelectionMetadata.Read(selection.CanonicalValue) != owner
+            || batch.Operations.Any(operation => operation.Kind != ReadModelBatchOperationKind.Write
+                || operation.Concurrency.Mode != ReadModelBatchConcurrencyMode.ExpectedETag
+                || operation.Key != key && string.IsNullOrEmpty(operation.Concurrency.ExpectedETag)))
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
     }
 
     /// <summary>New mixed legacy coexistence owners can publish native selections only under the guarded catalog.</summary>

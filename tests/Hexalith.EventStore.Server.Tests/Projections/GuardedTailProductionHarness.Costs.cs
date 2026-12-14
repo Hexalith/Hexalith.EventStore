@@ -139,6 +139,10 @@ internal sealed partial class GuardedTailProductionHarness
                 });
             _lifecycle.BeginRebuildAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .Returns(call => lifecycle.BeginRebuildAsync(new(call.ArgAt<string>(2))));
+            _lifecycle.BeginRebuildPromotionAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(call => lifecycle.BeginRebuildPromotionAsync(new(call.ArgAt<string>(2))));
+            _lifecycle.CompleteRebuildPromotionAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(call => lifecycle.CompleteRebuildPromotionAsync(new(call.ArgAt<string>(2))));
             _lifecycle.CompleteRebuildAsync(Identity, route, Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .Returns(call => lifecycle.CompleteRebuildAsync(new(call.ArgAt<string>(2))));
             Backend.SeedByteStore(ProjectionDeliveryStateKeys.GetStateKey(Identity, route),

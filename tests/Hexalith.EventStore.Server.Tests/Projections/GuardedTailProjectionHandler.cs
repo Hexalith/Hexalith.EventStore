@@ -16,6 +16,7 @@ internal sealed class GuardedTailProjectionHandler(string projection, DaprReadMo
     public string? ReplayGenerationOverride { get; set; }
     public string? ReplayOwnerIdentityOverride { get; set; }
     public string? ReplayMessageIdOverride { get; set; }
+    public bool OmitReplaySelection { get; set; }
     public bool UnconditionalReplay { get; set; }
     public bool ContentFreeRebuildCompletion { get; set; }
     public bool RequireRebuildBeforeEffects { get; set; }
@@ -33,6 +34,9 @@ internal sealed class GuardedTailProjectionHandler(string projection, DaprReadMo
         string key = identity.ActorId + ":" + projection;
         ReadModelEntry<GuardedTailModel> prior = await store.GetAsync<GuardedTailModel>("models", key, cancellationToken).ConfigureAwait(false);
         ReadModelEntry<GuardedTailModel> priorIndex = await store.GetAsync<GuardedTailModel>("models", key + "-index", cancellationToken).ConfigureAwait(false);
+        if (OmitReplaySelection)
+            return new DomainProjectionRebuildPlan("models",
+                [ReadModelBatchOperation.Write(key + "-index", new { Count = last.SequenceNumber }, ReadModelBatchConcurrency.Match(priorIndex.ETag!))]);
         var selected = new ProjectionOwnerSelection(1, identity.TenantId, identity.Domain, identity.AggregateId,
             projection, ReplayOwnerIdentityOverride ?? "owner-1", ReplayGenerationOverride ?? request.RebuildOwnerGenerations?.GetValueOrDefault(projection) ?? "generation-1",
             last.SequenceNumber, ReplayMessageIdOverride ?? last.MessageId!, operationId, "replay-version-" + last.SequenceNumber)

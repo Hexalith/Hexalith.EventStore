@@ -94,6 +94,10 @@ public record ProjectionRequest(
     [JsonIgnore]
     internal string? RebuildSourceHeadMessageId { get; init; }
 
+    /// <summary>Requests a first selection only on the protected, staged full-replay transport.</summary>
+    [JsonIgnore]
+    internal bool RebuildFirstOwner { get; init; }
+
     /// <summary>Gets the admitted selected generations that a guarded immutable replay manifest must preserve.</summary>
     [JsonIgnore]
     internal IReadOnlyDictionary<string, string>? RebuildOwnerGenerations { get; init; }

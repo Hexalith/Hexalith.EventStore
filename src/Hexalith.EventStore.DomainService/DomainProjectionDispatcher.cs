@@ -210,6 +210,9 @@ public static class DomainProjectionDispatcher {
         ProjectionDispatchOptions options,
         DomainProjectionIdentityOptions identityOptions,
         CancellationToken cancellationToken) {
+        ArgumentNullException.ThrowIfNull(dispatchRequest);
+        if (dispatchRequest.Request?.RebuildFirstOwner == true)
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
         DomainProjectionRebuildPreparation preparation = await PrepareRebuildBatchAsync(
                 serviceProvider,
                 dispatchRequest,
@@ -379,7 +382,13 @@ public static class DomainProjectionDispatcher {
         ReadModelBatch? original = guarded is { } route
             ? await DomainProjectionGuardedReplay.ReadAsync(serviceProvider, transportHeader, route.Store, cancellationToken).ConfigureAwait(false)
             : null;
-        if (guarded is not null && original is null && ProjectionReplayTransportContext.HasOwners(transportHeader.Request)
+        if (original is not null && transportHeader.Request.RebuildFirstOwner)
+        {
+            DomainProjectionOwnerProofRegistration registration = serviceProvider.GetServices<DomainProjectionOwnerProofRegistration>()
+                .Single(item => item.Domain == transportHeader.Request.Domain && item.ProjectionType == transportHeader.ProjectionTypes[0]);
+            DomainProjectionOwnerProof.RequireFirstOwnerBatch(transportHeader, original, registration.Binding);
+        }
+        if (guarded is not null && original is null && ProjectionReplayTransportContext.RequiresOwnerSelection(transportHeader.Request)
             && action != DomainProjectionRebuildBatchAction.Stage)
             return FailureForEveryRoute(guarded.Value.Handlers, ProjectionDispatchReasonCodes.DeliveryReconciliationRequired);
         DomainProjectionRebuildPreparation? streamed = original is not null || transportHeader.RebuildTransport is null
@@ -400,7 +409,7 @@ public static class DomainProjectionDispatcher {
             return preparation.Failure;
         }
 
-        if (!ProjectionReplayTransportContext.HasOwners(transportHeader.Request) && preparation.Batch?.OwnerSelections is null)
+        if (!ProjectionReplayTransportContext.RequiresOwnerSelection(transportHeader.Request) && preparation.Batch?.OwnerSelections is null)
             guarded = null;
 
         if (guarded is { } guardedRoute && original is null && preparation.Batch is not null)
@@ -631,6 +640,8 @@ public static class DomainProjectionDispatcher {
 
         ProjectionRequest effectiveRequest = UpcastRequest(serviceProvider, await DomainProjectionNativeSourceAdmission
             .VerifyAsync(serviceProvider, dispatchRequest.Request, cancellationToken).ConfigureAwait(false));
+        if (dispatchRequest.Request.RebuildFirstOwner && effectiveRequest.VerifiedNativeSourceProof is null)
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryRebuildRequired);
         var outcomes = new Dictionary<string, ProjectionDispatchOutcome>(StringComparer.Ordinal);
         var operations = new List<ReadModelBatchOperation>();
         var stagedOperations = new List<ReadModelBatchOperation>();

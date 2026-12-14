@@ -70,7 +70,8 @@ internal static class DomainProjectionNativeSourceAdmission
         // projections: the delivered generation remains unproven and cannot authorize metadata.
         if (!read.IsAuthoritative || read.Stream is null) return original;
         AuthoritativeEventStream source = read.Stream;
-        if (source.NativeProof?.SourceIncarnation != proof.SourceIncarnation || source.Events.Count < original.Events.Length)
+        if (source.NativeProof?.SourceIncarnation != proof.SourceIncarnation || source.Events.Count < original.Events.Length
+            || request.RebuildFirstOwner && source.NativeProof != proof)
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
         // A legitimate append does not change the original cut. Recompute that exact native cut
         // from the authenticated complete stream's raw digests instead of substituting its new head.
