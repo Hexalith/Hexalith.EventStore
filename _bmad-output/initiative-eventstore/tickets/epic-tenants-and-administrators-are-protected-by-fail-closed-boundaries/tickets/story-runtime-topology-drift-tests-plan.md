@@ -3,7 +3,7 @@ title: 'Story 5.8: Runtime Topology Drift Tests'
 type: feature
 ticket: 8
 created: '2026-12-14'
-status: built
+status: in-review
 baseline_revision: '131e078c656b88a717fdda39d31f2eb1360b1993'
 route: full
 route_source: auto
@@ -93,6 +93,14 @@ context:
 - External commits `5cce30835` and `ac807c2c9` landed on `test/tenant-bootstrap-api` after `baseline_revision` (`131e078c656b88a717fdda39d31f2eb1360b1993`); Story 5.8 changes are strictly the untracked files in `tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/` and this plan.
 - Hosted production PostgreSQL Path C1 / Kafka / OpenBao runtime (`production-postgresql-kafka-v1`), Sentry mTLS SPIFFE caller-allow (`mtls-sentry-spiffe-acl`), hosted Platform composition runtime (`platform-hosted-runtime`), and deferred provider runtimes (`deferred-cosmosdb`, `deferred-rabbitmq`, `deferred-servicebus`) remain explicitly reported `Unproven` pending Story 5.7, Story 3.21 Phase B, and AD-26.
 - All 11 verified Pass 1 (`quick`) findings and all 7 verified Pass 2 (`quick`) findings were patched and re-verified; no findings were deferred. Rebased onto fresh branch `feat/runtime-topology-drift-tests` from `origin/main` (`01ccfd101`) and re-verified (`0 Warning(s)`, `0 Error(s)`, `120/120` `TopologyDrift` tests passing).
+
+## Review Status
+
+Story 5.8 remains in review. The topology drift suite is already on `main`. [PR #452](https://github.com/Hexalith/Hexalith.EventStore/pull/452)
+
+The hosted production runtime lane `production-postgresql-kafka-v1` remains **Unproven** pending Story 5.7's exact-profile handoff. The handoff must bind the PostgreSQL Path C1, Kafka, and OpenBao profile to the resolved Platform topology, rendered configuration digests, and same-attempt sidecar and workload observations.
+
+On fresh `origin/main` at `4185df4de65c048508501268cdf72fc3368fc698`, the AppHost Release build reported zero warnings and errors, and all 120 topology drift tests passed with zero skips using local `daprd` 1.19.3 and Redis.
 
 ## Plan Change Log
 
