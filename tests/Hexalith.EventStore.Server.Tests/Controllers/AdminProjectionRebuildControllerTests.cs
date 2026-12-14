@@ -108,6 +108,7 @@ public class AdminProjectionRebuildControllerTests {
 
     [Theory]
     [InlineData("bootstrap")]
+    [InlineData("publish-first-owner")]
     [InlineData("qualify")]
     [InlineData("activate")]
     public async Task SourceMaintenance_AttributableAuthenticatedNonAdministratorCannotChangeAnyEvidence(string action)
@@ -133,6 +134,8 @@ public class AdminProjectionRebuildControllerTests {
         {
             "bootstrap" => await controller.BootstrapSourceProofAsync(Tenant, fixture.Identity.Domain, fixture.Identity.AggregateId,
                 new(1, commit, "verified-backup", ProjectionSourceGuard.ApprovedSpecSha256, true, true), CancellationToken.None),
+            "publish-first-owner" => await controller.PublishFirstOwnerAsync(Tenant, fixture.Identity.Domain, fixture.Identity.AggregateId,
+                route, body, CancellationToken.None),
             "qualify" => await controller.QualifySourceGuardAsync(Tenant, fixture.Identity.Domain, fixture.Identity.AggregateId,
                 route, body, CancellationToken.None),
             _ => await controller.ActivateSourceGuardAsync(Tenant, fixture.Identity.Domain, fixture.Identity.AggregateId,

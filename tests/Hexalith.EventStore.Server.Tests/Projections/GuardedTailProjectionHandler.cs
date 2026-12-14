@@ -16,8 +16,12 @@ internal sealed class GuardedTailProjectionHandler(string projection, DaprReadMo
     public string? ReplayGenerationOverride { get; set; }
     public string? ReplayOwnerIdentityOverride { get; set; }
     public string? ReplayMessageIdOverride { get; set; }
+    public bool OmitReplaySelection { get; set; }
     public bool UnconditionalReplay { get; set; }
     public bool ContentFreeRebuildCompletion { get; set; }
+    public bool ExpiringReplay { get; set; }
+    public bool SeparateGenerationStaging { get; set; }
+    public bool MisplacedSelection { get; set; }
     public bool RequireRebuildBeforeEffects { get; set; }
     public int RebuildPaddingBytes { get; set; }
     public List<string> Dispatches { get; } = [];
@@ -33,6 +37,9 @@ internal sealed class GuardedTailProjectionHandler(string projection, DaprReadMo
         string key = identity.ActorId + ":" + projection;
         ReadModelEntry<GuardedTailModel> prior = await store.GetAsync<GuardedTailModel>("models", key, cancellationToken).ConfigureAwait(false);
         ReadModelEntry<GuardedTailModel> priorIndex = await store.GetAsync<GuardedTailModel>("models", key + "-index", cancellationToken).ConfigureAwait(false);
+        if (OmitReplaySelection)
+            return new DomainProjectionRebuildPlan("models",
+                [ReadModelBatchOperation.Write(key + "-index", new { Count = last.SequenceNumber }, ReadModelBatchConcurrency.Match(priorIndex.ETag!))]);
         var selected = new ProjectionOwnerSelection(1, identity.TenantId, identity.Domain, identity.AggregateId,
             projection, ReplayOwnerIdentityOverride ?? "owner-1", ReplayGenerationOverride ?? request.RebuildOwnerGenerations?.GetValueOrDefault(projection) ?? "generation-1",
             last.SequenceNumber, ReplayMessageIdOverride ?? last.MessageId!, operationId, "replay-version-" + last.SequenceNumber)
@@ -40,10 +47,17 @@ internal sealed class GuardedTailProjectionHandler(string projection, DaprReadMo
         var model = new GuardedTailModel(request.Events.Length, selected.FreshnessVersion, selected)
             { Padding = RebuildPaddingBytes == 0 ? null : new string('p', RebuildPaddingBytes), NativeSourceProof = request.VerifiedNativeSourceProof };
         return new DomainProjectionRebuildPlan("models",
-        [ReadModelBatchOperation.Write(key, model, UnconditionalReplay ? ReadModelBatchConcurrency.LastWrite
-                : prior.Value is null ? ReadModelBatchConcurrency.CreateOnly : ReadModelBatchConcurrency.Match(prior.ETag!)),
+        [ReadModelBatchOperation.Write(MisplacedSelection ? key + "-misplaced" : key, model,
+                UnconditionalReplay ? ReadModelBatchConcurrency.LastWrite
+                    : prior.Value is null ? ReadModelBatchConcurrency.CreateOnly : ReadModelBatchConcurrency.Match(prior.ETag!),
+                ExpiringReplay ? TimeSpan.FromMinutes(1) : null),
             ReadModelBatchOperation.Write(key + "-index", model, UnconditionalReplay ? ReadModelBatchConcurrency.LastWrite
-                : priorIndex.Value is null ? ReadModelBatchConcurrency.CreateOnly : ReadModelBatchConcurrency.Match(priorIndex.ETag!))]);
+                : priorIndex.Value is null ? ReadModelBatchConcurrency.CreateOnly : ReadModelBatchConcurrency.Match(priorIndex.ETag!))])
+        {
+            StagedOperations = SeparateGenerationStaging
+                ? [ReadModelBatchOperation.Write(key + "-temporary", model, ReadModelBatchConcurrency.CreateOnly)]
+                : [],
+        };
     }
 
     public async Task<DomainProjectionRebuildPlan> PrepareStreamedRebuildAsync(ProjectionRequest sourceHeader,

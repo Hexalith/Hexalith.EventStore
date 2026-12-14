@@ -210,6 +210,9 @@ public static class DomainProjectionDispatcher {
         ProjectionDispatchOptions options,
         DomainProjectionIdentityOptions identityOptions,
         CancellationToken cancellationToken) {
+        ArgumentNullException.ThrowIfNull(dispatchRequest);
+        if (dispatchRequest.Request?.RebuildFirstOwner == true)
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
         DomainProjectionRebuildPreparation preparation = await PrepareRebuildBatchAsync(
                 serviceProvider,
                 dispatchRequest,
@@ -379,7 +382,13 @@ public static class DomainProjectionDispatcher {
         ReadModelBatch? original = guarded is { } route
             ? await DomainProjectionGuardedReplay.ReadAsync(serviceProvider, transportHeader, route.Store, cancellationToken).ConfigureAwait(false)
             : null;
-        if (guarded is not null && original is null && ProjectionReplayTransportContext.HasOwners(transportHeader.Request)
+        if (original is not null && transportHeader.Request.RebuildFirstOwner)
+        {
+            DomainProjectionOwnerProofRegistration registration = serviceProvider.GetServices<DomainProjectionOwnerProofRegistration>()
+                .Single(item => item.Domain == transportHeader.Request.Domain && item.ProjectionType == transportHeader.ProjectionTypes[0]);
+            DomainProjectionOwnerProof.RequireFirstOwnerBatch(transportHeader, original, registration.Binding);
+        }
+        if (guarded is not null && original is null && ProjectionReplayTransportContext.RequiresOwnerSelection(transportHeader.Request)
             && action != DomainProjectionRebuildBatchAction.Stage)
             return FailureForEveryRoute(guarded.Value.Handlers, ProjectionDispatchReasonCodes.DeliveryReconciliationRequired);
         DomainProjectionRebuildPreparation? streamed = original is not null || transportHeader.RebuildTransport is null
@@ -400,7 +409,7 @@ public static class DomainProjectionDispatcher {
             return preparation.Failure;
         }
 
-        if (!ProjectionReplayTransportContext.HasOwners(transportHeader.Request) && preparation.Batch?.OwnerSelections is null)
+        if (!ProjectionReplayTransportContext.RequiresOwnerSelection(transportHeader.Request) && preparation.Batch?.OwnerSelections is null)
             guarded = null;
 
         if (guarded is { } guardedRoute && original is null && preparation.Batch is not null)
@@ -426,6 +435,18 @@ public static class DomainProjectionDispatcher {
 
         ReadModelBatchStagingResult stagingResult;
         try {
+            if (transportHeader.Request.RebuildFirstOwner && action == DomainProjectionRebuildBatchAction.Commit)
+            {
+                // Commit never prepares a new plan. Reinstall any missing candidates from the
+                // original manifest before checking the live source again at the receiver.
+                ReadModelBatchStagingResult staged = await stagingStore.StageAsync(preparation.Batch, cancellationToken).ConfigureAwait(false);
+                if (staged.Status is not (ReadModelBatchStagingStatus.Prepared or ReadModelBatchStagingStatus.Committed))
+                    return FailureForEveryRoute(preparation.Handlers, ProjectionDispatchReasonCodes.DeliveryReconciliationRequired);
+                ProjectionRequest verified = await DomainProjectionNativeSourceAdmission.VerifyAsync(serviceProvider,
+                    transportHeader.Request, cancellationToken).ConfigureAwait(false);
+                if (verified.VerifiedNativeSourceProof is null)
+                    return FailureForEveryRoute(preparation.Handlers, ProjectionDispatchReasonCodes.DeliveryRebuildRequired);
+            }
             stagingResult = action switch {
                 DomainProjectionRebuildBatchAction.Stage => await stagingStore
                     .StageAsync(preparation.Batch, cancellationToken)
@@ -443,6 +464,12 @@ public static class DomainProjectionDispatcher {
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             throw;
+        }
+        catch (ProjectionDispatchValidationException exception) when (transportHeader.Request.RebuildFirstOwner
+            && action == DomainProjectionRebuildBatchAction.Commit) {
+            if (exception.ReasonCode == ProjectionDispatchReasonCodes.DeliveryIdentityConflict)
+                await stagingStore.AbortAsync(preparation.Batch, cancellationToken).ConfigureAwait(false);
+            return FailureForEveryRoute(preparation.Handlers, exception.ReasonCode);
         }
         catch (Exception) {
             stagingResult = new ReadModelBatchStagingResult(
@@ -631,6 +658,8 @@ public static class DomainProjectionDispatcher {
 
         ProjectionRequest effectiveRequest = UpcastRequest(serviceProvider, await DomainProjectionNativeSourceAdmission
             .VerifyAsync(serviceProvider, dispatchRequest.Request, cancellationToken).ConfigureAwait(false));
+        if (dispatchRequest.Request.RebuildFirstOwner && effectiveRequest.VerifiedNativeSourceProof is null)
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryRebuildRequired);
         var outcomes = new Dictionary<string, ProjectionDispatchOutcome>(StringComparer.Ordinal);
         var operations = new List<ReadModelBatchOperation>();
         var stagedOperations = new List<ReadModelBatchOperation>();
@@ -653,7 +682,7 @@ public static class DomainProjectionDispatcher {
                 DomainProjectionRebuildPlan plan = await MeasureHandler(rebuildHandler)
                     .PrepareRebuildAsync(
                         DomainProjectionOwnerProof.ForRebuildHandler(serviceProvider, dispatchRequest, identityOptions, handler, effectiveRequest),
-                        dispatchRequest.DispatchId,
+                        ProjectionReplayTransportContext.BatchId(dispatchRequest),
                         cancellationToken)
                     .ConfigureAwait(false);
                 if (storeName is not null && !string.Equals(storeName, plan.StoreName, StringComparison.Ordinal)) {
@@ -726,10 +755,14 @@ public static class DomainProjectionDispatcher {
     {
         try
         {
+            // First publication needs one recoverable conditional manifest for every write.
+            if (request.Request.RebuildFirstOwner && stagedOperations.Count != 0)
+                return new(handlers, null, FailureForEveryRoute(handlers, ProjectionDispatchReasonCodes.UnsupportedCapability));
+
             if (stagedOperations.Any(staged => operations.Any(live => StringComparer.Ordinal.Equals(live.Key, staged.Key))))
                 throw new ArgumentException("Generation values must be disjoint from canonical promotion keys.");
             var batch = new ReadModelBatch(new ReadModelBatchScope(storeName, request.Request.TenantId,
-                request.Request.Domain, request.Request.AggregateId, "rebuild", request.DispatchId), operations)
+                request.Request.Domain, request.Request.AggregateId, "rebuild", ProjectionReplayTransportContext.BatchId(request)), operations)
             { DiscoverableRecovery = discoverableRecovery, RetainManifestForRecovery = discoverableRecovery };
             batch = DomainProjectionOwnerProof.BindRebuildBatch(services, request, batch, identity);
             if (batch.DiscoverableRecovery && batch.OwnerSelections is not null)

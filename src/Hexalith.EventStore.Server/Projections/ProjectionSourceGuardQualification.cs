@@ -19,12 +19,24 @@ namespace Hexalith.EventStore.Server.Projections;
 internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeliveryStateStore states,
     INamedProjectionRouteCatalog catalogs, IActorProxyFactory actors, IOptions<EventStoreActorOptions> actorOptions,
     ProjectionSourceGuardHistoryReader history, IProjectionLifecycleGateway lifecycle,
-    IProjectionSelectedOwnerProofGateway owners, IOptions<ProjectionDeliveryIdempotencyOptions> options, TimeProvider clock)
+    IProjectionSelectedOwnerProofGateway owners, IOptions<ProjectionDeliveryIdempotencyOptions> options, TimeProvider clock,
+    IProjectionSourceGuardTransport transport)
 {
     /// <summary>Hydrates schema2 and, only when explicitly requested, CAS-activates this exact qualified scope.</summary>
-    internal async Task<ProjectionSourceGuardQualificationResult> QualifyAsync(AggregateIdentity identity, string projection,
+    internal Task<ProjectionSourceGuardQualificationResult> QualifyAsync(AggregateIdentity identity, string projection,
         long expectedHead, string expectedIncarnation, ProjectionSourceGuardMaintenance maintenance, bool activate,
         string? expectedPreviousIncarnation = null, CancellationToken cancellationToken = default)
+        => MaintainAsync(identity, projection, expectedHead, expectedIncarnation, maintenance, activate,
+            expectedPreviousIncarnation, false, cancellationToken);
+
+    /// <summary>Publishes an initial full-replay receipt without changing delivery or admitting a guard.</summary>
+    internal Task<ProjectionSourceGuardQualificationResult> PublishFirstOwnerAsync(AggregateIdentity identity, string projection,
+        long expectedHead, string expectedIncarnation, ProjectionSourceGuardMaintenance maintenance, CancellationToken cancellationToken)
+        => MaintainAsync(identity, projection, expectedHead, expectedIncarnation, maintenance, false, null, true, cancellationToken);
+
+    private async Task<ProjectionSourceGuardQualificationResult> MaintainAsync(AggregateIdentity identity, string projection,
+        long expectedHead, string expectedIncarnation, ProjectionSourceGuardMaintenance maintenance, bool activate,
+        string? expectedPreviousIncarnation, bool publishFirstOwner, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(maintenance);
@@ -37,6 +49,10 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
             return new(false, false, "unsupported_capability", 0);
         // Only implemented runtime protocols can be admitted. Qualification never converts a handler.
         NamedProjectionRouteCatalogEntry catalog = matches[0];
+        if (publishFirstOwner && (capability.HandlerSemantics != "full-replay-v1"
+            || catalog.MappedOnlyStreamedProjectionTypes.Contains(projection, StringComparer.Ordinal)
+            || catalog.DispatchVersion != ProjectionDispatchProtocol.Version || catalog.DispatchCapability != ProjectionDispatchProtocol.Capability))
+            return new(false, false, "unsupported_capability", 0);
         options.Value.Validate();
         IAggregateActor source = actors.CreateActorProxy<IAggregateActor>(new ActorId(identity.ActorId), actorOptions.Value.AggregateActorTypeName);
         long preserved = 0;
@@ -47,6 +63,11 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
             ProjectionDeliveryStateReadResult read = await states.ReadAsync(identity, projection, cancellationToken).ConfigureAwait(false);
             ProjectionDeliveryState? original = read.State;
             preserved = original?.LastDeliveredSequence ?? 0;
+            if (publishFirstOwner && (!before.Exists || before.Erased || before.CurrentSequence <= 0
+                || before.CurrentSequence != expectedHead || preserved != expectedHead || read.SourceGuard is not null
+                || string.IsNullOrWhiteSpace(read.Etag) || original is not { SchemaVersion: ProjectionDeliveryState.CurrentSchemaVersion,
+                    GuardEvidenceVersion: null, GuardEvidence: null }))
+                return new(false, false, "checkpoint_drift", preserved);
             if (before.CurrentSequence == 0)
             {
                 if (capability.InitialOwnerProtocol == "aggregate-first-event/v1")
@@ -84,10 +105,19 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
             if (idle.Phase != ProjectionLifecyclePhase.Idle || idle.Revision <= 0)
                 return new(false, false, "delivery_in_progress", preserved);
             ProjectionOwnerProofResult selected = await owners.ReadAsync(identity, catalog, projection, idle, cancellationToken).ConfigureAwait(false);
-            if (selected.Proof is not { } owner || !ProjectionDeliveryIdempotencyCoordinator.ValidOwnerProof(owner, identity, projection)
-                || owner.Selection.AppliedSequence != preserved || owner.Selection.MessageId != original.LastCompletedMessageId)
+            ProjectionOwnerProof? owner = selected.Proof;
+            // A staged candidate can obscure the original missing selection. Only a
+            // digest-matched existing plan may be committed in that case, never prepared.
+            bool resume = selected.ReasonCode == "delivery_reconciliation_required";
+            if (publishFirstOwner ? owner is null && !resume && selected.ReasonCode != "delivery_rebuild_required"
+                : owner is null || !ProjectionDeliveryIdempotencyCoordinator.ValidOwnerProof(owner, identity, projection)
+                    || owner.Selection.AppliedSequence != preserved || owner.Selection.MessageId != original.LastCompletedMessageId)
                 return new(false, false, selected.ReasonCode ?? "delivery_rebuild_required", preserved);
 
+            bool reclaimFirstOwner = !publishFirstOwner && original.SchemaVersion == ProjectionDeliveryState.CurrentSchemaVersion
+                && owner?.Selection is { } selection
+                && selection.BatchId == ProjectionReplayTransportContext.FirstOwnerBatchId(projection, selection.MessageId);
+            List<ProjectionEventDto>? replay = publishFirstOwner || reclaimFirstOwner ? [] : null;
             SourceProof chain = SourceProofCodec.CreateSeed(identity, head.SourceIncarnation);
             SourceProof? atCheckpoint = null;
             string prefix = initial;
@@ -105,6 +135,7 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
                     prefix = ProjectionDeliveryFingerprint.Extend(prefix, eventHash);
                     if (item.SequenceNumber <= preserved)
                     {
+                        replay?.Add(item);
                         string idDigest = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(item.MessageId!)));
                         if (original.CompletedMessageIdDigests![checked((int)item.SequenceNumber - 1)] != idDigest)
                             return new(false, false, "source_conflict", preserved);
@@ -126,7 +157,21 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
                 || await lifecycle.ReadSnapshotAsync(identity, projection, cancellationToken).ConfigureAwait(false) != idle)
                 return new(false, false, "head_changed", preserved);
             ProjectionOwnerProofResult rechecked = await owners.ReadAsync(identity, catalog, projection, idle, cancellationToken).ConfigureAwait(false);
-            if (rechecked.Proof != owner) return new(false, false, rechecked.ReasonCode ?? "delivery_reconciliation_required", preserved);
+            if (publishFirstOwner)
+            {
+                if (rechecked != selected || atCheckpoint != head)
+                    return new(false, false, "delivery_reconciliation_required", preserved);
+                return await PublishBaselineAsync(identity, projection, catalog, source, before, read, idle,
+                    [.. replay!], resume, owner, cancellationToken).ConfigureAwait(false);
+            }
+            if (owner is null || rechecked.Proof != owner) return new(false, false, rechecked.ReasonCode ?? "delivery_reconciliation_required", preserved);
+            // Resolve any lost cleanup before schema 2 makes first publication ineligible.
+            if (reclaimFirstOwner && !await transport.ReclaimReplayAsync(catalog,
+                FirstOwnerRequest(identity, projection, catalog, atCheckpoint, [.. replay!]), cancellationToken).ConfigureAwait(false))
+                return new(false, false, "delivery_reconciliation_required", preserved);
+            if (reclaimFirstOwner && await lifecycle.ReadSnapshotAsync(identity, projection, cancellationToken).ConfigureAwait(false) != idle)
+                return new(false, false, "head_changed", preserved);
+
             var evidence = new ProjectionDeliveryGuardEvidence(atCheckpoint, catalog.CatalogFingerprint,
                 capability.HandlerSemantics, owner, idle.Revision);
             if (original.SchemaVersion == 2 && (original.GuardEvidenceVersion != 1
@@ -190,7 +235,7 @@ internal sealed partial class ProjectionSourceGuardQualification(IProjectionDeli
         catch (ProjectionDeliveryHistoryValidationException exception)
         {
             return new(false, false, exception.Message is "delivery_page_limit_exceeded" or "delivery_byte_limit_exceeded"
-                or "delivery_owner_limit_exceeded" or "delivery_proof_limit_exceeded" or "history_unavailable"
+                or "delivery_owner_limit_exceeded" or "delivery_proof_limit_exceeded" or "history_unavailable" or "delivery_in_progress"
                 ? exception.Message : "source_conflict", preserved);
         }
         catch { return new(false, false, "delivery_state_unavailable", preserved); }

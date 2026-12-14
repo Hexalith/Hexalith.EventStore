@@ -52,10 +52,19 @@ internal static class DomainProjectionGuardedReplay
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.MalformedOutcome);
         }
 
+        if (request.Request.RebuildFirstOwner && (request.ProjectionTypes.Count != 1 || request.RebuildTransport is not null
+            || request.Request.RebuildSourceErased || request.Request.RebuildSourceHeadMessageId != request.DispatchId
+            || request.Request.NativeSourceProof is not { HeadSequence: > 0 and <= 10_000, RetainedFloor: 1, Erased: false } head
+            || head.HeadMessageId != request.DispatchId || head.HeadSequence != request.Request.RebuildSourceHeadSequence
+            || head.HeadSequence != request.Request.Events.LongLength || request.Request.RebuildOwnerGenerations is not null
+            || request.Request.RebuildOwnerIdentities is not null || request.Request.RebuildOwnerBindingFingerprint is not null))
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
         if (request.Request.RebuildSourceHeadSequence == 0) return null;
         DomainProjectionEvolutionAdmission.RequireLegacy(request.Request);
         DomainProjectionOwnerProofRegistration[] enrolled = [.. services.GetServices<DomainProjectionOwnerProofRegistration>()
             .Where(item => item.Domain == request.Request.Domain && request.ProjectionTypes.Contains(item.ProjectionType, StringComparer.Ordinal))];
+        if (request.Request.RebuildFirstOwner && enrolled is not [{ Capability.HandlerSemantics: "full-replay-v1" }])
+            throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
         if (enrolled.Length == 0) return null;
         options.Validate();
         identity.Validate();
@@ -79,13 +88,18 @@ internal static class DomainProjectionGuardedReplay
                 throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
             return null;
         }
-        if (request.Request.RebuildSourceHeadMessageId is not null && !ProjectionReplayTransportContext.HasOwners(request.Request))
+        // The native head is the guarded dispatch identity. A lost private header must not
+        // turn this staged operation into an unguarded candidate for the same batch.
+        if ((request.Request.RebuildSourceHeadMessageId is not null || request.Request.NativeSourceProof?.HeadMessageId == request.DispatchId)
+            && !ProjectionReplayTransportContext.RequiresOwnerSelection(request.Request))
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedCapability);
         if (request.ProjectionTypes.Count == 0 || request.ProjectionTypes.Distinct(StringComparer.Ordinal).Count() != request.ProjectionTypes.Count
             || selected.Length != request.ProjectionTypes.Count || enrolled.Length != selected.Length
             || enrolled.GroupBy(static item => item.ProjectionType, StringComparer.Ordinal).Any(static group => group.Count() != 1)
             || enrolled.Any(static item => !item.Capability.IsSupported)
             || selected.Any(static handler => handler is not IAsyncDomainProjectionRebuildHandler)
+            || request.Request.RebuildFirstOwner && selected is not [IAsyncDomainProjectionRebuildHandler
+                { RebuildSemantics: DomainProjectionRebuildSemantics.FullReplay, OrdinaryDeliveryEnabled: true }]
             || enrolled.Any(item => !DomainProjectionOwnerProof.SupportsEnrollment(services, item))
             || ProjectionRouteCatalogFingerprint.Compute(identity.AppId, identity.ServiceVersion,
                 DomainProjectionOwnerProof.BindRoutes(services, all.Where(handler => handler.Domain == request.Request.Domain)
@@ -112,7 +126,7 @@ internal static class DomainProjectionGuardedReplay
             if (store is IReadModelRecoveryScopeStore discoverable)
             {
                 ReadModelBatch? prepared = await discoverable.ReadPreparedRecoveryBatchAsync(
-                    new(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", request.DispatchId), cancellationToken).ConfigureAwait(false);
+                    new(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", ProjectionReplayTransportContext.BatchId(request)), cancellationToken).ConfigureAwait(false);
                 if (prepared is not null)
                 {
                     if (prepared.OwnerSelections is not { Count: > 0 } selected
@@ -125,17 +139,19 @@ internal static class DomainProjectionGuardedReplay
             byte[]? orphan = (await store.GetAsync<byte[]>(storeName, DomainProjectionRebuildTransport.Key(request, -2),
                 cancellationToken).ConfigureAwait(false)).Value;
             if (orphan is null) return null;
+            if (request.Request.RebuildFirstOwner && !orphan.AsSpan().StartsWith(ManifestTag))
+                throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
             // The first write is already the entire immutable plan. Recover its owners
             // from those bytes; never invoke preparation against a possibly advanced model.
             ReadModelBatch recovered;
             try
             {
                 recovered = ReadModelBatchManifestCodec.DecodeCoordinated(OriginalManifest(orphan, RequestDigest(request)),
-                    new(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", request.DispatchId));
+                    new(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", ProjectionReplayTransportContext.BatchId(request)));
                 if (recovered.OwnerSelections is not { Count: > 0 } owners || owners.Count != request.ProjectionTypes.Count
                     || owners.Any(owner => !request.ProjectionTypes.Contains(owner.ProjectionName, StringComparer.Ordinal)
                         || owner.AppliedSequence != request.Request.RebuildSourceHeadSequence || owner.MessageId != request.DispatchId
-                        || owner.BatchId != request.DispatchId || !ReadModelOwnerSelectionMetadata.IsRebuildReceipt(owner.ReceiptProjectionName))
+                        || owner.BatchId != ProjectionReplayTransportContext.BatchId(request) || !ReadModelOwnerSelectionMetadata.IsRebuildReceipt(owner.ReceiptProjectionName))
                     || !ProjectionReplayTransportContext.MatchesOwners(request.Request, owners))
                     throw new ArgumentException("The original plan does not match its admitted owners.");
             }
@@ -146,8 +162,8 @@ internal static class DomainProjectionGuardedReplay
         }
         if (reference.Owners is not { Length: > 0 }
             || JsonSerializer.SerializeToUtf8Bytes(reference, JsonSerializerOptions.Web).Length > 16_384
-            || reference.Version is not (1 or 2 or 3)
-            || ProjectionReplayTransportContext.HasOwners(request.Request)
+            || reference.Version is not (1 or 2 or 3) || request.Request.RebuildFirstOwner && reference.Version == 1
+            || ProjectionReplayTransportContext.RequiresOwnerSelection(request.Request)
                 && !ProjectionReplayTransportContext.MatchesOwners(request.Request, reference.Owners)
             || reference.RequestDigest != (reference.Version == 1 ? LegacyRequestDigest(request, reference.Owners) : RequestDigest(request)))
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
@@ -155,7 +171,7 @@ internal static class DomainProjectionGuardedReplay
         {
             ReadModelBatch? prepared = store is IReadModelRecoveryScopeStore discoverable
                 ? await discoverable.ReadPreparedRecoveryBatchAsync(new(storeName, request.Request.TenantId,
-                    request.Request.Domain, request.Request.AggregateId, "rebuild", request.DispatchId), cancellationToken).ConfigureAwait(false) : null;
+                    request.Request.Domain, request.Request.AggregateId, "rebuild", ProjectionReplayTransportContext.BatchId(request)), cancellationToken).ConfigureAwait(false) : null;
             if (prepared is null) throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryReconciliationRequired);
             if (!prepared.DiscoverableRecovery || prepared.RecoveryRequestDigest != reference.RequestDigest
                 || ReadModelBatchFingerprint.ComputeFromManifest(ReadModelBatchFingerprint.BuildCanonicalManifest(prepared)) != reference.Fingerprint
@@ -167,7 +183,7 @@ internal static class DomainProjectionGuardedReplay
             cancellationToken).ConfigureAwait(false)).Value;
         if (bytes is null) throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryReconciliationRequired);
         ReadModelBatch batch = ReadModelBatchManifestCodec.Decode(OriginalManifest(bytes, RequestDigest(request)),
-            new(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", request.DispatchId),
+            new(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", ProjectionReplayTransportContext.BatchId(request)),
             null, reference.Owners, reference.Fingerprint);
         return batch;
     }
@@ -254,7 +270,7 @@ internal static class DomainProjectionGuardedReplay
             || !ProjectionReplayTransportContext.MatchesOwners(request.Request, reference.Owners)
             || store is not IReadModelRecoveryScopeStore recovery || store is not IReadModelOwnerProofStore proofs)
             return false;
-        var scope = new ReadModelBatchScope(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", request.DispatchId);
+        var scope = new ReadModelBatchScope(storeName, request.Request.TenantId, request.Request.Domain, request.Request.AggregateId, "rebuild", ProjectionReplayTransportContext.BatchId(request));
         if ((await recovery.ReadRecoveryDecisionAsync(scope, reference.Fingerprint, token).ConfigureAwait(false)).Status != ReadModelBatchStagingStatus.Committed)
             return false;
         foreach (ProjectionOwnerSelection owner in reference.Owners)
@@ -274,7 +290,7 @@ internal static class DomainProjectionGuardedReplay
         ProjectionDispatchOptions options, DomainProjectionIdentityOptions identity, CancellationToken cancellationToken)
     {
         var guarded = Resolve(services, completed, options, identity);
-        if (guarded is null || completed.Request.Events.Length != 0 || completed.RebuildTransport is not null
+        if (guarded is null || !completed.Request.RebuildFirstOwner && completed.Request.Events.Length != 0 || completed.RebuildTransport is not null
             || completed.Request.RebuildSourceHeadSequence is not > 0
             || completed.Request.RebuildSourceHeadMessageId != completed.DispatchId) return false;
         IReadModelStore store = services.GetRequiredService<IReadModelStore>();
@@ -285,8 +301,11 @@ internal static class DomainProjectionGuardedReplay
         ReadModelEntry<DomainProjectionReplayManifest> reference = await store.GetAsync<DomainProjectionReplayManifest>(guarded.Value.Store,
             referenceKey, cancellationToken).ConfigureAwait(false);
         if (reference.Value is null)
-            return (await store.GetAsync<byte[]>(guarded.Value.Store, manifestKey, cancellationToken).ConfigureAwait(false)).Value is null;
+            return !completed.Request.RebuildFirstOwner
+                && (await store.GetAsync<byte[]>(guarded.Value.Store, manifestKey, cancellationToken).ConfigureAwait(false)).Value is null;
         DomainProjectionReplayManifest original = reference.Value;
+        if (completed.Request.RebuildFirstOwner && (original.Version == 1 || original.RequestDigest != RequestDigest(completed)))
+            return false;
         if (original.Version is not (1 or 2 or 3) || original.Owners.Length != completed.ProjectionTypes.Count
             || original.Owners.Select(static owner => owner.ProjectionName).Distinct(StringComparer.Ordinal).Count() != original.Owners.Length)
             return false;
@@ -295,7 +314,7 @@ internal static class DomainProjectionGuardedReplay
         {
             if (!completed.ProjectionTypes.Contains(owner.ProjectionName, StringComparer.Ordinal)
                 || owner.AppliedSequence != completed.Request.RebuildSourceHeadSequence || owner.MessageId != completed.DispatchId
-                || owner.BatchId != completed.DispatchId || !ReadModelOwnerSelectionMetadata.IsRebuildReceipt(owner.ReceiptProjectionName)) return false;
+                || owner.BatchId != ProjectionReplayTransportContext.BatchId(completed) || !ReadModelOwnerSelectionMetadata.IsRebuildReceipt(owner.ReceiptProjectionName)) return false;
             DomainProjectionOwnerProofRegistration enrolled = services.GetServices<DomainProjectionOwnerProofRegistration>()
                 .Single(item => item.Domain == completed.Request.Domain && item.ProjectionType == owner.ProjectionName);
             ProjectionOwnerProofResult selected = await proofs.ReadOwnerProofAsync(new(completed.Request.TenantId, completed.Request.Domain,
@@ -306,7 +325,7 @@ internal static class DomainProjectionGuardedReplay
         // original cleanup work until both owning stores prove reclamation, even
         // for a terminal retry whose guarded replay manifest was already removed.
         var batchScope = new ReadModelBatchScope(guarded.Value.Store, completed.Request.TenantId,
-            completed.Request.Domain, completed.Request.AggregateId, "rebuild", completed.DispatchId);
+            completed.Request.Domain, completed.Request.AggregateId, "rebuild", ProjectionReplayTransportContext.BatchId(completed));
         if (original.Version == 3)
         {
             // The SDK owns and retires the only private manifest. Its same-key terminal
