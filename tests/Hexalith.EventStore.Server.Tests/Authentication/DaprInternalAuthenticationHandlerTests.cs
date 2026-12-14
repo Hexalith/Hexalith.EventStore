@@ -509,6 +509,8 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
 
         using HttpResponseMessage submitResponse = await client.SendAsync(submitRequest, TestContext.Current.CancellationToken);
         submitResponse.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        _ = await commandRouter.Received(1).RouteCommandAsync(
+            Arg.Is<SubmitCommand>(submitted => submitted.MessageId == message), Arg.Any<CancellationToken>());
         Uri location = submitResponse.Headers.Location.ShouldNotBeNull();
         location.AbsolutePath.ShouldBe($"/api/v1/commands/status/workload/tenant-a/{message}");
 
@@ -1180,9 +1182,10 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
                 // This legacy HTTP authentication suite isolates catalog activation through the existing
                 // friend-only handler seam; the complete authorization/logging/validation pipeline still runs.
                 services.RemoveAll<MediatR.IRequestHandler<Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommand, Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommandResult>>();
-                services.AddScoped<MediatR.IRequestHandler<Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommand, Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommandResult>>(_ =>
+                // Honor per-host router overrides while keeping submission reads separate from the polling store.
+                services.AddScoped<MediatR.IRequestHandler<Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommand, Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommandResult>>(provider =>
                     new Hexalith.EventStore.Server.Pipeline.SubmitCommandHandler(StatusStore,
-                        Substitute.For<ICommandArchiveStore>(), CommandRouter,
+                        Substitute.For<ICommandArchiveStore>(), provider.GetRequiredService<ICommandRouter>(),
                         Microsoft.Extensions.Logging.Abstractions.NullLogger<Hexalith.EventStore.Server.Pipeline.SubmitCommandHandler>.Instance));
             });
         }

@@ -108,6 +108,14 @@ public class AspireContractTestFixture : IAsyncLifetime {
                 .CreateAsync<Projects.Hexalith_EventStore_AppHost>()
                 .ConfigureAwait(false);
 
+            // The Tenants public API validates the same test bearer as EventStore,
+            // but reads its Development key from the EventStore configuration section.
+            ProjectResource? tenantsApi = _builder.Resources.OfType<ProjectResource>()
+                .SingleOrDefault(static resource => resource.Name == "tenants-api");
+            tenantsApi?.Annotations.Add(new EnvironmentCallbackAnnotation(
+                static context => context.EnvironmentVariables["EventStore__Authentication__SigningKey"] =
+                    TestJwtTokenGenerator.SigningKey));
+
             // Task 1.2: Configure test logging -- Debug for app, Warning for Aspire infrastructure.
             _ = _builder.Services.AddLogging(logging => {
                 _ = logging.SetMinimumLevel(LogLevel.Debug);
