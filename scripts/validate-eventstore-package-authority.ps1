@@ -56,9 +56,9 @@ try {
     # Canonical UTF-8/LF hashes accept ordinary Git CRLF checkouts while still
     # rejecting every source-content change before delegation.
     $null = Read-EventStoreCanonicalAuthority -Path $authority -ExpectedSha256 (
-        'b1c62ba6bc34d12550a2550b25bf5e769ca444e9984dbc60ffb21cc89be233c2')
+        '10b2feea77b4a7b9f51c202f534ceda3f89d22801866bee1321d807f2a20b586')
     $null = Read-EventStoreCanonicalAuthority -Path $companion -ExpectedSha256 (
-        '3c0d98f77b6fbdc627faf2c3b738ce57376e01a955d01945ccf2be0433e4734d')
+        'ab1f19d5aa734936e1004f55002854257526c9706a7d082f52d461ac91362fb8')
 
     # Exact retained inventories can exceed the OS per-argument length limit.
     # Transport structured arguments outside the checkout, preserving array membership.
