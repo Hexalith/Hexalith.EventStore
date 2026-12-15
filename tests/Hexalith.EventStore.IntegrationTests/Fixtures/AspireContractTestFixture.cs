@@ -111,6 +111,14 @@ public class AspireContractTestFixture : IAsyncLifetime {
                 .CreateAsync<Projects.Hexalith_EventStore_AppHost>()
                 .ConfigureAwait(false);
 
+            // The Tenants public API validates the same test bearer as EventStore,
+            // but reads its Development key from the EventStore configuration section.
+            ProjectResource? tenantsApi = _builder.Resources.OfType<ProjectResource>()
+                .SingleOrDefault(static resource => resource.Name == "tenants-api");
+            tenantsApi?.Annotations.Add(new EnvironmentCallbackAnnotation(
+                static context => context.EnvironmentVariables["EventStore__Authentication__SigningKey"] =
+                    TestJwtTokenGenerator.SigningKey));
+
             // A disposable qualification run may exercise the real projection publisher through
             // Dapr without changing the shipped AppHost or its Development default.
             if (UsePubSubProjectionTransport)

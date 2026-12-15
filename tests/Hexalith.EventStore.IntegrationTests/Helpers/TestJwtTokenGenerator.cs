@@ -29,7 +29,8 @@ public static class TestJwtTokenGenerator {
         string? issuer = null,
         string? audience = null,
         string? role = null,
-        string algorithm = SecurityAlgorithms.HmacSha256Signature) {
+        string algorithm = SecurityAlgorithms.HmacSha256Signature,
+        string? platformPermission = null) {
         var claims = new List<Claim>
         {
             new("sub", subject),
@@ -53,6 +54,10 @@ public static class TestJwtTokenGenerator {
 
         if (role is not null) {
             claims.Add(new Claim("role", role));
+        }
+
+        if (platformPermission is not null) {
+            claims.Add(new Claim("eventstore:permission", platformPermission));
         }
 
         DateTime expiresAt = expires ?? DateTime.UtcNow.AddHours(1);
