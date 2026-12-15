@@ -10,7 +10,7 @@
       "rollForward": false
     },
     "hexalith.eventstore.admin.cli": {
-      "version": "6.0.0",
+      "version": "7.0.1",
       "commands": [
         "eventstore-admin"
       ],
