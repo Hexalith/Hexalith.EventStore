@@ -9,7 +9,7 @@ context:
   - _bmad-output/initiative-eventstore/architecture-eventstore/architecture-eventstore.md
   - docs/architecture/candidates/eventstore-postgresql-state-stores.yaml
   - docs/architecture/candidates/eventstore-invocation-delivery-policies.yaml
-after: [16, 17]
+after: [16, 17, "7.23"]
 refined: false
 hitl: false
 risk: high
@@ -20,6 +20,15 @@ risk: high
 ## Description
 
 An authorized human can read recent stream activity for one tenant through the existing Admin Server API while Admin boots and operates without a state store. EventStore owns the bounded activity read and supplies a separate readiness operation.
+
+## Approved decisions
+
+The requester approved the EventStore and Security recommendation for the 5.18 fixture. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
+
+- **EventStore** — Keep the existing Admin activity API and read the bounded index via `GET /internal/admin/v1/streams/activity` on `eventstore`. Return canonical stream identity, last observed sequence and UTC activity, and attributable event count, snapshot and stream status. Represent unknown values explicitly. Include the UTC observation, source status, age when stale, partial coverage and tenant-filtered paging metadata. For the fixture, verify 50 rows by default, 100 maximum, a 1,000-entry index cap, a 128 KiB response cap and a two-second invocation deadline. Use a trusted source observation to verify the proposed freshness limits of five minutes for current data and 24 hours for stale data. An available source can return an empty page. Missing or unreadable data and timeouts return `503`. A malformed owner response returns `502`.
+- **Security** — Permit only the two literal GETs from `eventstore-admin` to `eventstore` under default deny in the `eventstore-review` namespace and `eventstore-review.invalid` trust domain for the fixture. Verify the AD-28 app channel independently at the receiver. For activity, prefer a trusted-issuer AD-10 bearer for the EventStore audience when the login flow supports it and Admin can independently authenticate the request. Otherwise use approved issuer-backed AD-29 delegation. Both apps require a verified human, Admin ReadOnly or higher, `admin:streams:activity:read` and authority for one explicit canonical tenant. Apply effective domain and resource restrictions before sorting, counting or paging. Recheck each row before serialization and bind the five-minute continuation to caller authority, query, tenant and filters. Strip inbound routing, scope-override and Dapr control headers. Return `Cache-Control: no-store` and sanitized errors with a correlation ID. Invalid input returns `400`, absent or invalid credentials return `401`, and denied authority returns `403`.
+- **Readiness** — Probe `GET /internal/admin/v1/ready` with a one-second deadline and an AD-36 assertion for `eventstore-admin`, audience `eventstore`, operation `admin:ready` and a maximum 120-second lifetime. The owner returns status only from existing readiness observations and touches zero probe keys. A missing, denied, unhealthy or timed-out dependency makes Admin return `503`. `/alive` reports local liveness. Verify the tenant read independently.
+- **7.23 prerequisite** — Start 5.18 after 7.23 delivers case-sensitive aggregate identity and attributable committed activity observations. The current producer can merge case-distinct streams and reset the reported sequence on eviction and re-entry. Use only a verified index generation. If a cold start is selected, report unavailable until the producer has populated that generation. The 1,000-entry window may provide partial coverage.
 
 ## Requirements
 
@@ -76,6 +85,5 @@ Verify: Start the invocation-only Admin fixture with only the declared invocatio
 
 ## Notes
 
-- Unknown: EventStore and Security must approve the exact two receiver policies, human delegation and readiness workload credential, tenant/domain/resource authorization, response fields and failure outcomes, and page/size/deadline/freshness limits. EventStore must confirm whether bounded partial index observations meet the slice or the activity producer correction in 7.23 is a prerequisite.
 - Risk is high because incorrect routing or authorization can expose cross-tenant activity or restore privileged state access.
 - High-risk cross-check: Exercise owner app authorization directly with an otherwise permitted sidecar caller and a denied human scope. Verify zero owner lookup before comparing persisted effects.

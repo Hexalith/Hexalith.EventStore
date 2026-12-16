@@ -107,11 +107,11 @@ title = "Serve tenant stream activity through invocation-only Admin"
 description = "An authorized human can read bounded activity for one tenant through the existing Admin Server API and EventStore's owner query. Admin starts and checks readiness without state access."
 verify = "Boot the invocation-only fixture, verify readiness and the seeded tenant read separately, and check authorization, source status and unchanged persisted state."
 covers = ["R6", "R8", "R9", "R15"]
-after = [16, 17]
+after = [16, 17, "7.23"]
 hitl = false
 risk = "high"
 refine = true
-unknown = "EventStore and Security must approve the two receiver policies, credential/scope and response contracts, bounds and freshness. EventStore must decide whether bounded index observations suffice or require 7.23."
+notes = ["The requester approved the EventStore and Security recommendation recorded in the story. Start after 7.23 delivers verified stream identity and activity observations. Phase B remains BLOCKED_NOT_FOR_EXECUTION."]
 
 [[entry]]
 id = 7
