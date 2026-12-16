@@ -18,6 +18,7 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 using NSubstitute;
@@ -175,6 +176,68 @@ public sealed class CommandDispatchDiagnosticsTests
         await router.Received(1).RouteCommandAsync(command, cancellation.Token);
         await projections.Received(1).UpdateProjectionAsync(Arg.Any<AggregateIdentity>(), CancellationToken.None);
         AssertPrivate(log);
+    }
+
+    [Fact]
+    public async Task VerifiedStreamTrackingUsesDurableHeadInsteadOfCommandEventCount()
+    {
+        SubmitCommand command = Command();
+        DateTimeOffset timestamp = DateTimeOffset.UnixEpoch.AddDays(1);
+        var status = new CommandStatusRecord(CommandStatus.Completed, timestamp, command.AggregateId, 1, null, null, null,
+            command.MessageId, command.CorrelationId) { Domain = command.Domain, CommittedEventSequence = 8 };
+        var streams = Substitute.For<IStreamActivityTracker>();
+        await CreateStreamTrackingHandler(command, status, streams).Handle(command, default);
+
+        await streams.Received(1).TrackCommittedAsync(
+            new AggregateIdentity(command.Tenant, command.Domain, command.AggregateId), 8, 1, timestamp, default);
+        await streams.DidNotReceiveWithAnyArgs().TrackAsync(default!, default!, default!, default, default);
+    }
+
+    [Theory]
+    [InlineData("case")]
+    [InlineData("domain")]
+    [InlineData("correlation")]
+    [InlineData("head")]
+    [InlineData("count")]
+    [InlineData("legacy")]
+    [InlineData("status")]
+    public async Task UnattributableStatusCannotReachVerifiedStreamTracking(string mismatch)
+    {
+        SubmitCommand command = Command();
+        var status = new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UnixEpoch, command.AggregateId,
+            1, null, null, null, command.MessageId, command.CorrelationId)
+        {
+            Domain = command.Domain,
+            CommittedEventSequence = 8,
+        };
+        status = mismatch switch
+        {
+            "case" => status with { AggregateId = command.AggregateId.ToUpperInvariant() },
+            "domain" => status with { Domain = "other" },
+            "correlation" => status with { CorrelationId = "other" },
+            "head" => status with { CommittedEventSequence = 0 },
+            "count" => status with { EventCount = 2 },
+            "legacy" => status with { CommittedEventSequence = null },
+            "status" => status with { Status = CommandStatus.Rejected },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
+        };
+        var streams = Substitute.For<IStreamActivityTracker>();
+        await CreateStreamTrackingHandler(command, status, streams).Handle(command, default);
+
+        await streams.DidNotReceiveWithAnyArgs().TrackCommittedAsync(default!, default, default, default);
+        await streams.Received(1).TrackAsync(command.Tenant, command.Domain, command.AggregateId,
+            status.EventCount!.Value, status.Timestamp, default);
+    }
+
+    private static SubmitCommandHandler CreateStreamTrackingHandler(
+        SubmitCommand command, CommandStatusRecord status, IStreamActivityTracker tracker)
+    {
+        var router = Substitute.For<ICommandRouter>();
+        router.RouteCommandAsync(command, Arg.Any<CancellationToken>()).Returns(new CommandProcessingResult(true, EventCount: 1));
+        var statuses = Substitute.For<ICommandStatusStore>();
+        statuses.ReadStatusAsync(command.Tenant, command.MessageId, Arg.Any<CancellationToken>()).Returns(status);
+        return new SubmitCommandHandler(statuses, Substitute.For<ICommandArchiveStore>(), router,
+            null, tracker, new NoOpProjectionUpdateOrchestrator(), NullLogger<SubmitCommandHandler>.Instance);
     }
 
     [Fact]

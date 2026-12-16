@@ -733,13 +733,25 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
             if (needsStreamTracking) {
                 try {
                     using var streamStage = diagnostics?.Start(DispatchStageName.StreamTracking);
-                    await streamActivityTracker!.TrackAsync(
-                        request.Tenant,
-                        request.Domain,
-                        request.AggregateId,
-                        finalStatus!.EventCount!.Value,
-                        finalStatus.Timestamp,
-                        cancellationToken).ConfigureAwait(false);
+                    if (HasCommittedStreamSequence(executionRequest, processingResult, finalStatus))
+                    {
+                        await streamActivityTracker!.TrackCommittedAsync(
+                            new AggregateIdentity(request.Tenant, request.Domain, request.AggregateId),
+                            finalStatus!.CommittedEventSequence!.Value,
+                            processingResult.EventCount,
+                            finalStatus.Timestamp,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await streamActivityTracker!.TrackAsync(
+                            request.Tenant,
+                            request.Domain,
+                            request.AggregateId,
+                            finalStatus!.EventCount!.Value,
+                            finalStatus.Timestamp,
+                            cancellationToken).ConfigureAwait(false);
+                    }
                     streamStage?.Complete();
                 }
                 catch (OperationCanceledException) {
@@ -948,6 +960,19 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
             ResultPayloadOmissionReason = omissionReason,
         };
     }
+
+    private static bool HasCommittedStreamSequence(
+        SubmitCommand execution,
+        CommandProcessingResult result,
+        CommandStatusRecord? status)
+        => status is { Status: CommandStatus.Completed, CommittedEventSequence: long sequence }
+            && result.EventCount > 0
+            && status.EventCount == result.EventCount
+            && sequence >= result.EventCount
+            && string.Equals(status.MessageId, execution.MessageId, StringComparison.Ordinal)
+            && string.Equals(status.CorrelationId, execution.CorrelationId, StringComparison.Ordinal)
+            && string.Equals(status.AggregateId, execution.AggregateId, StringComparison.Ordinal)
+            && string.Equals(status.Domain, execution.Domain.ToLowerInvariant(), StringComparison.Ordinal);
 
     private static ResultPayloadOmissionReason? GetResultPayloadOmissionReason(
         SubmitCommand execution,

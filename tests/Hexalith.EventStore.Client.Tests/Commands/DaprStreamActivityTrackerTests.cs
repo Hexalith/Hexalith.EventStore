@@ -1,357 +1,278 @@
-#pragma warning disable CS8620 // Nullability mismatch in NSubstitute Returns() with nullable Dapr client methods
+using System.Globalization;
+using System.Text.Json;
 
 using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Commands;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Server.Commands;
 
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 using NSubstitute;
-using NSubstitute.ExceptionExtensions;
+using Shouldly;
 
 namespace Hexalith.EventStore.Client.Tests.Commands;
 
-public class DaprStreamActivityTrackerTests {
-    private const string ActivityIndexKey = "admin:stream-activity:all";
+public sealed class DaprStreamActivityTrackerTests
+{
+    private const string WatermarkKey = "admin:stream-activity:v2:watermark:tenant-a:orders:Order";
+    private static readonly DateTimeOffset FirstActivity = DateTimeOffset.UnixEpoch.AddDays(1);
+    private static readonly AggregateIdentity Identity = new("TENANT-A", "Orders", "Order");
     private readonly DaprClient _daprClient = Substitute.For<DaprClient>();
+    private readonly Dictionary<string, (byte[] Value, string ETag)> _state = new(StringComparer.Ordinal);
+    private readonly string _storeName = new CommandStatusOptions().StateStoreName;
+    private readonly DaprStreamActivityTracker _tracker;
+    private int _revision;
+    private int _failedTransactionsBeforeCommit;
+    private bool _loseNextAcknowledgement;
+    private int _attempts;
+
+    public DaprStreamActivityTrackerTests()
+    {
+        _tracker = CreateTracker();
+        WireETagReads<long?>();
+        WireETagReads<List<StreamSummary>>();
+        WireReads<VerifiedStreamStorageScope>();
+        _daprClient.ExecuteStateTransactionAsync(_storeName, Arg.Any<IReadOnlyList<StateTransactionRequest>>(),
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call => ApplyTransaction(call.Arg<IReadOnlyList<StateTransactionRequest>>()));
+    }
+
+    [Fact]
+    public async Task CaseDistinctStreamsKeepSeparateRowsAndContributeTheirAbsoluteCounts()
+    {
+        await _tracker.TrackCommittedAsync(Identity, 2, 1, FirstActivity);
+        await _tracker.TrackCommittedAsync(new("tenant-a", "ORDERS", "order"), 3, 1, FirstActivity.AddMinutes(1));
+
+        List<StreamSummary> recent = Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!;
+        recent.Select(s => (s.TenantId, s.Domain, s.AggregateId, s.EventCount, s.LastEventSequence))
+            .ShouldBe([("tenant-a", "orders", "order", 3L, 3L), ("tenant-a", "orders", "Order", 2L, 2L)]);
+        foreach (string scope in new[] { "all", "tenant-a" })
+        {
+            Read<List<StreamStorageInfo>>($"admin:storage-hot-streams:{scope}")!
+                .Select(s => (s.AggregateId, s.EventCount)).ShouldBe([("order", 3L), ("Order", 2L)]);
+            AssertOverview(scope, 5, 2);
+        }
+
+        Read<StreamStorageInfo>("admin:storage-stream-info:tenant-a:orders:Order")!.EventCount.ShouldBe(2);
+        Read<StreamStorageInfo>("admin:storage-stream-info:tenant-a:orders:order")!.EventCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task EvictedStreamReentersAtAbsoluteHeadAndOnlyAdvancesTotalsByOne()
+    {
+        await _tracker.TrackCommittedAsync(Identity, 7, 1, FirstActivity);
+        Seed(StreamActivityIndexKeys.VerifiedRecent, Enumerable.Range(1, 1000)
+            .Select(i => new StreamSummary("tenant-a", "orders", $"other-{i}", 1, FirstActivity.AddMinutes(1),
+                1, false, StreamStatus.Active)).ToList());
+
+        await CreateTracker().TrackCommittedAsync(Identity, 8, 1, FirstActivity.AddMinutes(2));
+
+        List<StreamSummary> recent = Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!;
+        recent.Count.ShouldBe(1000);
+        recent[0].AggregateId.ShouldBe("Order");
+        recent[0].LastEventSequence.ShouldBe(8);
+        recent[0].EventCount.ShouldBe(8);
+        AssertOverview("all", 8, 1);
+        AssertOverview("tenant-a", 8, 1);
+    }
+
+    [Fact]
+    public async Task DuplicateAndOlderObservationsPreserveHeadTimestampAndRank()
+    {
+        DateTimeOffset latest = FirstActivity.AddMinutes(2);
+        await _tracker.TrackCommittedAsync(Identity, 9, 1, latest);
+        await _tracker.TrackCommittedAsync(new("tenant-a", "orders", "Another"), 8, 1, FirstActivity.AddMinutes(1));
+
+        await CreateTracker().TrackCommittedAsync(Identity, 9, 1, latest.AddMinutes(1));
+        await CreateTracker().TrackCommittedAsync(Identity, 7, 1, latest.AddMinutes(2));
+
+        List<StreamSummary> recent = Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!;
+        recent.Select(s => s.AggregateId).ShouldBe(["Order", "Another"]);
+        recent[0].LastActivityUtc.ShouldBe(latest);
+        recent[0].LastEventSequence.ShouldBe(9);
+        recent[0].EventCount.ShouldBe(9);
+        Read<List<StreamStorageInfo>>("admin:storage-hot-streams:all")!
+            .Select(s => (s.AggregateId, s.EventCount)).ShouldBe([("Order", 9L), ("Another", 8L)]);
+        AssertOverview("all", 17, 2);
+        _attempts.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task UnverifiedRowsNeverSeedTheVerifiedRecentOrStorageScope()
+    {
+        List<StreamSummary> legacyRecent = [new("tenant-a", "orders", "order", 900, FirstActivity.AddDays(1), 900, false, StreamStatus.Active)];
+        List<StreamStorageInfo> legacyHot = [new("tenant-a", "orders", "order", "OrdersAggregate", 900, null, false, null)];
+        Seed("admin:stream-activity:all", legacyRecent);
+        Seed("admin:storage-overview:all", new StorageOverview(900, null, [new("tenant-a", 900, null, null)], 500));
+        Seed("admin:storage-hot-streams:all", legacyHot);
+        Seed("admin:storage-stream-count:all", 500L);
+        Seed("admin:storage-activity:v2:all", true);
+        Seed("admin:storage-overview:tenant-b", new StorageOverview(300, null, [], 300));
+
+        await _tracker.TrackAsync("tenant-a", "orders", "Order", 1, FirstActivity);
+        await _tracker.TrackCommittedAsync(Identity, 0, 1, FirstActivity);
+
+        _state.ContainsKey(StreamActivityIndexKeys.VerifiedRecent).ShouldBeFalse();
+        _state.ContainsKey(StreamActivityIndexKeys.VerifiedStorageScope("all")).ShouldBeFalse();
+        _attempts.ShouldBe(0);
+
+        await _tracker.TrackCommittedAsync(Identity, 7, 1, FirstActivity);
+
+        Read<List<StreamSummary>>("admin:stream-activity:all")!.ShouldBe(legacyRecent);
+        Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!.Single().AggregateId.ShouldBe("Order");
+        Read<List<StreamStorageInfo>>("admin:storage-hot-streams:all")!.Single().AggregateId.ShouldBe("Order");
+        AssertOverview("all", 7, 1);
+        AssertOverview("tenant-a", 7, 1);
+        _state.ContainsKey(StreamActivityIndexKeys.VerifiedStorageScope("tenant-b")).ShouldBeFalse();
+
+        await _tracker.TrackCommittedAsync(new("tenant-b", "orders", "B"), 2, 1, FirstActivity);
+        AssertOverview("all", 9, 2);
+        AssertOverview("tenant-b", 2, 1);
+    }
+
+    [Fact]
+    public async Task LegacyWriterOverwritesCannotAdvanceVerifiedTotalsAfterReupgrade()
+    {
+        await _tracker.TrackCommittedAsync(Identity, 7, 1, FirstActivity);
+        foreach (string scope in new[] { "all", "tenant-a" })
+        {
+            Seed($"admin:storage-overview:{scope}", new StorageOverview(90, null, [new("tenant-a", 90, null, null)], 2));
+            Seed($"admin:storage-hot-streams:{scope}", new List<StreamStorageInfo>
+            {
+                new("tenant-a", "orders", "legacy", "OrdersAggregate", 90, null, false, null),
+            });
+            Seed($"admin:storage-stream-count:{scope}", 2L);
+        }
+
+        await CreateTracker().TrackCommittedAsync(Identity, 8, 1, FirstActivity.AddMinutes(1));
+
+        foreach (string scope in new[] { "all", "tenant-a" })
+        {
+            AssertOverview(scope, 8, 1);
+            VerifiedStreamStorageScope state = Read<VerifiedStreamStorageScope>(StreamActivityIndexKeys.VerifiedStorageScope(scope))!;
+            state.HotStreams.Single().AggregateId.ShouldBe(Identity.AggregateId);
+            state.HotStreams.Single().EventCount.ShouldBe(8);
+            Read<List<StreamStorageInfo>>($"admin:storage-hot-streams:{scope}")!.ShouldBe(state.HotStreams);
+        }
+    }
+
+    [Fact]
+    public async Task TransactionRetryRecomputesFromDurableWatermarkAfterAnAmbiguousCommit()
+    {
+        _failedTransactionsBeforeCommit = 1;
+        _loseNextAcknowledgement = true;
+        await _tracker.TrackCommittedAsync(Identity, 4, 1, FirstActivity);
+
+        _attempts.ShouldBe(2);
+        AssertOverview("all", 4, 1);
+        AssertOverview("tenant-a", 4, 1);
+        Read<long?>(WatermarkKey).ShouldBe(4);
+        Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!.Single().EventCount.ShouldBe(4);
+
+        await CreateTracker().TrackCommittedAsync(Identity, 6, 1, FirstActivity.AddMinutes(1));
+
+        _attempts.ShouldBe(3);
+        AssertOverview("all", 6, 1);
+        AssertOverview("tenant-a", 6, 1);
+    }
+
+    [Fact]
+    public async Task ExhaustedTransactionRetriesLeaveAllRowsAtTheirPriorObservation()
+    {
+        await _tracker.TrackCommittedAsync(Identity, 4, 1, FirstActivity);
+        _failedTransactionsBeforeCommit = 3;
+
+        await _tracker.TrackCommittedAsync(Identity, 5, 1, FirstActivity.AddMinutes(1));
+
+        _attempts.ShouldBe(4);
+        AssertOverview("all", 4, 1);
+        AssertOverview("tenant-a", 4, 1);
+        Read<long?>(WatermarkKey).ShouldBe(4);
+        Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!.Single().EventCount.ShouldBe(4);
+        Read<StreamStorageInfo>("admin:storage-stream-info:tenant-a:orders:Order")!.EventCount.ShouldBe(4);
+    }
+
+    [Fact]
+    public async Task LiteralAllTenantDoesNotAdvanceTheSharedPhysicalScopeTwice()
+    {
+        await _tracker.TrackCommittedAsync(new("ALL", "orders", "A"), 2, 1, FirstActivity);
+
+        AssertOverview("all", 2, 1);
+        Read<StorageOverview>("admin:storage-overview:all")!.TenantBreakdown.Single().TenantId.ShouldBe("all");
+    }
 
     private DaprStreamActivityTracker CreateTracker()
         => new(_daprClient, Options.Create(new CommandStatusOptions()), NullLogger<DaprStreamActivityTracker>.Instance);
 
-    [Fact]
-    public async Task TrackAsync_NewStream_InsertsNewSummary() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        SetupGetStateAndEtag(ActivityIndexKey, null, "etag-1");
-        SetupTrySave(ActivityIndexKey, true);
-
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-1", 3, DateTimeOffset.UtcNow);
-
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            ActivityIndexKey,
-            Arg.Is<List<StreamSummary>>(items => items != null &&
-                items.Count == 1
-                && items[0].TenantId == "tenant-a"
-                && items[0].Domain == "Counter"
-                && items[0].AggregateId == "agg-1"
-                && items[0].EventCount == 3
-                && items[0].LastEventSequence == 3
-                && items[0].HasSnapshot == false
-                && items[0].StreamStatus == StreamStatus.Active),
-            "etag-1",
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
+    private void AssertOverview(string scope, long events, long streams)
+    {
+        StorageOverview overview = Read<VerifiedStreamStorageScope>(StreamActivityIndexKeys.VerifiedStorageScope(scope))!.Overview;
+        overview.TotalEventCount.ShouldBe(events);
+        overview.TenantBreakdown.Sum(t => t.EventCount).ShouldBe(events);
+        overview.TotalStreamCount.ShouldBe(streams);
+        Read<StorageOverview>($"admin:storage-overview:{scope}")!.TotalEventCount.ShouldBe(events);
+        Read<long?>($"admin:storage-stream-count:{scope}").ShouldBe(streams);
     }
 
-    [Fact]
-    public async Task TrackAsync_ExistingStream_AccumulatesEventCountAndSequence() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        var existing = new List<StreamSummary>
+    private T? Read<T>(string key)
+        => _state.TryGetValue(key, out var item) ? JsonSerializer.Deserialize<T>(item.Value) : default;
+
+    private void Seed<T>(string key, T value) => Save(key, JsonSerializer.SerializeToUtf8Bytes(value));
+
+    private void Save(string key, byte[] value)
+        => _state[key] = (value, (++_revision).ToString(CultureInfo.InvariantCulture));
+
+    private void WireETagReads<T>()
+        => _daprClient.GetStateAndETagAsync<T>(_storeName, Arg.Any<string>(), ConsistencyMode.Strong,
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                string key = call.ArgAt<string>(1);
+                return (Read<T>(key)!, _state.TryGetValue(key, out var item) ? item.ETag : string.Empty);
+            });
+
+    private void WireReads<T>()
+        => _daprClient.GetStateAsync<T>(_storeName, Arg.Any<string>(), ConsistencyMode.Strong,
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call => Read<T>(call.ArgAt<string>(1))!);
+
+    private Task ApplyTransaction(IReadOnlyList<StateTransactionRequest> operations)
+    {
+        _attempts++;
+        if (_failedTransactionsBeforeCommit > 0)
         {
-            new("tenant-a", "Counter", "agg-1", 3, DateTimeOffset.UtcNow.AddMinutes(-5), 3, true, StreamStatus.Active),
-        };
-        SetupGetStateAndEtag(ActivityIndexKey, existing, "etag-1");
-        SetupTrySave(ActivityIndexKey, true);
-
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-1", 2, DateTimeOffset.UtcNow);
-
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            ActivityIndexKey,
-            Arg.Is<List<StreamSummary>>(items => items != null &&
-                items.Count == 1
-                && items[0].EventCount == 5
-                && items[0].LastEventSequence == 5
-                && items[0].HasSnapshot == true),
-            "etag-1",
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task TrackAsync_ZeroNewEvents_IsNoOp() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-1", 0, DateTimeOffset.UtcNow);
-
-        _ = await _daprClient.DidNotReceive().GetStateAndETagAsync<List<StreamSummary>>(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task TrackAsync_DifferentAggregates_KeepsBothEntries() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        var existing = new List<StreamSummary>
-        {
-            new("tenant-a", "Counter", "agg-1", 2, DateTimeOffset.UtcNow.AddMinutes(-5), 2, false, StreamStatus.Active),
-        };
-        SetupGetStateAndEtag(ActivityIndexKey, existing, "etag-1");
-        SetupTrySave(ActivityIndexKey, true);
-
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-2", 1, DateTimeOffset.UtcNow);
-
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            ActivityIndexKey,
-            Arg.Is<List<StreamSummary>>(items => items != null &&
-                items.Count == 2
-                && items.Any(s => s.AggregateId == "agg-1")
-                && items.Any(s => s.AggregateId == "agg-2")),
-            "etag-1",
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task TrackAsync_SameAggregateDifferentTenants_KeepsBothEntries() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        var existing = new List<StreamSummary>
-        {
-            new("tenant-b", "Counter", "agg-1", 2, DateTimeOffset.UtcNow.AddMinutes(-5), 2, false, StreamStatus.Active),
-        };
-        SetupGetStateAndEtag(ActivityIndexKey, existing, "etag-1");
-        SetupTrySave(ActivityIndexKey, true);
-
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-1", 1, DateTimeOffset.UtcNow);
-
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            ActivityIndexKey,
-            Arg.Is<List<StreamSummary>>(items => items != null &&
-                items.Count == 2
-                && items.Any(s => s.TenantId == "tenant-a")
-                && items.Any(s => s.TenantId == "tenant-b")),
-            "etag-1",
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task TrackAsync_EtagMismatch_RetriesUntilSaveSucceeds() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        _ = _daprClient.GetStateAndETagAsync<List<StreamSummary>>(
-            "statestore",
-            ActivityIndexKey,
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(
-                ([], "etag-1"),
-                ([], "etag-2"));
-
-        _ = _daprClient.TrySaveStateAsync(
-            "statestore",
-            ActivityIndexKey,
-            Arg.Any<List<StreamSummary>>(),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(false, true);
-
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-1", 1, DateTimeOffset.UtcNow);
-
-        _ = await _daprClient.Received(2).TrySaveStateAsync(
-            "statestore",
-            ActivityIndexKey,
-            Arg.Any<List<StreamSummary>>(),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task TrackAsync_NewStream_WritesStorageOperationalIndexes() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        SetupGetStateAndEtag(ActivityIndexKey, null, "etag-1");
-        SetupTrySave(ActivityIndexKey, true);
-        SetupStorageIndexEtags();
-
-        await tracker.TrackAsync("tenant-a", "counter", "counter-1", 3, DateTimeOffset.UtcNow);
-
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            "admin:storage-overview:all",
-            Arg.Is<StorageOverview>(overview => overview != null &&
-                overview.TotalEventCount == 3
-                && overview.TotalStreamCount == 1
-                && overview.TotalSizeBytes == null
-                && overview.TenantBreakdown.Single().TenantId == "tenant-a"
-                && overview.TenantBreakdown.Single().EventCount == 3
-                && overview.IndexStatus == StorageIndexStatus.Populated),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            "admin:storage-hot-streams:tenant-a",
-            Arg.Is<List<StreamStorageInfo>>(streams => streams != null &&
-                streams.Count == 1
-                && streams[0].TenantId == "tenant-a"
-                && streams[0].Domain == "counter"
-                && streams[0].AggregateId == "counter-1"
-                && streams[0].EventCount == 3
-                && streams[0].SizeBytes == null),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            "admin:storage-stream-count:tenant-a",
-            1L,
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task TrackAsync_DaprThrows_SwallowsException() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        _ = _daprClient.GetStateAndETagAsync<List<StreamSummary>>(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .ThrowsAsync(new InvalidOperationException("Dapr sidecar unavailable"));
-
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-1", 1, DateTimeOffset.UtcNow);
-    }
-
-    [Fact]
-    public async Task TrackAsync_ExceedsMaxEntries_TrimsOldestByLastActivityUtc() {
-        DaprStreamActivityTracker tracker = CreateTracker();
-        DateTimeOffset baseTime = DateTimeOffset.UtcNow;
-
-        var existing = new List<StreamSummary>();
-        for (int i = 0; i < 1000; i++) {
-            existing.Add(new StreamSummary(
-                "tenant-a",
-                "Counter",
-                $"agg-{i}",
-                1,
-                baseTime.AddMinutes(-i),
-                1,
-                false,
-                StreamStatus.Active));
+            _failedTransactionsBeforeCommit--;
+            return Task.FromException(new InvalidOperationException("Transaction rejected."));
         }
 
-        SetupGetStateAndEtag(ActivityIndexKey, existing, "etag-1");
-        SetupTrySave(ActivityIndexKey, true);
+        operations.Select(op => op.Key).Distinct().Count().ShouldBe(operations.Count);
+        foreach (StateTransactionRequest operation in operations)
+        {
+            operation.OperationType.ShouldBe(StateOperationType.Upsert);
+            if (operation.Key == StreamActivityIndexKeys.VerifiedRecent
+                || operation.Key.StartsWith("admin:stream-activity:v2:watermark:", StringComparison.Ordinal))
+            {
+                operation.Options!.Concurrency.ShouldBe(ConcurrencyMode.FirstWrite);
+                operation.ETag.ShouldBe(_state.TryGetValue(operation.Key, out var item) ? item.ETag : string.Empty);
+            }
+        }
 
-        await tracker.TrackAsync("tenant-a", "Counter", "agg-new", 1, baseTime.AddMinutes(1));
+        foreach (StateTransactionRequest operation in operations)
+        {
+            Save(operation.Key, operation.Value);
+        }
 
-        _ = await _daprClient.Received(1).TrySaveStateAsync(
-            "statestore",
-            ActivityIndexKey,
-            Arg.Is<List<StreamSummary>>(items => items != null &&
-                items.Count == 1000
-                && items[0].AggregateId == "agg-new"
-                && !items.Any(s => s.AggregateId == "agg-999")),
-            "etag-1",
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>());
-    }
+        if (_loseNextAcknowledgement)
+        {
+            _loseNextAcknowledgement = false;
+            return Task.FromException(new IOException("Transaction acknowledgement lost."));
+        }
 
-    private void SetupGetStateAndEtag(string key, List<StreamSummary>? value, string etag) => _ = _daprClient.GetStateAndETagAsync<List<StreamSummary>>(
-            "statestore",
-            key,
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(((List<StreamSummary>, string))(value!, etag));
-
-    private void SetupTrySave(string key, bool result) => _ = _daprClient.TrySaveStateAsync(
-            "statestore",
-            key,
-            Arg.Any<List<StreamSummary>>(),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(result);
-
-    private void SetupStorageIndexEtags() {
-        _ = _daprClient.GetStateAndETagAsync<StreamStorageInfo>(
-            "statestore",
-            Arg.Any<string>(),
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns((null, "etag-stream"));
-        _ = _daprClient.TrySaveStateAsync(
-            "statestore",
-            Arg.Any<string>(),
-            Arg.Any<StreamStorageInfo>(),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(true);
-        _ = _daprClient.GetStateAndETagAsync<StorageOverview>(
-            "statestore",
-            Arg.Any<string>(),
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns((null, "etag-overview"));
-        _ = _daprClient.TrySaveStateAsync(
-            "statestore",
-            Arg.Any<string>(),
-            Arg.Any<StorageOverview>(),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(true);
-        _ = _daprClient.GetStateAndETagAsync<long?>(
-            "statestore",
-            Arg.Any<string>(),
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns((null, "etag-count"));
-        _ = _daprClient.TrySaveStateAsync(
-            "statestore",
-            Arg.Any<string>(),
-            Arg.Any<long>(),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(true);
-        _ = _daprClient.GetStateAndETagAsync<List<StreamStorageInfo>>(
-            "statestore",
-            Arg.Any<string>(),
-            consistencyMode: Arg.Any<ConsistencyMode?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns((null, "etag-hot"));
-        _ = _daprClient.TrySaveStateAsync(
-            "statestore",
-            Arg.Any<string>(),
-            Arg.Any<List<StreamStorageInfo>>(),
-            Arg.Any<string>(),
-            stateOptions: Arg.Any<StateOptions?>(),
-            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(true);
+        return Task.CompletedTask;
     }
 }

@@ -6,6 +6,7 @@ using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
+using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Admin.Server.Tests.Helpers;
@@ -63,11 +64,12 @@ public class DaprStorageServiceTests {
         DaprClient daprClient = Substitute.For<DaprClient>();
         var overview = new StorageOverview(1000, 50000, [], 125);
 
-        _ = daprClient.GetStateAsync<StorageOverview>(
+        _ = daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             StateStoreName,
-            "admin:storage-overview:tenant1",
+            StreamActivityIndexKeys.VerifiedStorageScope("tenant1"),
+            ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => overview);
+            .Returns(_ => new VerifiedStreamStorageScope(overview, []));
 
         DaprStorageQueryService service = CreateQueryService(daprClient);
 
@@ -79,19 +81,21 @@ public class DaprStorageServiceTests {
     }
 
     [Fact]
-    public async Task GetStorageOverviewAsync_UsesOptionalStreamCountIndex_WhenOverviewStreamCountMissing() {
+    public async Task GetStorageOverviewAsync_WithholdsLegacyStreamCount_WhenVerifiedCountIsMissing() {
         DaprClient daprClient = Substitute.For<DaprClient>();
         var overview = new StorageOverview(1000, 50000, []);
 
-        _ = daprClient.GetStateAsync<StorageOverview>(
+        _ = daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             StateStoreName,
-            "admin:storage-overview:tenant1",
+            StreamActivityIndexKeys.VerifiedStorageScope("tenant1"),
+            ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => overview);
+            .Returns(_ => new VerifiedStreamStorageScope(overview, []));
 
         _ = daprClient.GetStateAsync<long?>(
             StateStoreName,
             "admin:storage-stream-count:tenant1",
+            ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => 321L);
 
@@ -99,67 +103,20 @@ public class DaprStorageServiceTests {
 
         StorageOverview result = await service.GetStorageOverviewAsync("tenant1");
 
-        result.TotalStreamCount.ShouldBe(321);
-    }
-
-    [Fact]
-    public async Task GetStorageOverviewAsync_IgnoresOptionalStreamCount_WhenInvalid() {
-        DaprClient daprClient = Substitute.For<DaprClient>();
-        var overview = new StorageOverview(1000, 50000, []);
-
-        _ = daprClient.GetStateAsync<StorageOverview>(
-            StateStoreName,
-            "admin:storage-overview:tenant1",
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => overview);
-
-        _ = daprClient.GetStateAsync<long?>(
-            StateStoreName,
-            "admin:storage-stream-count:tenant1",
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => -1L);
-
-        DaprStorageQueryService service = CreateQueryService(daprClient);
-
-        StorageOverview result = await service.GetStorageOverviewAsync("tenant1");
-
         result.TotalStreamCount.ShouldBeNull();
-    }
-
-    [Fact]
-    public async Task GetStorageOverviewAsync_IgnoresOptionalStreamCount_WhenLookupFails() {
-        DaprClient daprClient = Substitute.For<DaprClient>();
-        var overview = new StorageOverview(1000, 50000, []);
-
-        _ = daprClient.GetStateAsync<StorageOverview>(
-            StateStoreName,
-            "admin:storage-overview:tenant1",
-            cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => overview);
-
-        _ = daprClient.GetStateAsync<long?>(
-            StateStoreName,
-            "admin:storage-stream-count:tenant1",
-            cancellationToken: Arg.Any<CancellationToken>())
-            .ThrowsAsync(new InvalidOperationException("stream count index unavailable"));
-
-        DaprStorageQueryService service = CreateQueryService(daprClient);
-
-        StorageOverview result = await service.GetStorageOverviewAsync("tenant1");
-
-        result.TotalEventCount.ShouldBe(1000);
-        result.TotalSizeBytes.ShouldBe(50000);
-        result.TotalStreamCount.ShouldBeNull();
+        _ = daprClient.DidNotReceive().GetStateAsync<long?>(
+            StateStoreName, "admin:storage-stream-count:tenant1", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task GetStorageOverviewAsync_ReturnsMissingWriter_WhenIndexNotFound() {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        _ = daprClient.GetStateAsync<StorageOverview>(
+        _ = daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             StateStoreName,
             Arg.Any<string>(),
+            ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => (StorageOverview?)null);
+            .Returns(_ => (VerifiedStreamStorageScope?)null);
 
         DaprStorageQueryService service = CreateQueryService(daprClient);
 
@@ -182,11 +139,12 @@ public class DaprStorageServiceTests {
             new("t1", "d1", "a3", "OrderAggregate", 200, null, false, null),
         };
 
-        _ = daprClient.GetStateAsync<List<StreamStorageInfo>>(
+        _ = daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             StateStoreName,
-            "admin:storage-hot-streams:t1",
+            StreamActivityIndexKeys.VerifiedStorageScope("t1"),
+            ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => streams);
+            .Returns(_ => new VerifiedStreamStorageScope(new StorageOverview(0, null, []), streams));
 
         DaprStorageQueryService service = CreateQueryService(daprClient);
 

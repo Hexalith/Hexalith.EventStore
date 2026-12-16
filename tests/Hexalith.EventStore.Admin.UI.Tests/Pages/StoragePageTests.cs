@@ -37,7 +37,8 @@ public class StoragePageTests : AdminUITestContext {
         cut.WaitForAssertion(() => cut.Markup.ShouldContain(formatted), TimeSpan.FromSeconds(5));
 
         // Assert
-        cut.Markup.ShouldContain("Total Events");
+        cut.Markup.ShouldContain("Observed Events");
+        cut.Markup.ShouldContain("Committed events in streams observed by the storage index");
         cut.Markup.ShouldContain(formatted);
         // FormatBytes uses InvariantCulture (always "1.0 GB" format)
         cut.Markup.ShouldContain("1.0 GB");
@@ -119,7 +120,7 @@ public class StoragePageTests : AdminUITestContext {
 
     [Fact]
     public void StoragePage_ShowsNA_WhenTotalSizeBytesIsNull() {
-        // Arrange — all sizes null → should show "Total Streams" instead of "Total Storage"
+        // Arrange with stream counts available when sizes are unknown.
         SetupOverview(50000, null, [
             new TenantStorageInfo("t1", 50000, null, 100.0),
         ]);
@@ -127,14 +128,14 @@ public class StoragePageTests : AdminUITestContext {
 
         // Act
         IRenderedComponent<Storage> cut = Render<Storage>();
-        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Total Streams"), TimeSpan.FromSeconds(5));
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Observed Streams"), TimeSpan.FromSeconds(5));
 
         // Assert
-        cut.Markup.ShouldContain("Total Streams");
+        cut.Markup.ShouldContain("Observed Streams");
     }
 
     [Fact]
-    public void StoragePage_UsesExactTotalStreamCount_WhenAvailable() {
+    public void StoragePage_UsesObservedStreamCount_WhenAvailable() {
         // Arrange
         SetupOverview(50000, null, [
             new TenantStorageInfo("t1", 50000, null, 100.0),
@@ -143,11 +144,11 @@ public class StoragePageTests : AdminUITestContext {
 
         // Act
         IRenderedComponent<Storage> cut = Render<Storage>();
-        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Total Streams"), TimeSpan.FromSeconds(5));
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Observed Streams"), TimeSpan.FromSeconds(5));
 
         // Assert
         cut.Markup.ShouldContain(1234L.ToString("N0"));
-        cut.Markup.ShouldContain("Total streams in the selected scope");
+        cut.Markup.ShouldContain("Streams represented in the storage index for the selected scope");
     }
 
     [Fact]

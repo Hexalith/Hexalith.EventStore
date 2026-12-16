@@ -64,10 +64,10 @@
     else if (_overview is not null && !IsStorageIndexUnavailable)
     {
         <FluentGridItem xs="6" sm="6" md="3">
-            <StatCard Label="Total Events"
+            <StatCard Label="Observed Events"
                       Value="@_overview.TotalEventCount.ToString("N0")"
                       Severity="neutral"
-                      Title="Total events across all tenants" />
+                      Title="Committed events in streams observed by the storage index" />
         </FluentGridItem>
         <FluentGridItem xs="6" sm="6" md="3">
             @if (_overview.TotalSizeBytes is not null || _overview.TenantBreakdown.Any(t => t.SizeBytes is not null))
@@ -79,17 +79,17 @@
             }
             else
             {
-                <StatCard Label="Total Streams"
+                <StatCard Label="Observed Streams"
                           Value="@GetDisplayedStreamCount()"
                           Severity="neutral"
                           Title="@GetStreamCountTitle()" />
             }
         </FluentGridItem>
         <FluentGridItem xs="6" sm="6" md="3">
-            <StatCard Label="Tenants"
+            <StatCard Label="Observed Tenants"
                       Value="@FilteredTenants.Count.ToString("N0")"
                       Severity="neutral"
-                      Title="Number of tenants" />
+                      Title="Tenants represented in the filtered storage index" />
         </FluentGridItem>
         <FluentGridItem xs="6" sm="6" md="3">
             <StatCard Label="Avg Growth/Day"
@@ -452,9 +452,9 @@
 
     private string GetDisplayedStreamCount()
     {
-        if (CanUseExactStreamCount() && _overview?.TotalStreamCount is long exactCount)
+        if (CanUseOverviewStreamCount() && _overview?.TotalStreamCount is long streamCount)
         {
-            return exactCount.ToString("N0");
+            return streamCount.ToString("N0");
         }
 
         if (_hotStreams is null)
@@ -471,11 +471,11 @@
         return count >= 100 ? "100+" : count.ToString("N0");
     }
 
-    private string GetStreamCountTitle() => CanUseExactStreamCount() && _overview?.TotalStreamCount is not null
-        ? "Total streams in the selected scope"
+    private string GetStreamCountTitle() => CanUseOverviewStreamCount() && _overview?.TotalStreamCount is not null
+        ? "Streams represented in the storage index for the selected scope"
         : "Best-effort stream count from currently loaded hot streams";
 
-    private bool CanUseExactStreamCount() =>
+    private bool CanUseOverviewStreamCount() =>
         !string.IsNullOrEmpty(_selectedTenant)
         || string.IsNullOrEmpty(_tenantFilter);
 

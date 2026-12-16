@@ -15,6 +15,7 @@ using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Admin.Server.Tests.Helpers;
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Contracts.Routing;
 
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -416,7 +417,6 @@ public class DaprHealthQueryServiceTests {
 
     [Fact]
     public async Task GetSystemHealthAsync_TotalEventCount_SumsBoundedStreamActivityIndex() {
-        // ADR-3: TotalEventCount comes from the bounded admin:stream-activity:all source.
         DaprClient daprClient = Substitute.For<DaprClient>();
         _ = daprClient.GetMetadataAsync(Arg.Any<CancellationToken>()).Returns(CreateMetadata());
         _ = daprClient.GetStateAsync<string>(
@@ -447,6 +447,41 @@ public class DaprHealthQueryServiceTests {
 
         result.TotalEventCount.ShouldBe(30);
         result.TotalEventCountStatus.ShouldBe(SystemHealthMetricStatus.Available);
+    }
+
+    [Theory]
+    [InlineData(false, SystemHealthMetricStatus.Unavailable)]
+    [InlineData(true, SystemHealthMetricStatus.Available)]
+    public async Task StreamMetricsDistinguishMissingGenerationFromAvailableEmptyPage(
+        bool generationExists, SystemHealthMetricStatus expectedStatus) {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        List<StreamSummary>? rows = generationExists ? [] : null;
+        _ = daprClient.GetStateAsync<List<StreamSummary>>(
+                "statestore", StreamActivityIndexKeys.VerifiedRecent, cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(rows));
+        _ = daprClient.CreateInvokeMethodRequest(
+            Arg.Any<HttpMethod>(), Arg.Any<string>(), Arg.Any<string>())
+            .Returns(call => new HttpRequestMessage(call.ArgAt<HttpMethod>(0), new Uri($"http://localhost/{call.ArgAt<string>(2)}")));
+        var authContext = Substitute.For<IAdminAuthContext>();
+        _ = authContext.GetValidatedPlatformScope().Returns(AdminPlatformScopeCatalog.Namespace);
+        var streamHandler = new TestHttpMessageHandler();
+        streamHandler.SetupJsonResponse(new PagedResult<CommandSummary>([], 0, null));
+        using var streamClient = new HttpClient(streamHandler);
+        var streamClientFactory = Substitute.For<IHttpClientFactory>();
+        _ = streamClientFactory.CreateClient(Arg.Any<string>()).Returns(streamClient);
+        var streamQuery = new DaprStreamQueryService(daprClient, streamClientFactory,
+            Options.Create(new AdminServerOptions { StateStoreName = "statestore" }),
+            authContext, NullLogger<DaprStreamQueryService>.Instance);
+        (DaprHealthQueryService service, TestHttpMessageHandler handler) = CreateService(daprClient, streamQuery: streamQuery);
+        handler.SetupJsonResponse("ok");
+
+        SystemHealthReport report = await service.GetSystemHealthAsync();
+
+        report.TotalEventCount.ShouldBe(0);
+        report.TotalEventCountStatus.ShouldBe(expectedStatus);
+        report.EventsPerSecondStatus.ShouldBe(expectedStatus);
+        _ = daprClient.Received(1).GetStateAsync<List<StreamSummary>>(
+            "statestore", StreamActivityIndexKeys.VerifiedRecent, cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]

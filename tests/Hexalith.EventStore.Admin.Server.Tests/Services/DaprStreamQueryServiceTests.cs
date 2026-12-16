@@ -73,7 +73,7 @@ public class DaprStreamQueryServiceTests {
 
         _ = daprClient.GetStateAsync<List<StreamSummary>>(
             StateStoreName,
-            "admin:stream-activity:all",
+            StreamActivityIndexKeys.VerifiedRecent,
             cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => streams);
 
@@ -86,13 +86,16 @@ public class DaprStreamQueryServiceTests {
     }
 
     [Fact]
-    public async Task GetRecentlyActiveStreamsAsync_ReturnsEmpty_WhenIndexNotFound() {
+    public async Task GetRecentlyActiveStreamsAsync_WithholdsLegacyRowsWhenVerifiedGenerationIsMissing() {
         DaprClient daprClient = Substitute.For<DaprClient>();
         _ = daprClient.GetStateAsync<List<StreamSummary>>(
             StateStoreName,
-            Arg.Any<string>(),
+            "admin:stream-activity:all",
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => (List<StreamSummary>?)null);
+            .Returns(_ => new List<StreamSummary>
+            {
+                new("tenant1", "orders", "legacy", 99, DateTimeOffset.UtcNow, 99, false, StreamStatus.Active),
+            });
 
         (DaprStreamQueryService service, _) = CreateService(daprClient);
 
@@ -100,6 +103,8 @@ public class DaprStreamQueryServiceTests {
 
         result.Items.ShouldBeEmpty();
         result.TotalCount.ShouldBe(0);
+        _ = daprClient.DidNotReceive().GetStateAsync<List<StreamSummary>>(
+            StateStoreName, "admin:stream-activity:all", cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -113,7 +118,7 @@ public class DaprStreamQueryServiceTests {
 
         _ = daprClient.GetStateAsync<List<StreamSummary>>(
             StateStoreName,
-            "admin:stream-activity:all",
+            StreamActivityIndexKeys.VerifiedRecent,
             cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => streams);
 
@@ -137,7 +142,7 @@ public class DaprStreamQueryServiceTests {
 
         _ = daprClient.GetStateAsync<List<StreamSummary>>(
             StateStoreName,
-            "admin:stream-activity:all",
+            StreamActivityIndexKeys.VerifiedRecent,
             cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => streams);
 
@@ -150,7 +155,7 @@ public class DaprStreamQueryServiceTests {
 
         _ = await daprClient.Received(1).GetStateAsync<List<StreamSummary>>(
             StateStoreName,
-            "admin:stream-activity:all",
+            StreamActivityIndexKeys.VerifiedRecent,
             consistencyMode: Arg.Any<ConsistencyMode?>(),
             metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
             cancellationToken: Arg.Any<CancellationToken>());
@@ -282,7 +287,7 @@ public class DaprStreamQueryServiceTests {
         IAdminAuthContext authContext = Substitute.For<IAdminAuthContext>();
         _ = authContext.GetValidatedPlatformScope().Returns(AdminPlatformScopeCatalog.Namespace);
         _ = daprClient.GetStateAsync<List<StreamSummary>>(
-            StateStoreName, "admin:stream-activity:all", cancellationToken: Arg.Any<CancellationToken>())
+            StateStoreName, StreamActivityIndexKeys.VerifiedRecent, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(new List<StreamSummary> {
                 new("tenant-a", "orders", "order-1", 1, DateTimeOffset.UtcNow, 1, false, StreamStatus.Active),
                 new("tenant-b", "orders", "order-2", 2, DateTimeOffset.UtcNow, 2, false, StreamStatus.Active),

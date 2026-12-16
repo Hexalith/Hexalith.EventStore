@@ -8,7 +8,6 @@ using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Consistency;
 using Hexalith.EventStore.Admin.Abstractions.Models.Projections;
-using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Configuration;
@@ -276,25 +275,23 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
             current = current with { Status = ConsistencyCheckStatus.Running };
             await SaveCheckResultAsync(key, current, scanToken).ConfigureAwait(false);
 
-            // Sanity check: verify state store is accessible
-            PagedResult<StreamSummary> sanityCheck = await _streamQueryService
-                .GetRecentlyActiveStreamsAsync(tenantId, domain, count: 1, ct: scanToken)
-                .ConfigureAwait(false);
-
-            if (sanityCheck is null) {
-                await FailCheckAsync(key, current, "State store read returned null — verify DAPR configuration.").ConfigureAwait(false);
-                return;
-            }
-
-            // Discover all aggregate streams
-            PagedResult<StreamSummary> streams = await _streamQueryService
-                .GetRecentlyActiveStreamsAsync(tenantId, domain, count: 10000, ct: scanToken)
-                .ConfigureAwait(false);
-
             bool projectionCheckRequested = checkTypes.Contains(ConsistencyCheckType.ProjectionPositions);
             IReadOnlyList<ConsistencyCheckType> effectiveCheckTypes = checkTypes
                 .Where(t => t != ConsistencyCheckType.ProjectionPositions)
                 .ToList();
+
+            IReadOnlyList<StreamSummary> streams = [];
+            if (effectiveCheckTypes.Count > 0) {
+                PagedResult<StreamSummary>? page = await DaprStreamQueryService
+                    .ReadRecentActivityAsync(_streamQueryService, tenantId, domain, count: 10000, scanToken)
+                    .ConfigureAwait(false);
+                if (page is null) {
+                    await FailCheckAsync(key, current, "Verified stream activity is unavailable.").ConfigureAwait(false);
+                    return;
+                }
+
+                streams = page.Items;
+            }
 
             List<ConsistencyAnomaly> anomalies = [];
             int totalAnomaliesFound = 0;
@@ -306,7 +303,7 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
                 AddAnomaliesWithinCap(anomalies, projectionAnomalies);
             }
 
-            foreach (StreamSummary stream in streams.Items) {
+            foreach (StreamSummary stream in streams) {
                 scanToken.ThrowIfCancellationRequested();
 
                 // Check if cancelled
@@ -438,15 +435,10 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
         List<ConsistencyAnomaly> anomalies = [];
         string scope = tenantId ?? "all";
         string projectionIndexKey = $"admin:projections:{scope}";
-        string storageOverviewKey = $"admin:storage-overview:{scope}";
 
         try {
             List<ProjectionStatus>? projections = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
                 .GetStateAsync<List<ProjectionStatus>>(_options.StateStoreName, projectionIndexKey, cancellationToken: cancellationToken), cancellationToken)
-                .ConfigureAwait(false);
-
-            StorageOverview? overview = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
-                .GetStateAsync<StorageOverview>(_options.StateStoreName, storageOverviewKey, cancellationToken: cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
 
             if (projections is null && tenantId is not null) {
@@ -477,7 +469,6 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
                 return anomalies;
             }
 
-            long? totalEvents = overview?.TotalEventCount;
             foreach (ProjectionStatus projection in projections) {
                 if (projection.Lag > 1000) {
                     anomalies.Add(new ConsistencyAnomaly(
@@ -491,20 +482,6 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
                         "Lag above 1000 indicates potential projection staleness.",
                         1000,
                         projection.Lag));
-                }
-
-                if (totalEvents is long eventCount && projection.LastProcessedPosition > eventCount) {
-                    anomalies.Add(new ConsistencyAnomaly(
-                        UniqueIdHelper.GenerateSortableUniqueStringId(),
-                        ConsistencyCheckType.ProjectionPositions,
-                        AnomalySeverity.Error,
-                        projection.TenantId,
-                        domain ?? "all",
-                        $"projection:{projection.Name}",
-                        "Projection position is ahead of available event count.",
-                        null,
-                        eventCount,
-                        projection.LastProcessedPosition));
                 }
             }
 

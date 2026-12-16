@@ -855,6 +855,54 @@ public class DaprConsistencyCommandServiceTests {
             && a.ExpectedSequence == 2);
     }
 
+    [Theory]
+    [InlineData(false, ConsistencyCheckType.SequenceContinuity, ConsistencyCheckStatus.Failed)]
+    [InlineData(true, ConsistencyCheckType.SequenceContinuity, ConsistencyCheckStatus.Completed)]
+    [InlineData(false, ConsistencyCheckType.ProjectionPositions, ConsistencyCheckStatus.Completed)]
+    public async Task DiagnosticsThatDiscoverStreamsRequireAvailableActivity(
+        bool generationExists, ConsistencyCheckType checkType, ConsistencyCheckStatus expectedStatus) {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        var terminal = new TaskCompletionSource<ConsistencyCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConsistencyCheckResult? current = null;
+        _ = daprClient.GetStateAsync<ConsistencyCheckResult>(StateStoreName, Arg.Any<string>(), cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => current);
+        _ = daprClient.GetStateAndETagAsync<List<string>>(
+                StateStoreName, "admin:consistency:index", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => (new List<string>(), string.Empty));
+        _ = daprClient.TrySaveStateAsync(StateStoreName, "admin:consistency:index", Arg.Any<List<string>>(), Arg.Any<string>(),
+                cancellationToken: Arg.Any<CancellationToken>()).Returns(true);
+        _ = daprClient.SaveStateAsync(StateStoreName, Arg.Any<string>(), Arg.Any<ConsistencyCheckResult>(),
+                metadata: Arg.Any<Dictionary<string, string>>(), cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call => {
+                current = call.Arg<ConsistencyCheckResult>();
+                if (current.Status is ConsistencyCheckStatus.Completed or ConsistencyCheckStatus.Failed) {
+                    _ = terminal.TrySetResult(current);
+                }
+
+                return Task.CompletedTask;
+            });
+        List<StreamSummary>? rows = generationExists
+            ? [new StreamSummary("other-tenant", "counter", "other", 1, DateTimeOffset.UtcNow, 1, false, StreamStatus.Active)]
+            : null;
+        _ = daprClient.GetStateAsync<List<StreamSummary>>(StateStoreName, StreamActivityIndexKeys.VerifiedRecent,
+                cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(rows));
+        var streamQuery = new DaprStreamQueryService(daprClient, Substitute.For<IHttpClientFactory>(),
+            Options.Create(new AdminServerOptions { StateStoreName = StateStoreName }),
+            new NullAdminAuthContext(), NullLogger<DaprStreamQueryService>.Instance);
+        DaprConsistencyCommandService service = CreateService(daprClient, streamQuery);
+
+        (await service.TriggerCheckAsync("tenant-a", "counter", [checkType])).Success.ShouldBeTrue();
+        ConsistencyCheckResult result = await terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        result.Status.ShouldBe(expectedStatus);
+        result.StreamsChecked.ShouldBe(0);
+        result.ErrorMessage.ShouldBe(expectedStatus == ConsistencyCheckStatus.Failed ? "Verified stream activity is unavailable." : null);
+        _ = daprClient.Received(checkType == ConsistencyCheckType.ProjectionPositions ? 0 : 1)
+            .GetStateAsync<List<StreamSummary>>(StateStoreName, StreamActivityIndexKeys.VerifiedRecent,
+                cancellationToken: Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task CancelCheck_CancelsActiveBackgroundScanToken() {
         // AC13: production cancellation interrupts an in-flight supported stream read,
@@ -887,8 +935,6 @@ public class DaprConsistencyCommandServiceTests {
             .Returns(Task.CompletedTask);
 
         StreamSummary stream = CreateStream(eventCount: 18, lastSeq: 18);
-        _ = streamQuery.GetRecentlyActiveStreamsAsync("tenant-a", "counter", 1, Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromResult(StreamPage(stream)));
         _ = streamQuery.GetRecentlyActiveStreamsAsync("tenant-a", "counter", 10000, Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(StreamPage(stream)));
 

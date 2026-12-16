@@ -36,7 +36,7 @@ public sealed class DaprHealthQueryService : IHealthQueryService {
     /// <param name="httpClientFactory">The HTTP client factory for DAPR service invocation.</param>
     /// <param name="options">The admin server options.</param>
     /// <param name="authContext">The admin auth context for JWT forwarding.</param>
-    /// <param name="streamQuery">The stream query service that backs the dashboard's TotalEventCount metric (bounded source: <c>admin:stream-activity:all</c>).</param>
+    /// <param name="streamQuery">The stream query service that backs the dashboard's TotalEventCount metric (bounded source: <see cref="StreamActivityIndexKeys.VerifiedRecent"/>).</param>
     /// <param name="infrastructure">The shared canonical DAPR inventory provider.</param>
     /// <param name="logger">The logger.</param>
     public DaprHealthQueryService(
@@ -290,7 +290,7 @@ public sealed class DaprHealthQueryService : IHealthQueryService {
     /// <summary>
     /// Computes <see cref="SystemHealthReport.TotalEventCount"/> by summing
     /// <see cref="StreamSummary.EventCount"/> across the bounded
-    /// <c>admin:stream-activity:all</c> index. The index is bounded by design and is
+    /// <see cref="StreamActivityIndexKeys.VerifiedRecent"/> index. The index is bounded by design and is
     /// already used by every Admin UI page that lists streams, so this does not scan
     /// unbounded storage on a health request.
     /// </summary>
@@ -312,7 +312,7 @@ public sealed class DaprHealthQueryService : IHealthQueryService {
     /// <returns>
     /// A tuple of (total event count, events per second, status). Status is
     /// <see cref="SystemHealthMetricStatus.Unavailable"/> when the stream activity index read
-    /// fails so the UI can render an explicit unavailable indicator rather than a misleading
+    /// fails or the generation is absent, so the UI can render an explicit unavailable indicator rather than a misleading
     /// zero. When the index is readable but has no rolling throughput sample, the current
     /// truthful throughput is zero.
     /// </returns>
@@ -320,9 +320,13 @@ public sealed class DaprHealthQueryService : IHealthQueryService {
         try {
             using var metricCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             metricCts.CancelAfter(TimeSpan.FromSeconds(3));
-            PagedResult<StreamSummary> page = await _streamQuery
-                .GetRecentlyActiveStreamsAsync(tenantId: null, domain: null, count: int.MaxValue, metricCts.Token)
+            PagedResult<StreamSummary>? page = await DaprStreamQueryService
+                .ReadRecentActivityAsync(_streamQuery, tenantId: null, domain: null, count: int.MaxValue, metricCts.Token)
                 .ConfigureAwait(false);
+            if (page is null) {
+                return (0, 0, SystemHealthMetricStatus.Unavailable);
+            }
+
             long sum = 0;
             foreach (StreamSummary s in page.Items) {
                 sum += s.EventCount;

@@ -1,3 +1,5 @@
+using Hexalith.EventStore.Contracts.Identity;
+
 namespace Hexalith.EventStore.Server.Commands;
 
 /// <summary>
@@ -22,4 +24,22 @@ public interface IStreamActivityTracker {
         long newEventsAppended,
         DateTimeOffset timestamp,
         CancellationToken ct = default);
+
+    /// <summary>Records attributable activity from a command's durably committed event range.</summary>
+    /// <param name="identity">The canonical identity of the committed stream.</param>
+    /// <param name="committedSequence">The last logical event position committed by the command.</param>
+    /// <param name="newEventsAppended">The number of events in the command's committed range.</param>
+    /// <param name="timestamp">The timestamp of the committed status observation.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    Task TrackCommittedAsync(
+        AggregateIdentity identity,
+        long committedSequence,
+        long newEventsAppended,
+        DateTimeOffset timestamp,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        return TrackAsync(identity.TenantId, identity.Domain, identity.AggregateId, newEventsAppended, timestamp, ct);
+    }
 }

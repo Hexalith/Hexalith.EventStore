@@ -147,19 +147,40 @@ public sealed class DaprStreamQueryService : IStreamQueryService {
         string? tenantId,
         string? domain,
         int count = 1000,
-        CancellationToken ct = default) {
+        CancellationToken ct = default)
+        => await ReadRecentActivityAsync(tenantId, domain, count, ct).ConfigureAwait(false)
+            ?? new PagedResult<StreamSummary>([], 0, null);
+
+    /// <summary>Reads recent activity for local diagnostics and preserves source absence when supported.</summary>
+    /// <param name="service">The configured stream query implementation.</param>
+    /// <param name="tenantId">The requested tenant scope.</param>
+    /// <param name="domain">The optional domain filter.</param>
+    /// <param name="count">The maximum number of rows.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <returns>The authorized page, or null when the activity source is missing.</returns>
+    internal static async Task<PagedResult<StreamSummary>?> ReadRecentActivityAsync(
+        IStreamQueryService service, string? tenantId, string? domain, int count, CancellationToken ct)
+        => service is DaprStreamQueryService dapr
+            ? await dapr.ReadRecentActivityAsync(tenantId, domain, count, ct).ConfigureAwait(false)
+            : await service.GetRecentlyActiveStreamsAsync(tenantId, domain, count, ct).ConfigureAwait(false);
+
+    private async Task<PagedResult<StreamSummary>?> ReadRecentActivityAsync(
+        string? tenantId,
+        string? domain,
+        int count,
+        CancellationToken ct) {
         if (tenantId is not null && !TenantCanonicalizer.TryCanonicalize(tenantId, out tenantId))
             throw new ArgumentException("Tenant scope is invalid or reserved.", nameof(tenantId));
         _ = ResolvePlatformReadScope(tenantId);
-        const string indexKey = "admin:stream-activity:all";
+        const string indexKey = StreamActivityIndexKeys.VerifiedRecent;
         try {
             List<StreamSummary>? result = await _daprClient
                 .GetStateAsync<List<StreamSummary>>(_options.StateStoreName, indexKey, cancellationToken: ct)
                 .ConfigureAwait(false);
 
             if (result is null) {
-                _logger.LogDebug("Stream activity index '{IndexKey}' is empty. No commands have produced events yet, or the writer has not run.", indexKey);
-                return new PagedResult<StreamSummary>([], 0, null);
+                _logger.LogDebug("Verified stream activity index '{IndexKey}' is unavailable.", indexKey);
+                return null;
             }
 
             IEnumerable<StreamSummary> filtered = result;
