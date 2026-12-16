@@ -101,13 +101,26 @@ risk = "medium"
 refine = true
 
 [[entry]]
+id = 18
+type = "story"
+title = "Serve tenant stream activity through invocation-only Admin"
+description = "An authorized human can read bounded activity for one tenant through the existing Admin Server API and EventStore's owner query. Admin starts and checks readiness without state access."
+verify = "Boot the invocation-only fixture, verify readiness and the seeded tenant read separately, and check authorization, source status and unchanged persisted state."
+covers = ["R6", "R8", "R9", "R15"]
+after = [16, 17]
+hitl = false
+risk = "high"
+refine = true
+unknown = "EventStore and Security must approve the two receiver policies, credential/scope and response contracts, bounds and freshness. EventStore must decide whether bounded index observations suffice or require 7.23."
+
+[[entry]]
 id = 7
 type = "story"
 title = "Accept production Dapr parity on the bound Path C1 profile"
-description = "Platform renders and rehearses the resolved production topology after Platform and Lifecycle agree on Path C1 enforcement. EventStore verifies production parity against that exact profile."
-verify = "Verify loaded identities, isolation, migration, restore, logical reader end-state and fresh multi-host OQ8 on the same bound profile."
+description = "Platform renders and separately rehearses the exact Path C1 profile with invocation-only Admin. EventStore verifies owner read coverage, loaded topology, isolation and persisted outcomes."
+verify = "Verify the signed rehearsal receipt and companion evidence for Admin cold boot, restart and runtime, loaded identities, isolation, migration, restore, logical reader end-state and fresh multi-host OQ8."
 covers = ["R6", "R8", "R9", "R15"]
-after = [16, 17]
+after = [16, 17, 18]
 hitl = true
 risk = "high"
 refine = true
@@ -124,7 +137,12 @@ after = [6, 16, 17]
 hitl = false
 risk = "low"
 v6_key = "5-8-runtime-topology-drift-tests"
-notes = ["Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 5.8.", "Deterministic drift work consumes the 5.16 and 5.17 candidate contracts. Final observed-runtime drift closure requires the exact-profile 5.7 handoff."]
+notes = [
+    "Accepted scope: _bmad-output/initiative-eventstore/archive-v6/epics.md, Story 5.8.",
+    "Decision: 2026-12-16 — Preserve the existing review and local Dapr 1.19.3/Redis results. Use the 5.18 declaration and evidence handoff to replay the deterministic structured comparison across the candidate delta and final 5.16/5.17 successor, AppHost, manifest/3.17 inventory, provider templates and the exact Platform composition render. Reconcile all affected workload, component/physical target/principal, invocation/delivery, health and resiliency mappings. Require explicit owner-backed, non-widening local exceptions.",
+    "Rerun the TopologyDrift namespace, full AppHost.Tests and the Server.Tests classes PostgresqlStateStoreTopologyTests, CandidateInvocationDeliveryPolicyTests, DaprComponentValidationTests and ProductionDaprComponentValidationTests on the revised source. Run deterministic and adversarial cases, provider variants, the local live-sidecar lane and evidence sanitization. Add independent negatives for restored Admin state bindings/defaults or inherited DB authority, extra or default-open route grants, retired callback/subscription, and orphaned policy targets. Verify lawful owner writes, scoped reads, domain-event/Direct and independent DLQ behavior, plus zero protected effects on denials.",
+    "Rerun the hosted comparison with 5.7's exact-profile evidence. Compare cold startup, fresh-pod replacement (including policy-only and HTTPEndpoint-only updates) and runtime loaded readbacks, app/sidecar identities, credential absence, first protected read, denials and persisted effects against the frozen render. Keep hosted runtime Unproven and 5.8 in review until the bound 5.7 handoff and replay pass. Story 5.9 consumes both closure results.",
+]
 
 [[entry]]
 id = 9

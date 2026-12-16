@@ -13,6 +13,7 @@ context:
   - docs/architecture/dapr-infrastructure-exceptions.yaml
   - docs/architecture/dapr-infrastructure-inventory.yaml
   - _bmad-output/initiative-eventstore/solution-design-story-5-7-path-c1.md
+  - _bmad-output/initiative-eventstore/solution-design-platform-4-17-phase-b-admin-owner-queries.md
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
@@ -34,7 +35,8 @@ Accept production parity when one receipt binds approved declarations, Platform-
 |---|---|---|
 | R6, R15 | WHEN Platform resolves topology | Every workload and environment exclusion has an owner and rationale. Exact workload, app ID, receiver, namespace, environment, runtime image, scopes, components and configuration agree across declared, rendered and loaded inputs. Missing, stale, duplicate, extra, unresolved or default-open bindings fail with source, resource and field. |
 | R6, R9 | WHEN Platform provisions actor targets | Each actor store has exclusive resolved host, port, database, table and dedicated metadata table for its app, namespace and environment. Approved prefixes, scopes and secret references agree. Invocation-only workloads receive no state. |
-| R6, R9 | WHEN Platform verifies state roles | Lawful DML persists through the owner. Unauthorized principals cannot mutate it. The runtime cannot change safeguards or exercise erasure authority. Admin's database role is read-only. |
+| R6, R9 | WHEN Platform verifies state roles | Lawful DML persists through the owner. Unauthorized principals cannot mutate it. The runtime cannot change safeguards or exercise erasure authority. Admin and its sidecar have zero state bindings, database credentials, roles or sessions at cold start, after fresh-pod replacement and at runtime. |
+| R6, R8, R9, R15 | WHEN owners verify invocation-only Admin | Match approved caller, route, credentials, tenant and field contracts. Verify readiness and the first protected read separately. Retain bounded source provenance and show zero protected write or job effects. |
 | R8 | WHEN the receiver evaluates service invocation | Only the exact approved caller, receiver, trust domain, namespace, path, verb and action pass. Wrong caller, path, verb, tenant or missing route credentials produce zero protected effects. Peer invocation to subscriptions, `/dapr/subscribe`, `/dapr/config` and actor routes is denied. Protected actor methods require allow-listed asymmetric AD-28 context until independent per-actor-type denial is proved. |
 | R8, R9 | WHEN Kafka delivers live or dead-letter events | Only declared publisher, subscriber, tenant/topic and route bindings deliver. Dead-letter authorization is independent. Denied delivery has zero effects. The retired projection subscription stays absent and stale delivery has no freshness effect. Direct works. |
 | R6, R15 | WHEN sidecars load health and resiliency | Loaded retry, timeout and breaker targets match the declaration, including placement and scheduler bindings. Orphaned, misspelled or unused bindings fail. `/alive` answers without revealing operational data or expanding anonymous access. |
@@ -52,7 +54,8 @@ Accept production parity when one receipt binds approved declarations, Platform-
 ## Tasks & Acceptance
 
 - [ ] Reconcile the architecture spine, exception register and 3.17 inventory listed in `context`, along with the frozen 4.16 plan, with the bound design after the owning teams agree.
-- [ ] Use the 5.16/5.17 declarations and the 3.18 package-only contract to compare Platform's shared model, rendered topology and same-attempt sidecar observations. Update affected declarations, tests and operator documentation together for any approved binding change.
+- [ ] Use the approved successor 5.16/5.17 reconciliation and 3.18 package-only contract to compare Platform's shared model, rendered topology and same-attempt sidecar observations. Preserve the closed records and historical render. Update affected declarations, tests and operator documentation together for any approved binding change.
+- [ ] Collect the separately authorized Admin qualification, scoped owner-read evidence and cold/restart/runtime observations listed in the [5.7 handoff](story-accept-production-dapr-parity-on-the-bound-path-c1-profile.md#platform-417-phase-b-handoff). Bind the Admin companion evidence without adding receipt keys.
 - [ ] Validate the signed-off 4.17 receipt with `tools/validate-dapr-phase-b-rehearsal.py`. Require the selected 3.21 lock, run-owned endpoints, rendered digests, loaded identities and passing Kubernetes and broker vectors.
 - [ ] Use the existing Path C1 and OQ8 test seams for application verification and retain owning-actor results from the authorized bound rehearsal. Bind DB safeguards, custody, migration, supported writers and restore to the same profile.
 - [ ] Record one receipt with immutable identities, observations, outcomes and exclusions. Cross-check the 4.16, 3.19 and 5.8 handoffs. Record exact-commit CI and maintainer acceptance before closure.
@@ -62,13 +65,15 @@ Accept production parity when one receipt binds approved declarations, Platform-
 Planning is blocked on owner deliverables. Resume the draft when the inputs below are available for inspection.
 
 - **Platform + Lifecycle + Security** must supply the exact SDK/runtime/component, PostgreSQL image/schema, guard and verifier digests, proof encoding/vectors/validity, issuer isolation, grants, OpenBao and OIDC bindings, and restore semantics. The approved design leaves these choices open.
-- **Platform composition** must supply the owner-assigned hosted inventory and render, including a disposition for Admin UI, domain services, adapters, operators, subscribers and local-only resources. Keep unresolved Admin UI grants denied. The separate Phase B state-store proposal uses synthetic workloads. The retained 4.5 graph binds gateway status, checkpoints and read models to `statestore` and still declares the retired projection subscription. [Platform state-store split plan](../../../../../references/Hexalith.Platform/_bmad-output/initiative-platform/plan-4-17-eventstore-state-store-split.md)
-- **Cluster Administrator and authorized Platform owner** must sign off on the same frozen attempt payload and scope before rehearsal. The Phase B draft is `BLOCKED_NOT_FOR_EXECUTION` with `executionAuthorized: false`. The profile digest, attempt ID, signature and both owner decisions are unset. [Phase B approval package](../../../../../references/Hexalith.Platform/docs/implementation/story-4-17-phase-b-approval-package.md#owner-decisions-and-signature-order)
-- **Platform qualification and restore** must supply the passing 4.17 Phase B receipt, AC3/AC7/AC10 observations, guarded migration and passing 7.22 isolated restore evidence. Match the rehearsal and restore to the signed attempt and the same approved profile digest. Link the separately authorized AC10 controls to that profile. The restore record must identify the approved isolated target, backup consistency point, completion-fence reconciliation and new restore epoch. [Same-profile rehearsal and restore requirements](../../../../../references/Hexalith.Platform/docs/implementation/story-4-17-phase-b-approval-package.md#same-profile-rehearsal-restore-and-evidence)
+- **EventStore, Security, Composition and the named workload/custody owners** must supply the exact decisions and approvals listed in the [5.7 handoff](story-accept-production-dapr-parity-on-the-bound-path-c1-profile.md#decisions-still-required).
+- **Cluster Administrator and authorized Platform owner** must sign off on the same frozen attempt payload and scope before rehearsal. In the successor draft, Phase B remains `BLOCKED_NOT_FOR_EXECUTION` and both decision references are unset. [Phase B approval package](https://github.com/Hexalith/Hexalith.Platform/blob/a7158869bb3e56b907000b5395cb644df4453a05/docs/implementation/story-4-17-phase-b-approval-package.md#owner-decisions-and-signature-order)
+- **Platform qualification and restore** must supply the passing 4.17 Phase B receipt, AC3/AC7/AC10 observations, guarded migration and passing 7.22 isolated restore evidence. Match the rehearsal and restore to the signed attempt and the same approved profile digest. Link the separately authorized AC10 controls to that profile. The restore record must identify the approved isolated target, backup consistency point, completion-fence reconciliation and new restore epoch. [Same-profile rehearsal and restore requirements](https://github.com/Hexalith/Hexalith.Platform/blob/a7158869bb3e56b907000b5395cb644df4453a05/docs/implementation/story-4-17-phase-b-approval-package.md#same-profile-rehearsal-restore-and-evidence)
 
 ## Implementation Notes
 
 ## Plan Change Log
+
+- 2026-12-16 — Aligned the draft with Platform's December 15 composition selection and the 5.7 owner evidence gates.
 
 ## Review Triage Log
 
