@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 using Hexalith.EventStore.Contracts.Effects;
 
 namespace Hexalith.EventStore.Server.Actors;
@@ -19,4 +21,13 @@ internal sealed record EffectCollisionRecord(
     string Workload,
     string Purpose,
     string CausationId,
-    DateTimeOffset ObservedAt);
+    DateTimeOffset ObservedAt)
+{
+    /// <summary>Gets the exact command payload digest bound to the original child Create.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OriginalPayloadDigest { get; init; }
+
+    /// <summary>Gets the exact command payload digest of the attempted child Create.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AttemptedPayloadDigest { get; init; }
+}

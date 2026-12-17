@@ -59,6 +59,38 @@ public class TrustedEffectReceiptTests
         state.CommittedState.Keys.ShouldContain("effect_receipt_" + first.EffectId);
     }
 
+    /// <summary>An older guarded Create receipt without a bytes digest cannot disclose its result.</summary>
+    [Fact]
+    public async Task LegacyGuardedCreateReceiptWithoutPayloadDigestFailsClosed()
+    {
+        var identity = new EffectIdentity("test-tenant", "work-tree", "registry", 1,
+            EffectKindCatalog.Registry, "work", "agg-001", EffectKindCatalog.PrimaryTargetOrdinal);
+        string effectId = EffectIdentityCodec.ComputeEffectId(identity);
+        string key = "wrk-" + effectId;
+        var submission = new TrustedEffectSubmission(identity, "CreateWorkItem", [123, 125], key, key);
+        var context = new TrustedEffectContext("reactor", TrustedRegistryCreationPolicy.Purpose, "cause", "signed-token");
+        var admission = new TrustedEffectAdmission(submission, context, "semantic-digest");
+        var legacy = new EffectReceipt(effectId, identity, admission.SemanticDigest, TrustedEffectDisposition.Success,
+            context.Workload, context.Purpose, context.CausationId, "protected-result");
+        var state = new FaultInjectingActorStateManager();
+        await state.SeedCommittedStateAsync(new Dictionary<string, object> { ["effect_receipt_" + effectId] = legacy });
+        var policy = Substitute.For<ITrustedEffectAdmissionPolicy>();
+        _ = policy.PrepareAsync(submission, context, Arg.Any<CancellationToken>()).Returns(admission);
+        ActorTestContext target = AggregateActorTestHelper.CreateActor(stateManager: state,
+            trustedEffectAdmissionPolicy: policy, actorId: "test-tenant:work:agg-001");
+
+        TrustedEffectResult response = await target.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof");
+
+        response.Disposition.ShouldBe(TrustedEffectDisposition.Conflict);
+        response.ResultPayload.ShouldBeNull();
+        state.CommittedState["effect_receipt_" + effectId].ShouldBe(legacy);
+        var collision = (EffectCollisionRecord)state.CommittedState.Single(
+            entry => entry.Key.StartsWith("effect_collision_", StringComparison.Ordinal)).Value;
+        collision.OriginalPayloadDigest.ShouldBeNull();
+        collision.AttemptedPayloadDigest.ShouldNotBeNull();
+        await target.Invoker.DidNotReceiveWithAnyArgs().InvokeTrustedEffectAsync(default!, default, default, default, default!, default);
+    }
+
     /// <summary>A changed semantic command with the same identity cannot invoke Handle again.</summary>
     [Fact]
     public async Task SemanticCollisionDoesNotHandleAgain()
@@ -74,8 +106,8 @@ public class TrustedEffectReceiptTests
         _ = policy.PrepareAsync(submission, context, Arg.Any<CancellationToken>())
             .Returns(admission with { SemanticDigest = "CHANGED" });
 
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof"));
+        (await actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof"))
+            .Disposition.ShouldBe(TrustedEffectDisposition.Conflict);
         _ = await actor.Invoker.Received(1).InvokeAsync(
             Arg.Any<Hexalith.EventStore.Contracts.Commands.CommandEnvelope>(),
             Arg.Any<object?>(),
@@ -361,8 +393,8 @@ public class TrustedEffectReceiptTests
         _ = policy.PrepareAsync(submission, context, Arg.Any<CancellationToken>())
             .Returns(admission with { SemanticDigest = "CHANGED" });
 
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof"));
+        (await actor.Actor.ProcessTrustedEffectAsync(submission, context, "test-proof"))
+            .Disposition.ShouldBe(TrustedEffectDisposition.Conflict);
 
         IReadOnlyDictionary<string, object> committed = state.CreateCommittedView();
         committed.Keys.ShouldContain(key => key.Contains(":events:1", StringComparison.Ordinal));
@@ -612,10 +644,10 @@ public class TrustedEffectReceiptTests
             .Returns(new TrustedEffectAdmission(submission, first, "CHANGEDa"));
         _ = policy.PrepareAsync(submission, second, Arg.Any<CancellationToken>())
             .Returns(new TrustedEffectAdmission(submission, second, "CHANGED"));
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => actor.Actor.ProcessTrustedEffectAsync(submission, first, "test-proof"));
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => actor.Actor.ProcessTrustedEffectAsync(submission, second, "test-proof"));
+        (await actor.Actor.ProcessTrustedEffectAsync(submission, first, "test-proof"))
+            .Disposition.ShouldBe(TrustedEffectDisposition.Conflict);
+        (await actor.Actor.ProcessTrustedEffectAsync(submission, second, "test-proof"))
+            .Disposition.ShouldBe(TrustedEffectDisposition.Conflict);
 
         state.CreateCommittedView().Keys
             .Count(static key => key.StartsWith("effect_collision_", StringComparison.Ordinal))

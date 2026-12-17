@@ -1073,7 +1073,14 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         _ = builder.Services.AddEventStoreFoldedSnapshotQualification<Hexalith.EventStore.Sample.Counter.State.CounterState>(
             "foldedcounter", "foldedcounter", "live-counter-v1", "live-counter-replay-parity",
             CreateFoldedCounterCaptureLimits());
-        _ = builder.Services.AddSingleton<ITrustedEffectAdmissionPolicy, SyntheticTrustedEffectAdmissionPolicy>();
+        if (_qualifyRegistryEffects)
+        {
+            ConfigureRegistryEffectQualification(builder.Services);
+        }
+        else
+        {
+            _ = builder.Services.AddSingleton<ITrustedEffectAdmissionPolicy, SyntheticTrustedEffectAdmissionPolicy>();
+        }
         _ = builder.Services.AddSingleton<DomainProjectionCatalogRegistry>();
         _ = builder.Services.AddOptions<DomainProjectionIdentityOptions>()
             .BindConfiguration("EventStore:DomainService");

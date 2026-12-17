@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 
 using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.Server.Commands;
@@ -68,7 +69,13 @@ public sealed class JwtTrustedEffectDelegationVerifier(IOptionsMonitor<JwtBearer
         }
 
         EffectIdentity identity = submission.Identity;
-        if (!Has(principal, "effect_id", EffectIdentityCodec.ComputeEffectId(identity))
+        string effectId = EffectIdentityCodec.ComputeEffectId(identity);
+        if (!EffectIdentityCodec.IsMessageId(submission.MessageId)
+            || !string.Equals(submission.MessageId, submission.IdempotencyKey, StringComparison.Ordinal)
+            || ((principal.FindFirst("receipt_key") is not null
+                    || !string.Equals(submission.MessageId, "wrk-" + effectId, StringComparison.Ordinal))
+                && !Has(principal, "receipt_key", submission.MessageId))
+            || !Has(principal, "effect_id", effectId)
             || !Has(principal, "tenant", identity.Tenant)
             || !Has(principal, "source_domain", identity.SourceDomain)
             || !Has(principal, "source_aggregate", identity.SourceAggregate)
@@ -79,6 +86,9 @@ public sealed class JwtTrustedEffectDelegationVerifier(IOptionsMonitor<JwtBearer
             || !Has(principal, "effect_ordinal", identity.Ordinal.ToString(CultureInfo.InvariantCulture))
             || !Has(principal, "command_type", submission.CommandType)
             || !Has(principal, "command_digest", semanticDigest)
+            || (TrustedRegistryCreationPolicy.AppliesTo(identity.TargetDomain, submission.CommandType)
+                && !Has(principal, "command_payload_digest",
+                    EffectIdentityCodec.RenderDigest(SHA256.HashData(submission.CommandPayload))))
             || !Has(principal, "workload", context.Workload)
             || !Has(principal, "purpose", context.Purpose)
             || !Has(principal, "causation", context.CausationId))
@@ -86,6 +96,14 @@ public sealed class JwtTrustedEffectDelegationVerifier(IOptionsMonitor<JwtBearer
             throw new InvalidOperationException("Workload delegation bindings do not match the effect.");
         }
     }
+
+    /// <inheritdoc/>
+    public Task VerifyAlternateReceiptKeyAsync(
+        TrustedEffectSubmission submission,
+        TrustedEffectContext context,
+        string semanticDigest,
+        CancellationToken cancellationToken = default)
+        => VerifyAsync(submission, context, semanticDigest, cancellationToken);
 
     private static async Task<(ClaimsPrincipal Principal, JwtSecurityToken Token)> ValidateTokenAsync(
         JwtBearerOptions options,

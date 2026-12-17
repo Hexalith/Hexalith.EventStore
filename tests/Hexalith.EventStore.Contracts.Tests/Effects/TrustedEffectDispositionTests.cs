@@ -19,6 +19,8 @@ public sealed class TrustedEffectDispositionTests
         ((int)TrustedEffectDisposition.Rejection).ShouldBe(1);
         ((int)TrustedEffectDisposition.NoOp).ShouldBe(2);
         ((int)TrustedEffectDisposition.Denied).ShouldBe(3);
+        ((int)TrustedEffectDisposition.Conflict).ShouldBe(4);
+        ((int)TrustedEffectDisposition.Unavailable).ShouldBe(5);
     }
 
     /// <summary>Every defined disposition round-trips through JSON and DataContract serializers.</summary>
@@ -28,6 +30,8 @@ public sealed class TrustedEffectDispositionTests
     [InlineData(TrustedEffectDisposition.NoOp, false, null)]
     [InlineData(TrustedEffectDisposition.Denied, false, null)]
     [InlineData(TrustedEffectDisposition.Denied, true, null)]
+    [InlineData(TrustedEffectDisposition.Conflict, false, null)]
+    [InlineData(TrustedEffectDisposition.Unavailable, false, null)]
     public void TrustedEffectResultRoundTripsEveryDisposition(
         TrustedEffectDisposition disposition,
         bool replayed,

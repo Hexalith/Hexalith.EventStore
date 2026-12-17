@@ -25,6 +25,42 @@ public class EffectIdentityCodecTests
         EffectIdentityCodec.ComputeMessageId(identity).ShouldBe("wrk-" + expected);
     }
 
+    /// <summary>Locks the Registry child creation tuple and its receipt-key syntax.</summary>
+    [Fact]
+    public void RegistryChildCreationGoldenVector()
+    {
+        var identity = new EffectIdentity("tenant-a", "work-tree", "registry", 42, EffectKindCatalog.Registry, "work", "child-1", 0);
+        const string key = "wrk-ZKR60YKPZEHS0V85HQ50GDD2Y2C9Y9TD0JFR2VNHE0JGBY8QYKYG";
+
+        EffectIdentityCodec.ComputeMessageId(identity).ShouldBe(key);
+        EffectIdentityCodec.IsMessageId(key).ShouldBeTrue();
+        EffectIdentityCodec.IsMessageId(key[..^1] + "1").ShouldBeFalse();
+        EffectIdentityCodec.IsMessageId(key[..^2] + "U" + key[^1]).ShouldBeFalse();
+        EffectIdentityCodec.IsMessageId(key.ToLowerInvariant()).ShouldBeFalse();
+    }
+
+    /// <summary>Locks the tuple vectors for every leg of the synthetic Registry flow.</summary>
+    [Theory]
+    // Parent admission → reserve, source envelope message ID 01ARZ3NDEKTSV4RRFFQ69G5FA1.
+    [InlineData("work", "parent-1", 17, "work-tree", "registry", "V373BVH3BYN1V5KNV8JFD27KXWA2RTDRPPYCN1HXS5V42NQN0CSG")]
+    // EdgeReserved → authorize, source envelope message ID 01ARZ3NDEKTSV4RRFFQ69G5FA2.
+    [InlineData("work-tree", "registry", 41, "work-tree", "registry", "VJPN6CX0CWBW87R0CFG02MCM3NY6TRCPGRQ2ZKZQBPH9Q6PXS51G")]
+    // ChildCreateAuthorized → child Create, source envelope message ID 01ARZ3NDEKTSV4RRFFQ69G5FA3.
+    [InlineData("work-tree", "registry", 42, "work", "child-1", "ZKR60YKPZEHS0V85HQ50GDD2Y2C9Y9TD0JFR2VNHE0JGBY8QYKYG")]
+    // WorkItemCreated → attach, source envelope message ID 01ARZ3NDEKTSV4RRFFQ69G5FA4.
+    [InlineData("work", "child-1", 1, "work-tree", "registry", "BR3FEBB8BHM15K5BM2SEJ7T50TWEA3TQZW7QV0J7ZHRJ9C44NARG")]
+    // EdgeAttached → parent bookkeeping, source envelope message ID 01ARZ3NDEKTSV4RRFFQ69G5FA5.
+    [InlineData("work-tree", "registry", 43, "work", "parent-1", "XJPEE2XV6VME0HBBDHJY88S7FPSKFTNWFXQGJVPANZPAM6EPTQ50")]
+    public void RegistryLegGoldenVectors(
+        string sourceDomain, string sourceAggregate, long sequence, string targetDomain, string targetAggregate, string expected)
+    {
+        var identity = new EffectIdentity("tenant-a", sourceDomain, sourceAggregate, sequence,
+            EffectKindCatalog.Registry, targetDomain, targetAggregate, EffectKindCatalog.PrimaryTargetOrdinal);
+
+        EffectIdentityCodec.ComputeEffectId(identity).ShouldBe(expected);
+        EffectIdentityCodec.ComputeMessageId(identity).ShouldBe("wrk-" + expected);
+    }
+
     /// <summary>Changes in envelope position, target, and ordinal change the effect identity.</summary>
     [Fact]
     public void PositionTargetAndOrdinalAreBound()

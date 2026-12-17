@@ -222,8 +222,9 @@ public partial class AggregateActor(
 
         string effectId = EffectIdentityCodec.ComputeEffectId(admission.Submission.Identity);
         string expectedMessageId = "wrk-" + effectId;
-        if (!string.Equals(admission.Submission.MessageId, expectedMessageId, StringComparison.Ordinal)
-            || !string.Equals(admission.Submission.IdempotencyKey, expectedMessageId, StringComparison.Ordinal)
+        string receiptKey = admission.Submission.IdempotencyKey;
+        if (!EffectIdentityCodec.IsMessageId(receiptKey)
+            || !string.Equals(admission.Submission.MessageId, receiptKey, StringComparison.Ordinal)
             || string.IsNullOrWhiteSpace(admission.SemanticDigest))
         {
             throw new InvalidOperationException("Trusted effect identity or semantic intent is invalid.");
@@ -259,20 +260,33 @@ public partial class AggregateActor(
             throw new InvalidOperationException("Trusted effect target partition is under tenant deletion.");
         }
 
-        // The gateway registered this identity before signing its proof. Calling the
-        // tenant lifecycle from this actor turn can deadlock against a lifecycle purge
-        // that is waiting for this actor's erasure turn.
+        // Gateway lifecycle checks run outside this target turn. A lifecycle purge may
+        // hold its own turn while awaiting the erasure of this target partition.
         await EnsureStateCacheBarrierAsync(expectedMessageId, activity: null).ConfigureAwait(false);
-        EffectReceipt? prior = await ReadEffectReceiptAsync(effectId).ConfigureAwait(false);
+        string addressedEffectId = receiptKey[4..];
+        bool alternateKey = !string.Equals(receiptKey, expectedMessageId, StringComparison.Ordinal);
+        string? payloadDigest = EffectPayloadDigest(admission.Submission);
+        EffectReceipt? prior = await ReadEffectReceiptAsync(addressedEffectId).ConfigureAwait(false);
         if (prior is not null)
         {
-            if (!ReceiptMatches(prior, admission))
+            if (!string.Equals(prior.EffectId, addressedEffectId, StringComparison.Ordinal))
             {
-                await QuarantineEffectCollisionAsync(prior, admission).ConfigureAwait(false);
-                throw new InvalidOperationException("Trusted effect identity collision requires quarantine.");
+                throw new InvalidOperationException("Trusted effect receipt address is invalid.");
+            }
+
+            if (alternateKey || !ReceiptMatches(prior, admission, payloadDigest))
+            {
+                await QuarantineEffectCollisionAsync(prior, admission, payloadDigest).ConfigureAwait(false);
+                return new TrustedEffectResult(effectId, TrustedEffectDisposition.Conflict, Replayed: false, null);
             }
 
             return new TrustedEffectResult(effectId, prior.Disposition, Replayed: true, prior.ResultPayload);
+        }
+
+        if (alternateKey)
+        {
+            await AuditTrustedEffectDenialAsync("receipt-address", admission, effectId).ConfigureAwait(false);
+            return new TrustedEffectResult(effectId, TrustedEffectDisposition.Conflict, Replayed: false, null);
         }
 
         var command = new CommandEnvelope(
@@ -286,15 +300,20 @@ public partial class AggregateActor(
             admission.Context.CausationId,
             admission.Context.Workload,
             Extensions: null);
-        _ = await ProcessCommandCoreAsync(command, executionContext: null, CancellationToken.None, admission)
-            .ConfigureAwait(false);
+        CommandProcessingResult processing = await ProcessCommandCoreAsync(
+            command, executionContext: null, CancellationToken.None, admission).ConfigureAwait(false);
+        if (processing.AdmissionDeferredBeforeProcessing
+            && TrustedRegistryCreationPolicy.AppliesTo(command.Domain, command.CommandType))
+        {
+            return new TrustedEffectResult(effectId, TrustedEffectDisposition.Unavailable, Replayed: false, null);
+        }
         // A failed pipeline may leave a staged receipt in the actor-state cache. Only a fresh
         // committed-state read is allowed to authorize a reported effect outcome.
         await StateManager.ClearCacheAsync().ConfigureAwait(false);
         _stateCacheUnsafe = false;
         EffectReceipt receipt = await ReadEffectReceiptAsync(effectId).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Trusted effect target outcome has no durable receipt.");
-        if (!ReceiptMatches(receipt, admission))
+        if (!ReceiptMatches(receipt, admission, payloadDigest))
         {
             throw new InvalidOperationException("Trusted effect receipt conflicts with admitted semantics.");
         }
@@ -339,16 +358,22 @@ public partial class AggregateActor(
         return state.HasValue ? state.Value : null;
     }
 
-    private static bool ReceiptMatches(EffectReceipt receipt, TrustedEffectAdmission admission)
+    private static string? EffectPayloadDigest(TrustedEffectSubmission submission)
+        => TrustedRegistryCreationPolicy.AppliesTo(submission.Identity.TargetDomain, submission.CommandType)
+            ? EffectIdentityCodec.RenderDigest(SHA256.HashData(submission.CommandPayload)) : null;
+
+    private static bool ReceiptMatches(EffectReceipt receipt, TrustedEffectAdmission admission, string? payloadDigest)
         => receipt.Identity == admission.Submission.Identity
             && string.Equals(receipt.SemanticDigest, admission.SemanticDigest, StringComparison.Ordinal)
+            && string.Equals(receipt.PayloadDigest, payloadDigest, StringComparison.Ordinal)
             && string.Equals(receipt.Workload, admission.Context.Workload, StringComparison.Ordinal)
             && string.Equals(receipt.Purpose, admission.Context.Purpose, StringComparison.Ordinal)
             && string.Equals(receipt.CausationId, admission.Context.CausationId, StringComparison.Ordinal);
 
     private async Task QuarantineEffectCollisionAsync(
         EffectReceipt receipt,
-        TrustedEffectAdmission admission)
+        TrustedEffectAdmission admission,
+        string? payloadDigest)
     {
         ITrustedEffectAuditSink audit = trustedEffectAuditSink
             ?? throw new InvalidOperationException("Trusted effect collision audit is unavailable.");
@@ -356,12 +381,16 @@ public partial class AggregateActor(
             "collision", admission.Submission.Identity.Tenant, receipt.EffectId,
             admission.Context.Workload, admission.Context.Purpose, "quarantined")).ConfigureAwait(false);
         byte[] coordinates = EffectIdentityCodec.Encode(admission.Submission.Identity);
+        byte[] payloadBinding = receipt.PayloadDigest is not null || payloadDigest is not null
+            ? [.. LengthPrefixedUtf8(receipt.PayloadDigest ?? string.Empty), .. LengthPrefixedUtf8(payloadDigest ?? string.Empty)]
+            : [];
         byte[] digest = SHA256.HashData([
             .. coordinates,
             .. LengthPrefixedUtf8(admission.SemanticDigest),
             .. LengthPrefixedUtf8(admission.Context.Workload),
             .. LengthPrefixedUtf8(admission.Context.Purpose),
-            .. LengthPrefixedUtf8(admission.Context.CausationId)]);
+            .. LengthPrefixedUtf8(admission.Context.CausationId),
+            .. payloadBinding]);
         string key = "effect_collision_" + receipt.EffectId + "_" + EffectIdentityCodec.RenderDigest(digest);
         ConditionalValue<EffectCollisionRecord> existing = await StateManager
             .TryGetStateAsync<EffectCollisionRecord>(key).ConfigureAwait(false);
@@ -378,7 +407,11 @@ public partial class AggregateActor(
             admission.Context.Workload,
             admission.Context.Purpose,
             admission.Context.CausationId,
-            IdempotencyTimeProvider.GetUtcNow());
+            IdempotencyTimeProvider.GetUtcNow())
+        {
+            OriginalPayloadDigest = receipt.PayloadDigest,
+            AttemptedPayloadDigest = payloadDigest,
+        };
         await StateManager.SetStateAsync(key, record).ConfigureAwait(false);
         await StageEffectEvidenceIndexAsync(collisionKey: key).ConfigureAwait(false);
         try
@@ -414,7 +447,10 @@ public partial class AggregateActor(
                 admission.Context.Workload,
                 admission.Context.Purpose,
                 admission.Context.CausationId,
-                resultPayload)).ConfigureAwait(false);
+                resultPayload)
+            {
+                PayloadDigest = EffectPayloadDigest(admission.Submission),
+            }).ConfigureAwait(false);
         await StageEffectEvidenceIndexAsync(receiptKey: receiptKey).ConfigureAwait(false);
     }
 
@@ -1534,6 +1570,27 @@ public partial class AggregateActor(
                             }
                         }
                         await EnsureExecutionFenceAsync(executionContext, command, cancellationToken).ConfigureAwait(false);
+                        if (effectAdmission is not null
+                            && TrustedRegistryCreationPolicy.AppliesTo(command.Domain, command.CommandType))
+                        {
+                            TrustedRegistryCreationPolicy? registry = serviceProvider?.GetService<TrustedRegistryCreationPolicy>();
+                            RegistryCreationDecision decision = registry is null
+                                ? RegistryCreationDecision.Denied
+                                : await registry.ValidateAsync(effectAdmission, command.Payload, cancellationToken)
+                                    .ConfigureAwait(false);
+                            if (decision != RegistryCreationDecision.Authorized)
+                            {
+                                await AuditTrustedEffectDenialAsync("registry-creation", effectAdmission,
+                                    EffectIdentityCodec.ComputeEffectId(effectAdmission.Submission.Identity)).ConfigureAwait(false);
+                                if (decision == RegistryCreationDecision.Unavailable)
+                                {
+                                    throw new DomainServiceAdmissionDeferredException();
+                                }
+
+                                throw new DomainServiceSafeDenialException(403);
+                            }
+                        }
+
                         domainResult = completeSource is not null
                             ? await domainServiceInvoker.InvokeCompleteSourceAsync(command, currentState!, completeSource, humanAuthorityReceipt,
                                 effectAdmission is null ? null : new TrustedEffectOrigin(effectAdmission.Submission.Identity, effectAdmission.Context.Workload,
@@ -7119,7 +7176,8 @@ public partial class AggregateActor(
             {
                 TrustedEffectDisposition disposition = effectDisposition
                     ?? (accepted ? TrustedEffectDisposition.NoOp : TrustedEffectDisposition.Denied);
-                if (!Enum.IsDefined(disposition))
+                if (disposition is not (TrustedEffectDisposition.Success or TrustedEffectDisposition.Rejection
+                    or TrustedEffectDisposition.NoOp or TrustedEffectDisposition.Denied))
                 {
                     throw new ArgumentOutOfRangeException(
                         nameof(effectDisposition),

@@ -1664,7 +1664,8 @@ internal sealed class ReminderCoordinator
 
         if (receipt is null
             || !string.Equals(receipt.EffectId, effectId, StringComparison.Ordinal)
-            || !Enum.IsDefined(receipt.Disposition))
+            || receipt.Disposition is not (TrustedEffectDisposition.Success or TrustedEffectDisposition.Rejection
+                or TrustedEffectDisposition.NoOp or TrustedEffectDisposition.Denied))
         {
             return new ReminderSubmissionOutcome(ReminderDisposition.Retrying, "receipt-mismatch", effectId, null);
         }

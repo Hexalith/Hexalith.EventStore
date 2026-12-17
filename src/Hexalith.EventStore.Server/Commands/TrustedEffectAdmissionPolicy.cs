@@ -72,7 +72,14 @@ public sealed class TrustedEffectAdmissionPolicy(
                 "submission", admission.Submission.Identity.Tenant, effectId,
                 admission.Context.Workload, admission.Context.Purpose, "attempted"), cancellationToken)
                 .ConfigureAwait(false);
-            await gate.ValidateAsync(admission.Submission.Identity, cancellationToken).ConfigureAwait(false);
+            if (string.Equals(admission.Submission.MessageId, "wrk-" + effectId, StringComparison.Ordinal))
+            {
+                await gate.ValidateAsync(admission.Submission.Identity, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await gate.ValidateReceiptLookupAsync(admission.Submission.Identity, cancellationToken).ConfigureAwait(false);
+            }
             await audit.AppendAsync(new TrustedEffectAuditRecord(
                 "submission", admission.Submission.Identity.Tenant, effectId,
                 admission.Context.Workload, admission.Context.Purpose, "authorized"), cancellationToken)
@@ -105,10 +112,10 @@ public sealed class TrustedEffectAdmissionPolicy(
         }
 
         string messageId = EffectIdentityCodec.ComputeMessageId(submission.Identity);
-        if (!string.Equals(submission.MessageId, messageId, StringComparison.Ordinal)
-            || !string.Equals(submission.IdempotencyKey, messageId, StringComparison.Ordinal))
+        if (!EffectIdentityCodec.IsMessageId(submission.MessageId)
+            || !string.Equals(submission.IdempotencyKey, submission.MessageId, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("Trusted effect identity does not match its canonical tuple.");
+            throw new InvalidOperationException("Trusted effect receipt key is invalid.");
         }
 
         var command = new SubmitCommand(
@@ -122,8 +129,16 @@ public sealed class TrustedEffectAdmissionPolicy(
             context.Workload);
         TrustedIdempotencyDescriptor descriptor = intentAdapters.Resolve(command);
         string semanticDigest = EffectIdentityCodec.RenderDigest(SHA256.HashData(descriptor.CanonicalIntent));
-        await delegationVerifier!.VerifyAsync(submission, context, semanticDigest, cancellationToken)
-            .ConfigureAwait(false);
+        if (string.Equals(submission.MessageId, messageId, StringComparison.Ordinal))
+        {
+            await delegationVerifier!.VerifyAsync(submission, context, semanticDigest, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            await delegationVerifier!.VerifyAlternateReceiptKeyAsync(submission, context, semanticDigest, cancellationToken)
+                .ConfigureAwait(false);
+        }
         if (!commandAuthority!.IsAllowed(submission, context))
         {
             throw new InvalidOperationException("Trusted effect command origin or purpose is denied.");

@@ -91,6 +91,11 @@ public sealed class TrustedEffectGatewayProof(IIdempotencyDigestKeyProvider keyP
         Write(output, Encoding.UTF8.GetBytes(admission.Context.Purpose));
         Write(output, Encoding.UTF8.GetBytes(admission.Context.CausationId));
         Write(output, SHA256.HashData(Encoding.UTF8.GetBytes(admission.Context.DelegationToken)));
+        if (TrustedRegistryCreationPolicy.AppliesTo(submission.Identity.TargetDomain, submission.CommandType))
+        {
+            Write(output, SHA256.HashData(submission.CommandPayload));
+        }
+
         return output.WrittenSpan.ToArray();
     }
 

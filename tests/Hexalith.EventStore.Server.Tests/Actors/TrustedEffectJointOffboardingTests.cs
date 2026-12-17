@@ -188,8 +188,8 @@ public sealed class TrustedEffectJointOffboardingTests
         targetStore.CommittedState.Keys.ShouldContain(key => key.Contains(":events:1", StringComparison.Ordinal));
         _ = admissionPolicy.PrepareAsync(submission, context, Arg.Any<CancellationToken>())
             .Returns(admission with { SemanticDigest = "COLLIDING-SYNTHETIC-DIGEST" });
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => target.Actor.ProcessTrustedEffectAsync(submission, context, "synthetic-proof"));
+        (await target.Actor.ProcessTrustedEffectAsync(submission, context, "synthetic-proof"))
+            .Disposition.ShouldBe(TrustedEffectDisposition.Conflict);
         string collisionKey = targetStore.CommittedState.Keys.Single(
             static key => key.StartsWith("effect_collision_", StringComparison.Ordinal));
 
