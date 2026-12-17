@@ -112,7 +112,15 @@ Each project below built in a disposable source checkout using `dotnet build tes
 | Admin.UI | `Pages.StoragePageTests` | 15 |
 | Server.LiveSidecar | `Integration.StreamActivityLiveSidecarTests` with `HEXALITH_EVENTSTORE_RUN_PERFORMANCE_TESTS=1` | 3 |
 
-All 259 focused candidate tests passed, with zero failures and zero skips. `git diff --check` passed. Hosted CI and maintainer PR approval and merge are pending. Story 5.18 resumes after 7.23 lands.
+All 259 focused candidate tests passed, with zero failures and zero skips. `git diff --check` passed.
+
+### Approval, merge and hosted checks
+
+The maintainer approved [PR #456](https://github.com/Hexalith/Hexalith.EventStore/pull/456) in chat on 2026-12-17. GitHub records the merge by `jpiquot` at 12:01:34 UTC that day. [Merge commit 75c598793](https://github.com/Hexalith/Hexalith.EventStore/commit/75c5987939817905564364114e1e6d39529c888e) includes the PR head as its second parent and preserves all five changed files.
+
+The pre-push check passed on `01e03120fedad4c813106b54391da12817990e28` with 21,760 passed, 60 skipped and zero failures. [PR run 50020909725](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50020909725/job/154193869105) passed Stage 3 but failed Stage 4 in `RunningSelectedBuildIsTerminatedAtItsDeadlineAsync`. Three focused local runs passed. GitHub declined the rerun.
+
+[Main run 50048025991](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50048025991/job/154286964388) on `75c5987939817905564364114e1e6d39529c888e` passed Stage 3 and reproduced the Stage 4 failure. At `DevelopmentRouteCatalogOwnerDeadlineTests.cs` line 100, `stopped.HasExited` was false. AppHost reported 608 passed, one failed and zero skipped. The post-integration checks, including the live activity profile, did not run. Story 7.23 remains open and Story 5.18 stays queued pending green hosted verification.
 
 ### Observed Redis profile
 
