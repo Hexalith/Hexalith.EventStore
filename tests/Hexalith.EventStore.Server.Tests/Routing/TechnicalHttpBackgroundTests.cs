@@ -32,7 +32,7 @@ public sealed class TechnicalHttpBackgroundTests
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var terminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var streams = Substitute.For<IStreamQueryService>();
-        streams.GetRecentlyActiveStreamsAsync(Arg.Any<string?>(), Arg.Any<string?>(), 1, Arg.Any<CancellationToken>()).Returns(async _ =>
+        streams.GetRecentlyActiveStreamsAsync(Arg.Any<string?>(), Arg.Any<string?>(), 10000, Arg.Any<CancellationToken>()).Returns(async _ =>
         {
             entered.TrySetResult(); await resume.Task.WaitAsync(TestContext.Current.CancellationToken);
             var enclosing = RouteCatalogRemoteExecution.Current;
@@ -47,8 +47,6 @@ public sealed class TechnicalHttpBackgroundTests
             RouteCatalogRemoteExecution.Current.ShouldBeSameAs(enclosing);
             return new PagedResult<StreamSummary>([], 0, null);
         });
-        streams.GetRecentlyActiveStreamsAsync(Arg.Any<string?>(), Arg.Any<string?>(), 10000, Arg.Any<CancellationToken>())
-            .Returns(new PagedResult<StreamSummary>([], 0, null));
         await fixture.StartAsync(TestContext.Current.CancellationToken, services: services => services.AddSingleton(streams), fullInventory: true,
             inventoryAssembly: "Hexalith.EventStore.Admin.Server", legacyFinite: legacyFinite,
             invocations: legacyFinite ? [new("eventstore-admin-server", "/api/v1/admin/consistency", ["GET", "POST"])] : null);
