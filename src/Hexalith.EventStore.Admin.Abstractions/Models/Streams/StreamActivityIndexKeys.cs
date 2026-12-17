@@ -9,5 +9,9 @@ public static class StreamActivityIndexKeys
     /// <summary>Gets the producer-owned storage payload key for a scope.</summary>
     /// <param name="scope">The existing storage scope suffix.</param>
     /// <returns>The scope's verified generation key.</returns>
-    public static string VerifiedStorageScope(string scope) => $"admin:storage-activity:v2:scope:{scope}";
+    public static string VerifiedStorageScope(string scope)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        return $"admin:storage-activity:v2:scope:{scope}";
+    }
 }

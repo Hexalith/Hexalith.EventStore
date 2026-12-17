@@ -178,13 +178,18 @@ public sealed class CommandDispatchDiagnosticsTests
         AssertPrivate(log);
     }
 
-    [Fact]
-    public async Task VerifiedStreamTrackingUsesDurableHeadInsteadOfCommandEventCount()
+    [Theory]
+    [InlineData("counter", "counter")]
+    [InlineData("Counter", "Counter")]
+    [InlineData("Counter", "counter")]
+    [InlineData("counter", "Counter")]
+    public async Task VerifiedStreamTrackingUsesDurableHeadInsteadOfCommandEventCount(
+        string commandDomain, string statusDomain)
     {
-        SubmitCommand command = Command();
+        SubmitCommand command = Command() with { Domain = commandDomain };
         DateTimeOffset timestamp = DateTimeOffset.UnixEpoch.AddDays(1);
         var status = new CommandStatusRecord(CommandStatus.Completed, timestamp, command.AggregateId, 1, null, null, null,
-            command.MessageId, command.CorrelationId) { Domain = command.Domain, CommittedEventSequence = 8 };
+            command.MessageId, command.CorrelationId) { Domain = statusDomain, CommittedEventSequence = 8 };
         var streams = Substitute.For<IStreamActivityTracker>();
         await CreateStreamTrackingHandler(command, status, streams).Handle(command, default);
 
@@ -194,14 +199,15 @@ public sealed class CommandDispatchDiagnosticsTests
     }
 
     [Theory]
-    [InlineData("case")]
-    [InlineData("domain")]
-    [InlineData("correlation")]
-    [InlineData("head")]
-    [InlineData("count")]
-    [InlineData("legacy")]
-    [InlineData("status")]
-    public async Task UnattributableStatusCannotReachVerifiedStreamTracking(string mismatch)
+    [InlineData("case", false)]
+    [InlineData("domain", false)]
+    [InlineData("correlation", false)]
+    [InlineData("head", false)]
+    [InlineData("count", false)]
+    [InlineData("legacy", true)]
+    [InlineData("legacy-null-fields", true)]
+    [InlineData("status", false)]
+    public async Task UnattributableStatusCannotReachVerifiedStreamTracking(string mismatch, bool allowsLegacyFallback)
     {
         SubmitCommand command = Command();
         var status = new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UnixEpoch, command.AggregateId,
@@ -218,6 +224,7 @@ public sealed class CommandDispatchDiagnosticsTests
             "head" => status with { CommittedEventSequence = 0 },
             "count" => status with { EventCount = 2 },
             "legacy" => status with { CommittedEventSequence = null },
+            "legacy-null-fields" => status with { CorrelationId = null, Domain = null, CommittedEventSequence = null },
             "status" => status with { Status = CommandStatus.Rejected },
             _ => throw new ArgumentOutOfRangeException(nameof(mismatch)),
         };
@@ -225,8 +232,15 @@ public sealed class CommandDispatchDiagnosticsTests
         await CreateStreamTrackingHandler(command, status, streams).Handle(command, default);
 
         await streams.DidNotReceiveWithAnyArgs().TrackCommittedAsync(default!, default, default, default);
-        await streams.Received(1).TrackAsync(command.Tenant, command.Domain, command.AggregateId,
-            status.EventCount!.Value, status.Timestamp, default);
+        if (allowsLegacyFallback)
+        {
+            await streams.Received(1).TrackAsync(command.Tenant, command.Domain, command.AggregateId,
+                status.EventCount!.Value, status.Timestamp, default);
+        }
+        else
+        {
+            await streams.DidNotReceiveWithAnyArgs().TrackAsync(default!, default!, default!, default, default);
+        }
     }
 
     private static SubmitCommandHandler CreateStreamTrackingHandler(

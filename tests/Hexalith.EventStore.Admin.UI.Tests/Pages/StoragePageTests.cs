@@ -42,7 +42,8 @@ public class StoragePageTests : AdminUITestContext {
         cut.Markup.ShouldContain(formatted);
         // FormatBytes uses InvariantCulture (always "1.0 GB" format)
         cut.Markup.ShouldContain("1.0 GB");
-        cut.Markup.ShouldContain("Tenants");
+        cut.Markup.ShouldContain("Observed Tenants");
+        cut.Markup.ShouldContain("Tenants represented in the filtered storage index");
     }
 
     [Fact]

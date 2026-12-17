@@ -95,7 +95,8 @@ public class DaprStorageServiceTests {
         _ = daprClient.GetStateAsync<long?>(
             StateStoreName,
             "admin:storage-stream-count:tenant1",
-            ConsistencyMode.Strong,
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
             cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => 321L);
 
@@ -105,7 +106,11 @@ public class DaprStorageServiceTests {
 
         result.TotalStreamCount.ShouldBeNull();
         _ = daprClient.DidNotReceive().GetStateAsync<long?>(
-            StateStoreName, "admin:storage-stream-count:tenant1", ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>());
+            StateStoreName,
+            "admin:storage-stream-count:tenant1",
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]

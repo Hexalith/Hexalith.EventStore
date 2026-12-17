@@ -6,6 +6,8 @@ using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Consistency;
+using Hexalith.EventStore.Admin.Abstractions.Models.Projections;
+using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Configuration;
@@ -885,7 +887,7 @@ public class DaprConsistencyCommandServiceTests {
             ? [new StreamSummary("other-tenant", "counter", "other", 1, DateTimeOffset.UtcNow, 1, false, StreamStatus.Active)]
             : null;
         _ = daprClient.GetStateAsync<List<StreamSummary>>(StateStoreName, StreamActivityIndexKeys.VerifiedRecent,
-                cancellationToken: Arg.Any<CancellationToken>())
+                ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(rows));
         var streamQuery = new DaprStreamQueryService(daprClient, Substitute.For<IHttpClientFactory>(),
             Options.Create(new AdminServerOptions { StateStoreName = StateStoreName }),
@@ -900,7 +902,64 @@ public class DaprConsistencyCommandServiceTests {
         result.ErrorMessage.ShouldBe(expectedStatus == ConsistencyCheckStatus.Failed ? "Verified stream activity is unavailable." : null);
         _ = daprClient.Received(checkType == ConsistencyCheckType.ProjectionPositions ? 0 : 1)
             .GetStateAsync<List<StreamSummary>>(StateStoreName, StreamActivityIndexKeys.VerifiedRecent,
-                cancellationToken: Arg.Any<CancellationToken>());
+                ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ProjectionPositionCheckReportsLagOnlyWithoutReadingStorageOverview() {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        var terminal = new TaskCompletionSource<ConsistencyCheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConsistencyCheckResult? current = null;
+        _ = daprClient.GetStateAsync<ConsistencyCheckResult>(StateStoreName, Arg.Any<string>(), cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => current);
+        _ = daprClient.GetStateAndETagAsync<List<string>>(
+                StateStoreName, "admin:consistency:index", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => (new List<string>(), string.Empty));
+        _ = daprClient.TrySaveStateAsync(StateStoreName, "admin:consistency:index", Arg.Any<List<string>>(), Arg.Any<string>(),
+                cancellationToken: Arg.Any<CancellationToken>()).Returns(true);
+        _ = daprClient.SaveStateAsync(StateStoreName, Arg.Any<string>(), Arg.Any<ConsistencyCheckResult>(),
+                metadata: Arg.Any<Dictionary<string, string>>(), cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(call => {
+                current = call.Arg<ConsistencyCheckResult>();
+                if (current.Status is ConsistencyCheckStatus.Completed or ConsistencyCheckStatus.Failed) {
+                    _ = terminal.TrySetResult(current);
+                }
+
+                return Task.CompletedTask;
+            });
+        var projections = new List<ProjectionStatus>
+        {
+            new("orders-view", "tenant-a", ProjectionStatusType.Running, Lag: 50, Throughput: 10, ErrorCount: 0, LastProcessedPosition: 50_000, DateTimeOffset.UtcNow),
+            new("stale-view", "tenant-a", ProjectionStatusType.Running, Lag: 1500, Throughput: 1, ErrorCount: 0, LastProcessedPosition: 500, DateTimeOffset.UtcNow),
+        };
+        _ = daprClient.GetStateAsync<List<ProjectionStatus>>(
+                StateStoreName, "admin:projections:tenant-a", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<List<ProjectionStatus>?>(projections));
+        DaprConsistencyCommandService service = CreateService(daprClient);
+
+        (await service.TriggerCheckAsync("tenant-a", null, [ConsistencyCheckType.ProjectionPositions])).Success.ShouldBeTrue();
+        ConsistencyCheckResult result = await terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        result.Status.ShouldBe(ConsistencyCheckStatus.Completed);
+        result.AnomaliesFound.ShouldBe(1);
+        ConsistencyAnomaly anomaly = result.Anomalies.ShouldHaveSingleItem();
+        anomaly.CheckType.ShouldBe(ConsistencyCheckType.ProjectionPositions);
+        anomaly.AggregateId.ShouldBe("projection:stale-view");
+        anomaly.Severity.ShouldBe(AnomalySeverity.Warning);
+        anomaly.ExpectedSequence.ShouldBe(1000);
+        anomaly.ActualSequence.ShouldBe(1500);
+        _ = daprClient.DidNotReceive().GetStateAsync<StorageOverview>(
+            StateStoreName,
+            Arg.Is<string>(k => k.StartsWith("admin:storage-overview:", StringComparison.Ordinal)),
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+        _ = daprClient.DidNotReceive().GetStateAsync<VerifiedStreamStorageScope>(
+            StateStoreName,
+            Arg.Any<string>(),
+            consistencyMode: Arg.Any<ConsistencyMode?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]

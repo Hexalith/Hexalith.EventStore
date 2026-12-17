@@ -124,13 +124,13 @@ public sealed class DevelopmentRouteCatalogOwnerDeadlineTests
         {
             // On Linux, HasExited can remain false for a terminated descendant until it is reaped.
             string stat = File.ReadAllText($"/proc/{process.Id}/stat");
-            char state = stat[stat.LastIndexOf(')') + 2];
-            return state is 'Z' or 'X';
+            int closeParen = stat.LastIndexOf(')');
+            return closeParen >= 0 && closeParen + 2 < stat.Length && stat[closeParen + 2] is 'Z' or 'X';
         }
-        // The process may be reaped between HasExited and the /proc read.
-        catch (IOException) when (process.HasExited)
+        // The process may be reaped between HasExited and the /proc read; keep polling if not yet marked exited.
+        catch (IOException)
         {
-            return true;
+            return process.HasExited;
         }
     }
 }

@@ -457,7 +457,7 @@ public class DaprHealthQueryServiceTests {
         DaprClient daprClient = Substitute.For<DaprClient>();
         List<StreamSummary>? rows = generationExists ? [] : null;
         _ = daprClient.GetStateAsync<List<StreamSummary>>(
-                "statestore", StreamActivityIndexKeys.VerifiedRecent, cancellationToken: Arg.Any<CancellationToken>())
+                "statestore", StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(rows));
         _ = daprClient.CreateInvokeMethodRequest(
             Arg.Any<HttpMethod>(), Arg.Any<string>(), Arg.Any<string>())
@@ -481,7 +481,7 @@ public class DaprHealthQueryServiceTests {
         report.TotalEventCountStatus.ShouldBe(expectedStatus);
         report.EventsPerSecondStatus.ShouldBe(expectedStatus);
         _ = daprClient.Received(1).GetStateAsync<List<StreamSummary>>(
-            "statestore", StreamActivityIndexKeys.VerifiedRecent, cancellationToken: Arg.Any<CancellationToken>());
+            "statestore", StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong, cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [Fact]
