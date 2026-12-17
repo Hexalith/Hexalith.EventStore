@@ -373,7 +373,12 @@ def integration(output: Path, job_tmp: Path | None = None) -> None:
     )
 
     def _run_server_and_integration_lane() -> None:
-        run_dotnet_test("Hexalith.EventStore.Server.LiveSidecar.Tests", output / "live-sidecar", 1, environment=base_env)
+        run_dotnet_test(
+            "Hexalith.EventStore.Server.LiveSidecar.Tests",
+            output / "live-sidecar",
+            1,
+            environment=dict(base_env, HEXALITH_EVENTSTORE_RUN_PERFORMANCE_TESTS="1"),
+        )
         run_dotnet_test(
             "Hexalith.EventStore.IntegrationTests",
             output / "integration-parallelization",

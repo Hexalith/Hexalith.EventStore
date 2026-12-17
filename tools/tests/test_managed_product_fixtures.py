@@ -455,6 +455,7 @@ class ManagedStageBoundaryTests(unittest.TestCase):
             self.assertEqual("Hexalith.EventStore.Server.LiveSidecar.Tests", live_sidecar[0])
             self.assertEqual(1, live_sidecar[2])
             self.assertEqual((), live_sidecar[3])
+            self.assertEqual("1", live_sidecar[4]["HEXALITH_EVENTSTORE_RUN_PERFORMANCE_TESTS"])
             self.assertEqual("1.19.3", live_sidecar[4]["EVENTSTORE_DAPR_RUNTIME_PROFILE"])
             self.assertEqual("/opt/dapr/daprd", live_sidecar[4]["EVENTSTORE_TEST_DAPRD_PATH"])
             self.assertEqual("/opt/dapr/daprd", live_sidecar[4]["EVENTSTORE_ROUTE_CATALOG_DAPRD"])
