@@ -175,7 +175,7 @@ public sealed class DaprStreamQueryService : IStreamQueryService {
         const string indexKey = StreamActivityIndexKeys.VerifiedRecent;
         try {
             List<StreamSummary>? result = await _daprClient
-                .GetStateAsync<List<StreamSummary>>(_options.StateStoreName, indexKey, cancellationToken: ct)
+                .GetStateAsync<List<StreamSummary>>(_options.StateStoreName, indexKey, ConsistencyMode.Strong, cancellationToken: ct)
                 .ConfigureAwait(false);
 
             if (result is null) {

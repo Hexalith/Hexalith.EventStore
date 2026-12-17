@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
+using Dapr;
 using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
@@ -20,7 +22,11 @@ public sealed partial class DaprStreamActivityTracker(
     private const int MaxRecentEntries = 1000;
     private const int MaxHotEntries = 100;
     private const int MaxAttempts = 3;
-    private static readonly StateOptions FirstWrite = new() { Concurrency = ConcurrencyMode.FirstWrite };
+    private static readonly StateOptions FirstWrite = new()
+    {
+        Concurrency = ConcurrencyMode.FirstWrite,
+        Consistency = ConsistencyMode.Strong,
+    };
     private readonly string _stateStoreName = options.Value.StateStoreName;
 
     /// <inheritdoc/>
@@ -54,17 +60,19 @@ public sealed partial class DaprStreamActivityTracker(
                 await UpdateIndexesAsync(identity, committedSequence, timestamp, ct).ConfigureAwait(false);
                 return;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }
-            catch (Exception ex) when (attempt < MaxAttempts)
+            catch (Exception ex) when (attempt < MaxAttempts && IsRetryable(ex))
             {
                 LogTransactionRetry(logger, ex, attempt);
+                await Task.Delay(ComputeRetryDelay(attempt), ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 LogTransactionFailure(logger, ex, identity.TenantId, identity.Domain, identity.AggregateId);
+                return;
             }
         }
     }
@@ -158,6 +166,20 @@ public sealed partial class DaprStreamActivityTracker(
     private StateTransactionRequest Upsert<T>(string key, T value, string? etag = null)
         => new(key, JsonSerializer.SerializeToUtf8Bytes(value, daprClient.JsonSerializerOptions),
             StateOperationType.Upsert, etag, options: etag is null ? null : FirstWrite);
+
+    private static bool IsRetryable(Exception exception)
+        => exception is DaprException
+            or IOException
+            or HttpRequestException
+            or TimeoutException
+            or OperationCanceledException;
+
+    private static TimeSpan ComputeRetryDelay(int attempt)
+    {
+        int baseMs = 10 * (1 << (attempt - 1));
+        int jitterMs = RandomNumberGenerator.GetInt32(0, baseMs + 1);
+        return TimeSpan.FromMilliseconds(baseMs + jitterMs);
+    }
 
     private static string RequireETag(object? value, string? etag)
         => !string.IsNullOrEmpty(etag) ? etag

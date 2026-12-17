@@ -40,6 +40,11 @@ public interface IStreamActivityTracker {
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(identity);
+        if (newEventsAppended <= 0 || committedSequence < newEventsAppended)
+        {
+            return Task.CompletedTask;
+        }
+
         return TrackAsync(identity.TenantId, identity.Domain, identity.AggregateId, newEventsAppended, timestamp, ct);
     }
 }

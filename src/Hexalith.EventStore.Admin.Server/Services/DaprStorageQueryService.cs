@@ -4,6 +4,7 @@ using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Configuration;
+using Hexalith.EventStore.Contracts.Identity;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -14,7 +15,7 @@ namespace Hexalith.EventStore.Admin.Server.Services;
 /// DAPR-backed implementation of <see cref="IStorageQueryService"/>.
 /// Reads storage metrics and snapshot policies from admin index keys in the state store.
 /// </summary>
-public sealed class DaprStorageQueryService : IStorageQueryService {
+public sealed partial class DaprStorageQueryService : IStorageQueryService {
     private readonly DaprClient _daprClient;
     private readonly ILogger<DaprStorageQueryService> _logger;
     private readonly AdminServerOptions _options;
@@ -52,17 +53,29 @@ public sealed class DaprStorageQueryService : IStorageQueryService {
         CancellationToken ct = default) {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
         VerifiedStreamStorageScope? state = await ReadVerifiedScopeAsync(tenantId, ct).ConfigureAwait(false);
-        return state?.HotStreams.OrderByDescending(s => s.EventCount).Take(count).ToList() ?? [];
+        return state?.HotStreams?.OrderByDescending(s => s.EventCount).Take(count).ToList() ?? [];
     }
 
     private async Task<VerifiedStreamStorageScope?> ReadVerifiedScopeAsync(string? tenantId, CancellationToken ct) {
-        if (string.Equals(tenantId, "all", StringComparison.OrdinalIgnoreCase)) {
-            return null;
+        if (tenantId is not null) {
+            if (!TenantCanonicalizer.TryCanonicalize(tenantId, out tenantId)) {
+                throw new ArgumentException("Tenant scope is invalid or reserved.", nameof(tenantId));
+            }
+
+            if (string.Equals(tenantId, "all", StringComparison.Ordinal)) {
+                LogLiteralAllScopeUnavailable(_logger, tenantId);
+                return null;
+            }
         }
 
         string key = StreamActivityIndexKeys.VerifiedStorageScope(tenantId ?? "all");
-        return await _daprClient.GetStateAsync<VerifiedStreamStorageScope>(
+        VerifiedStreamStorageScope? state = await _daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             _options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct).ConfigureAwait(false);
+        if (state is null) {
+            LogMissingIndex(_logger, key);
+        }
+
+        return state;
     }
 
     /// <inheritdoc/>
@@ -98,4 +111,10 @@ public sealed class DaprStorageQueryService : IStorageQueryService {
 
         return result;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Admin index '{IndexKey}' not found. Index population requires admin projection setup.")]
+    private static partial void LogMissingIndex(ILogger logger, string indexKey);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Verified storage index unavailable for literal tenant '{TenantId}' while global scope shares physical bucket.")]
+    private static partial void LogLiteralAllScopeUnavailable(ILogger logger, string tenantId);
 }
