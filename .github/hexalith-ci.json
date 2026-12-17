@@ -3,13 +3,14 @@
   "aspire": true,
   "browsers": true,
   "buildProjects": [],
-  "buildsTag": "v6.20.1",
+  "buildsTag": "v6.21.0",
   "ciTimeoutMinutes": 180,
   "codeql": [
     "csharp",
     "python",
     "javascript-typescript"
   ],
+  "containerBackfill": true,
   "dapr": true,
   "docs": "warn",
   "dotnetTools": false,

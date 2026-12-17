@@ -1,0 +1,60 @@
+name: Container backfill
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing immutable stable release version without v prefix
+        type: string
+        required: true
+      sha:
+        description: Exact 40-character lowercase commit SHA of the existing immutable release
+        type: string
+        required: true
+      project:
+        description: Repository-relative .csproj path of the single container project to backfill
+        type: string
+        required: true
+      container-repository:
+        description: Target OCI repository name under registry.hexalith.com
+        type: string
+        required: true
+      runtimes:
+        description: Semicolon-separated .NET container RIDs to publish
+        type: string
+        required: false
+        default: 'linux-x64'
+permissions: {}
+cache-mode: none
+concurrency:
+  group: container-backfill-${{ inputs.container-repository }}-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  backfill:
+    uses: "Hexalith/Hexalith.Builds/.github/workflows/container-backfill.yml@v6.21.0"
+    permissions:
+      contents: read
+    with:
+      version: ${{ inputs.version }}
+      sha: ${{ inputs.sha }}
+      project: ${{ inputs.project }}
+      container-repository: ${{ inputs.container-repository }}
+      runtimes: ${{ inputs.runtimes }}
+  publish:
+    needs: backfill
+    runs-on: ubuntu-latest
+    environment: hexalith-release
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: "Hexalith/Hexalith.Builds/Github/publish-container-backfill@v6.21.0"
+        with:
+          version: ${{ needs.backfill.outputs.version }}
+          sha: ${{ needs.backfill.outputs.sha }}
+          container-repository: ${{ needs.backfill.outputs.container-repository }}
+          runtimes: ${{ needs.backfill.outputs.runtimes }}
+          artifact-id: ${{ needs.backfill.outputs.artifact-id }}
+          artifact-digest: ${{ needs.backfill.outputs.artifact-digest }}
+          artifact-run: ${{ needs.backfill.outputs.artifact-run }}
+          registry-username: ${{ secrets.HEXALITH_REGISTRY_USERNAME }}
+          registry-password: ${{ secrets.HEXALITH_REGISTRY_PASSWORD }}
