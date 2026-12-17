@@ -482,17 +482,24 @@ public sealed class ProcessReadDeadlineTests
     [Fact]
     public async Task EffectSlotExhaustionLeavesControlAndAdapterWorkersAvailable()
     {
-        using ManualResetEventSlim release = new();
-        Task<int>[] blocked = Enumerable.Range(0, 16)
+        const int WorkerCount = 16;
+        TimeSpan setupLimit = TimeSpan.FromSeconds(5);
+        using CancellationTokenSource callers = new();
+        TaskCompletionSource allEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<int> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int remainingWorkers = WorkerCount;
+        Task blocked = Task.WhenAll(Enumerable.Range(0, WorkerCount)
             .Select(_ => ProcessReadDeadline.RunEffectAsync(_ =>
             {
-                release.Wait();
-                return Task.FromResult(1);
-            }, TimeSpan.FromMilliseconds(100), CancellationToken.None))
-            .ToArray();
+                if (Interlocked.Decrement(ref remainingWorkers) == 0) allEntered.SetResult();
+                return release.Task;
+            }, TimeSpan.FromSeconds(30), callers.Token)));
         try
         {
-            await Should.ThrowAsync<TimeoutException>(() => Task.WhenAll(blocked));
+            // Cancel callers only after their delegates have started and are holding the slots.
+            await allEntered.Task.WaitAsync(setupLimit);
+            await callers.CancelAsync();
+            await Should.ThrowAsync<OperationCanceledException>(() => blocked);
             Stopwatch elapsed = Stopwatch.StartNew();
             await Should.ThrowAsync<ProcessReadAdmissionException>(() =>
                 ProcessReadDeadline.RunEffectAsync(_ => Task.FromResult(1), TimeSpan.FromSeconds(1), CancellationToken.None));
@@ -535,9 +542,9 @@ public sealed class ProcessReadDeadlineTests
         }
         finally
         {
-            release.Set();
-            try { await Task.WhenAll(blocked); }
-            catch (TimeoutException) { }
+            release.SetResult(1);
+            await callers.CancelAsync();
+            await blocked.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
             await DrainEffectWorkersAsync();
         }
     }
