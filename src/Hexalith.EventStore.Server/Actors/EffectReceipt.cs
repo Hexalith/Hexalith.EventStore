@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 using Hexalith.EventStore.Contracts.Effects;
 
 namespace Hexalith.EventStore.Server.Actors;
@@ -19,4 +21,9 @@ internal sealed record EffectReceipt(
     string Workload,
     string Purpose,
     string CausationId,
-    string? ResultPayload);
+    string? ResultPayload)
+{
+    /// <summary>Gets the exact command payload digest for guarded child creation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PayloadDigest { get; init; }
+}

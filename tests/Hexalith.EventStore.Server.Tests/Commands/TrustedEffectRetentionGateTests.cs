@@ -66,6 +66,23 @@ public sealed class TrustedEffectRetentionGateTests
         await lifecycle.Received(1).RegisterTrustedEffectAsync(identity);
     }
 
+    /// <summary>An alternate lookup validates the exact retained source without enrolling it for erasure.</summary>
+    [Fact]
+    public async Task AlternateLookupChecksRetainedEvidenceWithoutRegistration()
+    {
+        (TrustedEffectRetentionGate gate, EffectIdentity identity, ITrustedEffectSourceFloorProvider floors,
+            IIdempotencyTenantLifecycleActor lifecycle, IAggregateActor source, ITrustedEffectJointRetentionPolicy joint) = CreateGate();
+
+        await gate.ValidateReceiptLookupAsync(identity);
+
+        _ = await lifecycle.Received(1).GetAsync();
+        await joint.Received(1).ValidateAsync(identity, Arg.Any<CancellationToken>());
+        _ = await floors.Received(1).GetRetainedFloorAsync(identity, Arg.Any<CancellationToken>());
+        _ = await source.Received(1).ReadEventsRangeAsync(6, 7, 1);
+        await lifecycle.DidNotReceiveWithAnyArgs().RegisterTrustedEffectAsync(default!);
+        await lifecycle.DidNotReceiveWithAnyArgs().CompleteTrustedEffectAsync(default!);
+    }
+
     /// <summary>A restored source below its retained floor cannot redispatch an effect.</summary>
     [Fact]
     public async Task SourceBelowFloorDeniesBeforeSourceRead()

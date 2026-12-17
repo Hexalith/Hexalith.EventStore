@@ -272,6 +272,14 @@ public sealed class CheckpointedProcessRunner(
                             return Result(owned, processed);
                         }
 
+                        if (receipt.Disposition is TrustedEffectDisposition.Conflict or TrustedEffectDisposition.Unavailable)
+                        {
+                            bool conflict = receipt.Disposition == TrustedEffectDisposition.Conflict;
+                            owned = await FailAsync(owned, conflict ? "effect-conflict" : "effect-unknown",
+                                streamEvent.SequenceNumber, conflict, sweepOwner, cancellationToken).ConfigureAwait(false);
+                            return Result(owned, processed);
+                        }
+
                         // A near-deadline target call may have committed under the old
                         // lease. Renew before the checkpoint CAS; replay uses the receipt
                         // if ownership was lost in the meantime.

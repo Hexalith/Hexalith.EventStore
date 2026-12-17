@@ -637,9 +637,14 @@ public sealed class CheckpointedProcessRunnerTests
         _ = gateway.Received(1).ReadWorkloadStreamAsync(Arg.Any<StreamReadRequest>(), Arg.Any<CancellationToken>());
     }
 
-    /// <summary>A target-side identity conflict is source-scoped quarantine, never checkpoint success.</summary>
-    [Fact]
-    public async Task TargetConflictQuarantinesWithoutAdvancing()
+    /// <summary>HTTP and direct conflict or unavailable responses leave the source checkpoint pending.</summary>
+    [Theory]
+    [InlineData(true, TrustedEffectDisposition.Conflict, ProcessSourceStatus.Quarantined, "effect-conflict")]
+    [InlineData(false, TrustedEffectDisposition.Conflict, ProcessSourceStatus.Quarantined, "effect-conflict")]
+    [InlineData(true, TrustedEffectDisposition.Unavailable, ProcessSourceStatus.Retrying, "effect-unknown")]
+    [InlineData(false, TrustedEffectDisposition.Unavailable, ProcessSourceStatus.Retrying, "effect-unknown")]
+    public async Task TargetNonReceiptDoesNotAdvanceCheckpoint(
+        bool http, TrustedEffectDisposition disposition, ProcessSourceStatus status, string reason)
     {
         InMemoryReadModelStore store = new();
         EventStoreProcessOptions options = new();
@@ -651,14 +656,19 @@ public sealed class CheckpointedProcessRunnerTests
             .Returns(new ValueTask<IReadOnlyList<ProcessEffect>>([new ProcessEffect(EffectKindCatalog.Registry, "sample", "target", 0, "Do", [1])]));
         ITrustedEffectSubmitter submitter = Substitute.For<ITrustedEffectSubmitter>();
         submitter.SubmitAsync(Arg.Any<TrustedEffectSubmission>(), Arg.Any<TrustedEffectContext>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<TrustedEffectResult>(new HttpRequestException("Synthetic conflict.", null, System.Net.HttpStatusCode.Conflict)));
+            .Returns(call => http
+                ? Task.FromException<TrustedEffectResult>(new HttpRequestException("Synthetic target failure.", null,
+                    disposition == TrustedEffectDisposition.Conflict ? System.Net.HttpStatusCode.Conflict : System.Net.HttpStatusCode.ServiceUnavailable))
+                : Task.FromResult(new TrustedEffectResult(
+                    EffectIdentityCodec.ComputeEffectId(call.Arg<TrustedEffectSubmission>().Identity), disposition, false, null)));
         CheckpointedProcessRunner runner = new(gateway, translator, Delegation(), submitter, checkpoints, Options.Create(options));
 
-        (await runner.RunAsync(Source)).Status.ShouldBe(ProcessSourceStatus.Quarantined);
+        (await runner.RunAsync(Source)).Status.ShouldBe(status);
         ProcessSourceState state = await checkpoints.GetAsync(Source);
         state.Checkpoint.ShouldBe(0);
         state.FailureSequence.ShouldBe(1);
-        state.ReasonCode.ShouldBe("effect-conflict");
+        state.ReasonCode.ShouldBe(reason);
+        state.PendingPlan.ShouldNotBeNull();
     }
 
     /// <summary>A full first page and short final page preserve the exclusive continuation coordinate.</summary>

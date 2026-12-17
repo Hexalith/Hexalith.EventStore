@@ -11,4 +11,14 @@ public interface ITrustedEffectDelegationVerifier
         TrustedEffectContext context,
         string semanticDigest,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Verifies the canonical effect bindings and explicit signed authority for a different receipt address.
+    /// </summary>
+    Task VerifyAlternateReceiptKeyAsync(
+        TrustedEffectSubmission submission,
+        TrustedEffectContext context,
+        string semanticDigest,
+        CancellationToken cancellationToken = default)
+        => throw new InvalidOperationException("Alternate trusted effect receipt authority is unavailable.");
 }

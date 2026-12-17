@@ -56,6 +56,30 @@ public sealed class TrustedEffectGatewayProofTests
         signature.ShouldStartWith("v1.");
     }
 
+    /// <summary>Every route-compatible Create discriminator binds the exact command bytes in the gateway proof.</summary>
+    [Theory]
+    [InlineData("CreateWorkItem")]
+    [InlineData("Hexalith.Works.Contracts.Commands.CreateWorkItem")]
+    [InlineData("Hexalith.Works.Contracts.Commands.CreateWorkItem, Hexalith.Works.Contracts")]
+    public async Task RegistryCreationProofBindsRawBytesForEveryCreateDiscriminator(string commandType)
+    {
+        var proof = new TrustedEffectGatewayProof(Keys("v1",
+            new() { ["v1"] = Enumerable.Repeat((byte)7, 32).ToArray() }, []));
+        var identity = new EffectIdentity("tenant-a", "work-tree", "registry", 2,
+            EffectKindCatalog.Registry, "work", "child-1", EffectKindCatalog.PrimaryTargetOrdinal);
+        string key = EffectIdentityCodec.ComputeMessageId(identity);
+        var submission = new TrustedEffectSubmission(identity, commandType, [123, 125], key, key);
+        var admission = new TrustedEffectAdmission(submission,
+            new TrustedEffectContext("reactor", TrustedRegistryCreationPolicy.Purpose, "cause-1", "signed-token"),
+            "SAME-SEMANTIC-DIGEST");
+
+        TrustedRegistryCreationPolicy.AppliesTo(identity.TargetDomain, commandType).ShouldBeTrue();
+        string signature = await proof.SignAsync(admission);
+        await proof.ValidateAsync(admission, signature);
+        await Should.ThrowAsync<InvalidOperationException>(() => proof.ValidateAsync(
+            admission with { Submission = submission with { CommandPayload = [123, 32, 125] } }, signature));
+    }
+
     private static IIdempotencyDigestKeyProvider Keys(
         string activeVersion,
         Dictionary<string, byte[]> keys,

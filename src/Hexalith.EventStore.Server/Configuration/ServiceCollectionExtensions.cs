@@ -116,6 +116,7 @@ public static class EventStoreServerServiceCollectionExtensions {
         services.TryAddSingleton<ITrustedEffectAdmissionPolicy, TrustedEffectAdmissionPolicy>();
         services.TryAddSingleton<ITrustedEffectRouter, TrustedEffectRouter>();
         services.TryAddSingleton<ITrustedEffectGatewayProof, TrustedEffectGatewayProof>();
+        services.TryAddSingleton<TrustedRegistryCreationPolicy>();
         _ = services.AddOptions<TrustedEffectAuthorityOptions>()
             .BindConfiguration("EventStore:TrustedEffects:Authority");
         services.TryAddSingleton<ITrustedEffectCommandAuthority, ConfiguredTrustedEffectCommandAuthority>();

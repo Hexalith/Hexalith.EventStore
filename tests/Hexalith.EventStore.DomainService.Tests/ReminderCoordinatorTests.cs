@@ -1736,6 +1736,8 @@ public sealed class ReminderCoordinatorTests
     [Theory]
     [InlineData("effect-id")]
     [InlineData("disposition")]
+    [InlineData("conflict")]
+    [InlineData("unavailable")]
     [InlineData("null")]
     public async Task MismatchedReceiptIsRetained(string invalidReceipt)
     {
@@ -1749,6 +1751,8 @@ public sealed class ReminderCoordinatorTests
         {
             "effect-id" => receipt with { EffectId = "NOT-THIS-EFFECT" },
             "disposition" => receipt with { Disposition = (TrustedEffectDisposition)99 },
+            "conflict" => receipt with { Disposition = TrustedEffectDisposition.Conflict },
+            "unavailable" => receipt with { Disposition = TrustedEffectDisposition.Unavailable },
             _ => null,
         };
 
@@ -1763,6 +1767,7 @@ public sealed class ReminderCoordinatorTests
         ReminderDispositionRecord audit = harness.Disposition(actorId, ReminderTestHarness.Name(intent)).ShouldNotBeNull();
         audit.Disposition.ShouldBe(ReminderDisposition.Retrying);
         audit.ReasonCode.ShouldBe("receipt-mismatch");
+        audit.TargetDisposition.ShouldBeNull();
     }
 
     /// <summary>A delegation issuer that throws fails the submission closed as <c>delegation-failed</c>.</summary>

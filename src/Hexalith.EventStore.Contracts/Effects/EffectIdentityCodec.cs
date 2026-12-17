@@ -58,6 +58,18 @@ public static class EffectIdentityCodec
     public static string ComputeMessageId(EffectIdentity identity)
         => "wrk-" + ComputeEffectId(identity);
 
+    /// <summary>Checks the syntax and final padding of a version-one effect message or receipt key.</summary>
+    public static bool IsMessageId(string? value)
+    {
+        if (value is null || value.Length != 56 || !value.StartsWith("wrk-", StringComparison.Ordinal)
+            || value[^1] is not ('0' or 'G'))
+        {
+            return false;
+        }
+
+        return value.AsSpan(4).IndexOfAnyExcept(Alphabet.AsSpan()) < 0;
+    }
+
     /// <summary>Renders a SHA-256 digest most-significant-bit first with zero padding.</summary>
     public static string RenderDigest(ReadOnlySpan<byte> digest)
     {

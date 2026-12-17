@@ -66,6 +66,44 @@ public sealed class JwtTrustedEffectDelegationVerifierTests
             submission, context, new string('B', 52)));
     }
 
+    /// <summary>An alternate address needs one exact signed claim in addition to the submitted tuple.</summary>
+    [Fact]
+    public async Task ChangedTupleRequiresExactSignedReceiptAddress()
+    {
+        (JwtTrustedEffectDelegationVerifier verifier, RsaSecurityKey key, TrustedEffectSubmission original, string digest) = CreateVerifier();
+        TrustedEffectSubmission changed = original with { Identity = original.Identity with { Ordinal = 1 } };
+        DateTime now = DateTime.UtcNow;
+        string originalTupleToken = CreateToken(key, original, digest, now, now.AddMinutes(2),
+            receiptKeys: [original.MessageId]);
+        string missing = CreateToken(key, changed, digest, now, now.AddMinutes(2));
+        string wrong = CreateToken(key, changed, digest, now, now.AddMinutes(2),
+            receiptKeys: [EffectIdentityCodec.ComputeMessageId(changed.Identity)]);
+        string duplicate = CreateToken(key, changed, digest, now, now.AddMinutes(2),
+            receiptKeys: [original.MessageId, original.MessageId]);
+        string valid = CreateToken(key, changed, digest, now, now.AddMinutes(2),
+            receiptKeys: [original.MessageId]);
+
+        await verifier.VerifyAlternateReceiptKeyAsync(changed, Context(valid), digest);
+        string canonicalKey = EffectIdentityCodec.ComputeMessageId(changed.Identity);
+        var canonical = changed with { MessageId = canonicalKey, IdempotencyKey = canonicalKey };
+        await verifier.VerifyAsync(canonical, Context(missing), digest);
+        await verifier.VerifyAsync(canonical, Context(wrong), digest);
+        await Should.ThrowAsync<InvalidOperationException>(() => verifier.VerifyAsync(canonical, Context(valid), digest));
+        string duplicateCanonical = CreateToken(key, canonical, digest, now, now.AddMinutes(2),
+            receiptKeys: [canonicalKey, canonicalKey]);
+        await Should.ThrowAsync<InvalidOperationException>(() => verifier.VerifyAsync(canonical, Context(duplicateCanonical), digest));
+
+        foreach (string refused in new[] { originalTupleToken, missing, wrong, duplicate })
+        {
+            await Should.ThrowAsync<InvalidOperationException>(
+                () => verifier.VerifyAlternateReceiptKeyAsync(changed, Context(refused), digest));
+        }
+
+        await Should.ThrowAsync<InvalidOperationException>(() => verifier.VerifyAlternateReceiptKeyAsync(
+            changed with { IdempotencyKey = EffectIdentityCodec.ComputeMessageId(changed.Identity) },
+            Context(valid), digest));
+    }
+
     /// <summary>A delegation whose exp minus iat exceeds the documented maximum lifetime is rejected.</summary>
     [Fact]
     public async Task OverLongDelegationLifetimeIsRejected()
@@ -229,10 +267,11 @@ public sealed class JwtTrustedEffectDelegationVerifierTests
         string digest,
         DateTime issuedAt,
         DateTime expiresAt,
-        bool includeNotBefore = true)
+        bool includeNotBefore = true,
+        string[]? receiptKeys = null)
     {
         EffectIdentity identity = submission.Identity;
-        Claim[] claims =
+        List<Claim> claims =
         [
             new("effect_id", EffectIdentityCodec.ComputeEffectId(identity)),
             new("iat", new DateTimeOffset(issuedAt).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
@@ -250,6 +289,11 @@ public sealed class JwtTrustedEffectDelegationVerifierTests
             new("purpose", "date-resume"),
             new("causation", "source-cause"),
         ];
+        if (receiptKeys is not null)
+        {
+            claims.AddRange(receiptKeys.Select(receiptKey => new Claim("receipt_key", receiptKey)));
+        }
+
         var jwt = new JwtSecurityToken(
             Issuer,
             "eventstore-gateway",

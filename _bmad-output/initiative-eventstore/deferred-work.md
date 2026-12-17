@@ -7379,3 +7379,7 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-admin-claims-normalization-plan.md`
   summary: Adapt the Pub/Sub dashboard dead-letter count to the explicit tenant contract.
   evidence: The pre-existing count request has no selected tenant. Story 7.2 intentionally denies implicit global reads and the dashboard displays N/A. A UI follow-up can send an explicitly selected tenant or remove the unsupported global metric request.
+
+- source_plan: `plan-works-6-1-registry-creation-evidence.md`
+  summary: Qualify bounded Registry history and snapshot reads for Works Stories 6.2–6.3 and cutover.
+  evidence: The serialized legacy reader fails closed beyond its complete-array budget. Cover history growth and recovery under the trusted tenant quota before enabling competing writers.

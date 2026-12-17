@@ -24,6 +24,8 @@ public sealed class TrustedEffectsController(
     [HttpPost]
     [RequestSizeLimit(TrustedEffectSubmitRequest.MaximumBodyBytes)]
     [ProducesResponseType(typeof(TrustedEffectResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> SubmitAsync(
         [FromBody] TrustedEffectSubmitRequest request,
         CancellationToken cancellationToken)
@@ -72,6 +74,11 @@ public sealed class TrustedEffectsController(
         string proof = await gatewayProof.SignAsync(admission, cancellationToken).ConfigureAwait(false);
         TrustedEffectResult result = await router
             .RouteAsync(request.Submission, context, proof, cancellationToken).ConfigureAwait(false);
-        return Ok(result);
+        return result.Disposition switch
+        {
+            TrustedEffectDisposition.Conflict => Conflict(),
+            TrustedEffectDisposition.Unavailable => StatusCode(StatusCodes.Status503ServiceUnavailable),
+            _ => Ok(result),
+        };
     }
 }

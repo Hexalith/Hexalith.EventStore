@@ -37,6 +37,20 @@ public sealed class TrustedEffectRetentionGate(
     /// <inheritdoc/>
     public async Task ValidateAsync(EffectIdentity identity, CancellationToken cancellationToken = default)
     {
+        IIdempotencyTenantLifecycleActor lifecycle = await ValidateRetainedEvidenceAsync(identity, cancellationToken)
+            .ConfigureAwait(false);
+        // Registration serializes canonical admission against tenant deletion entry.
+        await lifecycle.RegisterTrustedEffectAsync(identity).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task ValidateReceiptLookupAsync(EffectIdentity identity, CancellationToken cancellationToken = default)
+        => _ = await ValidateRetainedEvidenceAsync(identity, cancellationToken).ConfigureAwait(false);
+
+    private async Task<IIdempotencyTenantLifecycleActor> ValidateRetainedEvidenceAsync(
+        EffectIdentity identity,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(identity);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureConfigured();
@@ -77,9 +91,7 @@ public sealed class TrustedEffectRetentionGate(
             throw new InvalidOperationException("Trusted effect source evidence is unavailable.");
         }
 
-        // The lifecycle turn serializes evidence registration against deletion entry.
-        // A concurrent offboarding transition makes this call fail before target dispatch.
-        await lifecycle.RegisterTrustedEffectAsync(identity).ConfigureAwait(false);
+        return lifecycle;
     }
 
     private void EnsureConfigured()
