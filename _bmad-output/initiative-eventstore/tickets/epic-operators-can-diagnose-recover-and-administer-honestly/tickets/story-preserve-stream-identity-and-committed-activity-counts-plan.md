@@ -3,7 +3,7 @@ title: Preserve Stream Identity And Committed Activity Counts
 type: bugfix
 ticket: 23
 created: '2026-12-16'
-status: built
+status: in-review
 baseline_revision: '8a67786a472076ef0cf244c46851719b61f519e0'
 route: full
 route_source: auto
@@ -95,6 +95,7 @@ Quick review found one high, three medium and one low issue.
 | Medium | Patch | Storage cards described counts as complete totals. Label the figures as observations of indexed streams. |
 | Medium | Patch | The first persisted assertions accessed Redis physical keys. Read the stored ranges through their owning Dapr actors and the indexes through the Dapr state API. |
 | Low | Patch | The retry branch used logger extensions. Use the repository's source-generated logging pattern. |
+| Low | Patch | The deadline test can race with Linux reaping after it opens the descendant's process-state file. Confirm exit through the existing process object when that read fails. |
 
 ## Design Notes
 
@@ -113,6 +114,17 @@ Each project below built in a disposable source checkout using `dotnet build tes
 | Server.LiveSidecar | `Integration.StreamActivityLiveSidecarTests` with `HEXALITH_EVENTSTORE_RUN_PERFORMANCE_TESTS=1` | 3 |
 
 All 259 focused candidate tests passed, with zero failures and zero skips. `git diff --check` passed. Hosted CI and maintainer PR approval and merge are pending. Story 5.18 resumes after 7.23 lands.
+
+### Hosted AppHost follow-up
+
+[Hosted run 50048025991](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50048025991/job/154286964388) on `75c5987939817905564364114e1e6d39529c888e` passed 608 AppHost tests and failed one. `RunningSelectedBuildIsTerminatedAtItsDeadlineAsync` reached the post-cancellation assertion at line 100 with `HasExited == false`. Stage 4 exited with code 2, and the post-integration live profile was skipped.
+
+The original assertion failed locally when a Linux subreaper delayed reaping. The observed `sleep` descendant was already in zombie state and returned a `SIGKILL` wait status. The test now checks the same descendant for a terminal process state within a bounded five-second observation window. It retains the six-second build deadline, the running-process precondition and the bounded diagnostics checks.
+
+- `UseHexalithProjectReferences=true MinVerVersionOverride=1.0.0 dotnet build tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj -c Debug -m:1` passed with zero warnings and errors. The test runner inherited the same variables so the selected Sample build used the same SDK identity as the AppHost.
+- `dotnet "$apphost_assembly" -class "$configuration.DevelopmentRouteCatalogOwnerDeadlineTests" -class "$configuration.DevelopmentRouteCatalogOwnerPreparationTests" -class "$configuration.DevelopmentRouteCatalogSampleOwnerPreparationTests" -class "$configuration.DevelopmentRouteCatalogSplitOwnerPreparationTests"` passed 43 tests with zero failures and zero skips. Here `apphost_assembly` is the AppHost test project's `bin/Debug/net11.0/Hexalith.EventStore.AppHost.Tests.dll`, and `configuration` is `Hexalith.EventStore.AppHost.Tests.Configuration`.
+- `dotnet "$apphost_assembly" -method "$configuration.DevelopmentRouteCatalogOwnerDeadlineTests.RunningSelectedBuildIsTerminatedAtItsDeadlineAsync"` passed under a Linux subreaper with `DOTNET_PROCESSOR_COUNT=2`. A disposable negative control that killed only the build root failed the descendant assertion and left the observed `sleep` process running until harness cleanup.
+- The `SequentialActivityCommandProfile` command below passed locally with Dapr 1.19.3 and a fresh standalone Redis 6.2.21 container. All 200 sampled commands completed and persisted readback passed. The hosted profile and green hosted CI on a revision containing the test fix are pending. Story 7.23 stays in review and 5.18 stays queued.
 
 ### Observed Redis profile
 

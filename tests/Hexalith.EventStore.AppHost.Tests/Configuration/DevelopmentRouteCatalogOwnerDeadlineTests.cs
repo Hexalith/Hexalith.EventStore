@@ -84,24 +84,22 @@ public sealed class DevelopmentRouteCatalogOwnerDeadlineTests
             int pid = int.Parse(
                 (await File.ReadAllTextAsync(marker, cancellationToken)).Trim(),
                 System.Globalization.CultureInfo.InvariantCulture);
-            using (var running = Process.GetProcessById(pid))
-            {
-                running.HasExited.ShouldBeFalse();
-            }
+            using var running = Process.GetProcessById(pid);
+            HasStopped(running).ShouldBeFalse();
 
             var refusal = await Should.ThrowAsync<InvalidOperationException>(() => preparation);
             retained = refusal.Message.Split("private diagnostics: ", StringSplitOptions.None)[1];
             refusal.ToString().ShouldContain("canceled");
             File.Exists(Path.Combine(retained, "preparation.json")).ShouldBeFalse();
             new FileInfo(Path.Combine(retained, "build.stdout.log")).Length.ShouldBeLessThanOrEqualTo(8 * 1024 * 1024);
-            try
+            // The build wait covers the root process. Give its signaled descendant time to stop.
+            var exitWait = Stopwatch.StartNew();
+            while (!HasStopped(running) && exitWait.Elapsed < TimeSpan.FromSeconds(5))
             {
-                using var stopped = Process.GetProcessById(pid);
-                stopped.HasExited.ShouldBeTrue();
+                await Task.Delay(25, cancellationToken);
             }
-            catch (ArgumentException)
-            {
-            }
+
+            HasStopped(running).ShouldBeTrue("the selected build deadline should terminate the observed descendant");
         }
         finally
         {
@@ -111,6 +109,28 @@ public sealed class DevelopmentRouteCatalogOwnerDeadlineTests
             }
 
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static bool HasStopped(Process process)
+    {
+        bool exited = process.HasExited;
+        if (exited || !OperatingSystem.IsLinux())
+        {
+            return exited;
+        }
+
+        try
+        {
+            // On Linux, HasExited can remain false for a terminated descendant until it is reaped.
+            string stat = File.ReadAllText($"/proc/{process.Id}/stat");
+            char state = stat[stat.LastIndexOf(')') + 2];
+            return state is 'Z' or 'X';
+        }
+        // The process may be reaped between HasExited and the /proc read.
+        catch (IOException) when (process.HasExited)
+        {
+            return true;
         }
     }
 }
