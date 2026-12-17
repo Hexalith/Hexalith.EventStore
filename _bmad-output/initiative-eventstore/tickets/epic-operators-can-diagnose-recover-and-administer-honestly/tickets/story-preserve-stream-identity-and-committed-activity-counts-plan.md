@@ -166,3 +166,49 @@ The candidate halved native state RPCs per command. Median fell 3.645 ms and p95
 The live correctness tests confirmed conditional creation and stale ETag rejection with atomic companion writes on standalone Redis. Owning actor reads and persisted events matched a final observed head of 8 after eviction at 7, 10 events across three streams, separate case-distinct rows and unchanged values after replay. A focused rollback regression overwrote the compatibility rows after generation population and confirmed the verified totals on the next append. Other providers require the same conditional and atomic transaction guarantees.
 
 The paired profile and live correctness logs are in `~/.cache/eventstore-7.23/` under the `review-profile-` prefix.
+
+
+## Code Review
+
+### 2026-12-17
+
+> **Code review complete.** 5 `decision-needed` resolved (3 → `patch`, 1 → `defer`, 1 → rejected), 23 `patch`, 3 `defer`, 7 rejected.
+
+- [ ] [Review][Patch] `SubmitCommandHandler.HasCommittedStreamSequence` silently drops verified stream tracking for mixed-case `Domain` [src/Hexalith.EventStore.Server/Pipeline/SubmitCommandHandler.cs:964-975]
+- [ ] [Review][Patch] `DaprStreamActivityTracker.TrackCommittedAsync` rethrows non-caller `OperationCanceledException` (Dapr timeout), failing an already-committed command [src/Hexalith.EventStore/Commands/DaprStreamActivityTracker.cs:57-60]
+- [ ] [Review][Patch] `SubmitCommandHandler` falls back to legacy `TrackAsync` even for contradictory or non-`Completed` status records (Decision 1 → A: restrict fallback to identity-matched `Completed` records lacking `CommittedEventSequence`) [src/Hexalith.EventStore.Server/Pipeline/SubmitCommandHandler.cs:733-754]
+- [ ] [Review][Patch] `DaprStorageQueryService.ReadVerifiedScopeAsync` omits tenant canonicalization and validation [src/Hexalith.EventStore.Admin.Server/Services/DaprStorageQueryService.cs:58-66]
+- [ ] [Review][Patch] `DaprStorageQueryService.GetHotStreamsAsync` throws `ArgumentNullException` if `VerifiedStreamStorageScope.HotStreams` is null [src/Hexalith.EventStore.Admin.Server/Services/DaprStorageQueryService.cs:54-55]
+- [ ] [Review][Patch] `DaprStreamActivityTracker` retries deterministic failures without backoff/jitter and omits `ConsistencyMode.Strong` on `FirstWrite` [src/Hexalith.EventStore/Commands/DaprStreamActivityTracker.cs:22-23]
+- [ ] [Review][Patch] `DaprStreamQueryService.ReadRecentActivityAsync` omits `ConsistencyMode.Strong` [src/Hexalith.EventStore.Admin.Server/Services/DaprStreamQueryService.cs:177-179]
+- [ ] [Review][Patch] Live integration tests read raw Dapr keys instead of exercising `DaprStreamQueryService` and `DaprStorageQueryService` (Decision 3 → A: reference `Admin.Server` and verify live Admin query readback) [tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/StreamActivityLiveSidecarTests.cs:73-112]
+- [ ] [Review][Patch] Unchecked `/proc/{pid}/stat` indexing in `DevelopmentRouteCatalogOwnerDeadlineTests.HasStopped` [tests/Hexalith.EventStore.AppHost.Tests/Configuration/DevelopmentRouteCatalogOwnerDeadlineTests.cs:126-128]
+- [ ] [Review][Patch] `catch (IOException) when (process.HasExited)` in `HasStopped` aborts wait loop on teardown race [tests/Hexalith.EventStore.AppHost.Tests/Configuration/DevelopmentRouteCatalogOwnerDeadlineTests.cs:131-134]
+- [ ] [Review][Patch] Legacy storage-key withholding tests only match `ConsistencyMode.Strong` [tests/Hexalith.EventStore.Admin.Server.Tests/Services/DaprStorageQueryServiceTests.cs:45-66]
+- [ ] [Review][Patch] Projection-position consistency check loop has no test observing lag-only reporting and absence of `admin:storage-overview:*` read [tests/Hexalith.EventStore.Admin.Server.Tests/Services/DaprConsistencyCommandServiceTests.cs:858-904]
+- [ ] [Review][Patch] `StoragePageTests` substring assertion `"Tenants"` masks the `"Observed Tenants"` label and tooltip change [tests/Hexalith.EventStore.Admin.UI.Tests/Pages/StoragePageTests.cs:45]
+- [ ] [Review][Patch] `DaprStreamActivityTracker.TrackCommittedAsync` `newEventsAppended <= 0` guard is unpinned [tests/Hexalith.EventStore.Client.Tests/Commands/DaprStreamActivityTrackerTests.cs:117-122]
+- [ ] [Review][Patch] `DaprStreamActivityTracker.TrackCommittedAsync` cancellation propagation is untested [tests/Hexalith.EventStore.Client.Tests/Commands/DaprStreamActivityTrackerTests.cs:50-69]
+- [ ] [Review][Patch] `DaprStreamActivityTracker.RequireETag` missing-ETag fail-closed guard is untested [tests/Hexalith.EventStore.Client.Tests/Commands/DaprStreamActivityTrackerTests.cs:234-241]
+- [ ] [Review][Patch] `DaprStreamActivityTracker` hot-streams list cap (`MaxHotEntries = 100`) is untested [tests/Hexalith.EventStore.Client.Tests/Commands/DaprStreamActivityTrackerTests.cs:76-82]
+- [ ] [Review][Patch] `DaprStreamQueryServiceTests` lacks a test for case-distinct aggregate IDs in `VerifiedRecent` [tests/Hexalith.EventStore.Admin.Server.Tests/Services/DaprStreamQueryServiceTests.cs:76-160]
+- [ ] [Review][Patch] `StreamActivityLiveSidecarTests` lacks a post-population legacy-overwrite live test and `SequentialActivityCommandProfile` falls back to `LegacyRecentKey` [tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/StreamActivityLiveSidecarTests.cs:61-62]
+- [ ] [Review][Patch] `StreamActivityIndexKeys.VerifiedStorageScope` lacks input validation (Decision 5 → A: add `ArgumentException.ThrowIfNullOrWhiteSpace(scope)` only, keeping watermark key internal) [src/Hexalith.EventStore.Admin.Abstractions/Models/Streams/StreamActivityIndexKeys.cs:12]
+- [ ] [Review][Patch] `DaprStorageQueryService` dropped missing-index diagnostic logging on overview and hot-streams reads [src/Hexalith.EventStore.Admin.Server/Services/DaprStorageQueryService.cs:41-66]
+- [ ] [Review][Patch] `IStreamActivityTracker.TrackCommittedAsync` default implementation forwards invalid zero/negative counts to `TrackAsync` [src/Hexalith.EventStore.Server/Commands/IStreamActivityTracker.cs:35-44]
+- [ ] [Review][Patch] `StreamActivityLiveSidecarTests` replay check reuses `atEight.Timestamp` instead of verifying timestamp preservation against a newer replay timestamp [tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/StreamActivityLiveSidecarTests.cs:99-107]
+
+- [x] [Review][Defer] `DaprStreamQueryService.ReadRecentActivityAsync` relies on concrete-type downcasting for availability detection [src/Hexalith.EventStore.Admin.Server/Services/DaprStreamQueryService.cs:161-165] — deferred (Decision 2 → B): no decorators exist on `IStreamQueryService` today and Story 5.18 replaces direct Admin state reads with EventStore owner queries carrying explicit source status.
+- [x] [Review][Defer] Missing stream activity tracking on idempotency unknown-outcome reconciliation [src/Hexalith.EventStore.Server/Pipeline/SubmitCommandHandler.cs:336-383] — deferred: pre-existing gap in `reconcileUnknownOutcome` not introduced by Story 7.23; adding status reads/tracking impacts reconciliation latency and fence budget, and streams self-heal on next mutation via absolute watermark.
+- [x] [Review][Defer] Admin UI partial-filter `Observed Events` mismatch and unaligned `Total Events` labels on Health/Index pages [src/Hexalith.EventStore.Admin.UI/Pages/Storage.razor:67-70] — deferred: pre-existing UI display inconsistencies outside Story 7.23's diff (`Health.razor` and `Index.razor` were not modified here, and `Storage.razor`'s partial-filter event aggregation predates this change).
+
+#### Rejected
+
+- **Missing verified scope key while a watermark exists (`TotalStreamCount = 0` with non-empty `HotStreams`)** (`low`, rejected via Decision 4 → B): Normal operation writes watermark and scope keys atomically; guarding only the first append after out-of-band partial key deletion still breaks on the second stream and provides false safety.
+
+- **Global opt-in of performance tests across `Hexalith.EventStore.Server.LiveSidecar.Tests` in CI** (`low`, rejected): `SequentialActivityCommandProfile` is the only `[DaprPerformanceFact]` in that assembly and `run_dotnet_test` enforces `--fail-skips on`, so splitting it adds CI complexity and overhead to guard a hypothetical future benchmark.
+- **Introducing `admin:storage-activity:v2:scope:{scope}` vs Story 5.15 storage scope key contract** (`false`): Story 5.15 owns disjoint global-vs-tenant-`"all"` scope key partitioning (preserved here via `{scope}` and withholding literal `"all"`), and the isolated v2 scope payload was explicitly adopted in the Plan Change Log to prevent rollback contamination from legacy writers.
+- **Eviction test uses hardcoded `MaxRecentEntries = 1000` with 998 synthetic rows instead of a configurable small cap** (`low`, rejected): The real `MaxRecentEntries = 1000` eviction path is verified in both unit and live tests; adding a test-only cap configuration option would add unnecessary production API surface.
+- **Equating `EventCount` to `committedSequence` and writing `HasSnapshot: false` / `SnapshotAge: null`** (`false`): No production writer anywhere in `src/` ever wrote `HasSnapshot: true` or non-null `SnapshotAge`, and reporting observed committed logical positions while treating erased counts and snapshot presence as unknown is the approved design in AD-29 and the 5.18 handoff.
+- **Performance profile uses sequential single-client Debug workload without contention or latency assertions** (`false`): Matches AC3 and is explicitly scoped in the plan as one sequential client on standalone Redis; asserting wall-clock millisecond thresholds in shared CI would flake.
+- **Diff includes consumer, UI, CI, and AppHost deadline test changes beyond the verbatim Story 7.23 tracker summary** (`false`): Every file corresponds to a required review-triage fix, CI wiring for Story 7.23's live profile, plan deliverables, or the Stage 4 hosted-CI blocker documented in the plan.
