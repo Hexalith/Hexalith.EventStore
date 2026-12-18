@@ -7,6 +7,9 @@
     <Hexalith3BuildPackageProps>$(MSBuildThisFileDirectory)../../references/Hexalith.Builds/Props/Directory.Packages.props</Hexalith3BuildPackageProps>
     <Hexalith4BuildPackageProps>$(MSBuildThisFileDirectory)../Hexalith.Builds/Props/Directory.Packages.props</Hexalith4BuildPackageProps>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+    <!-- Newer than the v6.21.0 catalog defaults. The shared props keep these when already set. -->
+    <HexalithFrontComposerVersion>6.6.0</HexalithFrontComposerVersion>
+    <HexalithFoldersVersion>2.7.1</HexalithFoldersVersion>
   </PropertyGroup>
   <!-- Import the required Hexalith.Packages.props file. -->
   <Import Project="$(HexalithBuildsRoot)/Props/Directory.Packages.props" Condition="'$(HexalithBuildsRoot)' != '' and Exists('$(HexalithBuildsRoot)/Props/Directory.Packages.props') and '$(HexalithVersionsLoaded)' != 'true'" />
