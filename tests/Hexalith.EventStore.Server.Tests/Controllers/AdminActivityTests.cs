@@ -7,7 +7,6 @@ using Dapr.Client;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
-using Hexalith.EventStore.ServiceDefaults;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -31,6 +30,8 @@ public sealed class AdminActivityTests : IDisposable
     private readonly IRbacValidator _rbac = Substitute.For<IRbacValidator>();
     private List<StreamSummary>? _rows;
     private int _reads;
+    private int _probes;
+    private bool _healthy = true;
 
     public AdminActivityTests()
     {
@@ -44,6 +45,13 @@ public sealed class AdminActivityTests : IDisposable
         {
             services.AddSingleton<TimeProvider>(_time);
             services.AddSingleton(_rbac);
+            services.PostConfigure<HealthCheckServiceOptions>(checks => checks.Registrations.Clear());
+            services.PostConfigure<HealthCheckServiceOptions>(checks => checks.Registrations.Add(
+                new HealthCheckRegistration("private", new ActivityHealthCheck(() =>
+                {
+                    _probes++;
+                    return _healthy;
+                }), HealthStatus.Unhealthy, ["ready"])));
         });
         _client = _factory.CreateClient();
         _client.DefaultRequestHeaders.Add("dapr-api-token", _factory.Channel);
@@ -152,16 +160,18 @@ public sealed class AdminActivityTests : IDisposable
         (await _client.GetAsync(ready, ct)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         _client.DefaultRequestHeaders.Authorization = null;
         (await _client.GetAsync(ready, ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
-        var observation = _factory.Services.GetRequiredService<OwnerReadinessObservation>();
-        observation.Capture(new HealthReport(new Dictionary<string, HealthReportEntry>
-        {
-            ["private"] = new(HealthStatus.Healthy, "sensitive", TimeSpan.Zero, null, null),
-        }, TimeSpan.Zero));
+        _probes.ShouldBe(0);
+        (await _client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
         using var success = await _client.GetAsync(ready, ct);
         success.StatusCode.ShouldBe(HttpStatusCode.OK);
         (await success.Content.ReadAsStringAsync(ct)).ShouldBeEmpty();
         _time.Advance(TimeSpan.FromSeconds(31));
         (await _client.GetAsync(ready, ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        _probes.ShouldBe(1);
+        _healthy = false;
+        (await _client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await _client.GetAsync(ready, ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        _probes.ShouldBe(2);
         _reads.ShouldBe(0);
     }
 

@@ -43,8 +43,17 @@ else
         options.Workload = "eventstore-admin";
         options.LifetimeSeconds = 120;
     });
-    builder.Services.AddKeyedSingleton<HttpClient>(ActivityInvocation.ClientKey,
-        (provider, _) => ActivityInvocation.CreateClient(provider.GetRequiredService<IConfiguration>()));
+    builder.Services.AddKeyedSingleton<HttpMessageHandler>(ActivityInvocation.ClientKey, (_, _) =>
+        new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            UseProxy = false,
+            MaxResponseDrainSize = 0,
+        });
+    builder.Services.AddKeyedSingleton<HttpClient>(ActivityInvocation.ClientKey, (provider, key) =>
+        ActivityInvocation.CreateClient(provider.GetRequiredService<IConfiguration>(),
+            provider.GetRequiredKeyedService<HttpMessageHandler>(key)));
     builder.Services.AddSingleton<ActivityInvocation>();
     builder.Services.AddHealthChecks().AddCheck<ActivityInvocation>("eventstore-owner", tags: ["ready"]);
 }

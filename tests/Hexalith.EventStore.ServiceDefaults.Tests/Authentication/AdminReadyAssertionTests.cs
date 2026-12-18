@@ -31,7 +31,7 @@ public sealed class AdminReadyAssertionTests
         ];
         if (extra is not null) claims.Add(new(extra, "extra"));
         var result = WorkloadAssertionEvaluator.Evaluate(new ClaimsPrincipal(new ClaimsIdentity(claims)),
-            EventStoreWorkloadOperations.AdminReadyScheme, new WorkloadAuthenticationOptions
+            EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme, new WorkloadAuthenticationOptions
             {
                 AllowedCallers = ["eventstore-admin"], Audience = "eventstore", MaximumLifetimeSeconds = 120,
             }, null, default, now, TimeSpan.Zero);

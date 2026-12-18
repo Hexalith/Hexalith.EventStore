@@ -21,6 +21,7 @@ public class EventStoreOperationCompatibilityTests
     [InlineData("GatewayCommandStatus", "eventstore:command-status")]
     [InlineData("GatewayStreamRead", "eventstore:stream-read")]
     [InlineData("GatewayOwnerAuthorityQuery", "eventstore:owner-authority-query")]
+    [InlineData("AdminReady", "admin:ready")]
     public void ExistingPublicConstantsRemainLiteralAndCompatible(string name, string value)
     {
         FieldInfo old = typeof(EventStoreWorkloadOperations).GetField(name)!;

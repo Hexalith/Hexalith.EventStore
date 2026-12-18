@@ -50,7 +50,9 @@ public sealed class InvocationOnlyTests
             call.RequestUri!.PathAndQuery.ShouldBe("/v1.0/invoke/eventstore/method/internal/admin/v1/streams/activity?tenantId=all&domain=orders&count=50");
             call.Headers.Authorization!.Parameter.ShouldBe(token);
             call.Headers.Contains("dapr-app-id").ShouldBeFalse();
-            call.Headers.Contains("dapr-api-token").ShouldBeFalse();
+            call.RequestUri.Host.ShouldBe("127.0.0.1");
+            call.RequestUri.Port.ShouldBe(3551);
+            call.Headers.GetValues("dapr-api-token").Single().ShouldBe("local-sidecar");
             call.Headers.Contains("dapr-caller-app-id").ShouldBeFalse();
             call.Headers.Contains("X-Forwarded-Host").ShouldBeFalse();
             call.Headers.Contains(Assertion).ShouldBeFalse();
@@ -189,12 +191,17 @@ public sealed class InvocationOnlyTests
     }
 
     private static WebApplicationFactory<Program> Host(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
-        => new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
-            services.AddKeyedSingleton<HttpClient>("eventstore-admin-local-sidecar", (_, _) =>
-                new HttpClient(new ActivityHandler(handler))
-                {
-                    BaseAddress = new Uri("http://127.0.0.1:3500/v1.0/invoke/eventstore/method/internal/admin/v1/"),
-                })));
+        => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DAPR_HTTP_PORT"] = "3551",
+                ["DAPR_API_TOKEN"] = "local-sidecar",
+                ["DAPR_HTTP_ENDPOINT"] = "http://untrusted.invalid",
+            }));
+            builder.ConfigureServices(services => services.AddKeyedSingleton<HttpMessageHandler>(
+                "eventstore-admin-local-sidecar", (_, _) => new ActivityHandler(handler)));
+        });
 
     private static StreamActivityPage Page()
     {

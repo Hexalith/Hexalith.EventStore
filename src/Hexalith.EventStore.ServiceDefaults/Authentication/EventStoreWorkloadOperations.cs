@@ -8,10 +8,7 @@ namespace Hexalith.EventStore.ServiceDefaults.Authentication;
 public static class EventStoreWorkloadOperations
 {
     /// <summary>Read the last EventStore readiness observation.</summary>
-    public const string AdminReady = "admin:ready";
-
-    /// <summary>Dedicated receiver scheme for assertion-only Admin readiness.</summary>
-    public const string AdminReadyScheme = "EventStoreAdminReady";
+    public const string AdminReady = EventStoreOperationIdentifiers.AdminReady;
 
     /// <summary>Read the protected shared catalog generation.</summary>
     public const string RouteCatalogRead = EventStoreOperationIdentifiers.RouteCatalogRead;

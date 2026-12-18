@@ -30,7 +30,7 @@ internal sealed class ActivityInvocation(
     };
 
     /// <summary>Uses the local sidecar's injected port and API token only.</summary>
-    internal static HttpClient CreateClient(IConfiguration configuration)
+    internal static HttpClient CreateClient(IConfiguration configuration, HttpMessageHandler transport)
     {
         int port = configuration.GetValue("DAPR_HTTP_PORT", 3500);
         if (port is < 1 or > 65535)
@@ -38,14 +38,7 @@ internal sealed class ActivityInvocation(
             throw new InvalidOperationException("Invalid local sidecar port.");
         }
 
-        var transport = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseCookies = false,
-            UseProxy = false,
-            MaxResponseDrainSize = 0,
-        };
-        var local = new HttpClient(transport)
+        var local = new HttpClient(transport, disposeHandler: false)
         {
             BaseAddress = new Uri($"http://127.0.0.1:{port}/v1.0/invoke/eventstore/method/internal/admin/v1/"),
         };
@@ -75,7 +68,7 @@ internal sealed class ActivityInvocation(
                 if (response.StatusCode == HttpStatusCode.OK)
                 {
                     await response.Content.LoadIntoBufferAsync(1, deadline.Token).ConfigureAwait(false);
-                    if (response.Content.Headers.ContentLength == 0)
+                    if (response.Content.Headers.ContentLength == 0 && !deadline.IsCancellationRequested)
                     {
                         return HealthCheckResult.Healthy();
                     }
@@ -138,6 +131,7 @@ internal sealed class ActivityInvocation(
                 return Failure(context, 502);
             }
 
+            deadline.Token.ThrowIfCancellationRequested();
             byte[] result = JsonSerializer.SerializeToUtf8Bytes(page, StrictJson);
             return result.Length <= MaximumBytes ? Results.Bytes(result, "application/json") : Failure(context, 502);
         }

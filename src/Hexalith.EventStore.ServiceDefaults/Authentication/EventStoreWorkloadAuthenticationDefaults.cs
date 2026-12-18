@@ -18,6 +18,9 @@ namespace Hexalith.EventStore.ServiceDefaults.Authentication;
 /// </remarks>
 public static class EventStoreWorkloadAuthenticationDefaults
 {
+    /// <summary>Dedicated receiver scheme for assertion-only Admin readiness.</summary>
+    public const string AdminReadyScheme = "EventStoreAdminReady";
+
     /// <summary>Gets the workload-assertion scheme used by domain-service hosts.</summary>
     public const string WorkloadScheme = "EventStoreWorkload";
 

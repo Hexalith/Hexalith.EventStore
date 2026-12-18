@@ -9,7 +9,7 @@ namespace Hexalith.EventStore.Controllers;
 /// <summary>Exposes the last readiness status to the single admitted workload.</summary>
 [ApiController]
 [ApiExplorerSettings(IgnoreApi = true)]
-[Authorize(Policy = EventStoreWorkloadOperations.AdminReadyScheme + ":" + EventStoreWorkloadOperations.AdminReady)]
+[Authorize(Policy = EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme + ":" + EventStoreWorkloadOperations.AdminReady)]
 public sealed class AdminReadyController(OwnerReadinessObservation observation) : ControllerBase
 {
     /// <summary>Returns status alone without probing or disclosing a dependency.</summary>

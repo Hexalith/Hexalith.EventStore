@@ -94,7 +94,7 @@ public static class WorkloadAssertionEvaluator
             return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.OperationMissing);
         }
 
-        if (schemeName == EventStoreWorkloadOperations.AdminReadyScheme
+        if (schemeName == EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme
             && (validated.FindAll("aud").Select(c => c.Value).ToArray() is not ["eventstore"]
                 || validated.FindAll(EventStoreWorkloadAuthenticationDefaults.OperationClaimType)
                     .Select(c => c.Value).ToArray() is not [EventStoreWorkloadOperations.AdminReady]

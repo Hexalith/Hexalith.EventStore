@@ -118,7 +118,7 @@ public static class EventStoreServiceCollectionExtensions {
                     }
                 })
             .AddEventStoreWorkloadScheme(
-                EventStoreWorkloadOperations.AdminReadyScheme, "Authentication:AdminReady",
+                EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme, "Authentication:AdminReady",
                 static (options, _) =>
                 {
                     options.Audience = "eventstore";
@@ -126,7 +126,7 @@ public static class EventStoreServiceCollectionExtensions {
                     options.MaximumLifetimeSeconds = 120;
                 })
             .AddEventStoreSidecarChannelScheme();
-        _ = services.AddEventStoreWorkloadPolicies(EventStoreWorkloadOperations.AdminReadyScheme,
+        _ = services.AddEventStoreWorkloadPolicies(EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme,
             [EventStoreWorkloadOperations.AdminReady]);
         _ = services.AddSingleton<ServiceDefaults.OwnerReadinessObservation>();
         _ = services.AddDataProtection();

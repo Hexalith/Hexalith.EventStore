@@ -5,6 +5,9 @@ namespace Hexalith.EventStore.Contracts.Authorization;
 /// </summary>
 public static class EventStoreOperationIdentifiers
 {
+    /// <summary>Read the current readiness observation under the Admin-only workload policy.</summary>
+    public const string AdminReady = "admin:ready";
+
     /// <summary>Read the persisted committed catalog through a protected Dapr generation readback.</summary>
     public const string RouteCatalogRead = "eventstore:route-catalog-read";
     /// <summary>Coordinate an independently trusted catalog activation through the protected host lifecycle API.</summary>
