@@ -9,7 +9,6 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 internal static class ApprovedTopologyExceptionCatalog
 {
     private const string EventStoreOwner = "EventStore architecture and topology maintainer";
-    private const string PlatformOwner = "Hexalith Platform composition owner";
 
     /// <summary>
     /// Gets the bounded exceptions bridging live AppHost run-mode (local Redis dev fixture)
@@ -468,41 +467,9 @@ internal static class ApprovedTopologyExceptionCatalog
     /// (<c>references/Hexalith.Platform/.../Declarations/eventstore.json</c>) against
     /// <c>module/hexalith.module-manifest.v2.json</c>.
     /// </summary>
-    /// <returns>The exact pre-5.7 Platform descriptor sync exceptions.</returns>
+    /// <returns>An empty list now that the Platform EventStore declaration matches the module manifest.</returns>
     public static IReadOnlyList<BoundedTopologyException> GetPlatformDescriptorVsManifestExceptions()
-        =>
-        [
-            new BoundedTopologyException(
-                ExceptionId: "PLAT-001",
-                Owner: PlatformOwner,
-                Rationale: "Platform read-only EventStore declaration predates Story 5.6 removal of EventStore:ProjectionChanges:PubSubName.",
-                Source: PlatformDescriptorTopologyProjector.PlatformSourceName,
-                Resource: "eventstore",
-                Field: "readerAndStoreBindings.EventStore:ProjectionChanges:PubSubName",
-                Expected: "<absent>",
-                Observed: "pubsub:rebuild-only",
-                ClosureStory: "5.7"),
-            new BoundedTopologyException(
-                ExceptionId: "PLAT-002",
-                Owner: PlatformOwner,
-                Rationale: "Platform read-only EventStore declaration predates Story 5.6 OperationalStateStoreComponentPath and ResiliencyConfigPath inputs.",
-                Source: PlatformDescriptorTopologyProjector.PlatformSourceName,
-                Resource: "eventstore",
-                Field: "componentPathKeys",
-                Expected: "EventStore:DaprConfigPath,EventStore:OperationalStateStoreComponentPath,EventStore:PubSubComponentPath,EventStore:ResiliencyConfigPath,EventStore:StateStoreComponentPath",
-                Observed: "EventStore:DaprConfigPath,EventStore:PubSubComponentPath,EventStore:StateStoreComponentPath",
-                ClosureStory: "5.7"),
-            new BoundedTopologyException(
-                ExceptionId: "PLAT-003",
-                Owner: PlatformOwner,
-                Rationale: "Platform read-only EventStore declaration retains legacy projection-notifications subscription prior to Platform manifest refresh.",
-                Source: PlatformDescriptorTopologyProjector.PlatformSourceName,
-                Resource: "pubsub:*.*.projection-changed:/projections/changed",
-                Field: "subscription",
-                Expected: "<absent>",
-                Observed: "pubsub:*.*.projection-changed:/projections/changed",
-                ClosureStory: "5.7"),
-        ];
+        => [];
 
     /// <summary>
     /// Gets the bounded pre-5.7 exceptions bridging legacy <c>deploy/dapr/*</c> examples
