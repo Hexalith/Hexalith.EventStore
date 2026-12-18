@@ -26,6 +26,8 @@ using Shouldly;
 namespace Hexalith.EventStore.DomainService.Tests.Processes;
 
 /// <summary>Failure classification, byte bounds, and per-envelope progress cases.</summary>
+/// <remarks>Blocking adapter and control-read tests hold process-wide worker slots until their callbacks exit.</remarks>
+[Collection("Process read slots")]
 public sealed class ProcessRunnerEdgeTests
 {
     private static readonly ProcessSource Source = new("tenant-a", "sample", "runner-edge");
