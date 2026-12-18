@@ -7,6 +7,22 @@ namespace Hexalith.EventStore.PayloadProtection.Tests;
 /// <summary>V049-V058 mutation faults, enclosing deadlines and constructive failure audit evidence.</summary>
 public sealed class LifecycleFaultBudgetTests
 {
+    /// <summary>The cancellation timer and the monotonic deadline expire at the same simulated instant.</summary>
+    [Fact]
+    public void OperationBudgetCancelsAtTheLifecycleClockDeadline()
+    {
+        var clock = new LifecycleTestClock();
+        using var budget = new PayloadOperationBudget(clock, TestContext.Current.CancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(10) - TimeSpan.FromTicks(1));
+        budget.Token.IsCancellationRequested.ShouldBeFalse();
+        PayloadOperationBudget.RequireCurrent();
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        budget.Token.IsCancellationRequested.ShouldBeTrue();
+        Should.Throw<PayloadProtectionStateException>(PayloadOperationBudget.RequireCurrent)
+            .Reason.ShouldBe(UnreadableProtectedDataReason.ProviderUnavailable);
+    }
+
     [Fact]
     public async Task V085_CreateAuditCountsTheActualBoundedBackendAttemptsAndMonotonicElapsedDuration()
     {
