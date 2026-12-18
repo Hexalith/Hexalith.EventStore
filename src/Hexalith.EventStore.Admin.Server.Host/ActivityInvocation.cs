@@ -15,7 +15,7 @@ namespace Hexalith.EventStore.Admin.Server.Host;
 
 /// <summary>Two fixed service invocations with separate human and workload credentials.</summary>
 internal sealed class ActivityInvocation(
-    [FromKeyedServices(ActivityInvocation.ClientKey)] HttpClient client, IWorkloadAssertionIssuer issuer, TimeProvider time) : IHealthCheck
+    [FromKeyedServices(ActivityInvocation.ClientKey)] HttpClient client, TimeProvider time) : IHealthCheck
 {
     /// <summary>Dedicated transport outside the service-discovery and retry pipelines.</summary>
     internal const string ClientKey = "eventstore-admin-local-sidecar";
@@ -29,27 +29,6 @@ internal sealed class ActivityInvocation(
         RespectNullableAnnotations = true,
     };
 
-    /// <summary>Uses the local sidecar's injected port and API token only.</summary>
-    internal static HttpClient CreateClient(IConfiguration configuration, HttpMessageHandler transport)
-    {
-        int port = configuration.GetValue("DAPR_HTTP_PORT", 3500);
-        if (port is < 1 or > 65535)
-        {
-            throw new InvalidOperationException("Invalid local sidecar port.");
-        }
-
-        var local = new HttpClient(transport, disposeHandler: false)
-        {
-            BaseAddress = new Uri($"http://127.0.0.1:{port}/v1.0/invoke/eventstore/method/internal/admin/v1/"),
-        };
-        if (configuration["DAPR_API_TOKEN"] is { Length: > 0 } token)
-        {
-            local.DefaultRequestHeaders.Add("dapr-api-token", token);
-        }
-
-        return local;
-    }
-
     /// <inheritdoc/>
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
@@ -57,21 +36,20 @@ internal sealed class ActivityInvocation(
         deadline.CancelAfter(TimeSpan.FromSeconds(1));
         try
         {
-            string? assertion = await issuer.IssueAsync(new("eventstore", EventStoreWorkloadOperations.AdminReady),
-                deadline.Token).AsTask().WaitAsync(deadline.Token).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(assertion))
+            if (client.BaseAddress is null)
             {
-                using var call = new HttpRequestMessage(HttpMethod.Get, "ready");
-                call.Headers.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, assertion);
-                using HttpResponseMessage response = await client.SendAsync(call, HttpCompletionOption.ResponseHeadersRead,
-                    deadline.Token).ConfigureAwait(false);
-                if (response.StatusCode == HttpStatusCode.OK)
+                return HealthCheckResult.Unhealthy();
+            }
+
+            using var call = new HttpRequestMessage(HttpMethod.Get, "ready");
+            using HttpResponseMessage response = await client.SendAsync(call, HttpCompletionOption.ResponseHeadersRead,
+                deadline.Token).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.OK)
+            {
+                await response.Content.LoadIntoBufferAsync(1, deadline.Token).ConfigureAwait(false);
+                if (response.Content.Headers.ContentLength == 0 && !deadline.IsCancellationRequested)
                 {
-                    await response.Content.LoadIntoBufferAsync(1, deadline.Token).ConfigureAwait(false);
-                    if (response.Content.Headers.ContentLength == 0 && !deadline.IsCancellationRequested)
-                    {
-                        return HealthCheckResult.Healthy();
-                    }
+                    return HealthCheckResult.Healthy();
                 }
             }
         }
@@ -90,6 +68,11 @@ internal sealed class ActivityInvocation(
         if (request is null)
         {
             return Failure(context, error);
+        }
+
+        if (client.BaseAddress is null)
+        {
+            return Failure(context, 503);
         }
 
         string path = QueryHelpers.AddQueryString("streams/activity", new Dictionary<string, string?>
@@ -113,7 +96,7 @@ internal sealed class ActivityInvocation(
                 return Failure(context, (int)response.StatusCode switch
                 {
                     400 or 401 or 403 => (int)response.StatusCode,
-                    503 or 504 => 503,
+                    408 or 503 or 504 => 503,
                     _ => 502,
                 });
             }

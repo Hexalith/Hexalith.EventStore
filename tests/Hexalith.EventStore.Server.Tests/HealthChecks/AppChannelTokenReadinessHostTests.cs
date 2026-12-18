@@ -28,14 +28,13 @@ public sealed class AppChannelTokenReadinessHostTests
     private const string AuthorityIssuer = "https://identity.example.test/realms/hexalith";
 
     /// <summary>
-    /// Readiness fails without <c>APP_API_TOKEN</c> only while internal callers are allow-listed.
+    /// The dedicated Admin scheme requires an app-channel token regardless of DaprInternal settings.
     /// </summary>
     /// <param name="allowListed">Whether an internal caller is allow-listed.</param>
-    /// <param name="expected">The expected readiness status.</param>
     [Theory]
-    [InlineData(true, HealthStatus.Unhealthy)]
-    [InlineData(false, HealthStatus.Healthy)]
-    public async Task ProductionReadinessRequiresTokenOnlyForAllowListedCallers(bool allowListed, HealthStatus expected)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProductionReadinessRequiresTokenWithOrWithoutOtherCallers(bool allowListed)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -69,6 +68,6 @@ public sealed class AppChannelTokenReadinessHostTests
             TestContext.Current.CancellationToken);
 
         report.Entries.Keys.ShouldBe([HealthCheckBuilderExtensions.AppChannelTokenHealthCheckName]);
-        report.Status.ShouldBe(expected);
+        report.Status.ShouldBe(HealthStatus.Unhealthy);
     }
 }

@@ -5,6 +5,7 @@ using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Queries;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Hexalith.EventStore.ServiceDefaults.Authentication;
 
@@ -25,6 +26,12 @@ public sealed record AdminActivityRequest(
         => TenantId == tenantId && (Domain is null || Domain == domain)
             && (!Authority.HasDomainRestriction || Authority.Domains.Contains(domain));
 
+    /// <summary>Rejects framed bodies even when the protocol does not send a content length.</summary>
+    internal static bool CanHaveBody(HttpRequest request)
+        => request.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true
+            || (request.Headers.ContainsKey("Content-Length") && request.ContentLength != 0)
+            || request.Headers.ContainsKey("Transfer-Encoding");
+
     /// <summary>Returns the support-safe rejection status or zero for an admitted request.</summary>
     public static int Admit(HttpContext context, out AdminActivityRequest? selection)
     {
@@ -44,7 +51,7 @@ public sealed record AdminActivityRequest(
         string? cursor = query["continuationToken"].FirstOrDefault();
         int count = 50;
         if (request.Headers.ContainsKey("X-Hexalith-Tenant") || request.Headers.ContainsKey("X-Hexalith-Scope")
-            || request.ContentLength > 0 || request.Headers.ContainsKey("Transfer-Encoding")
+            || CanHaveBody(request)
             || query.Any(pair => pair.Value.Count != 1 || string.IsNullOrEmpty(pair.Value[0])
                 || pair.Key is not ("tenantId" or "domain" or "count" or "continuationToken"))
             || !TenantCanonicalizer.TryCanonicalize(query["tenantId"].FirstOrDefault(), out string tenant)

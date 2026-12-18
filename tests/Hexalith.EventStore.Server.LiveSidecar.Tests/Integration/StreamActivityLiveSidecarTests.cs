@@ -2,7 +2,7 @@ extern alias admin;
 
 using System.Net;
 using System.Net.Http.Json;
-using System.Text;
+using System.Security.Cryptography;
 
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 
@@ -79,7 +79,8 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         }
 
         async Task<byte[]> ReadBytesAsync()
-            => Encoding.UTF8.GetBytes(await fixture.GetGenericStateJsonAsync(StreamActivityIndexKeys.VerifiedRecent));
+            => (await fixture.Services.GetRequiredService<DaprClient>().GetByteStateAsync(
+                Store, StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong, cancellationToken: ct)).ToArray();
 
         byte[] before = await ReadBytesAsync();
         var rows = JsonSerializer.Deserialize<List<StreamSummary>>(before, _json).ShouldNotBeNull();
@@ -90,11 +91,18 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
             services.Configure<HealthCheckServiceOptions>(checks => checks.Registrations.Clear());
             services.AddHealthChecks().AddCheck("fixture", () => HealthCheckResult.Healthy(), tags: ["ready"]);
         });
-        using var channel = new ActivityAppChannel(owner);
+        int port = new Uri(fixture.DaprHttpEndpoint).Port;
+        string sidecarToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        using var channel = new ActivityAppChannel(owner, port, sidecarToken);
         await using var host = new WebApplicationFactory<admin::Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
-            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(owner.Settings));
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(owner.Settings)
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["DAPR_HTTP_PORT"] = port.ToString(CultureInfo.InvariantCulture),
+                    ["DAPR_API_TOKEN"] = sidecarToken,
+                }));
             builder.ConfigureServices(services => services.AddKeyedSingleton<HttpMessageHandler>(
                 "eventstore-admin-local-sidecar", channel));
         });
@@ -106,6 +114,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         (await client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
         (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
         channel.Calls.ShouldBe(0);
+        (await ReadBytesAsync()).ShouldBe(before);
         client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(domain: "counter"));
         var result = (await client.GetFromJsonAsync<StreamActivityPage>(path, ct)).ShouldNotBeNull();
         result.TotalCount.ShouldBe(2);
@@ -121,6 +130,17 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         (await client.GetAsync(allPath, ct)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         channel.Calls.ShouldBe(1);
         (await ReadBytesAsync()).ShouldBe(before);
+        // Bypass Admin admission while retaining the sidecar channel and a valid human for the wrong tenant.
+        using var direct = new HttpClient(channel, disposeHandler: false)
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{port}/v1.0/invoke/eventstore/method/internal/admin/v1/"),
+        };
+        direct.DefaultRequestHeaders.Add("dapr-api-token", sidecarToken);
+        direct.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;
+        (await direct.GetAsync("streams/activity?tenantId=all", ct)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        channel.Calls.ShouldBe(2);
+        (await ReadBytesAsync()).ShouldBe(before);
+
         client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(tenant: "all", domain: "counter"));
         var literal = (await client.GetFromJsonAsync<StreamActivityPage>(allPath, ct)).ShouldNotBeNull();
         literal.TotalCount.ShouldBe(1);
@@ -137,7 +157,8 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
 
         await fixture.StopPrimaryHostAndSidecarAsync();
         (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
-        channel.Calls.ShouldBe(3);
+        channel.Calls.ShouldBe(4);
+        await fixture.RestartHostAndSidecarAsync();
         (await ReadBytesAsync()).ShouldBe(before);
     }
 

@@ -9,6 +9,8 @@ using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Time.Testing;
@@ -27,6 +29,7 @@ public sealed class AdminActivityTests : IDisposable
     private readonly DaprClient _state = Substitute.For<DaprClient>();
     private readonly ActivityOwnerFactory _factory;
     private readonly HttpClient _client;
+    private readonly ITenantValidator _tenants = Substitute.For<ITenantValidator>();
     private readonly IRbacValidator _rbac = Substitute.For<IRbacValidator>();
     private List<StreamSummary>? _rows;
     private int _reads;
@@ -41,10 +44,13 @@ public sealed class AdminActivityTests : IDisposable
         _rbac.ValidateAsync(Arg.Any<ClaimsPrincipal>(), "tenant-a", "orders", AdminActivityRequest.Permission,
             "query", Arg.Any<CancellationToken>(), Arg.Any<string>()).Returns(call =>
                 call.ArgAt<string>(6) == "hidden" ? RbacValidationResult.Denied("denied") : RbacValidationResult.Allowed);
+        _tenants.ValidateAsync(Arg.Any<ClaimsPrincipal>(), "tenant-a", Arg.Any<CancellationToken>())
+            .Returns(TenantValidationResult.AllowedFor("tenant-a"));
         _factory = new ActivityOwnerFactory(_state, services =>
         {
             services.AddSingleton<TimeProvider>(_time);
             services.AddSingleton(_rbac);
+            services.AddSingleton(_tenants);
             services.PostConfigure<HealthCheckServiceOptions>(checks => checks.Registrations.Clear());
             services.PostConfigure<HealthCheckServiceOptions>(checks => checks.Registrations.Add(
                 new HealthCheckRegistration("private", new ActivityHealthCheck(() =>
@@ -107,6 +113,98 @@ public sealed class AdminActivityTests : IDisposable
         page.ContinuationToken.ShouldNotBeNullOrEmpty();
         page.PartialCoverage.ShouldBeTrue();
         _reads.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task EscapedMaximumLengthSubjectHasBoundedCallerSpecificCursor()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", _factory.Human(new string('<', 512)));
+        var first = (await _client.GetFromJsonAsync<StreamActivityPage>(Path + "&count=1", ct)).ShouldNotBeNull();
+        string path = Path + "&count=1&continuationToken=" + first.ContinuationToken.ShouldNotBeNull();
+        (await _client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", _factory.Human(new string('>', 512)));
+        (await _client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        _reads.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task TenantValidatorCanRefuseAnOtherwiseAuthorizedSelection()
+    {
+        _tenants.ValidateAsync(Arg.Any<ClaimsPrincipal>(), "tenant-a", Arg.Any<CancellationToken>())
+            .Returns(TenantValidationResult.Denied("denied"), TenantValidationResult.AllowedFor("different"),
+                TenantValidationResult.Denied("offline", Contracts.Authorization.AuthorizationFailureReason.TenantUnavailable));
+        foreach (var status in new[] { HttpStatusCode.Forbidden, HttpStatusCode.Forbidden, HttpStatusCode.ServiceUnavailable })
+        {
+            (await _client.GetAsync(Path, TestContext.Current.CancellationToken)).StatusCode.ShouldBe(status);
+        }
+
+        _reads.ShouldBe(0);
+        _rbac.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ActorTenantValidationIsRefusedWithoutInvokingTheActor()
+    {
+        await using var owner = new ActivityOwnerFactory(_state, services =>
+            services.AddScoped<ITenantValidator, ActorTenantValidator>());
+        using var client = owner.CreateClient();
+        client.DefaultRequestHeaders.Add("dapr-api-token", owner.Channel);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human());
+        (await client.GetAsync(Path, TestContext.Current.CancellationToken)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        _reads.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task EmptyFramedGetRemainsBodyless()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, Path) { Content = new ByteArrayContent([]) };
+        request.Content.Headers.ContentLength = 0;
+        (await _client.SendAsync(request, TestContext.Current.CancellationToken)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        _reads.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task BothOwnerOperationsRefuseFramedOrStreamingBodies(int protocol)
+    {
+        foreach (bool ready in new[] { false, true })
+        {
+            var result = await _factory.Server.SendAsync(context =>
+            {
+                context.Request.Protocol = protocol == 1 ? "HTTP/1.1" : $"HTTP/{protocol}";
+                context.Request.Method = HttpMethods.Get;
+                context.Request.Headers["dapr-api-token"] = _factory.Channel;
+                if (protocol == 1)
+                {
+                    context.Request.Headers.TransferEncoding = "chunked";
+                }
+                else
+                {
+                    var feature = Substitute.For<IHttpRequestBodyDetectionFeature>();
+                    feature.CanHaveBody.Returns(true);
+                    context.Features.Set(feature);
+                }
+
+                if (ready)
+                {
+                    context.Request.Path = "/internal/admin/v1/ready";
+                    context.Request.Headers[EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName] =
+                        _factory.Token("eventstore", new() { ["azp"] = "eventstore-admin", ["eventstore:operation"] = "admin:ready" });
+                }
+                else
+                {
+                    context.Request.Path = "/internal/admin/v1/streams/activity";
+                    context.Request.QueryString = new QueryString("?tenantId=tenant-a");
+                    context.Request.Headers.Authorization = "Bearer " + _factory.Human();
+                }
+            }, TestContext.Current.CancellationToken);
+            result.Response.StatusCode.ShouldBe(400);
+        }
+        _reads.ShouldBe(0);
+        _probes.ShouldBe(0);
     }
 
     [Fact]

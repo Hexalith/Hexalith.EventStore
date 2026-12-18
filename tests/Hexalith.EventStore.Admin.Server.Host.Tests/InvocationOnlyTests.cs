@@ -124,6 +124,7 @@ public sealed class InvocationOnlyTests
     [InlineData("malformed", 502)]
     [InlineData("redirect", 502)]
     [InlineData("timeout", 503)]
+    [InlineData("upstream-timeout", 503)]
     [InlineData("outage", 503)]
     public async Task SanitizesFailures(string scenario, int status)
     {
@@ -136,6 +137,7 @@ public sealed class InvocationOnlyTests
             StreamActivity row = page.Items[0];
             return scenario switch
             {
+                "upstream-timeout" => new(HttpStatusCode.RequestTimeout),
                 "redirect" => new(HttpStatusCode.Redirect),
                 "outage" => new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("private") },
                 "malformed" => new() { Content = new StringContent("{private", Encoding.UTF8, "application/json") },
@@ -192,13 +194,72 @@ public sealed class InvocationOnlyTests
         calls.ShouldBe(2);
     }
 
-    private static WebApplicationFactory<Program> Host(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, "local")]
+    [InlineData("0", "local")]
+    [InlineData("65536", "local")]
+    [InlineData("invalid", "local")]
+    [InlineData("3500", null)]
+    [InlineData("3500", " ")]
+    [InlineData("3500", "first,second")]
+    public async Task MissingOrInvalidSidecarSettingsRefuseEverySend(string? port, string? token)
+    {
+        int calls = 0;
+        using var factory = Host((_, _) => { calls++; throw new InvalidOperationException(); }, port, token);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", CreateHumanToken());
+        var ct = TestContext.Current.CancellationToken;
+        (await client.GetAsync("/alive", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await client.GetAsync(Path + "?tenantId=all", ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        calls.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task PlatformHandlerReplacesExistingCredentialsAndRefusesRetargeting()
+    {
+        int calls = 0;
+        using var factory = Host((call, _) =>
+        {
+            calls++;
+            call.Headers.GetValues("dapr-api-token").Single().ShouldBe("__HEXALITH_DAPR_API_TOKEN__");
+            call.Headers.Contains("dapr-app-id").ShouldBeFalse();
+            if (call.RequestUri!.AbsolutePath.EndsWith("/ready", StringComparison.Ordinal))
+            {
+                call.Headers.Authorization.ShouldBeNull();
+                call.Headers.GetValues(Assertion).Single().ShouldNotBe("forged");
+            }
+            else
+            {
+                call.Headers.Contains(Assertion).ShouldBeFalse();
+                call.Headers.Authorization!.Scheme.ShouldBe("Bearer");
+            }
+
+            return Task.FromResult(new HttpResponseMessage());
+        });
+        var client = factory.Services.GetRequiredKeyedService<HttpClient>("eventstore-admin-local-sidecar");
+        client.DefaultRequestHeaders.Authorization = new("Bearer", CreateHumanToken());
+        foreach (string header in new[] { "dapr-api-token", "dapr-app-id", Assertion })
+        {
+            client.DefaultRequestHeaders.Add(header, "forged");
+        }
+        var ct = TestContext.Current.CancellationToken;
+        using var activity = await client.GetAsync("streams/activity?tenantId=all", ct);
+        using var ready = await client.GetAsync("ready", ct);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.GetAsync("http://untrusted.invalid/ready", ct));
+        await Should.ThrowAsync<InvalidOperationException>(() => client.GetAsync("other", ct));
+        calls.ShouldBe(2);
+    }
+
+    private static WebApplicationFactory<Program> Host(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler,
+        string? port = "3551", string? token = "__HEXALITH_DAPR_API_TOKEN__")
         => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["DAPR_HTTP_PORT"] = "3551",
-                ["DAPR_API_TOKEN"] = "__HEXALITH_DAPR_API_TOKEN__",
+                ["DAPR_HTTP_PORT"] = port,
+                ["DAPR_API_TOKEN"] = token,
                 ["DAPR_HTTP_ENDPOINT"] = "http://untrusted.invalid",
             }));
             builder.ConfigureServices(services => services.AddKeyedSingleton<HttpMessageHandler>(

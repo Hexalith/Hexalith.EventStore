@@ -52,7 +52,8 @@ else
             MaxResponseDrainSize = 0,
         });
     builder.Services.AddKeyedSingleton<HttpClient>(ActivityInvocation.ClientKey, (provider, key) =>
-        ActivityInvocation.CreateClient(provider.GetRequiredService<IConfiguration>(),
+        AdminInvocationHandler.CreateClient(provider.GetRequiredService<IConfiguration>(),
+            provider.GetRequiredService<IWorkloadAssertionIssuer>(),
             provider.GetRequiredKeyedService<HttpMessageHandler>(key)));
     builder.Services.AddSingleton<ActivityInvocation>();
     builder.Services.AddHealthChecks().AddCheck<ActivityInvocation>("eventstore-owner", tags: ["ready"]);

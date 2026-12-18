@@ -18,7 +18,7 @@ public sealed class AdminReadyController(OwnerReadinessObservation observation) 
     {
         Response.Headers.CacheControl = "no-store";
         if (Request.QueryString.HasValue || Request.Headers.ContainsKey("X-Hexalith-Tenant")
-            || Request.Headers.ContainsKey("X-Hexalith-Scope") || Request.ContentLength > 0)
+            || Request.Headers.ContainsKey("X-Hexalith-Scope") || AdminActivityRequest.CanHaveBody(Request))
         {
             return Results.StatusCode(400);
         }

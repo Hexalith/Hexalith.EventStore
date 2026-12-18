@@ -72,7 +72,9 @@ public static class EventStoreServiceCollectionExtensions {
         // Bind internal DAPR caller options (allow-list of trusted service app-ids).
         _ = services.AddOptions<DaprInternalAuthenticationOptions>(DaprInternalAuthenticationOptions.SchemeName)
             .BindConfiguration("Authentication:DaprInternal");
-        _ = services.AddSingleton<DaprAppChannelTokenValidator>();
+        // The independent Admin scheme always has a caller, even when DaprInternal is empty.
+        _ = services.AddSingleton(sp => new DaprAppChannelTokenValidator(
+            sp.GetRequiredService<IHostEnvironment>(), sp.GetRequiredService<IConfiguration>()));
         _ = services.AddSingleton<ProjectionNotificationProvenanceVerifier>();
 
         const string HexalithPolicyScheme = "Hexalith";

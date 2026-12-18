@@ -24,7 +24,7 @@ namespace Hexalith.EventStore.Controllers;
 [ApiExplorerSettings(IgnoreApi = true)]
 [Authorize(Policy = EventStoreHttpHostSecurityExtensions.HumanPolicy)]
 public sealed class AdminActivityController(
-    DaprAppChannelTokenValidator channel, IRbacValidator rbac, DaprClient dapr,
+    DaprAppChannelTokenValidator channel, ITenantValidator tenants, IRbacValidator rbac, DaprClient dapr,
     IOptions<CommandStatusOptions> options, IDataProtectionProvider protection, TimeProvider time) : ControllerBase
 {
     private const string QueryType = "eventstore.admin.streams.activity.v1";
@@ -60,7 +60,7 @@ public sealed class AdminActivityController(
         }
 
         // A deployment requiring actor decisions cannot authorize this local-only read.
-        if (rbac is ActorRbacValidator)
+        if (tenants is ActorTenantValidator || rbac is ActorRbacValidator)
         {
             return StatusCode(503);
         }
@@ -69,6 +69,19 @@ public sealed class AdminActivityController(
         deadline.CancelAfter(TimeSpan.FromSeconds(2));
         try
         {
+            TenantValidationResult tenant = await tenants.ValidateAsync(User, request.TenantId, deadline.Token)
+                .WaitAsync(deadline.Token).ConfigureAwait(false);
+            if (tenant is null || tenant.ReasonCode is AuthorizationFailureReason.TenantUnavailable
+                or AuthorizationFailureReason.AuthorizationServiceUnavailable)
+            {
+                return StatusCode(503);
+            }
+
+            if (!tenant.IsAuthorized || (tenant.CanonicalTenantId is not null && tenant.CanonicalTenantId != request.TenantId))
+            {
+                return StatusCode(403);
+            }
+
             StreamActivityPage? page = await ReadPageAsync(request, scope, cursor, deadline.Token).ConfigureAwait(false);
             return page is null ? StatusCode(503) : Ok(page);
         }
@@ -85,7 +98,7 @@ public sealed class AdminActivityController(
             .OrderBy(c => c.Type, StringComparer.Ordinal).ThenBy(c => c.Value, StringComparer.Ordinal)
             .Select(c => new { c.Type, c.Value, c.ValueType, c.Issuer });
         string authority = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(claims)));
-        return QueryCursorScope.Create().Add("caller", request.Authority.Subject).Add("authority", authority)
+        return QueryCursorScope.Create().Add("authority", authority)
             .Add("tenant", request.TenantId).Add("domain", request.Domain)
             .Add("count", request.Count.ToString(CultureInfo.InvariantCulture)).Build();
     }

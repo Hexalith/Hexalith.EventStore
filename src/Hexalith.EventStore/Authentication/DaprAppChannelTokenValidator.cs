@@ -22,7 +22,7 @@ public sealed class DaprAppChannelTokenValidator(
 
     /// <summary>
     /// Gets whether the host is ready for internal callers: no allow-listed internal callers or a configured
-    /// app-channel secret, in every environment. Without the options the secret is required.
+    /// app-channel secret, in every environment. The gateway always requires the secret for its independent Admin scheme and omits the optional allow-list.
     /// </summary>
     public bool IsConfigured => (internalOptions is not null
             && internalOptions.Get(DaprInternalAuthenticationOptions.SchemeName).AllowedCallers.Count == 0)

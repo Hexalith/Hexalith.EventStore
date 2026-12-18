@@ -3,7 +3,7 @@ title: Serve tenant stream activity through invocation-only Admin
 type: feature
 ticket: 18
 created: '2026-12-18'
-status: in-review
+status: built
 baseline_revision: 'bf2b580c7bbd6160c5b1778e65257e6a02ecd98c'
 route: full
 route_source: auto
@@ -98,6 +98,10 @@ Quick review identified two high and five medium findings. All seven have local 
 | Timeout status | Medium | Patch | The upstream status switch maps HTTP 408 to its default 502 response. |
 | Persisted evidence | Medium | Patch | GetGenericStateJsonAsync reads Redis directly. The previous effect counters stopped before outage and the tenant denial terminated at Admin. AD-12 requires owner-boundary readback. |
 
+### Corrections verified locally
+
+Both hosts reject requests with bodies. The gateway now checks the local tenant validator and refuses actor-based authorization before state access. The cursor binds the subject through the authority digest. Admin uses an internal ServiceDefaults handler that requires both `DAPR_HTTP_PORT` and `DAPR_API_TOKEN`, replaces headers and issues only the readiness assertion. HTTP 408 maps to 503. Gateway readiness requires `APP_API_TOKEN` even with no other internal callers. The live test compares bytes retrieved through Dapr after each selection, direct owner denial and sidecar restart.
+
 ## Design Notes
 
 Use the latest verified producer UTC timestamp across the window for freshness. Preserve canonical identity, ordinal aggregate ID, sequence and activity UTC. Label counts as committed positions. Return unknown retained count, snapshot and lifecycle status. Share admission rules across hosts while validating independently.
@@ -111,7 +115,7 @@ Run each affected project separately in a disposable Debug workspace with `run-w
 Ran the following commands in a disposable `run-with-temp bash` workspace with source references and Debug output. Each affected project built separately. Before and after the change, `aspire start --isolated --non-interactive` started the local AppHost, `aspire describe --non-interactive` showed Admin waiting for dependencies and `aspire stop --non-interactive` stopped the fixture. The tests below verify behavior independently. Hosted qualification, exact-revision CI and maintainer approval remain outstanding.
 
 ```bash
-export UseHexalithProjectReferences=true
+export UseHexalithProjectReferences=true MinVerVersionOverride=1.0.0 DOTNET_PROCESSOR_COUNT=6
 export HEXALITH_EVENTSTORE_RUN_PERFORMANCE_TESTS=1
 build_project() {
     project=tests/Hexalith.EventStore.$1.Tests
@@ -130,6 +134,7 @@ build_project ServiceDefaults
 verify_project ServiceDefaults
 build_project Server
 verify_project Server -class Hexalith.EventStore.Server.Tests.Security.AdminActivityReviewTests -class Hexalith.EventStore.Server.Tests.Controllers.AdminActivityTests -class Hexalith.EventStore.Server.Tests.HttpHostSecurityTests
+verify_project Server -class Hexalith.EventStore.Server.Tests.HealthChecks.AppChannelTokenReadinessHostTests -class Hexalith.EventStore.Server.Tests.Authentication.DaprInternalAuthenticationHandlerTests
 verify_project Server -class Hexalith.EventStore.Server.Tests.DaprComponents.PostgresqlStateStoreTopologyTests -class Hexalith.EventStore.Server.Tests.DaprComponents.CandidateInvocationDeliveryPolicyTests
 build_project Server.LiveSidecar
 verify_project Server.LiveSidecar -class Hexalith.EventStore.Server.LiveSidecar.Tests.Integration.StreamActivityLiveSidecarTests
@@ -139,10 +144,11 @@ verify_project AppHost -class Hexalith.EventStore.AppHost.Tests.Configuration.Ap
 
 | Check | Passed | Failed | Skipped |
 | --- | ---: | ---: | ---: |
-| Admin.Server.Host | 132 | 0 | 0 |
+| Admin.Server.Host | 142 | 0 | 0 |
 | Admin.Server | 872 | 0 | 13 existing DW2 cases |
 | ServiceDefaults | 204 | 0 | 0 |
-| Server owner, review delta and HTTP inventory | 37 | 0 | 0 |
+| Server owner, review delta and HTTP inventory | 44 | 0 | 0 |
+| Server channel readiness and internal authentication | 72 | 0 | 0 |
 | Server 5.16 and 5.17 candidate regressions | 135 | 0 | 0 |
 | Live activity and persisted readback | 5 | 0 | 0 |
 | AppHost parity | 3 | 0 | 0 |
