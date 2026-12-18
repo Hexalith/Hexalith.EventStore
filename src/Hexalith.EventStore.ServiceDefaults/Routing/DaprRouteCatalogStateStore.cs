@@ -11,6 +11,7 @@ namespace Hexalith.EventStore.ServiceDefaults.Routing;
 public sealed class DaprRouteCatalogStateStore(IHttpClientFactory clients, IConfiguration configuration,
     IOptions<RouteCatalogHostOptions> options) : IRouteCatalogStateStore
 {
+    private const int MaxDaprErrorBytes = 4096;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     /// <inheritdoc/>
     public RouteCatalogStateCoordinates Coordinates { get; } = RouteCatalogStateCoordinates.Capture(configuration, options.Value);
@@ -20,9 +21,7 @@ public sealed class DaprRouteCatalogStateStore(IHttpClientFactory clients, IConf
     {
         try
         {
-            using HttpRequestMessage request = Request(HttpMethod.Get,
-                $"v1.0/state/{Component()}/{Uri.EscapeDataString(Coordinates.StateKey)}?consistency=strong");
-            using HttpResponseMessage response = await clients.CreateClient("route-catalog-state").SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using HttpResponseMessage response = await ReadStrongAsync(cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             if (response.StatusCode == HttpStatusCode.NoContent) return (RouteCatalogActivationState.Empty, string.Empty);
             if (!response.Headers.TryGetValues("ETag", out IEnumerable<string>? values))
@@ -43,7 +42,7 @@ public sealed class DaprRouteCatalogStateStore(IHttpClientFactory clients, IConf
         catch (RouteCatalogUnavailableException) { throw; }
         catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException or InvalidOperationException or OperationCanceledException or ArgumentException or Contracts.Routing.RouteCatalogValidationException)
         {
-            throw new RouteCatalogUnavailableException("The catalog authority backend is unavailable.", RouteCatalogRefusalReason.Backend);
+            throw BackendUnavailable();
         }
     }
 
@@ -74,9 +73,44 @@ public sealed class DaprRouteCatalogStateStore(IHttpClientFactory clients, IConf
         catch (RouteCatalogUnavailableException) { throw; }
         catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException or InvalidOperationException or OperationCanceledException)
         {
-            throw new RouteCatalogUnavailableException("The catalog authority backend is unavailable.", RouteCatalogRefusalReason.Backend);
+            throw BackendUnavailable();
         }
     }
+
+    private async Task<HttpResponseMessage> ReadStrongAsync(CancellationToken cancellationToken)
+    {
+        string path = $"v1.0/state/{Component()}/{Uri.EscapeDataString(Coordinates.StateKey)}?consistency=strong";
+        HttpClient client = clients.CreateClient("route-catalog-state");
+        using HttpRequestMessage request = Request(HttpMethod.Get, path);
+        HttpResponseMessage response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.InternalServerError) return response;
+
+        // Dapr reports a Redis read timeout as ERR_STATE_GET/500. Only a fresh strong GET can
+        // resolve it. Never replay a CAS, accept an absent cell after a failure, or reuse state.
+        using (response)
+        {
+            if (response.Content.Headers.ContentLength is not (> 0 and <= MaxDaprErrorBytes))
+                throw BackendUnavailable();
+            using JsonDocument error = JsonDocument.Parse(
+                await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
+            if (error.RootElement.ValueKind != JsonValueKind.Object
+                || !error.RootElement.TryGetProperty("errorCode", out JsonElement code)
+                || code.ValueKind != JsonValueKind.String || !code.ValueEquals("ERR_STATE_GET"))
+                throw BackendUnavailable();
+        }
+
+        // Bound the extra wait even for lease release callers that have no deadline.
+        using var recovery = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        recovery.CancelAfter(TimeSpan.FromSeconds(1));
+        using HttpRequestMessage retry = Request(HttpMethod.Get, path);
+        HttpResponseMessage fresh = await client.SendAsync(retry, recovery.Token).ConfigureAwait(false);
+        if (fresh.StatusCode == HttpStatusCode.OK) return fresh;
+        fresh.Dispose();
+        throw BackendUnavailable();
+    }
+
+    private static RouteCatalogUnavailableException BackendUnavailable()
+        => new("The catalog authority backend is unavailable.", RouteCatalogRefusalReason.Backend);
 
     private string Component()
     {
