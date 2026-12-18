@@ -414,7 +414,17 @@ def integration(output: Path, job_tmp: Path | None = None) -> None:
         _wait_all_raise_first(lane_futures)
 
 
-def live_scale(output: Path, job_tmp: Path | None = None) -> None:
+# Every explicit LiveScale test without a dedicated owner stays in the remainder.
+LIVE_SCALE_GROUPS = {
+    "buffered": (2, ("--filter-trait", "DispatcherOwner=buffered")),
+    "streamed": (2, ("--filter-trait", "DispatcherOwner=streamed")),
+    "projections": (7, ("--filter-trait", "Lane=LiveScale", "--filter-not-trait",
+                        "DispatcherOwner=buffered", "DispatcherOwner=streamed")),
+}
+
+
+def live_scale(output: Path, job_tmp: Path | None = None, *, group: str = "") -> None:
+    minimum, filters = LIVE_SCALE_GROUPS[group] if group else (11, ("--filter-trait", "Lane=LiveScale"))
     _normalize_local_docker()
     scratch = job_tmp if job_tmp is not None else Path(os.environ["TMPDIR"])
     daprd_1193, dapr_cli, profile_1193 = _prepare_latest_dapr_1193(scratch)
@@ -436,8 +446,8 @@ def live_scale(output: Path, job_tmp: Path | None = None) -> None:
     run_dotnet_test(
         "Hexalith.EventStore.Server.LiveSidecar.Tests",
         output / "live-scale",
-        11,
-        ("--filter-trait", "Lane=LiveScale", "--explicit", "only"),
+        minimum,
+        (*filters, "--explicit", "only"),
         environment=sidecar_env,
     )
 
@@ -520,17 +530,29 @@ def brokers(output: Path, job_tmp: Path | None = None) -> None:
 
 def nightly(output: Path, job_tmp: Path | None = None) -> None:
     scratch = job_tmp if job_tmp is not None else Path(os.environ["TMPDIR"])
-    brokers_output = output / "brokers"
-    brokers_scratch = scratch / "brokers"
-    brokers_output.mkdir(parents=True, exist_ok=True)
-    brokers_scratch.mkdir(parents=True, exist_ok=True)
-    brokers(brokers_output, brokers_scratch)
+    shard = os.environ.get("HEXALITH_NIGHTLY_SHARD", "")
+    count = os.environ.get("HEXALITH_NIGHTLY_SHARD_COUNT", "1")
+    expected = {"brokers", *LIVE_SCALE_GROUPS}
+    if shard:
+        if shard not in expected or count != str(len(expected)):
+            raise ValueError("Expected one of four nightly shards: " + ", ".join(sorted(expected)))
+        stages = (shard,)
+    else:
+        # Older Builds releases invoke the complete hook.
+        if count != "1":
+            raise ValueError("Missing nightly shard name for a partitioned run")
+        stages = ("brokers", "live-scale")
 
-    scale_output = output / "live-scale"
-    scale_scratch = scratch / "live-scale"
-    scale_output.mkdir(parents=True, exist_ok=True)
-    scale_scratch.mkdir(parents=True, exist_ok=True)
-    live_scale(scale_output, scale_scratch)
+    for stage in stages:
+        destination, work = output / stage, scratch / stage
+        destination.mkdir(parents=True, exist_ok=True)
+        work.mkdir(parents=True, exist_ok=True)
+        if stage == "brokers":
+            brokers(destination, work)
+        elif stage == "live-scale":
+            live_scale(destination, work)
+        else:
+            live_scale(destination, work, group=stage)
 
 
 def main() -> int:

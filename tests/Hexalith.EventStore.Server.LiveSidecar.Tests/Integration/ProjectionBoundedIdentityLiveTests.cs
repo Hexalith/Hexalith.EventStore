@@ -29,10 +29,10 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprStateSidecarFixture f
 
     [Theory(Explicit = true)]
     [Trait("Lane", "LiveScale")]
-    [InlineData(10_001, false)]
-    [InlineData(32_769, false)]
-    [InlineData(10_001, true)]
-    [InlineData(32_769, true)]
+    [InlineData(10_001, false, Traits = ["DispatcherOwner", "streamed"])]
+    [InlineData(32_769, false, Traits = ["DispatcherOwner", "streamed"])]
+    [InlineData(10_001, true, Traits = ["DispatcherOwner", "buffered"])]
+    [InlineData(32_769, true, Traits = ["DispatcherOwner", "buffered"])]
     public Task ProductionDispatcherResumesStagingAndPromotedHandoffAcrossDistinctProcesses(int count, bool bufferedOwner)
         => RunProcessReplacementAsync(count, bufferedOwner, inheritOwner: false);
 
@@ -60,6 +60,7 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprStateSidecarFixture f
             start.Environment["BOUNDED_IDENTITY_ENDPOINT"] = fixture.DaprGrpcEndpoint;
             start.Environment["BOUNDED_IDENTITY_COUNT"] = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
             start.Environment["BOUNDED_IDENTITY_EVIDENCE"] = prefix + ".json";
+            var elapsed = Stopwatch.StartNew();
             using var process = Process.Start(start).ShouldNotBeNull();
             pids.Add(process.Id);
             Task<string> stdout = process.StandardOutput.ReadToEndAsync(), stderr = process.StandardError.ReadToEndAsync();
@@ -72,6 +73,7 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprStateSidecarFixture f
                 await process.WaitForExitAsync(CancellationToken.None);
                 throw;
             }
+            elapsed.Stop();
             string output = await stdout + "\n" + await stderr;
             await File.WriteAllTextAsync(prefix + ".log", output, TestContext.Current.CancellationToken);
             process.ExitCode.ShouldBe(phase == (inheritOwner ? "inherited" : "resume") ? 0 : 73, output);
@@ -105,7 +107,7 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprStateSidecarFixture f
                 checkpoint.ShouldBe(promoted["observations"]!["inheritedCheckpointSha256"]!.GetValue<string>());
                 if (phase == "inherited") observed["unchangedReplayVerified"]!.GetValue<bool>().ShouldBeTrue();
             }
-            TestContext.Current.TestOutputHelper?.WriteLine($"BoundedIdentity phase={phase} count={count} pid={process.Id} evidence={prefix}.json");
+            TestContext.Current.TestOutputHelper?.WriteLine($"BoundedIdentity phase={phase} count={count} pid={process.Id} elapsedMs={elapsed.ElapsedMilliseconds} evidence={prefix}.json");
         }
         pids.Distinct().Count().ShouldBe(inheritOwner ? 4 : 3);
     }

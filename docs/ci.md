@@ -1,14 +1,10 @@
 # EventStore CI and qualification
 
-The current legacy workflows remain active until CiCd delivery adopts this
-module. The managed product actions are prepared for that adoption; adding them
-alone does not establish a release, an adopted perimeter or a successful run.
-CiCd owns workflow files, CI configuration, the Builds gitlink and its
+Hexalith.CiCd owns the workflows, CI configuration, the Builds gitlink and its
 `.gitmodules` section. Change that policy in Hexalith.CiCd and let delivery apply
-it. Preserve legacy publishing and its root npm/Husky dependencies until the
-adoption handoff retires them.
+it. EventStore owns the product checks under `.github/actions/`.
 
-Managed CI restores and builds `Hexalith.EventStore.slnx` once in Release with
+Managed CI restores and builds `Hexalith.EventStore.CI.slnx` in Release with
 `UseHexalithProjectReferences=false`. Every retained product test project is in
 the solution. The shared classifier runs ordinary unit tests, then environment
 setup, the unit hook, ordinary integration/browser tests and the integration
@@ -28,8 +24,31 @@ hook. Enabled project exclusions always map to a real hook or qualification job.
 | Published compatibility | `after-integration-tests`; original authenticated 1.18.4 private archives and isolated historical consumers |
 | Payload lifecycle | `after-integration-tests`; isolated pinned daprd 1.18.7 and PostgreSQL fixture |
 | Kubernetes crypto | `after-integration-tests`; lock-verified daprd 1.19.1, kind 0.31.0 and pinned node image; explicit 14-test lane |
-| Real RabbitMQ/Kafka matrix | `nightly`; both retained original and candidate runtime profiles, exclusive worker custody and truthful non-promoting results |
+| Kafka qualification | `nightly` runs the pinned Kafka profile on an exclusive hosted worker |
+| Live-scale projections | `nightly` runs the explicit LiveScale tests against Dapr 1.19.3 |
 | Real Azure conformance | Explicit rendered manual qualification on the designated private runner and approval environment |
+
+## Nightly checks
+
+The full hook runs Kafka followed by all 11 explicit LiveScale cases when
+invoked without a shard, including on Builds v6.21.0. Once CiCd delivers a
+Builds release supporting `.github/actions/nightly/shards.json`, the shared
+release workflow prepares four independent hosted runners.
+
+| Shard | Required coverage |
+| --- | --- |
+| `brokers` | Kafka qualification and production-authority rejection |
+| `buffered` | Buffered dispatcher recovery at 10,001 and 32,769 events |
+| `streamed` | Streamed dispatcher recovery at 10,001 and 32,769 events |
+| `projections` | All remaining LiveScale cases, including inherited-owner replay, shared epoch and serialized telemetry checks |
+
+The three test groups enforce minimum counts of 2, 2 and 7 and fail on skips.
+New LiveScale cases automatically join `projections` unless they carry one of
+the two dispatcher owner traits. Each runner uploads `eventstore-nightly-<shard>`.
+Compare the phase elapsed times in the dispatcher TRX output to distinguish
+staging, promotion, resumption and inherited-owner replay costs.
+
+## Product fixtures
 
 Product fixture preparation may install isolated runtimes and create disposable
 backends. It never replaces the infrastructure pinned by shared Builds. Private 1.18.2

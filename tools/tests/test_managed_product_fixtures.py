@@ -673,6 +673,42 @@ class ManagedStageBoundaryTests(unittest.TestCase):
                     product.brokers(output, scratch)
                 invoke.assert_not_called()
 
+    def test_nightly_shards_run_all_product_checks_once_with_isolated_results(self):
+        shards = json.loads((ROOT / ".github/actions/nightly/shards.json").read_text())
+        self.assertCountEqual(shards, ["brokers", "buffered", "streamed", "projections"])
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            output = scratch / "nightly"
+            with mock.patch.object(product, "brokers") as brokers, \
+                    mock.patch.object(product, "_normalize_local_docker"), \
+                    mock.patch.object(product, "_prepare_latest_dapr_1193",
+                                      return_value=("daprd", "dapr", {"runtime": {"version": "1.19.3"}})), \
+                    mock.patch.object(product, "_pull_route_catalog_images"), \
+                    mock.patch.object(product, "run_dotnet_test") as run:
+                for shard in shards:
+                    with mock.patch.dict(os.environ, HEXALITH_NIGHTLY_SHARD=shard,
+                                         HEXALITH_NIGHTLY_SHARD_COUNT=str(len(shards))):
+                        product.nightly(output, scratch)
+            brokers.assert_called_once_with(output / "brokers", scratch / "brokers")
+            groups = {call.args[1].parent.name: call.args for call in run.call_args_list}
+            self.assertEqual(3, run.call_count)
+            self.assertEqual({"buffered": 2, "streamed": 2, "projections": 7},
+                             {group: args[2] for group, args in groups.items()})
+            for group, args in groups.items():
+                self.assertEqual(("--explicit", "only"), args[3][-2:])
+                if group == "projections":
+                    self.assertEqual(("--filter-trait", "Lane=LiveScale", "--filter-not-trait",
+                                      "DispatcherOwner=buffered", "DispatcherOwner=streamed"), args[3][:-2])
+                else:
+                    self.assertEqual(("--filter-trait", "DispatcherOwner=" + group), args[3][:-2])
+
+    def test_invalid_or_incomplete_nightly_matrix_cannot_pass(self):
+        for shard, count in (("other", "4"), ("brokers", "3"), ("buffered", ""), ("", "4")):
+            with self.subTest(shard=shard), mock.patch.dict(os.environ, HEXALITH_NIGHTLY_SHARD=shard,
+                                                           HEXALITH_NIGHTLY_SHARD_COUNT=count):
+                with self.assertRaisesRegex(ValueError, "nightly shard"):
+                    product.nightly(ROOT, ROOT)
+
     def test_nightly_stage_runs_brokers_and_live_scale(self):
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
