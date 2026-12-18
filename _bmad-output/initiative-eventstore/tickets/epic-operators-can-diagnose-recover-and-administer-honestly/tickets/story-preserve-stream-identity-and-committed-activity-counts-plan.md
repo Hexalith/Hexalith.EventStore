@@ -3,7 +3,7 @@ title: Preserve Stream Identity And Committed Activity Counts
 type: bugfix
 ticket: 23
 created: '2026-12-16'
-status: built
+status: done
 baseline_revision: '8a67786a472076ef0cf244c46851719b61f519e0'
 route: full
 route_source: auto
@@ -181,6 +181,16 @@ All 23 `[Review][Patch]` items were implemented and verified locally after build
 | Server.LiveSidecar | `Integration.StreamActivityLiveSidecarTests` with `HEXALITH_EVENTSTORE_RUN_PERFORMANCE_TESTS=1` | 4 |
 
 All 344 focused tests passed with zero failures and zero skips. Solo `SequentialActivityCommandProfile` (`-method ...SequentialActivityCommandProfile -showLiveOutput`) completed 200 samples after 16 warmup calls on live Dapr + Redis with `GetState=1000`, `SaveState=200`, `ExecuteStateTransaction=200` (7 native gRPC state RPCs/command), `min=23.242`, `p50=46.375`, `p95=71.787`, `p99=89.264`, `max=96.779` ms, and passed live Admin query readback through `DaprStreamQueryService` and `DaprStorageQueryService`. `git diff --check` passed.
+
+### Green hosted CI closure (2026-12-18)
+
+- [PR #458](https://github.com/Hexalith/Hexalith.EventStore/pull/458) (`affcf46dd01d0fab097703b2a5df00dee43e6334`, pre-push `python3 references/Hexalith.Builds/check.py`: 21 suites, 21,804 passed, 60 skipped, 0 failed) merged into `main` by `jpiquot` on `2026-12-17T19:25:02Z` as commit `23acd54c4203144349dd2f1420439092823d0eb9`.
+- [PR #459](https://github.com/Hexalith/Hexalith.EventStore/pull/459) (`bc48e9e192688d6966bd3de9e5daa7de0ea2bfb9`, pre-push `python3 references/Hexalith.Builds/check.py`: 21 suites, 21,804 passed, 60 skipped, 0 failed) retired stale Platform bounded exceptions `PLAT-001`, `PLAT-002`, and `PLAT-003` after the `references/Hexalith.Platform` update and merged into `main` by `jpiquot` on `2026-12-18T10:08:14Z` as commit `946688d8e2aa177e9117d54c9eef52fb5dbe836a`.
+- [Main CI run 50272956329](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50272956329) on exact commit `946688d8e2aa177e9117d54c9eef52fb5dbe836a` completed green (`success`, 35m 7s) across Stages 1–4 and the post-integration hook:
+  - Stage 1 guard, Stage 2 Release build, Stage 3 unit tests, and Stage 4 integration (`Admin.UI.E2E` and `AppHost.Tests` 609/609 including `DevelopmentRouteCatalogOwnerDeadlineTests` and `DeterministicTopologyDriftTests`) all passed.
+  - Post-integration `Hexalith.EventStore.Server.LiveSidecar.Tests`: 365 passed, 0 failed, 15 skipped — all 4/4 `StreamActivityLiveSidecarTests` (`CommittedActivitySurvivesCaseDistinctionEvictionAndReplay`, `PostPopulationLegacyMirrorOverwritesDoNotContaminateVerifiedStorageQueriesOrNextAppend`, `ConditionalStateTransactionRejectsPartialWrites`, and `SequentialActivityCommandProfile`) passed.
+  - Post-integration `payload-lifecycle` (63 passed, 0 failed, 15 skipped), `kubernetes-crypto` (15 passed, 0 failed), and `integration-parallelization` (1 passed, 0 failed) all passed.
+- Story 7.23 is marked `done`, unblocking Story 5.18. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
 
 
 ## Code Review
