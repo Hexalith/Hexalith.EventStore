@@ -38,7 +38,7 @@ public sealed class CatalogBackendHttpTests
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var backend = builder.Build();
         int reads = 0, writes = 0;
-        const string token = "test-sidecar-token";
+        const string token = "__HEXALITH_DAPR_API_TOKEN__";
         const string sensitive = "private-backend-description";
         backend.MapGet("/v1.0/state/route-catalog/route-catalog-authority-v1", (HttpContext context) =>
         {
