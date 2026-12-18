@@ -619,7 +619,7 @@ public sealed class DeletionConsumptionActorTests
     }
 
     /// <summary>A completed physical provider task cannot retain the actor through its receipt Count/traversal; the original reserve wins and later exact lookup never repeats consumption.</summary>
-    [Theory]
+    [Theory(Timeout = 30_000)]
     [InlineData(false, false, false)][InlineData(false, true, false)][InlineData(true, false, false)][InlineData(true, true, false)][InlineData(true, false, true)]
     public async Task SuspendedPhysicalReceiptCaptureRetainsReservationAndAllowsTenantProgress(bool lookup, bool traversal, bool notStarted)
     {
@@ -627,8 +627,13 @@ public sealed class DeletionConsumptionActorTests
         var clock = new RetainedHistoryTimeProvider(DateTimeOffset.UtcNow); var actor = DeletionConsumptionFixture.Create(f.Backend, f.Authority, f.Provider, clock);
         await actor.RegisterAsync(request); if (lookup) { f.LoseResponse = true; (await actor.ReserveAndConsumeAsync(request)).Status.ShouldBe(DeletionConsumptionStatus.ConsumptionReserved); }
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var release = new ManualResetEventSlim();
-        void Suspend() { entered.TrySetResult(); release.Wait(); released.TrySetResult(); }
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Suspend()
+        {
+            entered.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+            released.TrySetResult();
+        }
         string? reservation = null; IReadOnlyList<DeletionTargetReceipt> exact = request.Targets.Select((target, index) => new DeletionTargetReceipt(target, request.Capability.BatchId, "retained-original-" + index)).ToArray();
         var supplied = NSubstitute.Substitute.For<IReadOnlyList<DeletionTargetReceipt>>();
         supplied.Count.Returns(_ => { if (!traversal) { Suspend(); } return notStarted ? 0 : exact.Count; });
@@ -638,13 +643,29 @@ public sealed class DeletionConsumptionActorTests
         if (lookup) { f.Provider.LookupAsync(Arg.Any<DeletionBatchConsumptionRequest>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => ProviderResult(call.Arg<string>())); }
         else { f.Provider.ConsumeAsync(Arg.Any<DeletionBatchConsumptionRequest>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => ProviderResult(call.Arg<string>())); }
         var pending = lookup ? actor.LookupAsync("tenant-a", request.Capability.BatchId) : actor.ReserveAndConsumeAsync(request);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); clock.Advance(TimeSpan.FromSeconds(30));
-        var original = await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); original.Status.ShouldBe(DeletionConsumptionStatus.ConsumptionReserved);
-        original.ReceiptId.ShouldBe(reservation);
-        (await actor.RegisterRevocationAsync(DeletionConsumptionFixture.Revocation("unrelated"))).ShouldNotBeNull();
-        var other = DeletionConsumptionFixture.Request("other", "healthy", targets: [new("tenant-a", "other", "other")]);
-        (await actor.RegisterAsync(other)).Status.ShouldBe(DeletionConsumptionStatus.Unconsumed);
-        string before = JsonSerializer.Serialize(f.Backend.CommittedState); release.Set(); await released.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var token = TestContext.Current.CancellationToken;
+        DeletionConsumptionOutcome original;
+        string before;
+        try
+        {
+            // Worker scheduling is setup. Start the deadline check only once receipt capture is blocked.
+            (await Task.WhenAny(entered.Task, pending).WaitAsync(token)).ShouldBeSameAs(entered.Task);
+            pending.IsCompleted.ShouldBeFalse();
+            clock.Advance(TimeSpan.FromSeconds(30));
+            original = await pending.WaitAsync(TimeSpan.FromSeconds(5), token);
+            original.Status.ShouldBe(DeletionConsumptionStatus.ConsumptionReserved);
+            original.ReceiptId.ShouldBe(reservation);
+            (await actor.RegisterRevocationAsync(DeletionConsumptionFixture.Revocation("unrelated"))).ShouldNotBeNull();
+            var other = DeletionConsumptionFixture.Request("other", "healthy", targets: [new("tenant-a", "other", "other")]);
+            (await actor.RegisterAsync(other)).Status.ShouldBe(DeletionConsumptionStatus.Unconsumed);
+            before = JsonSerializer.Serialize(f.Backend.CommittedState);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await released.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
         JsonSerializer.Serialize(f.Backend.CommittedState).ShouldBe(before);
         f.Provider.LookupAsync(Arg.Any<DeletionBatchConsumptionRequest>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new DeletionManifestProviderResult("tenant-a", request.Capability.BatchId, original.ReceiptId!, DeletionManifestProviderState.Consumed, exact));
         var recovered = await DeletionConsumptionFixture.Create(f.Backend, f.Authority, f.Provider, clock).LookupAsync("tenant-a", request.Capability.BatchId);
