@@ -3,14 +3,14 @@ title: Serve tenant stream activity through invocation-only Admin
 type: feature
 ticket: 18
 created: '2026-12-18'
-status: in-progress
+status: in-review
 baseline_revision: 'bf2b580c7bbd6160c5b1778e65257e6a02ecd98c'
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context:
   - _bmad-output/initiative-eventstore/solution-design-platform-4-17-phase-b-admin-owner-queries.md
@@ -58,11 +58,11 @@ context:
 
 **Execution**
 
-- [ ] `src/Hexalith.EventStore.Admin.Abstractions/Models/Streams/` and `src/Hexalith.EventStore/Controllers/` — add page DTO and protected owner read. Apply local IRbacValidator per candidate. Deny unavailable resource decisions. Protect ordinal keyset and expiry with Client/Queries/QueryCursorCodec and QueryCursorScope.
-- [ ] `src/Hexalith.EventStore.Admin.Server.Host/{Program.cs,appsettings.json}` — remove default binding. Select profile before Dapr, catalog and MVC registration. Map activity with a fixed local sidecar client, no redirects or retries. Select compatibility explicitly in `src/Hexalith.EventStore.Aspire/HexalithEventStoreExtensions.cs` and legacy factories.
-- [ ] `src/Hexalith.EventStore/Extensions/ServiceCollectionExtensions.cs`, `src/Hexalith.EventStore.ServiceDefaults/{Authentication,Extensions.cs}` and Admin host — register constrained workload policy, capture existing ready results, fail closed on missing or stale observations and register ready-tagged Admin check.
-- [ ] `tests/Hexalith.EventStore.{Admin.Server.Host,Server,ServiceDefaults}.Tests/` — exercise matrix, forged headers, conflicting credentials, direct owner denials, cursor replay and hostile rows. Create the review-only state removal and two-GET delta, then test invalid grants in `docs/architecture/candidates/eventstore-admin-activity.yaml`.
-- [ ] `tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/` — extend StreamActivityLiveSidecarTests coverage through both hosts with two seeded tenants and case-distinct streams. Compare stored bytes and effects across success, denial and outage.
+- [x] `src/Hexalith.EventStore.Admin.Abstractions/Models/Streams/` and `src/Hexalith.EventStore/Controllers/` — add page DTO and protected owner read. Apply local IRbacValidator per candidate. Deny unavailable resource decisions. Protect ordinal keyset and expiry with Client/Queries/QueryCursorCodec and QueryCursorScope.
+- [x] `src/Hexalith.EventStore.Admin.Server.Host/{Program.cs,appsettings.json}` — remove default binding. Select profile before Dapr, catalog and MVC registration. Map activity with a fixed local sidecar client, no redirects or retries. Select compatibility explicitly in `src/Hexalith.EventStore.Aspire/HexalithEventStoreExtensions.cs` and legacy factories.
+- [x] `src/Hexalith.EventStore/Extensions/ServiceCollectionExtensions.cs`, `src/Hexalith.EventStore.ServiceDefaults/{Authentication,Extensions.cs}` and Admin host — register constrained workload policy, capture existing ready results, fail closed on missing or stale observations and register ready-tagged Admin check.
+- [x] `tests/Hexalith.EventStore.{Admin.Server.Host,Server,ServiceDefaults}.Tests/` — exercise matrix, forged headers, conflicting credentials, direct owner denials, cursor replay and hostile rows. Create the review-only state removal and two-GET delta, then test invalid grants in `docs/architecture/candidates/eventstore-admin-activity.yaml`.
+- [x] `tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Integration/` — extend StreamActivityLiveSidecarTests coverage through both hosts with two seeded tenants and case-distinct streams. Compare stored bytes and effects across success, denial and outage.
 
 **Acceptance Criteria**
 
@@ -74,9 +74,29 @@ context:
 
 ## Implementation Notes
 
+`AdminServer:Profile` defaults to `InvocationOnly`. Local AppHost and legacy factories explicitly select `Compatibility`. Invocation uses the injected local HTTP port and API token, a fixed EventStore target and fresh request headers. Both hosts require the validated `hexalith-eventstore` human audience, the role, the exact permission and a matching tenant grant. The gateway checks the independent app channel and refuses actor-based RBAC on this path. The protected ordinal cursor expires five minutes after the first page.
+
+The receiver retains only the status and time of its most recent local `/ready` execution. A successful observation expires after 30 seconds. An absent, degraded or unhealthy result is unavailable. Admin sends a separate assertion for `admin:ready` and never runs a state probe.
+
+### Review handoff
+
+The [review delta](../../../../../docs/architecture/candidates/eventstore-admin-activity.yaml) removes Admin state access and adds the two literal GETs under default deny. [5.8](story-runtime-topology-drift-tests-plan.md) owns drift replay against that delta. [5.7](story-accept-production-dapr-parity-on-the-bound-path-c1-profile-plan.md) owns hosted parity, including actual receiver grants, restart and database-session evidence. The local readback below uses both real application hosts, an in-process app-channel bridge and a live Dapr Redis store. The bridge exercised readiness before and after a healthy observation, then read tenant-a and literal all separately. The verified window was byte-identical after the authorized read, the rejected other-tenant read and a stopped-sidecar failure. There were no observed actor calls or state mutations during the read and denial. No deployed grants changed. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Quick review identified two high and five medium findings. All seven have local corrections with no public contract change. No low, false or uncertain findings.
+
+| Finding | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| Tenant admission | High | Patch | The gateway selects tenant and RBAC validators independently. Checking only ActorRbacValidator allows a lookup under actor-backed tenant policy. |
+| Sidecar configuration and header ownership | High | Patch | CreateClient accepts port 3500 without configuration and omits the token. The host sets control headers itself despite AD-18. |
+| Channel health | Medium | Patch | IsConfigured ignores the Admin readiness caller when the DaprInternal allowlist is empty. The production host test reproduces this case. |
+| GET bodies | Medium | Patch | Framing headers alone miss HTTP/2 body availability. Readiness also lacks a transfer-encoding guard. |
+| Continuation size | Medium | Patch | The raw subject duplicates the hashed claims. A valid 512-character identifier consisting of ampersands expands beyond the 4,096-character cursor limit after escaping and protection. |
+| Timeout status | Medium | Patch | The upstream status switch maps HTTP 408 to its default 502 response. |
+| Persisted evidence | Medium | Patch | GetGenericStateJsonAsync reads Redis directly. The previous effect counters stopped before outage and the tenant denial terminated at Admin. AD-12 requires owner-boundary readback. |
 
 ## Design Notes
 
@@ -85,3 +105,44 @@ Use the latest verified producer UTC timestamp across the window for freshness. 
 ## Verification
 
 Run each affected project separately in a disposable Debug workspace with `run-with-temp`. Use `dotnet build "$project" -p:UseHexalithProjectReferences=true` then `dotnet "$assembly" -class "$class"` for focused checks. Require passing matrix, legacy Admin and AppHost parity tests, and persisted readback. Record exact commands and counts here. Closure requires green CI on the exact revision and maintainer approval.
+
+### Local verification on 2026-12-18
+
+Ran the following commands in a disposable `run-with-temp bash` workspace with source references and Debug output. Each affected project built separately. Before and after the change, `aspire start --isolated --non-interactive` started the local AppHost, `aspire describe --non-interactive` showed Admin waiting for dependencies and `aspire stop --non-interactive` stopped the fixture. The tests below verify behavior independently. Hosted qualification, exact-revision CI and maintainer approval remain outstanding.
+
+```bash
+export UseHexalithProjectReferences=true
+export HEXALITH_EVENTSTORE_RUN_PERFORMANCE_TESTS=1
+build_project() {
+    project=tests/Hexalith.EventStore.$1.Tests
+    dotnet build "$project" -m:1 -p:UseHexalithProjectReferences=true
+}
+verify_project() {
+    assembly=tests/Hexalith.EventStore.$1.Tests/bin/Debug/net11.0/Hexalith.EventStore.$1.Tests.dll
+    shift
+    dotnet "$assembly" "$@"
+}
+build_project Admin.Server.Host
+verify_project Admin.Server.Host
+build_project Admin.Server
+verify_project Admin.Server
+build_project ServiceDefaults
+verify_project ServiceDefaults
+build_project Server
+verify_project Server -class Hexalith.EventStore.Server.Tests.Security.AdminActivityReviewTests -class Hexalith.EventStore.Server.Tests.Controllers.AdminActivityTests -class Hexalith.EventStore.Server.Tests.HttpHostSecurityTests
+verify_project Server -class Hexalith.EventStore.Server.Tests.DaprComponents.PostgresqlStateStoreTopologyTests -class Hexalith.EventStore.Server.Tests.DaprComponents.CandidateInvocationDeliveryPolicyTests
+build_project Server.LiveSidecar
+verify_project Server.LiveSidecar -class Hexalith.EventStore.Server.LiveSidecar.Tests.Integration.StreamActivityLiveSidecarTests
+build_project AppHost
+verify_project AppHost -class Hexalith.EventStore.AppHost.Tests.Configuration.AppHostSidecarArgumentParityTests
+```
+
+| Check | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Admin.Server.Host | 132 | 0 | 0 |
+| Admin.Server | 872 | 0 | 13 existing DW2 cases |
+| ServiceDefaults | 204 | 0 | 0 |
+| Server owner, review delta and HTTP inventory | 37 | 0 | 0 |
+| Server 5.16 and 5.17 candidate regressions | 135 | 0 | 0 |
+| Live activity and persisted readback | 5 | 0 | 0 |
+| AppHost parity | 3 | 0 | 0 |

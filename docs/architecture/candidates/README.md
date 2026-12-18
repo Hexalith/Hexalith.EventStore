@@ -91,3 +91,19 @@ Hosted renderings, loaded-sidecar parity, actual publish or delivery behavior,
 and actor-type restrictions remain unproven here. Story 5.7 retains
 production-path acceptance on the resolved profile. This slice neither selects
 a Path C1 verifier nor authorizes deployment.
+
+## Invocation-only Admin activity
+
+[Story 5.18’s review delta](eventstore-admin-activity.yaml) applies to the
+5.16 and 5.17 declarations above. It removes Admin’s operational state binding
+and database access. It permits two GETs from Admin to EventStore under
+default deny. Activity requires a human access token and an explicit tenant.
+Readiness requires a separate workload assertion. The local AppHost explicitly
+selects `AdminServer:Profile=Compatibility` for the existing state-backed API.
+
+Story 5.8 should replay topology comparisons against the delta and the final
+render. Story 5.7 should verify loaded receiver policy, cold start, replacement,
+database isolation and persisted effects on the hosted profile. The
+[verification record](../../../_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-serve-tenant-stream-activity-through-invocation-only-admin-plan.md#verification)
+covers a test bridge between application hosts with live Dapr and Redis
+storage. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
