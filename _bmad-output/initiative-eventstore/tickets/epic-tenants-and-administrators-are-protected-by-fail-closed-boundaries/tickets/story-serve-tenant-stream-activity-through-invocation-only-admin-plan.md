@@ -110,6 +110,10 @@ Keep the latest verified producer UTC timestamp internal to the owner. It determ
 
 ## Verification
 
+### Maintainer review requested
+
+[Commit 4eea72479d8f2a6dc01e16691d20e817ced8960b](https://github.com/Hexalith/Hexalith.EventStore/commit/4eea72479d8f2a6dc01e16691d20e817ced8960b) passed [CI run 50390787625](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50390787625) on main. The six Debug builds and selections below, including the additional rate-limit classes listed under verification of the 18 corrections, reproduced 1,547 passes, 13 existing skips and zero failures. In a clean clone of that commit, `python3 references/Hexalith.Builds/check.py` passed 21 projects with 21,944 passes, 60 skips and zero failures. The Release build had zero warnings and errors. The documentation check flagged the existing root README length. Maintainer approval is pending. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
+
 Run each affected project separately in a disposable Debug workspace with `run-with-temp`. Use `dotnet build "$project" -p:UseHexalithProjectReferences=true` then `dotnet "$assembly" -class "$class"` for focused checks. Require passing matrix, legacy Admin and AppHost parity tests, and persisted readback. Record exact commands and counts here. Closure requires green CI on the exact revision and maintainer approval.
 
 ### Local verification on 2026-12-18
