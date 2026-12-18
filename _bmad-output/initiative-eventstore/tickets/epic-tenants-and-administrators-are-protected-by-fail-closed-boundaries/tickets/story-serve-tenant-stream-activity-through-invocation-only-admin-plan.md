@@ -3,7 +3,7 @@ title: Serve tenant stream activity through invocation-only Admin
 type: feature
 ticket: 18
 created: '2026-12-18'
-status: built
+status: done
 baseline_revision: 'bf2b580c7bbd6160c5b1778e65257e6a02ecd98c'
 route: full
 route_source: auto
@@ -110,15 +110,18 @@ Keep the latest verified producer UTC timestamp internal to the owner. It determ
 
 ## Verification
 
-### Maintainer review requested
+### Acceptance and closure (2026-12-18)
 
-[Commit 4eea72479d8f2a6dc01e16691d20e817ced8960b](https://github.com/Hexalith/Hexalith.EventStore/commit/4eea72479d8f2a6dc01e16691d20e817ced8960b) passed [CI run 50390787625](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50390787625) on main. The six Debug builds and selections below, including the additional rate-limit classes listed under verification of the 18 corrections, reproduced 1,547 passes, 13 existing skips and zero failures. In a clean clone of that commit, `python3 references/Hexalith.Builds/check.py` passed 21 projects with 21,944 passes, 60 skips and zero failures. The Release build had zero warnings and errors. The documentation check flagged the existing root README length. Maintainer approval is pending. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
+The maintainer approved closing Story 5.18 after reviewing the verification results. Approval covers invocation-only Admin activity and readiness. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`. Story 5.8 remains in review. Story 5.7 still requires external Platform approvals and hosted qualification evidence.
 
-Run each affected project separately in a disposable Debug workspace with `run-with-temp`. Use `dotnet build "$project" -p:UseHexalithProjectReferences=true` then `dotnet "$assembly" -class "$class"` for focused checks. Require passing matrix, legacy Admin and AppHost parity tests, and persisted readback. Record exact commands and counts here. Closure requires green CI on the exact revision and maintainer approval.
+- The [implementation on main](https://github.com/Hexalith/Hexalith.EventStore/commit/4eea72479d8f2a6dc01e16691d20e817ced8960b) at `4eea72479d8f2a6dc01e16691d20e817ced8960b` passed [CI run 50390787625](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50390787625).
+- The verification record in [PR #460](https://github.com/Hexalith/Hexalith.EventStore/pull/460) at `9234d29be481affde806dd8c5c52cdd070f768ca` passed [CI run 50396475303](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50396475303).
+- In clean clones of both revisions, `python3 references/Hexalith.Builds/check.py` passed 21 projects with 21,944 passes, 60 skips and zero failures per revision. Both Release builds had zero warnings and errors. The documentation check flagged the existing root README length.
+- The six Debug builds and [final test selections](#verification-of-the-18-corrections) passed 1,547 cases with 13 existing skips and zero failures. The live test confirmed unchanged stored bytes after paging, denials and recovery.
 
 ### Local verification on 2026-12-18
 
-Ran the following commands in a disposable `run-with-temp bash` workspace with source references and Debug output. Each affected project built separately. Before and after the change, `aspire start --isolated --non-interactive` started the local AppHost, `aspire describe --non-interactive` showed Admin waiting for dependencies and `aspire stop --non-interactive` stopped the fixture. The tests below verify behavior independently. Hosted qualification, exact-revision CI and maintainer approval remain outstanding.
+Ran the following commands in a disposable `run-with-temp bash` workspace with source references and Debug output. Each affected project built separately. Before and after the change, `aspire start --isolated --non-interactive` started the local AppHost, `aspire describe --non-interactive` showed Admin waiting for dependencies and `aspire stop --non-interactive` stopped the fixture. The tests below verify behavior independently. Hosted qualification belongs to Story 5.7.
 
 ```bash
 export UseHexalithProjectReferences=true MinVerVersionOverride=1.0.0 DOTNET_PROCESSOR_COUNT=6
@@ -214,7 +217,7 @@ In the initial Git archive, `verify_project Server` reported two failures becaus
 
 The verified index was byte-identical after authorized paging, both tenant denials and recovery. The owner attempted one strong read during the outage, returned 503 and read the same index successfully after restart. Call observers recorded no protected operations during activity requests. Only the two Admin readiness probes requested workload assertions. Native counters cover the interval before shutdown.
 
-Keep the story open pending green CI on the closure revision and maintainer approval. Hosted policy and database isolation remain with 5.7 and rendered drift replay with 5.8. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
+Hosted policy and database isolation remain with 5.7 and rendered drift replay with 5.8. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
 
 #### Evidence at the reviewed revision
 
@@ -222,7 +225,7 @@ Keep the story open pending green CI on the closure revision and maintainer appr
 - Both hosts require a verified human, the role, the exact operation grant and a matching explicit tenant, including for global administrators. The owner checks the channel independently and filters candidates before sorting, counting and paging. The cursor binds the user, authority, selection and expiry. The remaining disclosure decision concerns the source timestamp and age.
 - InvocationOnly rejects both legacy settings and refuses sends without a configured local port and API token. The readiness GET carries its own workload assertion and consults a cached observation, while liveness stays local. The bridge supplies channel credentials and primes readiness with a replacement health check. Actual receiver grants, continuous readiness sampling and database isolation remain hosted evidence for 5.7. The two-GET review delta is input to 5.8. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
 - Dapr returned identical verified-index bytes for authorized selections, Admin denial, direct owner denial and recovery after the outage. The native attempt sample covers selected actor and state operations before shutdown only.
-- [CI run 3008, Stage 3 unit tests](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50325113678/job/155237859349) exited with code 2. The unchanged deletion test timed out waiting for traversal at [tests/Hexalith.EventStore.Server.Tests/Security/DeletionConsumptionActorTests.cs:641]. The local Debug command `dotnet tests/Hexalith.EventStore.Server.Tests/bin/Debug/net11.0/Hexalith.EventStore.Server.Tests.dll -method Hexalith.EventStore.Server.Tests.Security.DeletionConsumptionActorTests.SuspendedPhysicalReceiptCaptureRetainsReservationAndAllowsTenantProgress` passed all five cases separately. Green CI on the closure revision and maintainer approval remain outstanding.
+- [CI run 3008, Stage 3 unit tests](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50325113678/job/155237859349) exited with code 2. The unchanged deletion test timed out waiting for traversal at [tests/Hexalith.EventStore.Server.Tests/Security/DeletionConsumptionActorTests.cs:641]. The local Debug command `dotnet tests/Hexalith.EventStore.Server.Tests/bin/Debug/net11.0/Hexalith.EventStore.Server.Tests.dll -method Hexalith.EventStore.Server.Tests.Security.DeletionConsumptionActorTests.SuspendedPhysicalReceiptCaptureRetainsReservationAndAllowsTenantProgress` passed all five cases separately. The [final implementation CI](#acceptance-and-closure-2026-12-18) passed.
 
 #### Rejected
 
@@ -270,7 +273,7 @@ The focused Debug runs passed 53 Admin host, 13 readiness assertion and 37 owner
 
 The requester chose sanitized 429 responses and approved all 18 patches. The findings above describe the pre-fix working tree and use its line numbers. Admin now emits a single retry delay in seconds for valid owner delays or dates within 24 hours, following the REST generator’s delay limit. Invalid or excessive values are omitted. Conflicting stored fields now produce 503 before resource decisions. Rate limiting uses the selected tenant and isolates verified readiness. Readiness rejections are bodyless and late healthy observations cannot supersede newer failures.
 
-The isolated AppHost started, reported resources and stopped before the changes. After the changes, all six Debug builds in a disposable workspace succeeded with zero warnings and errors. Using the [verification commands](#local-verification-on-2026-12-18) with performance tests enabled, **1,547 passed, 13 existing skips, zero failures**. Admin.Server.Host passed 168, ServiceDefaults 205, Server 294, live activity 5, Admin.Server 872 and AppHost parity 3. The Server selection added `ActorCallbackRateLimitPartitionTests`, `EventStoreRateLimitPartitionTests`, `ActorCallbackRateLimitPipelineTests`, `CustomHostActorCallbackRateLimitTests`, `EventStoreWorkloadRateLimitTests` and `RateLimitingOptionsTests` to the seven classes above. The live test verified identical stored bytes after paging, denials and outage recovery. `git diff --check` passed. Closure still requires green CI on the exact revision and maintainer approval.
+The isolated AppHost started, reported resources and stopped before the changes. After the changes, all six Debug builds in a disposable workspace succeeded with zero warnings and errors. Using the [verification commands](#local-verification-on-2026-12-18) with performance tests enabled, **1,547 passed, 13 existing skips, zero failures**. Admin.Server.Host passed 168, ServiceDefaults 205, Server 294, live activity 5, Admin.Server 872 and AppHost parity 3. The Server selection added `ActorCallbackRateLimitPartitionTests`, `EventStoreRateLimitPartitionTests`, `ActorCallbackRateLimitPipelineTests`, `CustomHostActorCallbackRateLimitTests`, `EventStoreWorkloadRateLimitTests` and `RateLimitingOptionsTests` to the seven classes above. The live test verified identical stored bytes after paging, denials and outage recovery. `git diff --check` passed.
 
 #### Rejected
 
