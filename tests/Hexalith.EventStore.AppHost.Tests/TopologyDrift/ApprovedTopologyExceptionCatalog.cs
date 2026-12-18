@@ -129,6 +129,10 @@ internal static class ApprovedTopologyExceptionCatalog
                 JoinPrincipals(("secret", "app-channel-token"), ("secret", "gateway-jwt-signing-key")),
                 "AppHost run mode with EnableKeycloak=false configures per-run app-channel token and local symmetric JWT signing key without OIDC workload issuer client credentials."),
 
+            LocalDev("AH-030a", "eventstore-admin", "adminProfile", "<null>", "Compatibility",
+                "Local development retains the state-backed Admin API."),
+            LocalDev("AH-030c", "eventstore-admin", "hasOwnerEndpoint", "False", "True",
+                "Only local run supplies the owner's Dapr HTTP endpoint."),
             LocalDev("AH-031", "eventstore-admin", "aclDefaultAction", "deny", "allow",
                 "Self-hosted AppHost runs without mTLS/Sentry."),
             LocalDev("AH-032", "eventstore-admin", "aclTrustDomain", "eventstore-review.invalid", "public",

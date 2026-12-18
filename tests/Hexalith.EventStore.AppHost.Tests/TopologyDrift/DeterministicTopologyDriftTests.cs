@@ -114,6 +114,7 @@ public sealed class DeterministicTopologyDriftTests
         string[] expectedPre57GrantWideningFindings =
         [
             "source=apphost-publish, resource=eventstore, field=aclDefaultAction, expected=deny, observed=allow",
+            "source=apphost-publish, resource=eventstore-admin, field=adminProfile, expected=<null>, observed=Compatibility",
             "source=apphost-publish, resource=eventstore-admin, field=aclDefaultAction, expected=deny, observed=allow",
             "source=apphost-publish, resource=eventstore-admin-ui, field=workload, expected=<absent>, observed=eventstore-admin-ui",
             "source=apphost-publish, resource=sample, field=workload, expected=<absent>, observed=sample",

@@ -12,8 +12,9 @@ review: quick
 review_source: pinned
 lenses_ran:
   - quick
-review_loop_iteration: 0
+review_loop_iteration: 1
 context:
+  - docs/architecture/candidates/eventstore-admin-activity.yaml
   - docs/architecture/candidates/eventstore-postgresql-state-stores.yaml
   - docs/architecture/candidates/eventstore-invocation-delivery-policies.yaml
   - docs/architecture/candidates/README.md
@@ -74,6 +75,9 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
+- [x] In `tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/`, project the synthetic 5.18 overlay on 5.16/5.17 separately from the original projection. Compare it with independent exact expectations. Exercise both literal GETs, distinct authorities, channel, deadlines, default deny, zero retries and blocked handoff. Reject legacy state, defaults, inherited DB access, new grants, callbacks/subscriptions and orphaned policy targets. Track AppHost Compatibility explicitly, including the run-only endpoint without recording endpoint values. Keep discrepancies with publish, provider templates and Platform visible and non-waivable. No final hosted render is available.
+- [x] In the same directory, correct the specific projection, comparison, live probe and evidence omissions in the 5.18 replay triage below with focused regression tests. Keep all existing tests. Use only fixture-owned Redis data. Verify lawful owner writes, scoped reads, domain-event/Direct and independent dead-letter behavior and no protected effects on denials to the extent supported locally. Keep unobserved behavior Unproven.
+- [x] Rerun the topology namespace, full AppHost suite and the four Server classes against the revised source. Keep hosted comparison in review pending the approved 5.7 handoff. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
 - [x] `tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/` (model records + `StrictTopologyYamlLoader.cs`) -- Define immutable typed projection records for all Story 5.8 fields, duplicate-key-rejecting YAML loader, `LaneVerificationState`, `BoundedTopologyException`, and `TopologyDriftFinding` -- Establishes exact typed comparison surface (one type per file).
 - [x] `tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/` (4 projector classes) -- Project canonical topologies from live AppHost model/CLI args/env/YAMLs, closed 5.16/5.17 candidates + manifest/inventory, `deploy/dapr/*` provider variants, and read-only Platform descriptor -- Produces comparable normalized inputs without altering frozen sources.
 - [x] `tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/` (`ApprovedTopologyExceptionCatalog.cs`, `TopologyDriftComparer.cs`, `DeterministicTopologyDriftTests.cs`, `ProviderVariantParityTests.cs`) -- Implement exact typed drift comparison, bounded exception validation (rejecting grant widening), provider-variant parity, Platform read-only comparison, and `Unproven` lane reporting -- Enforces deterministic parity and Story 5.7 boundary.
@@ -96,7 +100,9 @@ context:
 
 ## Review Status
 
-Story 5.8 remains in review. The topology drift suite is already on `main`. [PR #452](https://github.com/Hexalith/Hexalith.EventStore/pull/452)
+The 5.18 replay is ready for review. The separate InvocationOnly model admits only the two scoped Admin GETs and preserves the 5.16/5.17 inputs. Local run and publish retain Compatibility. Only run binds the owner endpoint. The replay reports differences from the legacy sources without applying exceptions.
+
+The [original topology suite](https://github.com/Hexalith/Hexalith.EventStore/pull/452) is on main. The new comparison is local. The Platform descriptor declares only the gateway. The provider templates still give Admin state access. The final Platform render and hosted readbacks depend on 5.7. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
 
 The hosted production runtime lane `production-postgresql-kafka-v1` remains **Unproven** pending Story 5.7's exact-profile handoff. The handoff must bind the PostgreSQL Path C1, Kafka, and OpenBao profile to the resolved Platform topology, rendered configuration digests, and same-attempt sidecar and workload observations.
 
@@ -104,7 +110,43 @@ On fresh `origin/main` at `4185df4de65c048508501268cdf72fc3368fc698`, the AppHos
 
 ## Plan Change Log
 
+The 5.18 handoff exposed a gap in the original comparison plan. Preserve the baseline projections, negative cases and local Dapr results. Add a separate review projection and the missing independent comparisons below. Do not reinterpret local Compatibility or an earlier synthetic Platform descriptor as hosted proof. The original implementation is already on main. Apply corrections in place and preserve unrelated work.
+
 ## Review Triage Log
+
+The following two tables record findings before correction. All 22 were addressed in the local replay. No findings were deferred. Hosted qualification remains separate.
+
+### Quick review after the first replay
+
+| Finding | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| Binding loss | high | patch | The projection retains bindings only for recognized receivers. A case-mismatched unscoped consumer can disappear. |
+| Resiliency loss | high | patch | The gateway path key is hardcoded and the input parser discards targets without a direction. The initial orphan test only mutated a projected record. |
+| Platform Admin visibility | high | patch | The gateway selector ignores extra servers and the path selector drops both legacy Admin settings. |
+| Local exceptions | medium | patch | Extra ACL rules compare by route key alone. The local wildcard exceptions would still match after a change of trust domain or action. |
+| Unauthorized subscription | medium | patch | The test publishes to a topic the subscriber never requested. Check an actual denied subscription before asserting no callbacks. |
+| Caller and method | high | patch | The probe checks caller names and methods independently and supplies different simulated names from the caller processes. Verify the declared pairs and keep authenticated SPIFFE identity unproven. |
+| Credential copies | high | patch | Provider metadata redaction leaves copies of inline credential values in principal and comparison fields. Refuse literal values before projection. |
+| Denial provenance | medium | patch | The original evidence retained only the permissive sidecar. Capture the strict receiver observations and policy digests where the denials occur. |
+
+### Quick review for the 5.18 handoff
+
+| Finding | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| Admin overlay | high | bad_plan | CandidateContractTopologyProjector reads only the two base declarations. The separate AdminActivityReviewTests checks the delta in isolation. |
+| Profile and owner endpoint | high | bad_plan | AppHostTopologyProjector omits both environment keys that HexalithEventStoreExtensions sets for local compatibility. |
+| Empty caller policies | high | bad_plan | DaprYamlTopologyParser and CandidateContractTopologyProjector discard a caller default when its operations are absent or empty. Reject default-open callers even then. |
+| Delivery classes | high | bad_plan | CandidateContractTopologyProjector discards declared topic lists after checking duplicates and concatenates live and producer dead-letter entries. Validate each class separately. |
+| Canonical duplicates | medium | bad_plan | The candidate binding dictionary overwrites a repeated app key. TopologyDriftComparer validates duplicates only for observed data before collapsing expected entries. |
+| Topic exceptions | high | bad_plan | TopologyDriftComparer compares allowedTopics and protectedTopics but does not prevent exceptions widening those grants. |
+| Descriptor ownership | medium | bad_plan | PlatformDescriptorTopologyProjector drops runtime binding servers, invocation receiver and secret configuration keys present in the module manifest. |
+| Live arguments | medium | bad_plan | LiveDaprTopologyHarness omits port, placement, scheduler and mounts, retaining only a configuration basename. Compare actual arguments with independent launch inputs. |
+| Metadata loss | medium | bad_plan | LiveDaprSidecarHandle overwrites components, breaks after the first callback route and assumes raw payload mode is false. Reject ambiguous observations. |
+| Tenant callback | high | bad_plan | TopologyProbeHttpEndpoint matches a substring anywhere in the envelope. The topic itself contains the authorized tenant. Test a wrong tenant on that same topic. |
+| Stream cleanup | high | bad_plan | RedisDirectProbeClient deletes all stream entries since a snapshot or the whole initially empty key. Isolate fixture traffic and preserve foreign messages and consumer groups. |
+| Opt-in evidence | medium | bad_plan | RuntimeTopologyLiveDriftTests seals the document but does not call TryWriteOptInEvidence. |
+| Evidence provenance | medium | bad_plan | TopologyDriftEvidenceEmitter omits normalized mappings and substitutes a zero hash if Git fails. The live caller supplies only the AppHost projection, losing candidate and provider limitations. |
+| Tenant disclosure | high | bad_plan | The live subscription uses alpha.counter.events. TopologyEvidenceSanitizer does not recognize alpha and the caller supplies no tenant list. Redact before hashing and test the emitted result. |
 
 ### Pass 1 (`quick`) — 2026-12-14
 
@@ -147,6 +189,14 @@ Verdict counts: `high: 4`, `medium: 3`, `low: 0`, `false: 0`, `maybe-false: 0`.
 - **No committed evidence:** Build, sanitize, validate, and hash evidence in memory during tests; write JSON to disk only when `HEXALITH_TOPOLOGY_DRIFT_EVIDENCE_DIR` points outside tracked repo paths.
 
 ## Verification
+
+### Invocation-only Admin replay
+
+On 2026-12-18 the revised source based on `4eea72479d8f2a6dc01e16691d20e817ced8960b` passed the commands below in a fresh `run-with-temp` clone. Both Release builds had zero warnings and errors. The full AppHost suite passed 674 tests, including all 185 topology tests. The four Server classes passed 182 tests. Neither suite had failures or skips. All 38 topology source files matched the verified copy by SHA-256. The tracked-file and whitespace checks passed.
+
+The local Dapr 1.19.3 and Redis probes verified scoped state reads and writes, denied invocations, a refused subscription, wrong-tenant delivery rejection and independent dead-letter handling. The opt-in evidence included both strict receiver observations, generated policy digests and five denials. Tests checked redaction and hashes before writing to disposable storage.
+
+Direct transport selection was verified locally. Actor and SignalR delivery, authenticated SPIFFE caller grants, hosted Admin activity and provider runtimes remain **Unproven**. Repeat the comparison against the approved Platform render, cold boot, replacement and runtime observations when 5.7 supplies them. The original review remains open.
 
 **Commands:**
 - `dotnet build tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj -c Release -m:1` -- expected: 0 warnings, 0 errors.

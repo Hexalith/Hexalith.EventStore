@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 using YamlDotNet.RepresentationModel;
 
@@ -8,7 +9,7 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 /// Parses standard Dapr Component, Configuration (accessControl), Resiliency, and Subscription YAML
 /// documents into canonical typed topology entries.
 /// </summary>
-internal static class DaprYamlTopologyParser
+internal static partial class DaprYamlTopologyParser
 {
     private static readonly HashSet<string> StateNeutralMetadataKeys = new(StringComparer.Ordinal)
     {
@@ -54,6 +55,16 @@ internal static class DaprYamlTopologyParser
         string version = StrictTopologyYamlLoader.GetRequiredScalar(spec, "version", sourceName, name);
 
         IReadOnlyDictionary<string, string> meta = StrictTopologyYamlLoader.GetDaprMetadataEntries(spec, sourceName, name);
+        foreach ((string key, string value) in meta)
+        {
+            if (CredentialKey().IsMatch(key)
+                && !(key == "redisPassword" && value.Length == 0 && type is "state.redis" or "pubsub.redis")
+                && !ValueFreeReference().IsMatch(value))
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={name}, field=spec.metadata.{key}, expected=value-free-reference, observed=<redacted>");
+            }
+        }
+
         List<string> scopes = [.. StrictTopologyYamlLoader.GetUniqueScalarList(root, "scopes", sourceName, name)];
         scopes.Sort(StringComparer.Ordinal);
 
@@ -210,6 +221,11 @@ internal static class DaprYamlTopologyParser
                 }
 
                 string callerDefaultAction = StrictTopologyYamlLoader.GetRequiredScalar(policyMap, "defaultAction", sourceName, configName);
+                if (callerDefaultAction != "deny")
+                {
+                    throw new InvalidDataException($"source={sourceName}, resource={configName}, field=policies.{callerAppId}.defaultAction, expected=deny, observed={callerDefaultAction}");
+                }
+
                 string callerNamespace = StrictTopologyYamlLoader.GetRequiredScalar(policyMap, "namespace", sourceName, configName);
                 string callerTrustDomain = StrictTopologyYamlLoader.GetRequiredScalar(policyMap, "trustDomain", sourceName, configName);
 
@@ -474,6 +490,12 @@ internal static class DaprYamlTopologyParser
             CircuitBreakerTimeout: breakerTimeout,
             CircuitBreakerTrip: breakerTrip);
     }
+
+    [GeneratedRegex(@"(?:password|passwd|connectionString|masterKey|accountKey|sharedAccessKey|apiKey|secret|token|privateKey|accessKey|saslUsername|redisUsername)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CredentialKey();
+
+    [GeneratedRegex(@"\A(?:\{env:[A-Za-z_][A-Za-z0-9_]*\}|secretKeyRef:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]*)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ValueFreeReference();
 
     private static (string PhysicalTarget, string PrincipalRef) ExtractPhysicalTargetAndPrincipal(
         string componentType,

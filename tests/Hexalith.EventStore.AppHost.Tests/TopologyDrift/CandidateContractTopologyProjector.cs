@@ -96,6 +96,8 @@ internal static class CandidateContractTopologyProjector
         ArgumentNullException.ThrowIfNull(digests);
 
         // 1. Posture & bound versions from inventory + manifest.
+        RequireFields(stateStoresRoot, "state", "schema", "stores", "resiliency");
+        RequireFields(invocationRoot, "policy", "kind", "invocation", "delivery", "appHealth", "resiliency");
         YamlMappingNode boundVersions = StrictTopologyYamlLoader.GetRequiredMapping(
             inventoryRoot,
             "bound_versions",
@@ -142,6 +144,7 @@ internal static class CandidateContractTopologyProjector
             }
 
             string storeName = StrictTopologyYamlLoader.GetRequiredScalar(storeMap, "name", CanonicalSourceName, "stores");
+            RequireFields(storeMap, storeName, "name", "type", "version", "actorStateStore", "keyPrefix", "componentPathKey", "scopes", "bindings");
             string storeType = StrictTopologyYamlLoader.GetRequiredScalar(storeMap, "type", CanonicalSourceName, storeName);
             string storeVersion = StrictTopologyYamlLoader.GetRequiredScalar(storeMap, "version", CanonicalSourceName, storeName);
             string actorFlagRaw = StrictTopologyYamlLoader.GetRequiredScalar(storeMap, "actorStateStore", CanonicalSourceName, storeName);
@@ -177,15 +180,24 @@ internal static class CandidateContractTopologyProjector
                         throw new InvalidDataException($"source={CanonicalSourceName}, resource={storeName}, field=bindings, expected=mapping, observed={bindingNode.NodeType}");
                     }
 
+                    RequireFields(bindingMap, storeName, "appId", "configurationKey");
                     string appId = StrictTopologyYamlLoader.GetRequiredScalar(bindingMap, "appId", CanonicalSourceName, storeName);
                     string configKey = StrictTopologyYamlLoader.GetRequiredScalar(bindingMap, "configurationKey", CanonicalSourceName, storeName);
+                    if (!scopes.Contains(appId, StringComparer.Ordinal))
+                    {
+                        throw new InvalidDataException($"source={CanonicalSourceName}, resource={storeName}, field=bindings.{configKey}.appId, expected={string.Join(",", scopes)}, observed={appId}");
+                    }
+
                     if (!bindingsByApp.TryGetValue(appId, out SortedDictionary<string, string>? appBindings))
                     {
                         appBindings = new SortedDictionary<string, string>(StringComparer.Ordinal);
                         bindingsByApp[appId] = appBindings;
                     }
 
-                    appBindings[configKey] = storeName;
+                    if (!appBindings.TryAdd(configKey, storeName))
+                    {
+                        throw new InvalidDataException($"source={CanonicalSourceName}, resource={appId}, field=bindings.{configKey}, expected=unique, observed=duplicate:{storeName}");
+                    }
                 }
             }
 
@@ -209,6 +221,8 @@ internal static class CandidateContractTopologyProjector
 
         // 3. Delivery (pub/sub) component from Story 5.17 (strictly validating producerRole, topics, scopes, callbacks).
         YamlMappingNode delivery = StrictTopologyYamlLoader.GetRequiredMapping(invocationRoot, "delivery", CanonicalSourceName, "delivery");
+        RequireFields(delivery, "delivery", "component", "type", "version", "defaultAction", "producerRole", "componentMembers",
+            "topics", "publishingScopes", "subscriptionScopes", "callbacks", "enableDeadLetter");
         string pubsubName = StrictTopologyYamlLoader.GetRequiredScalar(delivery, "component", CanonicalSourceName, "delivery");
         string pubsubType = StrictTopologyYamlLoader.GetRequiredScalar(delivery, "type", CanonicalSourceName, pubsubName);
         string pubsubVersion = StrictTopologyYamlLoader.GetRequiredScalar(delivery, "version", CanonicalSourceName, pubsubName);
@@ -222,10 +236,26 @@ internal static class CandidateContractTopologyProjector
                 $"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.producerRole, expected=member-of-componentMembers, observed={producerRole}");
         }
 
-        ParseDeliveryTopicsSection(delivery, "topics", pubsubName);
-        IReadOnlyDictionary<string, IReadOnlyList<string>> candidatePubScopes = ParseDeliveryGrantSection(delivery, "publishingScopes", pubsubName);
-        IReadOnlyDictionary<string, IReadOnlyList<string>> candidateSubScopes = ParseDeliveryGrantSection(delivery, "subscriptionScopes", pubsubName);
-        IReadOnlyList<SubscriptionTopologyEntry> candidateCallbacks = ParseDeliveryCallbacksSection(delivery, pubsubName);
+        // Both grant classes in the closed 5.17 declaration must be explicitly empty.
+        // Never merge producer drain permissions into live delivery permissions.
+        foreach (string section in new[] { "topics", "publishingScopes", "subscriptionScopes", "callbacks" })
+        {
+            YamlMappingNode classes = StrictTopologyYamlLoader.GetRequiredMapping(delivery, section, CanonicalSourceName, pubsubName);
+            foreach (string name in new[] { "live", "producerDeadLetter" })
+            {
+                YamlSequenceNode? entries = StrictTopologyYamlLoader.GetOptionalSequence(classes, name);
+                if (entries is null || entries.Children.Count != 0)
+                {
+                    throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{section}.{name}, expected=[], observed={entries?.ToString() ?? "<missing>"}");
+                }
+            }
+
+            if (classes.Children.Count != 2)
+            {
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{section}, expected=live,producerDeadLetter, observed={classes}");
+            }
+        }
+
         string? rawEnableDeadLetter = StrictTopologyYamlLoader.GetOptionalScalar(delivery, "enableDeadLetter");
         bool? candidateEnableDeadLetter = null;
         if (rawEnableDeadLetter is not null)
@@ -247,7 +277,10 @@ internal static class CandidateContractTopologyProjector
             bindingsByApp["eventstore"] = eventStoreBindings;
         }
 
-        eventStoreBindings["EventStore:Publisher:PubSubName"] = pubsubName;
+        if (!eventStoreBindings.TryAdd("EventStore:Publisher:PubSubName", pubsubName))
+        {
+            throw new InvalidDataException($"source={CanonicalSourceName}, resource=eventstore, field=bindings.EventStore:Publisher:PubSubName, expected=unique, observed=duplicate:{pubsubName}");
+        }
 
         components.Add(new ComponentTopologyEntry(
             Name: pubsubName,
@@ -262,18 +295,38 @@ internal static class CandidateContractTopologyProjector
             Scopes: pubsubMembers,
             EnableDeadLetter: candidateEnableDeadLetter,
             DeliveryDefaultAction: deliveryDefaultAction,
-            PublishingScopes: candidatePubScopes,
-            SubscriptionScopes: candidateSubScopes,
+            PublishingScopes: new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal),
+            SubscriptionScopes: new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal),
             ProviderOwnedMetadata: new Dictionary<string, string>(StringComparer.Ordinal)));
         components.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
 
         // 4. Invocation ACL rules, channelOnly validation & receiver workloads from Story 5.17.
         YamlMappingNode invocation = StrictTopologyYamlLoader.GetRequiredMapping(invocationRoot, "invocation", CanonicalSourceName, "invocation");
+        RequireFields(invocation, "invocation", "authority", "namespace", "trustDomain", "receivers", "channelOnly");
+        foreach ((string key, string expected) in new[] { ("authority", "transport-only"), ("namespace", "eventstore-review") })
+        {
+            string value = StrictTopologyYamlLoader.GetRequiredScalar(invocation, key, CanonicalSourceName, "invocation");
+            if (value != expected)
+            {
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource=invocation, field={key}, expected={expected}, observed={value}");
+            }
+        }
+
         string reviewTrustDomain = StrictTopologyYamlLoader.GetRequiredScalar(invocation, "trustDomain", CanonicalSourceName, "invocation");
         HashSet<string> channelOnlyExactRoutes = ParseChannelOnlyExactRoutes(invocation, out string actorRoutePrefix);
         YamlMappingNode receivers = StrictTopologyYamlLoader.GetRequiredMapping(invocation, "receivers", CanonicalSourceName, "invocation");
         YamlMappingNode appHealth = StrictTopologyYamlLoader.GetRequiredMapping(invocationRoot, "appHealth", CanonicalSourceName, "appHealth");
 
+        foreach (string app in bindingsByApp.Keys)
+        {
+            if (!receivers.Children.ContainsKey(app))
+            {
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource={app}, field=bindings.appId, expected=declared-receiver, observed={app}");
+            }
+        }
+
+        YamlMappingNode statePolicies = StrictTopologyYamlLoader.GetRequiredMapping(stateStoresRoot, "resiliency", CanonicalSourceName, "state-resiliency");
+        string resiliencyKey = StrictTopologyYamlLoader.GetRequiredScalar(statePolicies, "configurationKey", CanonicalSourceName, "state-resiliency");
         List<string> gatewayPrincipals = [];
         foreach (JsonElement secret in eventStoreModule.GetProperty("integration").GetProperty("secrets").EnumerateArray())
         {
@@ -298,6 +351,7 @@ internal static class CandidateContractTopologyProjector
                 throw new InvalidDataException($"source={CanonicalSourceName}, resource={receiverAppId}, field=receiver, expected=mapping, observed={receiverValNode.NodeType}");
             }
 
+            RequireFields(receiverMap, receiverAppId, "configuration", "defaultAction", "callers");
             string configName = StrictTopologyYamlLoader.GetRequiredScalar(receiverMap, "configuration", CanonicalSourceName, receiverAppId);
             string receiverDefaultAction = StrictTopologyYamlLoader.GetRequiredScalar(receiverMap, "defaultAction", CanonicalSourceName, receiverAppId);
 
@@ -317,7 +371,7 @@ internal static class CandidateContractTopologyProjector
             if (string.Equals(receiverAppId, "eventstore", StringComparison.Ordinal))
             {
                 pathKeys.Add("EventStore:PubSubComponentPath");
-                pathKeys.Add("EventStore:ResiliencyConfigPath");
+                pathKeys.Add(resiliencyKey);
             }
 
             pathKeys = [.. pathKeys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
@@ -356,7 +410,13 @@ internal static class CandidateContractTopologyProjector
                         throw new InvalidDataException($"source={CanonicalSourceName}, resource={receiverAppId}, field=callers.{callerAppId}, expected=mapping, observed={callerValNode.NodeType}");
                     }
 
+                    RequireFields(callerMap, callerAppId, "defaultAction", "namespace", "trustDomain", "operations");
                     string callerDefault = StrictTopologyYamlLoader.GetRequiredScalar(callerMap, "defaultAction", CanonicalSourceName, callerAppId);
+                    if (callerDefault != "deny")
+                    {
+                        throw new InvalidDataException($"source={CanonicalSourceName}, resource={receiverAppId}, field=callers.{callerAppId}.defaultAction, expected=deny, observed={callerDefault}");
+                    }
+
                     string callerNs = StrictTopologyYamlLoader.GetRequiredScalar(callerMap, "namespace", CanonicalSourceName, callerAppId);
                     string callerTd = StrictTopologyYamlLoader.GetRequiredScalar(callerMap, "trustDomain", CanonicalSourceName, callerAppId);
                     YamlSequenceNode? ops = StrictTopologyYamlLoader.GetOptionalSequence(callerMap, "operations");
@@ -373,6 +433,7 @@ internal static class CandidateContractTopologyProjector
                                 $"source={CanonicalSourceName}, resource={receiverAppId}, field=callers.{callerAppId}.operations, expected=mapping, observed={opNode.NodeType}");
                         }
 
+                        RequireFields(opMap, callerAppId, "path", "verb");
                         string path = StrictTopologyYamlLoader.GetRequiredScalar(opMap, "path", CanonicalSourceName, callerAppId);
                         if (channelOnlyExactRoutes.Contains(path) || path.StartsWith(actorRoutePrefix, StringComparison.Ordinal))
                         {
@@ -459,7 +520,7 @@ internal static class CandidateContractTopologyProjector
             Workloads: workloads,
             Components: components,
             AclRules: aclRules,
-            Subscriptions: candidateCallbacks,
+            Subscriptions: [],
             ResiliencyTargets: resiliencyTargets,
             LaneStatuses: laneStatuses,
             SourceFileDigests: digests);
@@ -478,11 +539,15 @@ internal static class CandidateContractTopologyProjector
 
         List<ResiliencyTargetTopologyEntry> entries = [];
 
+        RequireFields(targets, "resiliency.targets", "apps", "components");
         YamlMappingNode apps = StrictTopologyYamlLoader.GetRequiredMapping(targets, "apps", CanonicalSourceName, "resiliency.targets");
         foreach ((YamlNode appKey, YamlNode appVal) in apps.Children)
         {
             string appName = ((YamlScalarNode)appKey).Value ?? string.Empty;
-            YamlMappingNode targetMap = (YamlMappingNode)appVal;
+            if (appVal is not YamlMappingNode targetMap)
+            {
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource={appName}, field=resiliency.targets.apps, expected=mapping, observed={appVal}");
+            }
             entries.Add(BuildTarget("app", appName, "default", targetMap, retries, timeouts, circuitBreakers));
         }
 
@@ -490,9 +555,19 @@ internal static class CandidateContractTopologyProjector
         foreach ((YamlNode compKey, YamlNode compVal) in compTargets.Children)
         {
             string compName = ((YamlScalarNode)compKey).Value ?? string.Empty;
-            YamlMappingNode targetMap = (YamlMappingNode)compVal;
+            if (compVal is not YamlMappingNode targetMap || targetMap.Children.Count == 0)
+            {
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource={compName}, field=resiliency.targets.components, expected=inbound-or-outbound, observed={compVal}");
+            }
+
+            RequireFields(targetMap, compName, "inbound", "outbound");
             YamlMappingNode? outbound = StrictTopologyYamlLoader.GetOptionalMapping(targetMap, "outbound");
             YamlMappingNode? inbound = StrictTopologyYamlLoader.GetOptionalMapping(targetMap, "inbound");
+            if (targetMap.Children.Count != (outbound is null ? 0 : 1) + (inbound is null ? 0 : 1))
+            {
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource={compName}, field=resiliency.targets.components, expected=direction-mapping, observed={targetMap}");
+            }
+
             if (outbound is not null)
             {
                 entries.Add(BuildTarget("component", compName, "outbound", outbound, retries, timeouts, circuitBreakers));
@@ -527,6 +602,15 @@ internal static class CandidateContractTopologyProjector
         YamlMappingNode timeouts,
         YamlMappingNode circuitBreakers)
     {
+        if (kind == "app" || direction != "default")
+        {
+            RequireFields(map, name, "retry", "timeout", "circuitBreaker");
+            if (map.Children.Count == 0 || map.Children.Values.Any(static node => node is not YamlScalarNode))
+            {
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource={name}, field=resiliency.{direction}, expected=policy-references, observed={map}");
+            }
+        }
+
         string? retry = StrictTopologyYamlLoader.GetOptionalScalar(map, "retry");
         string? timeout = StrictTopologyYamlLoader.GetOptionalScalar(map, "timeout");
         string? breaker = StrictTopologyYamlLoader.GetOptionalScalar(map, "circuitBreaker");
@@ -609,100 +693,15 @@ internal static class CandidateContractTopologyProjector
         return routes;
     }
 
-    private static void ParseDeliveryTopicsSection(YamlMappingNode delivery, string sectionName, string pubsubName)
+    private static void RequireFields(YamlMappingNode map, string resource, params string[] allowed)
     {
-        YamlMappingNode section = StrictTopologyYamlLoader.GetRequiredMapping(delivery, sectionName, CanonicalSourceName, pubsubName);
-        YamlSequenceNode live = StrictTopologyYamlLoader.GetOptionalSequence(section, "live")
-            ?? throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}.live, expected=sequence, observed=<missing>");
-        YamlSequenceNode dlq = StrictTopologyYamlLoader.GetOptionalSequence(section, "producerDeadLetter")
-            ?? throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}.producerDeadLetter, expected=sequence, observed=<missing>");
-
-        HashSet<string> seenTopics = new(StringComparer.Ordinal);
-        foreach ((string subSection, YamlSequenceNode seq) in new[] { ("live", live), ("producerDeadLetter", dlq) })
+        foreach (YamlNode key in map.Children.Keys)
         {
-            foreach (YamlNode item in seq.Children)
+            if (!allowed.Contains(key.ToString(), StringComparer.Ordinal))
             {
-                if (item is not YamlScalarNode scalar || string.IsNullOrWhiteSpace(scalar.Value))
-                {
-                    throw new InvalidDataException(
-                        $"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}.{subSection}, expected=non-empty-scalar, observed={item.NodeType}");
-                }
-
-                if (!seenTopics.Add(scalar.Value))
-                {
-                    throw new InvalidDataException(
-                        $"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}.{subSection}, expected=unique-topic, observed=duplicate:{scalar.Value}");
-                }
+                throw new InvalidDataException($"source={CanonicalSourceName}, resource={resource}, field={key}, expected=<absent>, observed=unexpected");
             }
         }
-    }
-
-    private static IReadOnlyDictionary<string, IReadOnlyList<string>> ParseDeliveryGrantSection(
-        YamlMappingNode delivery,
-        string sectionName,
-        string pubsubName)
-    {
-        YamlMappingNode section = StrictTopologyYamlLoader.GetRequiredMapping(delivery, sectionName, CanonicalSourceName, pubsubName);
-        YamlSequenceNode live = StrictTopologyYamlLoader.GetOptionalSequence(section, "live")
-            ?? throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}.live, expected=sequence, observed=<missing>");
-        YamlSequenceNode dlq = StrictTopologyYamlLoader.GetOptionalSequence(section, "producerDeadLetter")
-            ?? throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}.producerDeadLetter, expected=sequence, observed=<missing>");
-
-        Dictionary<string, List<string>> map = new(StringComparer.Ordinal);
-        foreach (YamlNode item in live.Children.Concat(dlq.Children))
-        {
-            if (item is not YamlMappingNode entryMap)
-            {
-                throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}, expected=mapping, observed={item.NodeType}");
-            }
-
-            string app = StrictTopologyYamlLoader.GetRequiredScalar(entryMap, "app", CanonicalSourceName, pubsubName);
-            string topic = StrictTopologyYamlLoader.GetRequiredScalar(entryMap, "topic", CanonicalSourceName, pubsubName);
-            if (!map.TryGetValue(app, out List<string>? topics))
-            {
-                topics = [];
-                map[app] = topics;
-            }
-
-            if (topics.Contains(topic, StringComparer.Ordinal))
-            {
-                throw new InvalidDataException(
-                    $"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.{sectionName}.{app}, expected=unique-topic, observed=duplicate:{topic}");
-            }
-
-            topics.Add(topic);
-        }
-
-        return map.ToDictionary(
-            static kv => kv.Key,
-            static kv => (IReadOnlyList<string>)[.. kv.Value.Order(StringComparer.Ordinal)],
-            StringComparer.Ordinal);
-    }
-
-    private static IReadOnlyList<SubscriptionTopologyEntry> ParseDeliveryCallbacksSection(YamlMappingNode delivery, string pubsubName)
-    {
-        YamlMappingNode section = StrictTopologyYamlLoader.GetRequiredMapping(delivery, "callbacks", CanonicalSourceName, pubsubName);
-        YamlSequenceNode live = StrictTopologyYamlLoader.GetOptionalSequence(section, "live")
-            ?? throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.callbacks.live, expected=sequence, observed=<missing>");
-        YamlSequenceNode dlq = StrictTopologyYamlLoader.GetOptionalSequence(section, "producerDeadLetter")
-            ?? throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.callbacks.producerDeadLetter, expected=sequence, observed=<missing>");
-
-        List<SubscriptionTopologyEntry> subs = [];
-        foreach (YamlNode item in live.Children.Concat(dlq.Children))
-        {
-            if (item is not YamlMappingNode entryMap)
-            {
-                throw new InvalidDataException($"source={CanonicalSourceName}, resource={pubsubName}, field=delivery.callbacks, expected=mapping, observed={item.NodeType}");
-            }
-
-            string app = StrictTopologyYamlLoader.GetRequiredScalar(entryMap, "app", CanonicalSourceName, pubsubName);
-            string topic = StrictTopologyYamlLoader.GetRequiredScalar(entryMap, "topic", CanonicalSourceName, pubsubName);
-            string route = StrictTopologyYamlLoader.GetRequiredScalar(entryMap, "route", CanonicalSourceName, pubsubName);
-            subs.Add(new SubscriptionTopologyEntry($"{pubsubName}:{topic}", pubsubName, topic, route, null, false, [app]));
-        }
-
-        subs.Sort(static (a, b) => string.CompareOrdinal(a.SubscriptionKey, b.SubscriptionKey));
-        return subs;
     }
 
     private static string ToExpectedConfigFileName(string configurationName)

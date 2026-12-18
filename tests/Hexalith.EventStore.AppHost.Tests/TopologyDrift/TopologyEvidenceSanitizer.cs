@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 using Hexalith.EventStore.Aspire;
@@ -106,6 +107,17 @@ internal static partial class TopologyEvidenceSanitizer
                 Scrub(o.SanitizedLogs)))
             .ToList();
 
+        JsonNode? CleanMapping(JsonElement item)
+            => item.ValueKind switch
+            {
+                JsonValueKind.Object => new JsonObject(item.EnumerateObject()
+                    .OrderBy(static p => p.Name, StringComparer.Ordinal)
+                    .Select(p => KeyValuePair.Create(Scrub(p.Name), CleanMapping(p.Value)))),
+                JsonValueKind.Array => new JsonArray([.. item.EnumerateArray().Select(CleanMapping)]),
+                JsonValueKind.String => JsonValue.Create(Scrub(item.GetString()!)),
+                _ => JsonValue.Create(item),
+            };
+
         return document with
         {
             GitCommitSha = Scrub(document.GitCommitSha),
@@ -117,6 +129,7 @@ internal static partial class TopologyEvidenceSanitizer
             MatchedExceptionFindings = cleanMatched,
             LaneStatuses = cleanLanes,
             LiveObservations = cleanObs,
+            NormalizedMappings = [.. document.NormalizedMappings.Select(m => JsonSerializer.SerializeToElement(CleanMapping(m)))],
             UnprovenLimits = document.UnprovenLimits.Select(Scrub).ToList(),
             ContentSha256 = string.Empty,
         };
@@ -455,7 +468,7 @@ internal static partial class TopologyEvidenceSanitizer
     [GeneratedRegex(@"(?:\\?""(?:rawPayload|payload)\\?""\s*:\s*\\?""(?:\\.|[^""\\])*\\?""|\brawPayload\s*=\s*(?:""[^""]*""|[^\s,;]+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RawPayloadMarkerRegex();
 
-    [GeneratedRegex(@"\b(?:tenant-[a-z0-9][a-z0-9_-]*|acme|globex)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:tenant-[a-z0-9][a-z0-9_-]*|alpha|acme|globex)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TenantPatternRegex();
 
     [GeneratedRegex(@"(?:/(?:home|Users|tmp|var|opt|root|mnt|workspaces|private|srv)/[^\s""',;]+)", RegexOptions.CultureInvariant)]

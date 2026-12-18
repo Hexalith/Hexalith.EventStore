@@ -20,6 +20,8 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 /// <param name="ReaderAndStoreBindings">Exact configuration-key-to-component-name bindings for state, checkpoint, read-model, and pub/sub readers/writers.</param>
 /// <param name="ComponentPathKeys">The sorted configuration keys used to resolve component or resiliency file paths.</param>
 /// <param name="PrincipalReferences">Value-free principal, workload identity, or secret reference names.</param>
+/// <param name="AdminProfile">Explicit Admin profile selection.</param>
+/// <param name="HasOwnerEndpoint">Presence of an owner endpoint binding without retaining its value.</param>
 public sealed record WorkloadTopologyEntry(
     string ResourceName,
     string AppId,
@@ -37,4 +39,6 @@ public sealed record WorkloadTopologyEntry(
     bool MountsIsolatedEmptyResourcesDirectory,
     IReadOnlyDictionary<string, string> ReaderAndStoreBindings,
     IReadOnlyList<string> ComponentPathKeys,
-    IReadOnlyList<string> PrincipalReferences);
+    IReadOnlyList<string> PrincipalReferences,
+    string? AdminProfile = null,
+    bool HasOwnerEndpoint = false);

@@ -18,7 +18,7 @@ internal sealed class TopologyProbeHttpEndpoint : IAsyncDisposable
     private readonly Task _loopTask;
     private readonly string? _expectedChannelToken;
     private readonly string? _allowedTenantId;
-    private readonly IReadOnlySet<string>? _allowedCallerAppIds;
+    private readonly IReadOnlySet<(string Caller, string Method, string Path)>? _allowedInvocations;
     private readonly IReadOnlyList<SubscriptionTopologyEntry> _subscriptions;
     private readonly Func<string, string, string, CancellationToken, Task>? _onAcceptedRequestAsync;
     private readonly ConcurrentQueue<string> _acceptedEntries = new();
@@ -40,19 +40,19 @@ internal sealed class TopologyProbeHttpEndpoint : IAsyncDisposable
     /// <param name="allowedTenantId">Optional expected <c>x-hexalith-tenant</c> header enforced on tenant-scoped routes.</param>
     /// <param name="subscriptions">Optional programmatic subscriptions returned by <c>GET /dapr/subscribe</c>.</param>
     /// <param name="onAcceptedRequestAsync">Optional callback invoked ONLY after all guards succeed (for persisting state markers).</param>
-    /// <param name="allowedCallerAppIds">Optional allowed <c>x-caller-app-id</c> values enforced on protected command/query routes.</param>
+    /// <param name="allowedInvocations">Exact local caller, verb and path combinations for invocation checks.</param>
     public TopologyProbeHttpEndpoint(
         int port,
         string? expectedChannelToken = null,
         string? allowedTenantId = null,
         IReadOnlyList<SubscriptionTopologyEntry>? subscriptions = null,
         Func<string, string, string, CancellationToken, Task>? onAcceptedRequestAsync = null,
-        IReadOnlySet<string>? allowedCallerAppIds = null)
+        IReadOnlySet<(string Caller, string Method, string Path)>? allowedInvocations = null)
     {
         Port = port;
         _expectedChannelToken = expectedChannelToken;
         _allowedTenantId = allowedTenantId;
-        _allowedCallerAppIds = allowedCallerAppIds;
+        _allowedInvocations = allowedInvocations;
         _subscriptions = subscriptions ?? [];
         _onAcceptedRequestAsync = onAcceptedRequestAsync;
 
@@ -272,7 +272,10 @@ internal sealed class TopologyProbeHttpEndpoint : IAsyncDisposable
         // Live pub/sub callback endpoint: drop poison messages so Dapr routes to deadLetterTopic.
         if (string.Equals(path, "/domain-events", StringComparison.Ordinal))
         {
-            if (body.Contains("\"poison\":true", StringComparison.OrdinalIgnoreCase))
+            using JsonDocument envelope = JsonDocument.Parse(body);
+            JsonElement data = envelope.RootElement.GetProperty("data");
+            if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("poison", out JsonElement poison)
+                && poison.ValueKind == JsonValueKind.True)
             {
                 await WriteJsonResponseAsync(context.Response, 200, """{"status":"DROP"}""", cancellationToken).ConfigureAwait(false);
                 _ = Interlocked.Increment(ref _poisonDroppedCount);
@@ -280,7 +283,10 @@ internal sealed class TopologyProbeHttpEndpoint : IAsyncDisposable
             }
 
             if (!string.IsNullOrEmpty(_allowedTenantId)
-                && !body.Contains(_allowedTenantId, StringComparison.Ordinal))
+                && (data.ValueKind != JsonValueKind.Object
+                    || data.EnumerateObject().Count(static p => p.NameEquals("tenant")) != 1
+                    || !data.TryGetProperty("tenant", out JsonElement tenant)
+                    || tenant.ValueKind != JsonValueKind.String || tenant.GetString() != _allowedTenantId))
             {
                 await WriteJsonResponseAsync(context.Response, 200, """{"status":"DROP"}""", cancellationToken).ConfigureAwait(false);
                 _ = Interlocked.Increment(ref _rejectedForbiddenTenantCount);
@@ -297,40 +303,28 @@ internal sealed class TopologyProbeHttpEndpoint : IAsyncDisposable
             return;
         }
 
-        // Enforce operation, caller-app-ID, and tenant guards on protected command/query routes (excluding /ready probe).
-        if (!string.Equals(path, "/ready", StringComparison.Ordinal))
+        // Fixture identity comes from the sending sidecar handle. Self-hosted mode does not prove SPIFFE.
+        string? caller = context.Request.Headers["x-caller-app-id"];
+        if (caller is null || _allowedInvocations is null || !_allowedInvocations.Any(rule => rule.Caller == caller))
         {
-            bool isAllowedEndpoint = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
-                && path is "/api/v1/commands" or "/api/v1/queries" or "/api/v1/commands/bound/workload"
-                    or "/process" or "/query" or "/replay-state" or "/project" or "/admin/operational-index-metadata";
-            if (!isAllowedEndpoint)
-            {
-                _ = Interlocked.Increment(ref _rejectedForbiddenOperationCount);
-                await WriteJsonResponseAsync(context.Response, 403, """{"error":"forbidden-operation"}""", cancellationToken).ConfigureAwait(false);
-                return;
-            }
+            _ = Interlocked.Increment(ref _rejectedForbiddenCallerCount);
+            await WriteJsonResponseAsync(context.Response, 403, """{"error":"forbidden-caller"}""", cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
-            if (_allowedCallerAppIds is not null)
-            {
-                string? callerAppId = context.Request.Headers["x-caller-app-id"];
-                if (string.IsNullOrWhiteSpace(callerAppId) || !_allowedCallerAppIds.Contains(callerAppId))
-                {
-                    _ = Interlocked.Increment(ref _rejectedForbiddenCallerCount);
-                    await WriteJsonResponseAsync(context.Response, 403, """{"error":"forbidden-caller"}""", cancellationToken).ConfigureAwait(false);
-                    return;
-                }
-            }
+        if (!_allowedInvocations.Contains((caller, method, path)))
+        {
+            _ = Interlocked.Increment(ref _rejectedForbiddenOperationCount);
+            await WriteJsonResponseAsync(context.Response, 403, """{"error":"forbidden-operation"}""", cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
-            if (!string.IsNullOrEmpty(_allowedTenantId))
-            {
-                string? tenantHeader = context.Request.Headers["x-hexalith-tenant"];
-                if (!string.Equals(tenantHeader, _allowedTenantId, StringComparison.Ordinal))
-                {
-                    _ = Interlocked.Increment(ref _rejectedForbiddenTenantCount);
-                    await WriteJsonResponseAsync(context.Response, 403, """{"error":"forbidden-tenant"}""", cancellationToken).ConfigureAwait(false);
-                    return;
-                }
-            }
+        if (path != "/ready" && !string.IsNullOrEmpty(_allowedTenantId)
+            && context.Request.Headers["x-hexalith-tenant"] != _allowedTenantId)
+        {
+            _ = Interlocked.Increment(ref _rejectedForbiddenTenantCount);
+            await WriteJsonResponseAsync(context.Response, 403, """{"error":"forbidden-tenant"}""", cancellationToken).ConfigureAwait(false);
+            return;
         }
 
         _acceptedEntries.Enqueue($"{method} {path}");

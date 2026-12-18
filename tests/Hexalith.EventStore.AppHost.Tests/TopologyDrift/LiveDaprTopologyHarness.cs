@@ -273,6 +273,8 @@ internal static class LiveDaprTopologyHarness
             startInfo.ArgumentList.Add(arg);
         }
 
+        ValidateLaunch(startInfo.ArgumentList.ToArray(), appId, httpPort, resourcesPaths, configPath, appPort, enableAppHealthCheck, appHealthCheckPath);
+
         StringBuilder logBuilder = new();
         object logLock = new();
         Process process = new() { StartInfo = startInfo };
@@ -306,7 +308,7 @@ internal static class LiveDaprTopologyHarness
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
-        LiveDaprSidecarHandle handle = new(appId, httpPort, args, daprApiToken, process, logBuilder, logLock);
+        LiveDaprSidecarHandle handle = new(appId, httpPort, startInfo.ArgumentList.ToArray(), daprApiToken, process, logBuilder, logLock);
         try
         {
             using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -426,11 +428,14 @@ internal static class LiveDaprTopologyHarness
             AclTrustDomain: null,
             AppHealthEnabled: healthEnabled,
             AppHealthPath: healthPath,
-            DaprHttpPort: null,
-            PlacementHostAddress: null,
-            SchedulerHostAddress: null,
+            DaprHttpPort: int.TryParse(GetFlagValue(observation.EffectiveArgs, "--dapr-http-port"), out int port) ? port : null,
+            PlacementHostAddress: GetFlagValue(observation.EffectiveArgs, "--placement-host-address"),
+            SchedulerHostAddress: GetFlagValue(observation.EffectiveArgs, "--scheduler-host-address"),
             ReferencedComponents: [.. components.Select(static c => c.Name)],
-            MountedResourceFiles: [],
+            MountedResourceFiles: [.. observation.EffectiveArgs
+                .Select((arg, index) => arg == "--resources-path" ? observation.EffectiveArgs[index + 1] : null)
+                .OfType<string>().SelectMany(static dir => Directory.EnumerateFiles(dir, "*.yaml"))
+                .Select(static path => Path.GetFileName(path)).Order(StringComparer.Ordinal)],
             MountsIsolatedEmptyResourcesDirectory: components.Count == 0 && !observation.ResiliencyLoaded,
             ReaderAndStoreBindings: new Dictionary<string, string>(StringComparer.Ordinal),
             ComponentPathKeys: [],
@@ -496,6 +501,43 @@ internal static class LiveDaprTopologyHarness
             """.Replace("{NS}", namespaceName, StringComparison.Ordinal);
         File.WriteAllText(path, yaml, Encoding.UTF8);
         return path;
+    }
+
+    /// <summary>Checks the full argument values independently against the requested launch.</summary>
+    internal static void ValidateLaunch(
+        IReadOnlyList<string> args, string appId, int httpPort, IReadOnlyList<string> resources,
+        string? config, int? appPort, bool health, string? healthPath)
+    {
+        Check("--app-id", [appId]);
+        Check("--dapr-http-port", [httpPort.ToString(CultureInfo.InvariantCulture)]);
+        Check("--app-port", appPort is int port ? [port.ToString(CultureInfo.InvariantCulture)] : []);
+        Check("--placement-host-address", [string.Empty]);
+        Check("--scheduler-host-address", [string.Empty]);
+        Check("--config", config is null ? [] : [config]);
+        Check("--resources-path", resources);
+        Check("--app-health-check-path", health && healthPath is not null ? [healthPath] : []);
+        Check("--enable-app-health-check", health ? ["true"] : []);
+
+        void Check(string flag, IReadOnlyList<string> expected)
+        {
+            List<string> observed = [];
+            for (int i = 0; i < args.Count; i++)
+            {
+                if (args[i] == flag)
+                {
+                    observed.Add(flag == "--enable-app-health-check" ? "true" : i + 1 < args.Count ? args[i + 1] : "<missing>");
+                }
+                else if (args[i].StartsWith(flag + "=", StringComparison.Ordinal))
+                {
+                    observed.Add(args[i][(flag.Length + 1)..]);
+                }
+            }
+
+            if (!observed.SequenceEqual(expected, StringComparer.Ordinal))
+            {
+                throw new InvalidDataException($"source=daprd, resource={appId}, field={flag}, expected=[{string.Join(",", expected)}], observed=[{string.Join(",", observed)}]");
+            }
+        }
     }
 
     private static string? GetFlagValue(IReadOnlyList<string> args, string flag)

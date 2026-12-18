@@ -101,6 +101,29 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
         using JsonDocument doc = JsonDocument.Parse(metadataJson);
         JsonElement root = doc.RootElement;
 
+        bool healthVerified = false;
+        if (appEndpoint is not null)
+        {
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+            while (DateTimeOffset.UtcNow < deadline && appEndpoint.AliveProbeCount == 0)
+            {
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+            }
+
+            using HttpResponseMessage healthz = await client.GetAsync($"{HttpEndpoint}/v1.0/healthz", cancellationToken).ConfigureAwait(false);
+            healthVerified = healthz.IsSuccessStatusCode && appEndpoint.AliveProbeCount > 0;
+        }
+
+        string rawLogs = GetLogsSnapshot();
+        bool resiliencyLoaded = rawLogs.Contains("Loading Resiliency configuration: resiliency", StringComparison.OrdinalIgnoreCase);
+
+        return ParseMetadata(root, EffectiveArgs, healthVerified, resiliencyLoaded);
+    }
+
+    /// <summary>Decodes a single, unambiguous sidecar metadata snapshot.</summary>
+    internal static LiveSidecarObservation ParseMetadata(
+        JsonElement root, IReadOnlyList<string> args, bool healthVerified, bool resiliencyLoaded)
+    {
         string observedAppId = root.GetProperty("id").GetString() ?? string.Empty;
         string runtimeVersion = root.TryGetProperty("runtimeVersion", out JsonElement verEl)
             ? verEl.GetString() ?? string.Empty
@@ -115,7 +138,10 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
                 string name = item.GetProperty("name").GetString() ?? string.Empty;
                 string type = item.GetProperty("type").GetString() ?? string.Empty;
                 string version = item.GetProperty("version").GetString() ?? string.Empty;
-                components[name] = $"{type}/{version}";
+                if (!components.TryAdd(name, $"{type}/{version}"))
+                {
+                    throw new InvalidDataException($"source=metadata, resource={observedAppId}, field=component.name, expected=unique, observed=duplicate:{name}");
+                }
             }
         }
 
@@ -135,24 +161,39 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
                     dlq = null;
                 }
 
-                string route = string.Empty;
-                if (sub.TryGetProperty("rules", out JsonElement rulesEl))
+                JsonElement rules = sub.GetProperty("rules");
+                if (rules.ValueKind == JsonValueKind.Object)
                 {
-                    JsonElement? rulesArray = rulesEl.ValueKind switch
+                    rules = rules.GetProperty("rules");
+                }
+
+                if (rules.ValueKind != JsonValueKind.Array || rules.GetArrayLength() != 1
+                    || !rules[0].TryGetProperty("path", out JsonElement path) || string.IsNullOrWhiteSpace(path.GetString())
+                    || (rules[0].TryGetProperty("match", out JsonElement match) && !string.IsNullOrEmpty(match.GetString()))
+                    || subscriptions.Any(s => s.PubSubName == pubsub && s.Topic == topic))
+                {
+                    throw new InvalidDataException($"source=metadata, resource={observedAppId}, field={pubsub}.{topic}.rules, expected=one unconditional route, observed={rules}");
+                }
+
+                bool? rawPayload = null;
+                ReadPayloadMode(sub);
+                if (sub.TryGetProperty("metadata", out JsonElement metadata) && metadata.ValueKind != JsonValueKind.Null)
+                {
+                    ReadPayloadMode(metadata);
+                }
+
+                void ReadPayloadMode(JsonElement container)
+                {
+                    foreach (JsonProperty property in container.EnumerateObject())
                     {
-                        JsonValueKind.Array => rulesEl,
-                        JsonValueKind.Object when rulesEl.TryGetProperty("rules", out JsonElement innerRules) && innerRules.ValueKind == JsonValueKind.Array => innerRules,
-                        _ => null,
-                    };
-                    if (rulesArray.HasValue)
-                    {
-                        foreach (JsonElement rule in rulesArray.Value.EnumerateArray())
+                        if (string.Equals(property.Name, "rawPayload", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (rule.TryGetProperty("path", out JsonElement pathEl))
+                            if (rawPayload.HasValue || !bool.TryParse(property.Value.ToString(), out bool parsed))
                             {
-                                route = pathEl.GetString() ?? string.Empty;
-                                break;
+                                throw new InvalidDataException($"source=metadata, resource={observedAppId}, field={pubsub}.{topic}.rawPayload, expected=single boolean, observed={property.Value}");
                             }
+
+                            rawPayload = parsed;
                         }
                     }
                 }
@@ -161,40 +202,24 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
                     Name: $"{pubsub}:{topic}",
                     PubSubName: pubsub,
                     Topic: topic,
-                    Route: route,
+                    Route: path.GetString()!,
                     DeadLetterTopic: dlq,
-                    RawPayload: false,
+                    RawPayload: rawPayload ?? false,
                     Scopes: [observedAppId]));
             }
         }
 
         subscriptions.Sort(static (a, b) => string.CompareOrdinal(a.SubscriptionKey, b.SubscriptionKey));
 
-        bool healthVerified = false;
-        if (appEndpoint is not null)
-        {
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-            while (DateTimeOffset.UtcNow < deadline && appEndpoint.AliveProbeCount == 0)
-            {
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
-            }
-
-            using HttpResponseMessage healthz = await client.GetAsync($"{HttpEndpoint}/v1.0/healthz", cancellationToken).ConfigureAwait(false);
-            healthVerified = healthz.IsSuccessStatusCode && appEndpoint.AliveProbeCount > 0;
-        }
-
-        string rawLogs = GetLogsSnapshot();
-        bool resiliencyLoaded = rawLogs.Contains("Loading Resiliency configuration: resiliency", StringComparison.OrdinalIgnoreCase);
-
         return new LiveSidecarObservation(
             AppId: observedAppId,
             RuntimeVersion: runtimeVersion,
-            EffectiveArgs: EffectiveArgs,
+            EffectiveArgs: args,
             LoadedComponents: components,
             LoadedSubscriptions: subscriptions,
             AppHealthEndpointVerified: healthVerified,
             ResiliencyLoaded: resiliencyLoaded,
-            SanitizedLogs: rawLogs.Length > 2000 ? rawLogs[^2000..] : rawLogs);
+            SanitizedLogs: string.Empty);
     }
 
     /// <inheritdoc/>

@@ -113,8 +113,14 @@ internal static class PlatformDescriptorTopologyProjector
         JsonElement module = root.GetProperty("modules").EnumerateArray()
             .Single(static m => string.Equals(m.GetProperty("identity").GetProperty("moduleId").GetString(), "eventstore", StringComparison.Ordinal));
 
-        JsonElement gatewayServer = module.GetProperty("identity").GetProperty("servers").EnumerateArray()
-            .Single(static s => string.Equals(s.GetProperty("id").GetString(), "gateway", StringComparison.Ordinal));
+        JsonElement serversByModule = module.GetProperty("identity").GetProperty("servers");
+        if (serversByModule.GetArrayLength() != 1 || serversByModule[0].GetProperty("id").GetString() != "gateway")
+        {
+            string ids = string.Join(",", serversByModule.EnumerateArray().Select(static s => s.GetProperty("id").GetString()));
+            throw new InvalidDataException($"source={sourceName}, resource=eventstore, field=identity.servers, expected=gateway, observed={ids}");
+        }
+
+        JsonElement gatewayServer = serversByModule[0];
         string appId = gatewayServer.GetProperty("appId").GetString() ?? string.Empty;
         string resourceId = gatewayServer.GetProperty("resourceId").GetString() ?? string.Empty;
 
@@ -154,15 +160,40 @@ internal static class PlatformDescriptorTopologyProjector
                 $"source={sourceName}, resource={appId}, field=runtime.dapr.pubsub.recoveryClass, expected=single-consistent-recoveryClass, observed={string.Join(",", eventsRecoveryClasses.Order(StringComparer.Ordinal))}");
         }
 
+        foreach (JsonElement entry in module.GetProperty("runtime").GetProperty("dapr").EnumerateArray())
+        {
+            string key = entry.GetProperty("configurationKey").GetString()!;
+            if (!entry.TryGetProperty("servers", out JsonElement servers)
+                || servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() != 1
+                || servers[0].GetString() != "gateway")
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={appId}, field=runtime.dapr.{key}.servers, expected=[gateway], observed={servers}");
+            }
+        }
+
         string stateRecovery = stateRecoveryClasses.Single();
         string eventsRecovery = eventsRecoveryClasses.Single();
 
         List<string> componentPathKeys = [];
+        Dictionary<string, string> secretKeys = new(StringComparer.Ordinal);
         foreach (JsonElement ext in module.GetProperty("runtime").GetProperty("extensions").EnumerateArray())
         {
             foreach (JsonElement input in ext.GetProperty("configurationInputs").EnumerateArray())
             {
                 string key = input.GetProperty("key").GetString() ?? string.Empty;
+                string normalized = key.Replace("__", ":", StringComparison.Ordinal);
+                if (normalized.Equals("AdminServer:StateStoreName", StringComparison.OrdinalIgnoreCase)
+                    || normalized.Equals("AdminServer:EventStoreDaprHttpEndpoint", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException($"source={sourceName}, resource={appId}, field=configurationInputs.{key}, expected=<absent>, observed=present");
+                }
+
+                if (input.GetProperty("source").GetString() == "secret"
+                    && !secretKeys.TryAdd(input.GetProperty("reference").GetString()!, key))
+                {
+                    throw new InvalidDataException($"source={sourceName}, resource={appId}, field=secretInput, expected=unique, observed={key}");
+                }
+
                 if (key.EndsWith("Path", StringComparison.Ordinal))
                 {
                     componentPathKeys.Add(key);
@@ -175,7 +206,19 @@ internal static class PlatformDescriptorTopologyProjector
         List<string> principals = [];
         foreach (JsonElement secret in module.GetProperty("integration").GetProperty("secrets").EnumerateArray())
         {
-            principals.Add($"secret:{secret.GetProperty("name").GetString()}");
+            string name = secret.GetProperty("name").GetString()!;
+            string? configurationKey = secret.GetProperty("configurationKey").GetString();
+            if (!secretKeys.Remove(name, out string? expectedKey) || configurationKey != expectedKey)
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={appId}, field=secret.{name}.configurationKey, expected={expectedKey ?? "<missing>"}, observed={configurationKey}");
+            }
+
+            principals.Add($"secret:{name}={configurationKey}");
+        }
+
+        if (secretKeys.Count > 0)
+        {
+            throw new InvalidDataException($"source={sourceName}, resource={appId}, field=secretInputs, expected=bound, observed={string.Join(",", secretKeys.Keys)}");
         }
 
         foreach (JsonElement identity in module.GetProperty("integration").GetProperty("identityNeeds").EnumerateArray())
@@ -188,6 +231,11 @@ internal static class PlatformDescriptorTopologyProjector
         List<AclRuleTopologyEntry> aclRules = [];
         foreach (JsonElement iface in module.GetProperty("surfaces").GetProperty("interfaces").EnumerateArray())
         {
+            if (!iface.TryGetProperty("server", out JsonElement receiver) || receiver.GetString() != "gateway")
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={appId}, field=interfaces.server, expected=gateway, observed={receiver}");
+            }
+
             foreach (JsonElement rule in iface.GetProperty("invocationRules").EnumerateArray())
             {
                 string caller = rule.GetProperty("caller").GetString() ?? string.Empty;

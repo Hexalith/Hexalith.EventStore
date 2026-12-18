@@ -320,6 +320,39 @@ public sealed class TopologyDriftEvidenceSanitizationTests
         }
     }
 
+    /// <summary>Proves the retained document redacts actual probe topic tenants before sealing.</summary>
+    [Fact]
+    public void EmittedMappingsBindReviewAndRejectUnknownCommit()
+    {
+        TopologyProjection review = AdminActivityReviewProjector.Project(CandidateContractTopologyProjector.ProjectRepositoryContracts());
+        SubscriptionTopologyEntry subscription = new("pubsub:alpha.counter.events", "pubsub",
+            "alpha.counter.events", "/domain-events", "deadletter.alpha.counter.events", false, ["eventstore"]);
+        LiveSidecarObservation observation = new("eventstore", "1.19.3", [], new Dictionary<string, string>(StringComparer.Ordinal),
+            [subscription], true, true, "alpha.counter.events");
+        TopologyProjection probe = review with { SourceName = "probe", Subscriptions = [subscription] };
+        (TopologyDriftEvidenceDocument doc, string json) = TopologyDriftEvidenceEmitter.BuildAndSanitize(
+            "review", "1.19.3", [review, probe], [], [observation]);
+        doc.NormalizedMappings.Count.ShouldBe(2);
+        doc.NormalizedMappings.Single(static m => m.GetProperty("sourceName").GetString() == "candidate-5.18-review")
+            .GetProperty("profileId").GetString().ShouldBe("InvocationOnly");
+        doc.ContentSha256.ShouldBe(TopologyDriftEvidenceEmitter.ComputeContentSha256(doc));
+        Should.Throw<InvalidDataException>(() => TopologyDriftEvidenceEmitter.BuildAndSanitize(
+            "review", "1.19.3", [probe], [], gitCommitSha: new string('0', 40)));
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("review-evidence-");
+        try
+        {
+            string path = TopologyDriftEvidenceEmitter.TryWriteOptInEvidence(doc, json, directory.FullName)!;
+            string retained = File.ReadAllText(path);
+            retained.ShouldBe(json);
+            retained.ShouldNotContain("alpha");
+            TopologyEvidenceSanitizer.AssertZeroSensitiveLeaks(retained, ["alpha"]);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static string BuildSyntheticJwt()
     {
         static string ToBase64Url(string text)

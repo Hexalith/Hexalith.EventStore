@@ -134,14 +134,17 @@ internal static partial class TopologyDriftComparer
         IReadOnlyList<BoundedTopologyException> exceptions = approvedExceptions ?? [];
         IReadOnlyList<TopologyDriftFinding> exceptionViolations = ValidateExceptions(exceptions);
         IReadOnlyList<BoundedTopologyException> usableExceptions = exceptionViolations.Count == 0
+            && expected.SourceName != AdminActivityReviewProjector.Source
+            && observed.SourceName != AdminActivityReviewProjector.Source
             ? exceptions
             : [];
 
         List<TopologyDriftFinding> rawFindings = [];
         string source = observed.SourceName;
 
-        // 1. Structural integrity checks on observed (duplicates, unbound targets, placeholders).
-        ValidateObservedStructuralInvariants(observed, source, rejectPlaceholders, rawFindings);
+        // 1. Validate both sides before indexing. A duplicate in the baseline can hide drift.
+        ValidateStructuralInvariants(expected, expected.SourceName, rejectPlaceholders, rawFindings);
+        ValidateStructuralInvariants(observed, source, rejectPlaceholders, rawFindings);
 
         // 2. Conflict-guard posture & bound versions.
         ComparePosture(expected.Posture, observed.Posture, source, rawFindings);
@@ -210,6 +213,14 @@ internal static partial class TopologyDriftComparer
         if (!isProductionOrLiveEnforced)
         {
             return false;
+        }
+
+        if (ex.Field is "adminProfile" or "hasOwnerEndpoint"
+            || ex.Field is "principalType" or "permission" or "operation" or "deadlineMs" or "retries" or "requireAppChannel"
+            || (ex.Field == "allowedTopics" && HasWidenedScopesSet(ex.Expected, ex.Observed))
+            || (ex.Field == "protectedTopics" && !ParseCsvSet(ex.Expected).IsSubsetOf(ParseCsvSet(ex.Observed))))
+        {
+            return true;
         }
 
         // Default-open widening on ACL or delivery.
@@ -361,7 +372,7 @@ internal static partial class TopologyDriftComparer
         return result;
     }
 
-    private static void ValidateObservedStructuralInvariants(
+    private static void ValidateStructuralInvariants(
         TopologyProjection observed,
         string source,
         bool rejectPlaceholders,
@@ -626,6 +637,8 @@ internal static partial class TopologyDriftComparer
             CompareScalar(source, appId, "resourceName", exp!.ResourceName, obs!.ResourceName, findings);
             CompareScalar(source, appId, "receivingSidecarConfigName", exp.ReceivingSidecarConfigName, obs.ReceivingSidecarConfigName, findings);
             CompareScalar(source, appId, "receivingSidecarConfigFile", exp.ReceivingSidecarConfigFile, obs.ReceivingSidecarConfigFile, findings);
+            CompareScalar(source, appId, "adminProfile", exp.AdminProfile, obs.AdminProfile, findings);
+            CompareScalar(source, appId, "hasOwnerEndpoint", exp.HasOwnerEndpoint.ToString(), obs.HasOwnerEndpoint.ToString(), findings);
             CompareScalar(source, appId, "aclDefaultAction", exp.AclDefaultAction, obs.AclDefaultAction, findings);
             CompareScalar(source, appId, "aclTrustDomain", exp.AclTrustDomain, obs.AclTrustDomain, findings);
             CompareScalar(source, appId, "appHealthEnabled", exp.AppHealthEnabled.ToString(), obs.AppHealthEnabled.ToString(), findings);
@@ -709,8 +722,21 @@ internal static partial class TopologyDriftComparer
 
             if (!hasExp && hasObs)
             {
-                findings.Add(new TopologyDriftFinding(source, key, "aclRule", "<absent>", key));
-                continue;
+                // Run waivers and the publish drift report both identify legacy rules by key.
+                // Pin their other fields too so changed authority cannot produce the same result.
+                if (source is AppHostTopologyProjector.RunModeSourceName or AppHostTopologyProjector.PublishModeSourceName
+                    && obs!.OperationPath == "/**"
+                    && (obs.CallerAppId == "eventstore-admin" || obs.ReceiverAppId == "eventstore-admin"))
+                {
+                    string config = obs.ReceiverAppId == "eventstore-admin" ? "accesscontrol-eventstore-admin" : "accesscontrol";
+                    exp = new(obs.ReceiverAppId, config, "allow", "public", obs.CallerAppId, "deny", "default", "public", "/**", obs.HttpVerb, "allow");
+                }
+
+                if (exp is null || exp == obs)
+                {
+                    findings.Add(new TopologyDriftFinding(source, key, "aclRule", "<absent>", key));
+                    continue;
+                }
             }
 
             CompareScalar(source, key, "configurationName", exp!.ConfigurationName, obs!.ConfigurationName, findings);
@@ -720,6 +746,12 @@ internal static partial class TopologyDriftComparer
             CompareScalar(source, key, "callerNamespace", exp.CallerNamespace, obs.CallerNamespace, findings);
             CompareScalar(source, key, "callerTrustDomain", exp.CallerTrustDomain, obs.CallerTrustDomain, findings);
             CompareScalar(source, key, "action", exp.Action, obs.Action, findings);
+            CompareScalar(source, key, "principalType", exp.AdminPolicy?.PrincipalType, obs.AdminPolicy?.PrincipalType, findings);
+            CompareScalar(source, key, "permission", exp.AdminPolicy?.Permission, obs.AdminPolicy?.Permission, findings);
+            CompareScalar(source, key, "operation", exp.AdminPolicy?.Operation, obs.AdminPolicy?.Operation, findings);
+            CompareScalar(source, key, "deadlineMs", exp.AdminPolicy?.DeadlineMs.ToString(CultureInfo.InvariantCulture), obs.AdminPolicy?.DeadlineMs.ToString(CultureInfo.InvariantCulture), findings);
+            CompareScalar(source, key, "retries", exp.AdminPolicy?.Retries.ToString(CultureInfo.InvariantCulture), obs.AdminPolicy?.Retries.ToString(CultureInfo.InvariantCulture), findings);
+            CompareScalar(source, key, "requireAppChannel", exp.AdminPolicy?.RequireAppChannel.ToString(), obs.AdminPolicy?.RequireAppChannel.ToString(), findings);
         }
     }
 

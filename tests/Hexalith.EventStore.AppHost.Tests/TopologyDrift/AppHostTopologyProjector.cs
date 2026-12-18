@@ -241,9 +241,9 @@ internal static class AppHostTopologyProjector
             SortedDictionary<string, string> readerAndStoreBindings = new(StringComparer.Ordinal);
             foreach (string envKey in TrackedBindingKeys)
             {
-                if (env.TryGetValue(envKey, out object? rawValue) && rawValue is string stringValue && !string.IsNullOrWhiteSpace(stringValue))
+                if (env.TryGetValue(envKey, out object? rawValue))
                 {
-                    readerAndStoreBindings[envKey.Replace("__", ":", StringComparison.Ordinal)] = stringValue;
+                    readerAndStoreBindings[envKey.Replace("__", ":", StringComparison.Ordinal)] = rawValue as string ?? "<invalid>";
                 }
             }
 
@@ -378,7 +378,9 @@ internal static class AppHostTopologyProjector
                 MountsIsolatedEmptyResourcesDirectory: mountsIsolatedEmpty,
                 ReaderAndStoreBindings: readerAndStoreBindings,
                 ComponentPathKeys: pathKeys,
-                PrincipalReferences: principals));
+                PrincipalReferences: principals,
+                AdminProfile: env.TryGetValue("AdminServer__Profile", out object? profile) ? profile as string ?? "<invalid>" : null,
+                HasOwnerEndpoint: env.ContainsKey("AdminServer__EventStoreDaprHttpEndpoint")));
         }
 
         // Parse resiliency strictly from ALL mounted sidecar --resources-path files and assert parity across sidecars.

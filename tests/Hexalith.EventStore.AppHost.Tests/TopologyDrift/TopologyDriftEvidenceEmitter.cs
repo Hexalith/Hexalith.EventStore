@@ -73,6 +73,11 @@ internal static class TopologyDriftEvidenceEmitter
             sources.Add(p.SourceName);
             foreach ((string relPath, string sha) in p.SourceFileDigests)
             {
+                if (digests.TryGetValue(relPath, out string? previous) && previous != sha)
+                {
+                    throw new InvalidDataException($"Conflicting input digests for {relPath}.");
+                }
+
                 digests[relPath] = sha;
             }
 
@@ -110,7 +115,25 @@ internal static class TopologyDriftEvidenceEmitter
             LaneStatuses: laneStatuses,
             LiveObservations: liveObservations ?? [],
             UnprovenLimits: limits,
-            ContentSha256: string.Empty);
+            ContentSha256: string.Empty)
+        {
+            NormalizedMappings = [.. projections.OrderBy(static p => p.SourceName, StringComparer.Ordinal)
+                .Select(static p => JsonSerializer.SerializeToElement(new
+                {
+                    p.SourceName,
+                    p.ProfileId,
+                    p.Posture,
+                    Workloads = p.Workloads.Select(static w => w with { ReceivingSidecarConfigFile = null }),
+                    Components = p.Components.Select(static c => c with
+                    {
+                        ProviderOwnedMetadata = c.ProviderOwnedMetadata.ToDictionary(
+                            static pair => pair.Key, static _ => "<redacted-value>", StringComparer.Ordinal),
+                    }),
+                    p.AclRules,
+                    p.Subscriptions,
+                    p.ResiliencyTargets,
+                }, CanonicalJsonOptions))],
+        };
 
         return SealSanitizedDocument(unsanitized, knownTenantIds, knownRawPayloads, knownSecrets);
     }
@@ -130,6 +153,12 @@ internal static class TopologyDriftEvidenceEmitter
         IReadOnlyList<string>? knownRawPayloads = null,
         IReadOnlyList<string>? knownSecrets = null)
     {
+        if (unsanitized.GitCommitSha.Length != 40 || !unsanitized.GitCommitSha.All(Uri.IsHexDigit)
+            || unsanitized.GitCommitSha.All(static c => c == '0'))
+        {
+            throw new InvalidDataException("Unproven: a valid Git commit SHA is required for topology evidence.");
+        }
+
         TopologyDriftEvidenceDocument sanitized = TopologyEvidenceSanitizer.Sanitize(
             unsanitized,
             knownTenantIds,
@@ -199,6 +228,11 @@ internal static class TopologyDriftEvidenceEmitter
                 "Refusing to write topology drift evidence inside a tracked repository or forbidden evidence directory.");
         }
 
+        if (document.ContentSha256 != ComputeContentSha256(document) || canonicalJson != SerializeCanonical(document))
+        {
+            throw new InvalidDataException("Evidence hash or canonical JSON mismatch.");
+        }
+
         TopologyEvidenceSanitizer.AssertZeroSensitiveLeaks(canonicalJson);
         _ = Directory.CreateDirectory(fullTarget);
         string shortHash = document.ContentSha256.Length >= 12 ? document.ContentSha256[..12] : document.ContentSha256;
@@ -245,31 +279,23 @@ internal static class TopologyDriftEvidenceEmitter
 
     private static string ResolveGitCommitSha()
     {
-        try
+        ProcessStartInfo psi = new("git", "rev-parse --verify HEAD")
         {
-            ProcessStartInfo psi = new("git", "rev-parse HEAD")
-            {
-                WorkingDirectory = RepositoryProjectPaths.GetRepositoryRoot(),
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            using Process? process = Process.Start(psi);
-            if (process is not null)
-            {
-                string sha = process.StandardOutput.ReadToEnd().Trim();
-                _ = process.WaitForExit(3000);
-                if (process.ExitCode == 0 && sha.Length == 40)
-                {
-                    return sha;
-                }
-            }
-        }
-        catch
+            WorkingDirectory = RepositoryProjectPaths.GetRepositoryRoot(),
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using Process process = Process.Start(psi) ?? throw new InvalidOperationException("Unproven: Git did not start.");
+        if (!process.WaitForExit(3000))
         {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+            throw new TimeoutException("Unproven: Git HEAD lookup timed out.");
         }
 
-        return "0000000000000000000000000000000000000000";
+        return process.ExitCode == 0 ? process.StandardOutput.ReadToEnd().Trim()
+            : throw new InvalidOperationException("Unproven: unable to resolve Git HEAD.");
     }
 }

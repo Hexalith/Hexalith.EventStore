@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 
 /// <summary>
@@ -29,4 +31,8 @@ public sealed record TopologyDriftEvidenceDocument(
     IReadOnlyList<ProviderLaneStatus> LaneStatuses,
     IReadOnlyList<LiveSidecarObservation> LiveObservations,
     IReadOnlyList<string> UnprovenLimits,
-    string ContentSha256);
+    string ContentSha256)
+{
+    /// <summary>Gets the normalized, value-free mappings by evaluated source.</summary>
+    public IReadOnlyList<JsonElement> NormalizedMappings { get; init; } = [];
+}

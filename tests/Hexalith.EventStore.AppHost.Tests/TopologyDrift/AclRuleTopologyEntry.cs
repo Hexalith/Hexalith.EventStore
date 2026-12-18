@@ -14,6 +14,7 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 /// <param name="OperationPath">The exact operation route path.</param>
 /// <param name="HttpVerb">The single normalized HTTP verb (for example <c>POST</c>, <c>GET</c>).</param>
 /// <param name="Action">The operation action (for example <c>allow</c>, <c>deny</c>).</param>
+/// <param name="AdminPolicy">Application authority and budget for an invocation-only Admin operation.</param>
 public sealed record AclRuleTopologyEntry(
     string ReceiverAppId,
     string ConfigurationName,
@@ -25,7 +26,8 @@ public sealed record AclRuleTopologyEntry(
     string CallerTrustDomain,
     string OperationPath,
     string HttpVerb,
-    string Action)
+    string Action,
+    AdminOperationPolicy? AdminPolicy = null)
 {
     /// <summary>
     /// Gets the canonical composite identity key for exact rule matching and diagnostics.
