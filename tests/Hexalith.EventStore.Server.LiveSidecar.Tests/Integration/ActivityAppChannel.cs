@@ -5,7 +5,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 /// <summary>Bridges the local invocation transport to the receiver TestServer. State uses the live Dapr fixture.</summary>
 internal sealed class ActivityAppChannel(ActivityOwnerFactory factory) : DelegatingHandler(factory.Server.CreateHandler())
 {
-    /// <summary>Number of owner invocations.</summary>
+    /// <summary>Number of activity invocations.</summary>
     internal int Calls { get; private set; }
 
     /// <inheritdoc/>
@@ -13,12 +13,18 @@ internal sealed class ActivityAppChannel(ActivityOwnerFactory factory) : Delegat
     {
         const string prefix = "/v1.0/invoke/eventstore/method";
         Uri uri = request.RequestUri!;
-        if (uri.AbsolutePath != prefix + "/internal/admin/v1/streams/activity" || request.Method != HttpMethod.Get)
+        if (request.Method != HttpMethod.Get
+            || uri.AbsolutePath is not (prefix + "/internal/admin/v1/streams/activity" or prefix + "/internal/admin/v1/ready"))
         {
             throw new InvalidOperationException("Unexpected service invocation.");
         }
 
-        Calls++;
+        if (uri.AbsolutePath == prefix + "/internal/admin/v1/streams/activity")
+        {
+            Calls++;
+        }
+
+        request.Headers.Remove("dapr-api-token");
         request.RequestUri = new Uri("http://localhost" + uri.PathAndQuery[prefix.Length..]);
         request.Headers.Add("dapr-caller-app-id", "eventstore-admin");
         request.Headers.Add("dapr-api-token", factory.Channel);

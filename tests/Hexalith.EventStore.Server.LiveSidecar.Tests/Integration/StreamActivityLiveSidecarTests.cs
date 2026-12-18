@@ -39,6 +39,7 @@ using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Testing.Integration;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -71,7 +72,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         {
             new AggregateIdentity("tenant-a", "counter", "Case"),
             new AggregateIdentity("tenant-a", "counter", "case"),
-            new AggregateIdentity("tenant-b", "counter", "outside"),
+            new AggregateIdentity("all", "counter", "outside"),
         })
         {
             _ = await SubmitAndReadStatusAsync(fixture, tracked, stream, ct);
@@ -83,7 +84,12 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         byte[] before = await ReadBytesAsync();
         var rows = JsonSerializer.Deserialize<List<StreamSummary>>(before, _json).ShouldNotBeNull();
         rows.Count.ShouldBe(3);
-        await using var owner = new ActivityOwnerFactory(state);
+        await using var owner = new ActivityOwnerFactory(state, services =>
+        {
+            // Simulate an existing healthy dependency without probing the state store.
+            services.Configure<HealthCheckServiceOptions>(checks => checks.Registrations.Clear());
+            services.AddHealthChecks().AddCheck("fixture", () => HealthCheckResult.Healthy(), tags: ["ready"]);
+        });
         using var channel = new ActivityAppChannel(owner);
         await using var host = new WebApplicationFactory<admin::Program>().WithWebHostBuilder(builder =>
         {
@@ -93,8 +99,14 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
                 "eventstore-admin-local-sidecar", channel));
         });
         using HttpClient client = host.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(domain: "counter"));
+        using HttpClient receiver = owner.CreateClient();
         var attempts = await fixture.CaptureNativeAttemptsAsync();
+        (await client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        (await receiver.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        channel.Calls.ShouldBe(0);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(domain: "counter"));
         var result = (await client.GetFromJsonAsync<StreamActivityPage>(path, ct)).ShouldNotBeNull();
         result.TotalCount.ShouldBe(2);
         result.Items.Select(x => x.AggregateId).Order(StringComparer.Ordinal).ShouldBe(["Case", "case"]);
@@ -105,9 +117,17 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
             item.LastActivityUtc.ShouldBe(saved.LastActivityUtc);
         }
         (await ReadBytesAsync()).ShouldBe(before);
-        (await client.GetAsync(path.Replace("TENANT-A", "tenant-b", StringComparison.Ordinal), ct))
-            .StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        string allPath = path.Replace("TENANT-A", "ALL", StringComparison.Ordinal);
+        (await client.GetAsync(allPath, ct)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         channel.Calls.ShouldBe(1);
+        (await ReadBytesAsync()).ShouldBe(before);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(tenant: "all", domain: "counter"));
+        var literal = (await client.GetFromJsonAsync<StreamActivityPage>(allPath, ct)).ShouldNotBeNull();
+        literal.TotalCount.ShouldBe(1);
+        literal.Items.Single().TenantId.ShouldBe("all");
+        literal.Items.Single().AggregateId.ShouldBe("outside");
+        literal.Items.Single().CommittedPosition.ShouldBe(rows.Single(row => row.TenantId == "all").LastEventSequence);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(domain: "counter"));
         (await ReadBytesAsync()).ShouldBe(before);
         var delta = DaprTestContainerFixture.NativeAttemptDelta(attempts, await fixture.CaptureNativeAttemptsAsync());
         delta.Where(entry => entry.Value != 0 && (entry.Key.Contains("actor_method", StringComparison.Ordinal)
@@ -117,7 +137,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
 
         await fixture.StopPrimaryHostAndSidecarAsync();
         (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
-        channel.Calls.ShouldBe(2);
+        channel.Calls.ShouldBe(3);
         (await ReadBytesAsync()).ShouldBe(before);
     }
 

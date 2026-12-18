@@ -42,7 +42,7 @@ public sealed class InvocationOnlyTests
     public async Task RebuildsOneInvocationWithoutClientRoutingOrControlHeaders()
     {
         int calls = 0;
-        string token = Human();
+        string token = CreateHumanToken();
         using var factory = Host((call, _) =>
         {
             calls++;
@@ -52,7 +52,7 @@ public sealed class InvocationOnlyTests
             call.Headers.Contains("dapr-app-id").ShouldBeFalse();
             call.RequestUri.Host.ShouldBe("127.0.0.1");
             call.RequestUri.Port.ShouldBe(3551);
-            call.Headers.GetValues("dapr-api-token").Single().ShouldBe("local-sidecar");
+            call.Headers.GetValues("dapr-api-token").Single().ShouldBe("__HEXALITH_DAPR_API_TOKEN__");
             call.Headers.Contains("dapr-caller-app-id").ShouldBeFalse();
             call.Headers.Contains("X-Forwarded-Host").ShouldBeFalse();
             call.Headers.Contains(Assertion).ShouldBeFalse();
@@ -90,6 +90,7 @@ public sealed class InvocationOnlyTests
     [InlineData("?tenantId=all", "no-role", 403)]
     [InlineData("?tenantId=all", "no-grant", 403)]
     [InlineData("?tenantId=all", "invalid", 401)]
+    [InlineData("?tenantId=all", "wrong-audience", 401)]
     public async Task DeniedBeforeInvocation(string query, string? scenario, int status)
     {
         int calls = 0;
@@ -98,9 +99,10 @@ public sealed class InvocationOnlyTests
         client.DefaultRequestHeaders.Authorization = new("Bearer", scenario switch
         {
             "invalid" => "invalid",
-            "no-role" => Human(role: false),
-            "no-grant" => Human(permission: false),
-            _ => Human(),
+            "wrong-audience" => CreateHumanToken(audience: "unrelated"),
+            "no-role" => CreateHumanToken(role: false),
+            "no-grant" => CreateHumanToken(permission: false),
+            _ => CreateHumanToken(),
         });
         if (scenario?.StartsWith("X-", StringComparison.Ordinal) == true)
         {
@@ -148,7 +150,7 @@ public sealed class InvocationOnlyTests
             };
         });
         using HttpClient client = factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new("Bearer", Human());
+        client.DefaultRequestHeaders.Authorization = new("Bearer", CreateHumanToken());
         var ct = TestContext.Current.CancellationToken;
         using var response = await client.GetAsync(Path + "?tenantId=all&domain=orders", ct);
         ((int)response.StatusCode).ShouldBe(status);
@@ -196,7 +198,7 @@ public sealed class InvocationOnlyTests
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["DAPR_HTTP_PORT"] = "3551",
-                ["DAPR_API_TOKEN"] = "local-sidecar",
+                ["DAPR_API_TOKEN"] = "__HEXALITH_DAPR_API_TOKEN__",
                 ["DAPR_HTTP_ENDPOINT"] = "http://untrusted.invalid",
             }));
             builder.ConfigureServices(services => services.AddKeyedSingleton<HttpMessageHandler>(
@@ -209,11 +211,11 @@ public sealed class InvocationOnlyTests
         return new([new("all", "orders", "Case", 3, now, null, null, null)], 1, null, true, now, now, "Current", TimeSpan.Zero);
     }
 
-    private static string Human(bool role = true, bool permission = true)
+    private static string CreateHumanToken(bool role = true, bool permission = true, string audience = "hexalith-eventstore")
         => new JwtSecurityTokenHandler().CreateEncodedJwt(new SecurityTokenDescriptor
         {
             Issuer = "hexalith-dev",
-            Audience = "hexalith-eventstore",
+            Audience = audience,
             Claims = new Dictionary<string, object>
             {
                 ["sub"] = "reader",

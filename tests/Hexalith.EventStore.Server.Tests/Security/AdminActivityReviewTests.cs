@@ -24,7 +24,7 @@ public sealed class AdminActivityReviewTests
     [InlineData("verb: GET", "verb: POST")]
     [InlineData("/internal/admin/v1/streams/activity", "/internal/admin/v1/*")]
     [InlineData("/internal/admin/v1/ready", "/ready")]
-    [InlineData("credential: human", "credential: workload")]
+    [InlineData("principalType: human", "principalType: workload")]
     [InlineData("operations:", "operations:\n    - { path: /actors, verb: GET }")]
     [InlineData("scopes: [eventstore]", "scopes: [eventstore, eventstore-admin]")]
     [InlineData("adminComponents: []", "adminComponents: [statestore]")]
@@ -67,8 +67,8 @@ public sealed class AdminActivityReviewTests
             requireAppChannel: true
             retries: 0
             operations:
-              - { path: /internal/admin/v1/streams/activity, verb: GET, credential: human, permission: "admin:streams:activity:read", deadlineMs: 2000 }
-              - { path: /internal/admin/v1/ready, verb: GET, credential: workload, operation: "admin:ready", deadlineMs: 1000 }
+              - { path: /internal/admin/v1/streams/activity, verb: GET, principalType: human, permission: "admin:streams:activity:read", deadlineMs: 2000 }
+              - { path: /internal/admin/v1/ready, verb: GET, principalType: workload, operation: "admin:ready", deadlineMs: 1000 }
             """))
             && root["handoff"].Equals(YamlNodeFrom("""{driftReplay: "5.8", hostedParity: "5.7"}"""));
     }

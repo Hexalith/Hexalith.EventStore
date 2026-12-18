@@ -90,6 +90,25 @@ public sealed class AdminActivityTests : IDisposable
         _reads.ShouldBe(2);
     }
 
+    /// <summary>Exercises the inclusive page and source boundaries using distinct committed rows.</summary>
+    [Theory]
+    [InlineData("", 50)]
+    [InlineData("&count=100", 100)]
+    public async Task PagesTheFullVerifiedWindow(string query, int expected)
+    {
+        _rows = [.. Enumerable.Range(1, 1000).Select(i => Row($"r{i}"))];
+        var ct = TestContext.Current.CancellationToken;
+        using var response = await _client.GetAsync(Path + query, ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await response.Content.ReadAsByteArrayAsync(ct)).Length.ShouldBeLessThanOrEqualTo(128 * 1024);
+        var page = (await response.Content.ReadFromJsonAsync<StreamActivityPage>(ct)).ShouldNotBeNull();
+        page.Items.Count.ShouldBe(expected);
+        page.TotalCount.ShouldBe(1000);
+        page.ContinuationToken.ShouldNotBeNullOrEmpty();
+        page.PartialCoverage.ShouldBeTrue();
+        _reads.ShouldBe(1);
+    }
+
     [Fact]
     public async Task DirectDenialsNeverReadState()
     {
