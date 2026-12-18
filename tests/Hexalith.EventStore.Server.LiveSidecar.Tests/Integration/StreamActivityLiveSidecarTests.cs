@@ -1,3 +1,15 @@
+extern alias admin;
+
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+
+using Hexalith.EventStore.Server.Tests.TestUtilities;
+
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -43,6 +55,71 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
     private const string Store = "statestore";
     private const string LegacyRecentKey = "admin:stream-activity:all";
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>Checks two hosts, real persisted bytes and native side effects through a state outage.</summary>
+    [Fact]
+    public async Task InvocationOnlyReadsPersistedPositionsWithoutMutation()
+    {
+        const string path = "/api/v1/admin/streams/GetRecentlyActiveStreams?tenantId=TENANT-A";
+        var ct = TestContext.Current.CancellationToken;
+        await using var fixture = new DaprTestContainerFixture();
+        await fixture.InitializeAsync();
+        fixture.SetupCounterDomain();
+        DaprClient state = fixture.Services.GetRequiredService<DaprClient>();
+        SubmitCommandHandler tracked = CreateSubmission(fixture, CreateTracker(state));
+        foreach (var stream in new[]
+        {
+            new AggregateIdentity("tenant-a", "counter", "Case"),
+            new AggregateIdentity("tenant-a", "counter", "case"),
+            new AggregateIdentity("tenant-b", "counter", "outside"),
+        })
+        {
+            _ = await SubmitAndReadStatusAsync(fixture, tracked, stream, ct);
+        }
+
+        async Task<byte[]> ReadBytesAsync()
+            => Encoding.UTF8.GetBytes(await fixture.GetGenericStateJsonAsync(StreamActivityIndexKeys.VerifiedRecent));
+
+        byte[] before = await ReadBytesAsync();
+        var rows = JsonSerializer.Deserialize<List<StreamSummary>>(before, _json).ShouldNotBeNull();
+        rows.Count.ShouldBe(3);
+        await using var owner = new ActivityOwnerFactory(state);
+        using var channel = new ActivityAppChannel(owner);
+        await using var host = new WebApplicationFactory<admin::Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(owner.Settings));
+            builder.ConfigureServices(services => services.AddKeyedSingleton<HttpMessageHandler>(
+                "eventstore-admin-local-sidecar", channel));
+        });
+        using HttpClient client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(domain: "counter"));
+        var attempts = await fixture.CaptureNativeAttemptsAsync();
+        var result = (await client.GetFromJsonAsync<StreamActivityPage>(path, ct)).ShouldNotBeNull();
+        result.TotalCount.ShouldBe(2);
+        result.Items.Select(x => x.AggregateId).Order(StringComparer.Ordinal).ShouldBe(["Case", "case"]);
+        foreach (StreamActivity item in result.Items)
+        {
+            StreamSummary saved = rows.Single(x => x.TenantId == "tenant-a" && x.AggregateId == item.AggregateId);
+            item.CommittedPosition.ShouldBe(saved.LastEventSequence);
+            item.LastActivityUtc.ShouldBe(saved.LastActivityUtc);
+        }
+        (await ReadBytesAsync()).ShouldBe(before);
+        (await client.GetAsync(path.Replace("TENANT-A", "tenant-b", StringComparison.Ordinal), ct))
+            .StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        channel.Calls.ShouldBe(1);
+        (await ReadBytesAsync()).ShouldBe(before);
+        var delta = DaprTestContainerFixture.NativeAttemptDelta(attempts, await fixture.CaptureNativeAttemptsAsync());
+        delta.Where(entry => entry.Value != 0 && (entry.Key.Contains("actor_method", StringComparison.Ordinal)
+            || entry.Key.EndsWith("/SaveState", StringComparison.Ordinal)
+            || entry.Key.EndsWith("/DeleteState", StringComparison.Ordinal)
+            || entry.Key.EndsWith("/ExecuteStateTransaction", StringComparison.Ordinal))).ShouldBeEmpty();
+
+        await fixture.StopPrimaryHostAndSidecarAsync();
+        (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        channel.Calls.ShouldBe(2);
+        (await ReadBytesAsync()).ShouldBe(before);
+    }
 
     /// <summary>Matches case-distinct, evicted and replayed index entries to persisted actor events.</summary>
     [Fact]
