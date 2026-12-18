@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 
 using Hexalith.EventStore.ErrorHandling;
@@ -33,38 +34,41 @@ public sealed class CatalogBackendHttpTests
     [InlineData("oversized", 1)]
     public async Task StrongReadRetriesOnlyDaprGetFailureOnce(string outcome, int expectedReads)
     {
-        var builder = WebApplication.CreateBuilder();
-        builder.Logging.ClearProviders();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        await using var backend = builder.Build();
-        int reads = 0, writes = 0;
+        int reads = 0;
         const string token = "__HEXALITH_DAPR_API_TOKEN__";
         const string sensitive = "private-backend-description";
-        backend.MapGet("/v1.0/state/route-catalog/route-catalog-authority-v1", (HttpContext context) =>
+        HttpResponseMessage Reply(HttpRequestMessage request)
         {
+            request.Method.ShouldBe(HttpMethod.Get);
+            request.RequestUri!.PathAndQuery.ShouldBe("/v1.0/state/route-catalog/route-catalog-authority-v1?consistency=strong");
+            request.Headers.GetValues("dapr-api-token").Single().ShouldBe(token);
             reads++;
-            if (context.Request.Query["consistency"] != "strong" || context.Request.Headers["dapr-api-token"] != token)
-                return Results.Unauthorized();
-            if (outcome == "invalid-error") return Results.Text(sensitive, statusCode: 500);
+            if (outcome == "invalid-error")
+                return new(HttpStatusCode.InternalServerError) { Content = new StringContent(sensitive) };
             if (reads == 1 || outcome == "persistent")
-                return Results.Json(new
+                return new(outcome == "forbidden" ? HttpStatusCode.Forbidden : HttpStatusCode.InternalServerError)
                 {
-                    errorCode = outcome == "other-error" ? "ERR_STATE_STORE_NOT_FOUND" : "ERR_STATE_GET",
-                    message = outcome == "oversized" ? new string('x', 5000) : sensitive,
-                }, statusCode: outcome == "forbidden" ? 403 : 500);
-            if (outcome == "empty") return Results.NoContent();
-            if (outcome != "missing-etag") context.Response.Headers.ETag = "\"fresh\"";
-            return Results.Json(RouteCatalogActivationState.Empty with { Epoch = outcome == "invalid-state" ? -1 : 7 });
-        });
-        backend.MapPost("/v1.0/state/route-catalog", () => { writes++; return Results.NoContent(); });
-        await backend.StartAsync();
+                    Content = JsonContent.Create(new
+                    {
+                        errorCode = outcome == "other-error" ? "ERR_STATE_STORE_NOT_FOUND" : "ERR_STATE_GET",
+                        message = outcome == "oversized" ? new string('x', 5000) : sensitive,
+                    }),
+                };
+            if (outcome == "empty") return new(HttpStatusCode.NoContent);
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(RouteCatalogActivationState.Empty with { Epoch = outcome == "invalid-state" ? -1 : 7 }),
+            };
+            if (outcome != "missing-etag") response.Headers.ETag = new("\"fresh\"");
+            return response;
+        }
 
-        using var client = new HttpClient();
+        using var client = new HttpClient(new HeldMetadataTestTransport((request, _) => Task.FromResult(Reply(request))));
         var clients = Substitute.For<IHttpClientFactory>();
         clients.CreateClient("route-catalog-state").Returns(client);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["DAPR_HTTP_ENDPOINT"] = backend.Urls.Single(),
+            ["DAPR_HTTP_ENDPOINT"] = "http://127.0.0.1:3500",
             ["DAPR_API_TOKEN"] = token,
         }).Build();
         var store = new DaprRouteCatalogStateStore(clients, configuration, Options.Create(new RouteCatalogHostOptions()));
@@ -82,7 +86,6 @@ public sealed class CatalogBackendHttpTests
             refusal.ToString().ShouldNotContain(token);
         }
         reads.ShouldBe(expectedReads);
-        writes.ShouldBe(0);
     }
 
     /// <summary>The second GET has an independent bound and still honors earlier caller cancellation.</summary>
@@ -91,26 +94,22 @@ public sealed class CatalogBackendHttpTests
     [InlineData(true)]
     public async Task RecoveryReadRespectsCancellationAndDeadline(bool cancelCaller)
     {
-        var builder = WebApplication.CreateBuilder();
-        builder.Logging.ClearProviders();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        await using var backend = builder.Build();
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         int reads = 0;
-        backend.MapGet("/v1.0/state/route-catalog/route-catalog-authority-v1", async (HttpContext context) =>
+        using var client = new HttpClient(new HeldMetadataTestTransport(async (request, cancellationToken) =>
         {
-            if (++reads == 1) return Results.Json(new { errorCode = "ERR_STATE_GET" }, statusCode: 500);
+            request.Method.ShouldBe(HttpMethod.Get);
+            if (++reads == 1)
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = JsonContent.Create(new { errorCode = "ERR_STATE_GET" }) };
             if (cancelCaller) await caller.CancelAsync();
-            await Task.Delay(TimeSpan.FromSeconds(5), context.RequestAborted);
-            return Results.NoContent();
-        });
-        await backend.StartAsync();
-        using var client = new HttpClient();
+            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }));
         var clients = Substitute.For<IHttpClientFactory>();
         clients.CreateClient("route-catalog-state").Returns(client);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["DAPR_HTTP_ENDPOINT"] = backend.Urls.Single(),
+            ["DAPR_HTTP_ENDPOINT"] = "http://127.0.0.1:3500",
         }).Build();
         var store = new DaprRouteCatalogStateStore(clients, configuration, Options.Create(new RouteCatalogHostOptions()));
         if (cancelCaller)
