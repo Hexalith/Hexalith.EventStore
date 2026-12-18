@@ -475,6 +475,7 @@ public static class HexalithEventStoreExtensions {
             // Admin.Server accesses ONLY the non-actor operational state store (never eventstore's
             // actorStateStore=true statestore when isolated) and does not publish or subscribe directly.
             _ = adminServer.WithReference(eventStore)
+                .WithEnvironment("AdminServer__Profile", "Compatibility")
                 .WithEnvironment("AdminServer__StateStoreName", effectiveOperationalStateStoreName);
 
             if (!builder.ExecutionContext.IsPublishMode) {

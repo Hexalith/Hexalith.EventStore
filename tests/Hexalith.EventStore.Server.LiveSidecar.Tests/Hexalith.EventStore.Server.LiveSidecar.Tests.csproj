@@ -14,6 +14,7 @@
       <Aliases>global,eventstore</Aliases>
     </ProjectReference>
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Admin.Server\Hexalith.EventStore.Admin.Server.csproj" />
+    <ProjectReference Include="..\..\src\Hexalith.EventStore.Admin.Server.Host\Hexalith.EventStore.Admin.Server.Host.csproj" Aliases="admin" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Gateway\Hexalith.EventStore.Gateway.csproj" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Server\Hexalith.EventStore.Server.csproj" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Testing\Hexalith.EventStore.Testing.csproj" />
@@ -40,6 +41,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Hexalith.EventStore.Server.Tests/TestUtilities/ActivityOwnerFactory.cs" Link="Fixtures/ActivityOwnerFactory.cs" />
+    <Compile Include="../Hexalith.EventStore.Server.Tests/TestUtilities/WebApplicationFactoryServiceOverrides.cs" Link="Fixtures/WebApplicationFactoryServiceOverrides.cs" />
     <Compile Include="../Hexalith.EventStore.Server.Tests/Routing/RouteCatalogAdmissionFixture.cs" Link="Fixtures/RouteCatalogAdmissionFixture.cs" />
     <Compile Include="../Hexalith.EventStore.Server.Tests/Routing/ObservedQuiescenceFixture.cs" Link="Fixtures/ObservedQuiescenceFixture.cs" />
   </ItemGroup>

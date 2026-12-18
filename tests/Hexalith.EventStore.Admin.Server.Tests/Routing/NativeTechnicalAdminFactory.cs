@@ -19,6 +19,8 @@ internal sealed class NativeTechnicalAdminFactory(IReadOnlyDictionary<string, st
         // Deferred minimal hosting passes these host inputs before Program creates its builder,
         // so Add and Use observe the same actual private-run configuration.
         builder.ConfigureHostConfiguration(config => config.AddInMemoryCollection(configuration));
+        builder.ConfigureHostConfiguration(config => config.AddInMemoryCollection(
+            new Dictionary<string, string?> { ["AdminServer:Profile"] = "Compatibility" }));
         return base.CreateHost(builder);
     }
 

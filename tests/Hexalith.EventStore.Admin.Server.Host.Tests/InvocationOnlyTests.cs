@@ -1,0 +1,219 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+
+using Dapr.Client;
+
+using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
+using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
+
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Tokens;
+
+namespace Hexalith.EventStore.Admin.Server.Host.Tests;
+
+/// <summary>Exercises the minimal host and its dedicated local-sidecar transport.</summary>
+public sealed class InvocationOnlyTests
+{
+    private const string Path = "/api/v1/admin/streams/GetRecentlyActiveStreams";
+    private const string Assertion = EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName;
+
+    [Theory]
+    [InlineData("StateStoreName", "")]
+    [InlineData("EventStoreDaprHttpEndpoint", "")]
+    [InlineData("StateStoreName", "statestore")]
+    [InlineData("EventStoreDaprHttpEndpoint", "http://localhost")]
+    public void RefusesLegacyBindings(string name, string value)
+    {
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["AdminServer:" + name] = value })));
+        Should.Throw<InvalidOperationException>(() => factory.CreateClient()).Message.ShouldContain("InvocationOnly");
+    }
+
+    [Fact]
+    public async Task RebuildsOneInvocationWithoutClientRoutingOrControlHeaders()
+    {
+        int calls = 0;
+        string token = Human();
+        using var factory = Host((call, _) =>
+        {
+            calls++;
+            call.Method.ShouldBe(HttpMethod.Get);
+            call.RequestUri!.PathAndQuery.ShouldBe("/v1.0/invoke/eventstore/method/internal/admin/v1/streams/activity?tenantId=all&domain=orders&count=50");
+            call.Headers.Authorization!.Parameter.ShouldBe(token);
+            call.Headers.Contains("dapr-app-id").ShouldBeFalse();
+            call.Headers.Contains("dapr-api-token").ShouldBeFalse();
+            call.Headers.Contains("dapr-caller-app-id").ShouldBeFalse();
+            call.Headers.Contains("X-Forwarded-Host").ShouldBeFalse();
+            call.Headers.Contains(Assertion).ShouldBeFalse();
+            return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(Page()) });
+        });
+        using HttpClient client = factory.CreateClient();
+        factory.Services.GetService<DaprClient>().ShouldBeNull();
+        factory.Services.GetService<IStreamQueryService>().ShouldBeNull();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        foreach (string header in new[] { "dapr-app-id", "dapr-api-token", "dapr-caller-app-id", "X-Forwarded-Host" })
+        {
+            client.DefaultRequestHeaders.Add(header, "forged");
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        (await client.GetAsync("/api/v1/admin/health", ct)).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        using var response = await client.GetAsync(Path + "?tenantId=ALL&domain=Orders", ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.ShouldBeTrue();
+        calls.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData("", null, 400)]
+    [InlineData("?tenantId=system", null, 400)]
+    [InlineData("?tenantId=-all", null, 400)]
+    [InlineData("?tenantId=all&tenantId=all", null, 400)]
+    [InlineData("?tenantId=all&tenant=other", null, 400)]
+    [InlineData("?tenantId=all", "X-Hexalith-Scope", 400)]
+    [InlineData("?tenantId=all", "X-Hexalith-Tenant", 400)]
+    [InlineData("?tenantId=all&count=101", null, 400)]
+    [InlineData("?tenantId=all&count=0", null, 400)]
+    [InlineData("?tenantId=other", null, 403)]
+    [InlineData("?tenantId=all", Assertion, 403)]
+    [InlineData("?tenantId=all", "no-role", 403)]
+    [InlineData("?tenantId=all", "no-grant", 403)]
+    [InlineData("?tenantId=all", "invalid", 401)]
+    public async Task DeniedBeforeInvocation(string query, string? scenario, int status)
+    {
+        int calls = 0;
+        using var factory = Host((_, _) => { calls++; throw new InvalidOperationException(); });
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", scenario switch
+        {
+            "invalid" => "invalid",
+            "no-role" => Human(role: false),
+            "no-grant" => Human(permission: false),
+            _ => Human(),
+        });
+        if (scenario?.StartsWith("X-", StringComparison.Ordinal) == true)
+        {
+            client.DefaultRequestHeaders.Add(scenario, "forged");
+        }
+
+        using var response = await client.GetAsync(Path + query, TestContext.Current.CancellationToken);
+        ((int)response.StatusCode).ShouldBe(status);
+        response.Headers.CacheControl!.NoStore.ShouldBeTrue();
+        calls.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData("tenant", 502)]
+    [InlineData("domain", 502)]
+    [InlineData("lifecycle", 502)]
+    [InlineData("future", 502)]
+    [InlineData("oversized", 502)]
+    [InlineData("malformed", 502)]
+    [InlineData("redirect", 502)]
+    [InlineData("timeout", 503)]
+    [InlineData("outage", 503)]
+    public async Task SanitizesFailures(string scenario, int status)
+    {
+        int calls = 0;
+        using var factory = Host(async (_, ct) =>
+        {
+            calls++;
+            if (scenario == "timeout") await Task.Delay(Timeout.Infinite, ct);
+            StreamActivityPage page = Page();
+            StreamActivity row = page.Items[0];
+            return scenario switch
+            {
+                "redirect" => new(HttpStatusCode.Redirect),
+                "outage" => new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("private") },
+                "malformed" => new() { Content = new StringContent("{private", Encoding.UTF8, "application/json") },
+                "oversized" => new() { Content = new StringContent(new string(' ', 131073), Encoding.UTF8, "application/json") },
+                _ => new() { Content = JsonContent.Create(page with { Items = [scenario switch
+                {
+                    "tenant" => row with { TenantId = "private" },
+                    "domain" => row with { Domain = "private" },
+                    "lifecycle" => row with { LifecycleStatus = "private" },
+                    _ => row with { LastActivityUtc = DateTimeOffset.UtcNow.AddDays(1) },
+                }] }) },
+            };
+        });
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Human());
+        var ct = TestContext.Current.CancellationToken;
+        using var response = await client.GetAsync(Path + "?tenantId=all&domain=orders", ct);
+        ((int)response.StatusCode).ShouldBe(status);
+        string body = await response.Content.ReadAsStringAsync(ct);
+        body.ShouldNotContain("private");
+        using var document = JsonDocument.Parse(body);
+        document.RootElement.GetProperty("correlationId").GetString().ShouldBe(response.Headers.GetValues("X-Correlation-ID").Single());
+        calls.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(401)]
+    [InlineData(503)]
+    [InlineData(408)]
+    public async Task LivenessStaysLocalAndReadinessUsesOnlyAnAssertion(int status)
+    {
+        int calls = 0;
+        using var factory = Host(async (call, ct) =>
+        {
+            calls++;
+            call.Headers.Authorization.ShouldBeNull();
+            call.RequestUri!.AbsolutePath.ShouldEndWith("/internal/admin/v1/ready");
+            var token = new JwtSecurityTokenHandler().ReadJwtToken(call.Headers.GetValues(Assertion).Single());
+            token.Audiences.Single().ShouldBe("eventstore");
+            token.Payload["azp"].ShouldBe("eventstore-admin");
+            token.Payload["eventstore:operation"].ShouldBe("admin:ready");
+            if (status == 408) await Task.Delay(Timeout.Infinite, ct);
+            return new((HttpStatusCode)status);
+        });
+        using HttpClient client = factory.CreateClient();
+        var ct = TestContext.Current.CancellationToken;
+        (await client.GetAsync("/alive", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        calls.ShouldBe(0);
+        foreach (string path in new[] { "/ready", "/health" })
+        {
+            (await client.GetAsync(path, ct)).StatusCode.ShouldBe(status == 200 ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable);
+        }
+        calls.ShouldBe(2);
+    }
+
+    private static WebApplicationFactory<Program> Host(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
+        => new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.AddKeyedSingleton<HttpClient>("eventstore-admin-local-sidecar", (_, _) =>
+                new HttpClient(new ActivityHandler(handler))
+                {
+                    BaseAddress = new Uri("http://127.0.0.1:3500/v1.0/invoke/eventstore/method/internal/admin/v1/"),
+                })));
+
+    private static StreamActivityPage Page()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        return new([new("all", "orders", "Case", 3, now, null, null, null)], 1, null, true, now, now, "Current", TimeSpan.Zero);
+    }
+
+    private static string Human(bool role = true, bool permission = true)
+        => new JwtSecurityTokenHandler().CreateEncodedJwt(new SecurityTokenDescriptor
+        {
+            Issuer = "hexalith-dev",
+            Audience = "hexalith-eventstore",
+            Claims = new Dictionary<string, object>
+            {
+                ["sub"] = "reader",
+                ["eventstore:tenant"] = "ALL",
+                ["eventstore:permission"] = new[] { role ? "admin:read" : "other", permission ? AdminActivityRequest.Permission : "none" },
+            },
+            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(AuthenticationTestEnvironment.SigningKey)), SecurityAlgorithms.HmacSha256),
+        });
+}

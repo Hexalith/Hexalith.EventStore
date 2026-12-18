@@ -117,7 +117,19 @@ public static class EventStoreServiceCollectionExtensions {
                         options.Audience = DaprInternalAuthenticationOptions.DefaultAudience;
                     }
                 })
+            .AddEventStoreWorkloadScheme(
+                EventStoreWorkloadOperations.AdminReadyScheme, "Authentication:AdminReady",
+                static (options, _) =>
+                {
+                    options.Audience = "eventstore";
+                    options.AllowedCallers = ["eventstore-admin"];
+                    options.MaximumLifetimeSeconds = 120;
+                })
             .AddEventStoreSidecarChannelScheme();
+        _ = services.AddEventStoreWorkloadPolicies(EventStoreWorkloadOperations.AdminReadyScheme,
+            [EventStoreWorkloadOperations.AdminReady]);
+        _ = services.AddSingleton<ServiceDefaults.OwnerReadinessObservation>();
+        _ = services.AddDataProtection();
         _ = services.AddOptions<JwtBearerOptions>(TenantHistoryBearer.Scheme).ValidateOnStart();
         _ = services.AddEventStoreWorkloadPolicies(
             DaprInternalAuthenticationOptions.SchemeName,
@@ -201,7 +213,7 @@ public static class EventStoreServiceCollectionExtensions {
         _ = services.AddSingleton<ICommandAggregateTypeResolver, DaprCommandAggregateTypeResolver>();
 
         // Stream activity tracking for admin UI Streams/Events pages (DAPR state store backed).
-        // Writer only — the reader lives in DaprStreamQueryService on the Admin.Server side.
+        // The owner activity query reads only the verified window from this producer.
         _ = services.AddSingleton<DaprStreamActivityTracker>();
         _ = services.AddSingleton<IStreamActivityTracker>(sp => sp.GetRequiredService<DaprStreamActivityTracker>());
         _ = services.AddSingleton<AdminOperationalIndexHostedService>();

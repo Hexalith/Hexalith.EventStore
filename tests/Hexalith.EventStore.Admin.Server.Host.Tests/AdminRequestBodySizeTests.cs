@@ -473,7 +473,7 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
         return handler.WriteToken(handler.CreateToken(descriptor));
     }
 
-    public class RequestSizeHostFactory : WebApplicationFactory<Program> {
+    public class RequestSizeHostFactory : CompatibilityHostFactory {
         public IStreamQueryService StreamService { get; } = Substitute.For<IStreamQueryService>();
 
         public ITenantCommandService TenantCommandService { get; } = Substitute.For<ITenantCommandService>();

@@ -88,6 +88,7 @@ public sealed class AppHostSidecarArgumentParityTests
             eventStoreEnv["EventStore__Publisher__PubSubName"].ShouldBe("pubsub");
 
             IReadOnlyDictionary<string, object> adminEnv = await EvaluateEnvironmentAsync(builder, "eventstore-admin").ConfigureAwait(true);
+            adminEnv["AdminServer__Profile"].ShouldBe("Compatibility");
             adminEnv["AdminServer__StateStoreName"].ShouldBe("operational-statestore");
 
             IReadOnlyDictionary<string, object> tenantsEnv = await EvaluateEnvironmentAsync(builder, "tenants").ConfigureAwait(true);

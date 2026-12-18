@@ -819,7 +819,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
     /// Custom WebApplicationFactory that replaces DaprClient with a mock
     /// and uses a test authentication scheme so the host boots without DAPR sidecar.
     /// </summary>
-    public class AdminServerHostFactory : WebApplicationFactory<Program> {
+    public class AdminServerHostFactory : CompatibilityHostFactory {
         public IStreamQueryService StreamService { get; } = Substitute.For<IStreamQueryService>();
 
         public IBackupQueryService BackupQueryService { get; } = Substitute.For<IBackupQueryService>();
@@ -883,7 +883,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         }
     }
 
-    private sealed class ProductionAdminServerHostFactory : WebApplicationFactory<Program>
+    private sealed class ProductionAdminServerHostFactory : CompatibilityHostFactory
     {
         private readonly bool _openApiEnabled;
         private readonly string _environmentName;

@@ -94,6 +94,19 @@ public static class WorkloadAssertionEvaluator
             return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.OperationMissing);
         }
 
+        if (schemeName == EventStoreWorkloadOperations.AdminReadyScheme
+            && (validated.FindAll("aud").Select(c => c.Value).ToArray() is not ["eventstore"]
+                || validated.FindAll(EventStoreWorkloadAuthenticationDefaults.OperationClaimType)
+                    .Select(c => c.Value).ToArray() is not [EventStoreWorkloadOperations.AdminReady]
+                || expiresAt <= now.ToUnixTimeSeconds() || issuedAt > now.ToUnixTimeSeconds()
+                || validated.Claims.Any(c => c.Type.StartsWith(EventStoreWorkloadAuthenticationDefaults.BindingClaimPrefix, StringComparison.Ordinal)
+                    || c.Type is "global_admin" or "tenant_id" or "tenants" or "tid" or "domains" or "permissions"
+                        or HumanClaimsNormalization.TenantClaimType or HumanClaimsNormalization.DomainClaimType
+                        or JwtBearerAuthenticationContract.HumanPermissionClaimType)))
+        {
+            return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.AssertionInvalid);
+        }
+
         var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (IGrouping<string, Claim> binding in validated.Claims
             .Where(static claim => claim.Type.StartsWith(EventStoreWorkloadAuthenticationDefaults.BindingClaimPrefix, StringComparison.Ordinal))

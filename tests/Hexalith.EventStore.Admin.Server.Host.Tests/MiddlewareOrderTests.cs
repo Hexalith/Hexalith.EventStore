@@ -401,7 +401,7 @@ public class MiddlewareOrderTests : IClassFixture<MiddlewareOrderTests.AuthTestF
     /// <summary>
     /// Factory that replaces the DAPR client and domain services with mocks for middleware verification.
     /// </summary>
-    public class AuthTestFactory : WebApplicationFactory<Program>
+    public class AuthTestFactory : CompatibilityHostFactory
     {
         /// <inheritdoc/>
         protected override void ConfigureWebHost(IWebHostBuilder builder)
