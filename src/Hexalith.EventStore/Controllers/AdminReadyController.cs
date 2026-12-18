@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.ServiceDefaults;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
@@ -10,7 +11,8 @@ namespace Hexalith.EventStore.Controllers;
 [ApiController]
 [ApiExplorerSettings(IgnoreApi = true)]
 [Authorize(Policy = EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme + ":" + EventStoreWorkloadOperations.AdminReady)]
-public sealed class AdminReadyController(OwnerReadinessObservation observation) : ControllerBase
+public sealed class AdminReadyController(
+    OwnerReadinessObservation observation, ITenantValidator tenants, IRbacValidator rbac) : ControllerBase
 {
     /// <summary>Returns status alone without probing or disclosing a dependency.</summary>
     [HttpGet("/internal/admin/v1/ready")]
@@ -23,6 +25,6 @@ public sealed class AdminReadyController(OwnerReadinessObservation observation) 
             return Results.StatusCode(400);
         }
 
-        return Results.StatusCode(observation.IsReady ? 200 : 503);
+        return Results.StatusCode(observation.IsReady && AdminActivityController.SupportsLocalRead(tenants, rbac) ? 200 : 503);
     }
 }

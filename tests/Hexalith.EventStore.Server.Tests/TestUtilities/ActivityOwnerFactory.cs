@@ -6,8 +6,6 @@ using System.Text;
 
 using Dapr.Client;
 
-using Hexalith.EventStore.ServiceDefaults.Authentication;
-
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -58,7 +56,7 @@ internal sealed class ActivityOwnerFactory(DaprClient state, Action<IServiceColl
 
     /// <summary>Issues a locally signed test bearer with explicit permissions and tenant restrictions.</summary>
     internal string Human(string subject = "alice", string tenant = "tenant-a", bool global = false,
-        string permission = AdminActivityRequest.Permission, string domain = "orders")
+        string permission = "admin:streams:activity:read", string domain = "orders")
         => Token("hexalith-eventstore", new()
         {
             ["sub"] = subject, ["global_admin"] = global, ["eventstore:tenant"] = tenant,

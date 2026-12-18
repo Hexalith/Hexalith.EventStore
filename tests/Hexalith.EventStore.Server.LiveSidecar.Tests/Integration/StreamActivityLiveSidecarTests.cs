@@ -16,12 +16,14 @@ using System.Text.Json;
 
 using Dapr;
 using Dapr.Actors;
+using Dapr.Actors.Client;
 using Dapr.Client;
 
 using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
+using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Commands;
@@ -32,16 +34,19 @@ using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Events;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Projections;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.Testing.Integration;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 using NSubstitute;
 
@@ -85,8 +90,31 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         byte[] before = await ReadBytesAsync();
         var rows = JsonSerializer.Deserialize<List<StreamSummary>>(before, _json).ShouldNotBeNull();
         rows.Count.ShouldBe(3);
-        await using var owner = new ActivityOwnerFactory(state, services =>
+        // Record attempts before transport, including when there is no sidecar to emit metrics.
+        // Only the verified strong read is forwarded. Readback above uses the fixture client directly.
+        using DaprClient observed = Substitute.For<DaprClient>();
+        observed.JsonSerializerOptions.Returns(state.JsonSerializerOptions);
+        observed.GetByteStateAsync(Store, StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong,
+            cancellationToken: Arg.Any<CancellationToken>()).Returns(call => state.GetByteStateAsync(
+                Store, StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong,
+                cancellationToken: call.Arg<CancellationToken>()));
+        Type[] protectedServices =
+        [
+            typeof(IActorProxyFactory), typeof(IStreamActivityTracker), typeof(IProjectionRebuildOrchestrator),
+            typeof(INamedProjectionCatalogRefresher), typeof(IIdempotencyAdmissionCoordinator),
+            typeof(IIdentityAdmissionSigner), typeof(ITrustedEffectAuditSink), typeof(IProjectionDeliveryRetryScheduler),
+            typeof(IProjectionActivationOutbox),
+        ];
+        var observers = protectedServices.ToDictionary(type => type, type => Substitute.For([type], []));
+        var ownerIssuer = Substitute.For<IWorkloadAssertionIssuer>();
+        // Hold both app clocks steady so periodic projection scans cannot run during the outage.
+        // The real sidecar and the HTTP cancellation deadlines still use wall time.
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var owner = new ActivityOwnerFactory(observed, services =>
         {
+            services.AddSingleton<TimeProvider>(clock);
+            foreach (var (type, observer) in observers) services.AddSingleton(type, observer);
+            services.AddSingleton(ownerIssuer);
             // Simulate an existing healthy dependency without probing the state store.
             services.Configure<HealthCheckServiceOptions>(checks => checks.Registrations.Clear());
             services.AddHealthChecks().AddCheck("fixture", () => HealthCheckResult.Healthy(), tags: ["ready"]);
@@ -94,6 +122,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         int port = new Uri(fixture.DaprHttpEndpoint).Port;
         string sidecarToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         using var channel = new ActivityAppChannel(owner, port, sidecarToken);
+        var issuer = Substitute.For<IWorkloadAssertionIssuer>();
         await using var host = new WebApplicationFactory<admin::Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
@@ -103,24 +132,66 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
                     ["DAPR_HTTP_PORT"] = port.ToString(CultureInfo.InvariantCulture),
                     ["DAPR_API_TOKEN"] = sidecarToken,
                 }));
-            builder.ConfigureServices(services => services.AddKeyedSingleton<HttpMessageHandler>(
-                "eventstore-admin-local-sidecar", channel));
+            builder.ConfigureServices(services =>
+            {
+                services.AddSingleton<TimeProvider>(clock);
+                services.AddKeyedSingleton<HttpMessageHandler>("eventstore-admin-local-sidecar", channel);
+                services.AddSingleton<JwtWorkloadAssertionIssuer>();
+                services.AddSingleton<IWorkloadAssertionIssuer>(provider =>
+                {
+                    var real = provider.GetRequiredService<JwtWorkloadAssertionIssuer>();
+                    issuer.IssueAsync(Arg.Any<WorkloadAssertionRequest>(), Arg.Any<CancellationToken>())
+                        .Returns(call => real.IssueAsync(call.Arg<WorkloadAssertionRequest>(), call.Arg<CancellationToken>()));
+                    return issuer;
+                });
+            });
         });
         using HttpClient client = host.CreateClient();
         using HttpClient receiver = owner.CreateClient();
+        var registrations = host.Services.GetRequiredService<IServiceProviderIsService>();
+        foreach (Type type in protectedServices.Append(typeof(DaprClient)).Append(typeof(IConsistencyCommandService))
+            .Append(typeof(IProjectionCommandService)).Append(typeof(IStorageCommandService)))
+        {
+            registrations.IsService(type).ShouldBeFalse(type.Name);
+        }
+
+        void AssertReadOnly(int reads)
+        {
+            foreach (var (type, observer) in observers)
+            {
+                observer.ReceivedCalls().Select(call => call.GetMethodInfo().Name).ShouldBeEmpty(type.Name);
+            }
+            ownerIssuer.ReceivedCalls().ShouldBeEmpty();
+            issuer.ReceivedCalls().Count().ShouldBe(2); // Only the two Admin readiness probes.
+            var calls = observed.ReceivedCalls().Select(call => call.GetMethodInfo().Name)
+                .Where(name => name is not (nameof(DaprClient.GetConfiguration) or "get_JsonSerializerOptions"));
+            calls.ShouldBe(Enumerable.Repeat(nameof(DaprClient.GetByteStateAsync), reads));
+        }
+
         var attempts = await fixture.CaptureNativeAttemptsAsync();
         (await client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
         (await receiver.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
         (await client.GetAsync("/ready", ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
         (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(permission: "query:read", domain: "counter"));
+        (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         channel.Calls.ShouldBe(0);
+        AssertReadOnly(0);
         (await ReadBytesAsync()).ShouldBe(before);
         client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(domain: "counter"));
-        var result = (await client.GetFromJsonAsync<StreamActivityPage>(path, ct)).ShouldNotBeNull();
-        result.TotalCount.ShouldBe(2);
-        result.Items.Select(x => x.AggregateId).Order(StringComparer.Ordinal).ShouldBe(["Case", "case"]);
-        foreach (StreamActivity item in result.Items)
+        const string paged = path + "&count=1";
+        var first = (await client.GetFromJsonAsync<StreamActivityPage>(paged, ct)).ShouldNotBeNull();
+        first.TotalCount.ShouldBe(2);
+        var second = (await client.GetFromJsonAsync<StreamActivityPage>(
+            paged + "&continuationToken=" + first.ContinuationToken.ShouldNotBeNull(), ct)).ShouldNotBeNull();
+        second.TotalCount.ShouldBe(2);
+        second.ContinuationToken.ShouldBeNull();
+        StreamActivity[] selected = [first.Items.Single(), second.Items.Single()];
+        selected.Select(x => x.AggregateId).ShouldBe(rows.Where(x => x.TenantId == "tenant-a").Select(x => x.AggregateId));
+        selected.Select(x => x.AggregateId).Order(StringComparer.Ordinal).ShouldBe(["Case", "case"]);
+        foreach (StreamActivity item in selected)
         {
+            item.TenantId.ShouldBe("tenant-a");
             StreamSummary saved = rows.Single(x => x.TenantId == "tenant-a" && x.AggregateId == item.AggregateId);
             item.CommittedPosition.ShouldBe(saved.LastEventSequence);
             item.LastActivityUtc.ShouldBe(saved.LastActivityUtc);
@@ -128,7 +199,8 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         (await ReadBytesAsync()).ShouldBe(before);
         string allPath = path.Replace("TENANT-A", "ALL", StringComparison.Ordinal);
         (await client.GetAsync(allPath, ct)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
-        channel.Calls.ShouldBe(1);
+        channel.Calls.ShouldBe(2);
+        AssertReadOnly(2);
         (await ReadBytesAsync()).ShouldBe(before);
         // Bypass Admin admission while retaining the sidecar channel and a valid human for the wrong tenant.
         using var direct = new HttpClient(channel, disposeHandler: false)
@@ -138,7 +210,8 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         direct.DefaultRequestHeaders.Add("dapr-api-token", sidecarToken);
         direct.DefaultRequestHeaders.Authorization = client.DefaultRequestHeaders.Authorization;
         (await direct.GetAsync("streams/activity?tenantId=all", ct)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
-        channel.Calls.ShouldBe(2);
+        channel.Calls.ShouldBe(3);
+        AssertReadOnly(2);
         (await ReadBytesAsync()).ShouldBe(before);
 
         client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(tenant: "all", domain: "counter"));
@@ -147,6 +220,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         literal.Items.Single().TenantId.ShouldBe("all");
         literal.Items.Single().AggregateId.ShouldBe("outside");
         literal.Items.Single().CommittedPosition.ShouldBe(rows.Single(row => row.TenantId == "all").LastEventSequence);
+        AssertReadOnly(3);
         client.DefaultRequestHeaders.Authorization = new("Bearer", owner.Human(domain: "counter"));
         (await ReadBytesAsync()).ShouldBe(before);
         var delta = DaprTestContainerFixture.NativeAttemptDelta(attempts, await fixture.CaptureNativeAttemptsAsync());
@@ -157,8 +231,12 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
 
         await fixture.StopPrimaryHostAndSidecarAsync();
         (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
-        channel.Calls.ShouldBe(4);
+        channel.Calls.ShouldBe(5);
+        AssertReadOnly(4);
         await fixture.RestartHostAndSidecarAsync();
+        state = fixture.Services.GetRequiredService<DaprClient>();
+        (await client.GetAsync(path, ct)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        AssertReadOnly(5);
         (await ReadBytesAsync()).ShouldBe(before);
     }
 

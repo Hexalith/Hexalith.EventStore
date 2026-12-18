@@ -56,10 +56,10 @@ public sealed record AdminActivityRequest(
                 || pair.Key is not ("tenantId" or "domain" or "count" or "continuationToken"))
             || !TenantCanonicalizer.TryCanonicalize(query["tenantId"].FirstOrDefault(), out string tenant)
             || (domain is not null && !TryNormalizeDomain(tenant, domain, out domain))
-            || (query.ContainsKey("count") && (!int.TryParse(query["count"], NumberStyles.None,
+            || (query.ContainsKey("count") && (!query["count"][0]!.All(char.IsAsciiDigit)
+                || !int.TryParse(query["count"], NumberStyles.None,
                 CultureInfo.InvariantCulture, out count) || count is < 1 or > 100))
-            || (cursor is not null && (cursor.Length > QueryPolicyLimits.MaxCursorLength
-                || !cursor.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))))
+            || (cursor is not null && !IsCursorFormatValid(cursor)))
         {
             return StatusCodes.Status400BadRequest;
         }
@@ -74,6 +74,11 @@ public sealed record AdminActivityRequest(
         selection = new(tenant, domain, count, cursor, authority);
         return 0;
     }
+
+    /// <summary>Checks the opaque unpadded base64url representation. Only the owner authenticates the cursor.</summary>
+    internal static bool IsCursorFormatValid(string cursor)
+        => cursor.Length is > 0 and <= QueryPolicyLimits.MaxCursorLength && cursor.Length % 4 != 1
+            && cursor.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     private static bool TryNormalizeDomain(string tenant, string value, [NotNullWhen(true)] out string? domain)
     {

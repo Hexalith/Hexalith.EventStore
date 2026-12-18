@@ -79,8 +79,8 @@ public static class EventStoreServiceCollectionExtensions {
 
         const string HexalithPolicyScheme = "Hexalith";
 
-        // Composite policy scheme (FR28): a request presenting a workload assertion is authenticated only by the
-        // DaprInternal workload scheme — the Dapr app-channel token plus a short-lived assertion from the trusted
+        // Composite policy scheme (FR28): workload assertions use the endpoint's workload scheme
+        // (Admin readiness or DaprInternal) — the Dapr app-channel token plus a short-lived assertion from the trusted
         // JWT issuer naming an allow-listed caller and its granted operations. Except at the retired channel-only
         // callback, a sidecar channel token selects its own scheme only when no bearer token is present;
         // a valid channel token proves the channel, never a workload or human authority. The plaintext
@@ -99,6 +99,13 @@ public static class EventStoreServiceCollectionExtensions {
                     if (ProjectionNotificationEndpointExtensions.IsRetiredProjectionNotificationRequest(context))
                     {
                         return EventStoreWorkloadAuthenticationDefaults.SidecarChannelScheme;
+                    }
+
+                    // The limiter runs before endpoint authorization. Authenticate the mapped readiness
+                    // operation with its own narrow caller policy even when DaprInternal has no callers.
+                    if (EventStoreRateLimitPartition.IsAdminReady(context))
+                    {
+                        return EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme;
                     }
 
                     return context.Request.Headers.ContainsKey(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName)
@@ -248,28 +255,28 @@ public static class EventStoreServiceCollectionExtensions {
             // Per-tenant limiter; verified internal callers have separate bounded partitions because they carry
             // no human tenant claim. Unverified traffic remains in the anonymous partition.
             // Exemptions have a separate cache-key namespace from all caller-derived identities.
-            var tenantLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context =>
+            var tenantLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, bool AdminReady, string Identity)>(context =>
             {
                 // Health endpoints must never be rate limited (H2)
                 string path = context.Request.Path.Value ?? string.Empty;
                 if (path.Equals("/health", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/alive", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/ready", StringComparison.OrdinalIgnoreCase)) {
-                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__health"));
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, AdminReady: false, Identity: "__health"));
                 }
 
                 // Channel-verified deliveries to the retired projection callback must not become retryable
                 // or consume the shared sidecar quota; unauthenticated traffic remains in the anonymous bucket.
                 if (EventStoreRateLimitPartition.IsVerifiedRetiredProjectionNotification(context))
                 {
-                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__retired_projection_notification"));
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, AdminReady: false, Identity: "__retired_projection_notification"));
                 }
 
-                // Use eventstore:tenant claim set by EventStoreClaimsTransformation (H1), then verified internal identity.
+                // Activity requests select one authorized tenant. Other human routes retain their claim partition.
                 string? actorPartition = EventStoreRateLimitPartition.ResolveActorPartition(context);
                 string tenantId = actorPartition
                     ?? context.GetEndpoint()?.Metadata.GetMetadata<WorkloadAuthorityEndpointMetadata>()?.Partition
-                    ?? context.User?.FindFirst("eventstore:tenant")?.Value
+                    ?? EventStoreRateLimitPartition.ResolveHumanTenant(context)
                     ?? EventStoreRateLimitPartition.ResolveTenantPartition(context.User)
                     ?? EventStoreRateLimitPartition.ResolveInternalPartition(context.User)
                     ?? "anonymous";
@@ -286,8 +293,9 @@ public static class EventStoreServiceCollectionExtensions {
                     ? tenantLimit
                     : rateLimitOptions.PermitLimit;
 
-                // Keep raw configuration lookup identities, but never let public claims alias an actor's cache key.
-                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorPartition is not null, Identity: tenantId), _ =>
+                // Keep raw configuration lookups while isolating actor and readiness quotas from human claims.
+                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorPartition is not null,
+                    AdminReady: EventStoreRateLimitPartition.IsVerifiedAdminReady(context), Identity: tenantId), _ =>
                     new SlidingWindowRateLimiterOptions {
                         PermitLimit = permitLimit,
                         Window = TimeSpan.FromSeconds(rateLimitOptions.WindowSeconds),
@@ -298,19 +306,19 @@ public static class EventStoreServiceCollectionExtensions {
             });
 
             // Per-consumer limiter keyed by human JWT subject or verified workload identity.
-            var consumerLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, string Identity)>(context =>
+            var consumerLimiter = PartitionedRateLimiter.Create<HttpContext, (bool Exempt, bool Actor, bool AdminReady, string Identity)>(context =>
             {
                 // Health endpoints must never be rate limited (same exemption as per-tenant)
                 string path = context.Request.Path.Value ?? string.Empty;
                 if (path.Equals("/health", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/alive", StringComparison.OrdinalIgnoreCase) ||
                     path.Equals("/ready", StringComparison.OrdinalIgnoreCase)) {
-                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__health"));
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, AdminReady: false, Identity: "__health"));
                 }
 
                 if (EventStoreRateLimitPartition.IsVerifiedRetiredProjectionNotification(context))
                 {
-                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, Identity: "__retired_projection_notification"));
+                    return RateLimitPartition.GetNoLimiter((Exempt: true, Actor: false, AdminReady: false, Identity: "__retired_projection_notification"));
                 }
 
                 // Human consumer identity comes from JWT "sub"; verified internal identities have their own
@@ -331,7 +339,8 @@ public static class EventStoreServiceCollectionExtensions {
                     ? consumerLimit
                     : rateLimitOptions.ConsumerPermitLimit;
 
-                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorPartition is not null, Identity: consumerId), _ =>
+                return RateLimitPartition.GetSlidingWindowLimiter((Exempt: false, Actor: actorPartition is not null,
+                    AdminReady: EventStoreRateLimitPartition.IsVerifiedAdminReady(context), Identity: consumerId), _ =>
                     new SlidingWindowRateLimiterOptions {
                         PermitLimit = permitLimit,
                         Window = TimeSpan.FromSeconds(rateLimitOptions.ConsumerWindowSeconds),
@@ -349,6 +358,13 @@ public static class EventStoreServiceCollectionExtensions {
             rateLimiterOptions.GlobalLimiter = PartitionedRateLimiter.CreateChained(tenantLimiter, consumerLimiter);
 
             rateLimiterOptions.OnRejected = async (context, cancellationToken) => {
+                if (EventStoreRateLimitPartition.IsAdminReady(context.HttpContext))
+                {
+                    context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    context.HttpContext.Response.Headers.CacheControl = "no-store";
+                    return;
+                }
+
                 // H10: Wrap entire OnRejected body in try/catch for resilience
                 try {
                     IOptionsMonitor<RateLimitingOptions> optionsMonitor = context.HttpContext.RequestServices.GetRequiredService<IOptionsMonitor<RateLimitingOptions>>();
@@ -357,7 +373,7 @@ public static class EventStoreServiceCollectionExtensions {
                     string correlationId = context.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString() ?? string.Empty;
                     string? actorPartition = EventStoreRateLimitPartition.ResolveActorPartition(context.HttpContext);
                     string tenantId = actorPartition
-                        ?? context.HttpContext.User?.FindFirst("eventstore:tenant")?.Value
+                        ?? EventStoreRateLimitPartition.ResolveHumanTenant(context.HttpContext)
                         ?? EventStoreRateLimitPartition.ResolveTenantPartition(context.HttpContext.User)
                         ?? context.HttpContext.Items["RequestTenantId"]?.ToString()
                         ?? EventStoreRateLimitPartition.ResolveInternalPartition(context.HttpContext.User)

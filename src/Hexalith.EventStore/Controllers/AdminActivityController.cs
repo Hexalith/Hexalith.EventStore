@@ -28,6 +28,10 @@ public sealed class AdminActivityController(
     IOptions<CommandStatusOptions> options, IDataProtectionProvider protection, TimeProvider time) : ControllerBase
 {
     private const string QueryType = "eventstore.admin.streams.activity.v1";
+    private const int MaximumEntries = 1000;
+    // At most 64 + 64 + 256 ASCII identity characters, plus JSON keys, two Int64s, UTC and status.
+    // The compact producer representation fits in 1 KiB per entry including delimiters.
+    private const int MaximumWindowBytes = MaximumEntries * 1024 + 2;
     private readonly QueryCursorCodec _codec = new(protection, QueryType);
 
     /// <summary>Returns one authorized page without modifying the index or consulting actors.</summary>
@@ -60,7 +64,7 @@ public sealed class AdminActivityController(
         }
 
         // A deployment requiring actor decisions cannot authorize this local-only read.
-        if (tenants is ActorTenantValidator || rbac is ActorRbacValidator)
+        if (!SupportsLocalRead(tenants, rbac))
         {
             return StatusCode(503);
         }
@@ -91,6 +95,10 @@ public sealed class AdminActivityController(
             return StatusCode(503);
         }
     }
+
+    /// <summary>Checks the selected validators without running a tenant decision or contacting an actor.</summary>
+    internal static bool SupportsLocalRead(ITenantValidator tenants, IRbacValidator rbac)
+        => tenants is not ActorTenantValidator && rbac is not ActorRbacValidator;
 
     private string BuildScope(AdminActivityRequest request)
     {
@@ -128,13 +136,45 @@ public sealed class AdminActivityController(
         }
     }
 
+    private static List<StreamSummary>? ReadWindow(ReadOnlySpan<byte> bytes, JsonSerializerOptions json, CancellationToken ct)
+    {
+        if (bytes.IsEmpty || bytes.Length > MaximumWindowBytes)
+        {
+            return null;
+        }
+
+        var reader = new Utf8JsonReader(bytes);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+        {
+            return null;
+        }
+
+        // Keep the producer's naming and converters, but never resolve conflicting evidence by field order.
+        var strict = new JsonSerializerOptions(json) { AllowDuplicateProperties = false };
+        List<StreamSummary> window = [];
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (window.Count == MaximumEntries || reader.TokenType != JsonTokenType.StartObject
+                || JsonSerializer.Deserialize<StreamSummary>(ref reader, strict) is not { } entry)
+            {
+                return null;
+            }
+
+            window.Add(entry);
+        }
+
+        return window.Count > 0 && reader.TokenType == JsonTokenType.EndArray && !reader.Read() ? window : null;
+    }
+
     private async Task<StreamActivityPage?> ReadPageAsync(
         AdminActivityRequest request, string scope, ActivityCursor? cursor, CancellationToken ct)
     {
-        List<StreamSummary>? window = await dapr.GetStateAsync<List<StreamSummary>>(
+        ReadOnlyMemory<byte> bytes = await dapr.GetByteStateAsync(
             options.Value.StateStoreName, StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong,
             cancellationToken: ct).WaitAsync(ct).ConfigureAwait(false);
-        if (window is not { Count: > 0 and <= 1000 })
+        List<StreamSummary>? window = ReadWindow(bytes.Span, dapr.JsonSerializerOptions, ct);
+        if (window is null)
         {
             return null;
         }
@@ -196,7 +236,8 @@ public sealed class AdminActivityController(
 
         ct.ThrowIfCancellationRequested();
         return page.All(row => request.Includes(row.TenantId, row.Domain) && row.IsValid(watermark))
-            ? new StreamActivityPage(page, matches.Count, next, true, observed, watermark, status, age)
+            ? new StreamActivityPage(page, matches.Count, next, true, observed, status,
+                StreamActivityPage.AgeUpperBound(observed, watermark))
             : null;
     }
 }

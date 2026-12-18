@@ -1,11 +1,11 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Server.Host.Middleware;
-using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.WebUtilities;
@@ -93,6 +93,12 @@ internal sealed class ActivityInvocation(
                 deadline.Token).ConfigureAwait(false);
             if (response.StatusCode != HttpStatusCode.OK)
             {
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    CopyRetryAfter(response.Headers, context.Response);
+                    return Failure(context, StatusCodes.Status429TooManyRequests);
+                }
+
                 return Failure(context, (int)response.StatusCode switch
                 {
                     400 or 401 or 403 => (int)response.StatusCode,
@@ -101,7 +107,7 @@ internal sealed class ActivityInvocation(
                 });
             }
 
-            if (response.Content.Headers.ContentType?.MediaType != "application/json")
+            if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
             {
                 return Failure(context, 502);
             }
@@ -120,25 +126,43 @@ internal sealed class ActivityInvocation(
         }
         catch (Exception ex) when (!context.RequestAborted.IsCancellationRequested)
         {
-            return Failure(context, ex is JsonException or HttpRequestException
-                { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded } ? 502 : 503);
+            return Failure(context, IsMalformedResponse(ex) ? 502 : 503);
         }
     }
+
+    private void CopyRetryAfter(HttpResponseHeaders headers, HttpResponse response)
+    {
+        // Accept a single delay or HTTP date. Emit only a bounded delay, never raw owner headers.
+        if (headers.NonValidated.TryGetValues("Retry-After", out var values) && values.Count == 1
+            && RetryConditionHeaderValue.TryParse(values.Single(), out var retry))
+        {
+            TimeSpan? delay = retry.Delta ?? (retry.Date - time.GetUtcNow());
+            if (delay is { TotalSeconds: >= 0 and <= 86_400 } safe)
+            {
+                response.Headers.RetryAfter = Math.Ceiling(safe.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+            }
+        }
+    }
+
+    private static bool IsMalformedResponse(Exception error)
+        => error is JsonException
+            or HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded
+                or HttpRequestError.InvalidResponse or HttpRequestError.ResponseEnded }
+            or HttpIOException { HttpRequestError: HttpRequestError.InvalidResponse or HttpRequestError.ResponseEnded }
+            or HttpRequestException { InnerException: HttpIOException
+                { HttpRequestError: HttpRequestError.InvalidResponse or HttpRequestError.ResponseEnded } };
 
     private static bool IsValid(StreamActivityPage page, AdminActivityRequest request, DateTimeOffset now)
     {
         if (!page.PartialCoverage || page.TotalCount is < 0 or > 1000
             || page.Items.Count > Math.Min(page.TotalCount, request.Count)
-            || page.ObservedAtUtc.Offset != TimeSpan.Zero || page.WatermarkUtc.Offset != TimeSpan.Zero
+            || page.ObservedAtUtc.Offset != TimeSpan.Zero || !page.HasValidFreshness()
             || page.ObservedAtUtc > now || now - page.ObservedAtUtc > TimeSpan.FromSeconds(2)
-            || page.SourceAge != page.ObservedAtUtc - page.WatermarkUtc
-            || page.SourceStatus != StreamActivityPage.Classify(page.SourceAge)
             || (request.ContinuationToken is null && (page.Items.Count != Math.Min(page.TotalCount, request.Count)
                 || (page.ContinuationToken is null) != (page.Items.Count == page.TotalCount)))
             || (page.ContinuationToken is { } cursor && (page.Items.Count != request.Count
                 || page.TotalCount <= request.Count || cursor == request.ContinuationToken
-                || cursor.Length is 0 or > QueryPolicyLimits.MaxCursorLength
-                || !cursor.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))))
+                || !AdminActivityRequest.IsCursorFormatValid(cursor))))
         {
             return false;
         }
@@ -147,7 +171,8 @@ internal sealed class ActivityInvocation(
         StreamActivity? previous = null;
         foreach (StreamActivity item in page.Items)
         {
-            if (item is null || !item.IsValid(page.WatermarkUtc) || !request.Includes(item.TenantId, item.Domain)
+            if (item is null || !item.IsValid(page.ObservedAtUtc) || !request.Includes(item.TenantId, item.Domain)
+                || StreamActivityPage.AgeUpperBound(page.ObservedAtUtc, item.LastActivityUtc) < page.SourceAgeUpperBound
                 || !seen.Add((item.Domain, item.AggregateId)) || (previous is not null && StreamActivity.Compare(previous, item) >= 0))
             {
                 return false;

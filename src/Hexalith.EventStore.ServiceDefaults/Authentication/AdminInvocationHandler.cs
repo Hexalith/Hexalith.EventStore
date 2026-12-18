@@ -22,7 +22,8 @@ internal sealed class AdminInvocationHandler : DelegatingHandler
     /// <summary>Leaves the client unavailable when either injected sidecar setting is missing or invalid.</summary>
     internal static HttpClient CreateClient(IConfiguration configuration, IWorkloadAssertionIssuer issuer, HttpMessageHandler transport)
     {
-        if (!int.TryParse(configuration["DAPR_HTTP_PORT"], NumberStyles.None, CultureInfo.InvariantCulture, out int port)
+        if (configuration["DAPR_HTTP_PORT"] is not { Length: > 0 } rawPort || !rawPort.All(char.IsAsciiDigit)
+            || !int.TryParse(rawPort, NumberStyles.None, CultureInfo.InvariantCulture, out int port)
             || port is < 1 or > 65535 || configuration["DAPR_API_TOKEN"] is not { Length: > 0 } token
             || token.Any(c => c is < '!' or > '~' or ','))
         {

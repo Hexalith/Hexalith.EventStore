@@ -5,14 +5,27 @@ namespace Hexalith.EventStore.ServiceDefaults;
 /// <summary>Latest local ready probe outcome. Reading it never executes a dependency check.</summary>
 public sealed class OwnerReadinessObservation(TimeProvider time)
 {
+    private readonly Lock _gate = new();
+    private long _sequence;
+    private long _published;
     private long _healthyAt;
 
     /// <summary>Captures only status and observation time, never individual check details.</summary>
     public void Capture(HealthReport report)
     {
         ArgumentNullException.ThrowIfNull(report);
-        Interlocked.Exchange(ref _healthyAt, report.Entries.Count > 0 && report.Status == HealthStatus.Healthy
-            ? time.GetUtcNow().UtcTicks : 0L);
+        long sequence = Interlocked.Increment(ref _sequence);
+        long healthyAt = report.Entries.Count > 0 && report.Status == HealthStatus.Healthy
+            ? time.GetUtcNow().UtcTicks : 0L;
+        // Concurrent /ready writers can finish out of order, including during clock sampling.
+        lock (_gate)
+        {
+            if (sequence > _published)
+            {
+                _published = sequence;
+                Interlocked.Exchange(ref _healthyAt, healthyAt);
+            }
+        }
     }
 
     /// <summary>Allows up to three ten-second probe intervals before failing closed.</summary>

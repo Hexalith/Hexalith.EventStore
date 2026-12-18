@@ -101,6 +101,32 @@ default deny. Activity requires a human access token and an explicit tenant.
 Readiness requires a separate workload assertion. The local AppHost explicitly
 selects `AdminServer:Profile=Compatibility` for the existing state-backed API.
 
+Admin defaults to `AdminServer:Profile=InvocationOnly`. Clients that expect
+`PagedResult<StreamSummary>` or request 1,000 rows must explicitly retain
+`Compatibility` until they migrate. Deploy the new owner and Admin response
+contract together. Remove both `AdminServer:StateStoreName` and
+`AdminServer:EventStoreDaprHttpEndpoint` from invocation-only configuration.
+
+Call `GET /api/v1/admin/streams/GetRecentlyActiveStreams` with one explicit
+`tenantId`, even for global administrators. A tenant named `all` selects
+only that tenant. The optional `domain` narrows the selection. The new
+`StreamActivityPage` defaults to 50 items and accepts `count` from 1 to 100.
+On HTTP 429, Admin returns sanitized details and forwards valid retry delays
+of up to 24 hours as whole seconds in `Retry-After`.
+
+For the next page, send `continuationToken` with the same authority, tenant,
+domain and count within five minutes of the first observation. Stop when the
+token is null. Each page reads the latest bounded window, so `totalCount`
+reflects that observation. An update can move an unseen stream ahead of the
+cursor. Start a fresh traversal to see recent changes.
+
+The invocation-only page reports `observedAtUtc`, `sourceStatus` and
+`sourceAgeUpperBound`. The owner uses the newest verified activity internally.
+The upper bound is five minutes for current data. For stale data it measures
+from the start of the source UTC hour, capped at 24 hours. Only authorized
+rows carry exact activity times. Admin readiness returns 503 when tenant or
+resource authorization would require an actor call.
+
 Story 5.8 should replay topology comparisons against the delta and the final
 render. Story 5.7 should verify loaded receiver policy, cold start, replacement,
 database isolation and persisted effects on the hosted profile. The

@@ -3,15 +3,40 @@ using System.Security.Cryptography;
 using System.Text;
 
 using Hexalith.EventStore.Authentication;
+using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
 
 namespace Hexalith.EventStore.Extensions;
 
 /// <summary>Separates verified internal traffic from unauthenticated traffic without relaxing either quota.</summary>
 internal static class EventStoreRateLimitPartition {
+    /// <summary>Identifies the mapped status-only operation before endpoint authorization.</summary>
+    internal static bool IsAdminReady(HttpContext context)
+        => context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
+            ?.ControllerTypeInfo.AsType() == typeof(AdminReadyController);
+
+    /// <summary>Separates verified readiness from general traffic with the same textual consumer ID.</summary>
+    internal static bool IsVerifiedAdminReady(HttpContext context)
+        => IsAdminReady(context) && context.User.Identity is
+            { IsAuthenticated: true, AuthenticationType: EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme };
+
+    /// <summary>Uses the authorized activity selection for both accounting and rejection diagnostics.</summary>
+    internal static string? ResolveHumanTenant(HttpContext context)
+    {
+        if (context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
+            ?.ControllerTypeInfo.AsType() == typeof(AdminActivityController))
+        {
+            _ = AdminActivityRequest.Admit(context, out var selection);
+            return selection?.TenantId ?? "anonymous";
+        }
+
+        return context.User?.FindFirst("eventstore:tenant")?.Value;
+    }
+
     /// <summary>Determines whether the routed request is a channel-verified delivery to the retired projection callback.</summary>
     /// <param name="context">The routed request, before authorization middleware runs.</param>
     /// <returns><see langword="true"/> when the request targets the exact retired action with a valid app-channel token and no conflicting credentials; otherwise, <see langword="false"/>.</returns>
@@ -96,7 +121,8 @@ internal static class EventStoreRateLimitPartition {
                 continue;
             }
 
-            if (string.Equals(identity.AuthenticationType, DaprInternalAuthenticationOptions.SchemeName, StringComparison.Ordinal)) {
+            if (identity.AuthenticationType is DaprInternalAuthenticationOptions.SchemeName
+                or EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme) {
                 string? caller = identity.FindFirst(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)?.Value;
                 string? subject = identity.FindFirst(ClaimTypes.NameIdentifier)?.Value;
                 if (!string.IsNullOrWhiteSpace(caller) && (subject is null || string.Equals(subject, "workload:" + caller, StringComparison.Ordinal))) {
