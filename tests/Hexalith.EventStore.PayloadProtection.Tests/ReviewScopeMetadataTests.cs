@@ -45,7 +45,10 @@ public sealed class ReviewScopeMetadataTests
         for (int index = 0; index <= TestBound; index++)
         {
             var identity = new AggregateIdentity("tenant-a", "parties", index.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            using (operations.Begin(identity)) { }
+            // Dispose queues cleanup. Exercise distinct scopes without saturating the active-operation limit.
+            var operation = operations.Begin(identity);
+            operation.Dispose();
+            await operation.Cleared.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             var transientKey = key with { ScopeDigest = PayloadProtectionStateKeys.ScopeDigest(identity) };
             using var read = await cache.GetAsync(transientKey, _ => ValueTask.FromResult(PayloadKeyResolution.Success(new byte[32])));
             read.Reason.ShouldBeNull();
