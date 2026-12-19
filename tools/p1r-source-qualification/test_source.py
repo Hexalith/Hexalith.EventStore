@@ -1,7 +1,6 @@
 """Fresh restore graph boundary checks without a package feed or Docker."""
 
 import copy
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,32 +10,48 @@ import source
 
 
 class FrozenProjectsTreeTests(unittest.TestCase):
-    def test_only_the_two_successor_gitlinks_may_differ(self):
-        prior = dict.fromkeys(source.ROOTS + tuple(source.SUCCESSOR_GITLINKS) + (
-            "references/Hexalith.Conversations", "references/Hexalith.EventStore.PackageMode",
-        ), "a" * 40)
-        preflight = {"projectsRevision": "d826a810763d9f31040605681a64887596254863", "rootGitlinks": prior}
+    def test_exact_14_frozen_887e17f4_gitlinks_and_option_a_pair(self):
+        expected = {
+            "references/Hexalith.AI.Tools": "4e885f780c8d92f15704085239274930107736fd",
+            "references/Hexalith.Builds": "3dd0b2970434a6a6735e341c42f008a3eb5db688",
+            "references/Hexalith.CiCd": "81f60d66cf0cdda1a2608807a3ed5c4a2fe6c591",
+            "references/Hexalith.Commons": "a9ed250c40d954ef4838f28ddd230fe18d95e3f9",
+            "references/Hexalith.Conversations": "e9f72f13f93c3f99af68f2cf51136639aec1ceb3",
+            "references/Hexalith.EventStore": "23acd54c4203144349dd2f1420439092823d0eb9",
+            "references/Hexalith.EventStore.PackageMode": "dd6675c3b4fb612bd29273fde91205a95ca1d435",
+            "references/Hexalith.Folders": "78c66f3f5ac1477f721505decad3fcc6621f6baa",
+            "references/Hexalith.FrontComposer": "850f1419421b5519682ff8b71908c22297c27cf8",
+            "references/Hexalith.McpCli": "29248dcc8aaa0999dd2aa237e56ae671d3a20c78",
+            "references/Hexalith.Memories": "382b8dd12b8570301985ecdaf2bb403aeb6f9f83",
+            "references/Hexalith.Parties": "b4e11826781fced8192387e23324c55199dd2e59",
+            "references/Hexalith.Platform": "c65df3ffa1f4081c8135c20e871e4dd367913211",
+            "references/Hexalith.Tenants": "4266eee52d581045ac11b4fa8208b0baad817d3d",
+        }
+        self.assertEqual(len(expected), 14)
+        self.assertNotEqual(
+            expected["references/Hexalith.EventStore"],
+            expected["references/Hexalith.EventStore.PackageMode"],
+        )
         projects = Path("projects-object-source")
-        successor = prior | source.SUCCESSOR_GITLINKS
-        with patch.object(source, "git", return_value=json.dumps({"candidate": preflight})) as git, \
-                patch.object(source, "tree", return_value=successor) as tree:
-            self.assertEqual(source.frozen_projects_tree(projects), successor)
-            git.assert_called_once_with(projects, "show", f"{source.PREFLIGHT}:{source.PREFLIGHT_PATH}")
-            tree.assert_called_once_with(projects, "86e6c0f48c80ea1ec7e85860a69b2365a131aacc")
-            for path in successor:
+        with patch.object(source, "tree", return_value=dict(expected)) as tree:
+            self.assertEqual(source.frozen_projects_tree(projects), expected)
+            tree.assert_called_once_with(projects, "887e17f4e5f5f7250c9a469c6a713fec47d04c21")
+            for path in expected:
                 with self.subTest(path=path):
-                    tree.return_value = successor | {path: "b" * 40}
+                    tree.return_value = expected | {path: "b" * 40}
                     with self.assertRaisesRegex(ValueError, "frozen Projects root gitlinks"):
                         source.frozen_projects_tree(projects)
-            for drift in (successor | {"references/Hexalith.Other": "b" * 40},
-                          {key: value for key, value in successor.items() if not key.endswith(".PackageMode")}):
+            # Option A pair must stay exact: equating PackageMode to source EventStore is rejected.
+            tree.return_value = expected | {
+                "references/Hexalith.EventStore.PackageMode": expected["references/Hexalith.EventStore"],
+            }
+            with self.assertRaisesRegex(ValueError, "frozen Projects root gitlinks"):
+                source.frozen_projects_tree(projects)
+            for drift in (expected | {"references/Hexalith.Other": "b" * 40},
+                          {key: value for key, value in expected.items() if not key.endswith(".PackageMode")}):
                 tree.return_value = drift
                 with self.assertRaisesRegex(ValueError, "frozen Projects root gitlinks"):
                     source.frozen_projects_tree(projects)
-            preflight["projectsRevision"] = source.PROJECTS
-            git.return_value = json.dumps({"candidate": preflight})
-            with self.assertRaisesRegex(ValueError, "historical Projects preflight anchor"):
-                source.frozen_projects_tree(projects)
 
 
 class RestoreGraphTests(unittest.TestCase):

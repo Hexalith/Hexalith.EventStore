@@ -56,44 +56,56 @@ class ProvenanceTests(unittest.TestCase):
     def test_source_receipt_binds_the_frozen_successor(self):
         fixture = audit.HERE / "fixture.patch"
         receipt = {
-            "projectsRevision": "86e6c0f48c80ea1ec7e85860a69b2365a131aacc",
-            "eventStoreRevision": "a08ca16db0cd6dd8c372084019c69d2e997f6301", "dependencyMode": "source",
+            "projectsRevision": "887e17f4e5f5f7250c9a469c6a713fec47d04c21",
+            "eventStoreRevision": "23acd54c4203144349dd2f1420439092823d0eb9", "dependencyMode": "source",
             "rootGitlinks": {
-                "references/Hexalith.AI.Tools": "592c4e12b91e014676a06290f3c426a29196a743",
-                "references/Hexalith.Builds": "d7dac1562a8c637b8ec7cb48666c4b2bf4f0a785",
-                "references/Hexalith.CiCd": "e48c9e9337389de4e0c1be5215b2d90353adf443",
-                "references/Hexalith.Commons": "69948bfd6b1efbd2a1a06d797cd03c9ea80a98dd",
-                "references/Hexalith.Conversations": "43faacab14e05a4bd73a948a50e4e53d1210e4c4",
-                "references/Hexalith.EventStore": "a08ca16db0cd6dd8c372084019c69d2e997f6301",
-                "references/Hexalith.EventStore.PackageMode": "a08ca16db0cd6dd8c372084019c69d2e997f6301",
-                "references/Hexalith.Folders": "74b74eb7d49ce0d82a447ab751fda3da72afdd8e",
-                "references/Hexalith.FrontComposer": "6bcd004a65a90f51f23a99f73fc32264030f6777",
-                "references/Hexalith.McpCli": "14fd904c82d65a9730447525d7bac12bc7a0b983",
-                "references/Hexalith.Memories": "91c34b00488070067e7a0564e40f795248161408",
-                "references/Hexalith.Parties": "cc8a91e896a680cc1df8e24a8658277adbca8153",
-                "references/Hexalith.Platform": "21de2beb1fc2980813f5781ac5d3a0e530300ba3",
-                "references/Hexalith.Tenants": "c6c774f0a50bc096f496bd71a54f79cdb7476c97",
+                "references/Hexalith.AI.Tools": "4e885f780c8d92f15704085239274930107736fd",
+                "references/Hexalith.Builds": "3dd0b2970434a6a6735e341c42f008a3eb5db688",
+                "references/Hexalith.CiCd": "81f60d66cf0cdda1a2608807a3ed5c4a2fe6c591",
+                "references/Hexalith.Commons": "a9ed250c40d954ef4838f28ddd230fe18d95e3f9",
+                "references/Hexalith.Conversations": "e9f72f13f93c3f99af68f2cf51136639aec1ceb3",
+                "references/Hexalith.EventStore": "23acd54c4203144349dd2f1420439092823d0eb9",
+                "references/Hexalith.EventStore.PackageMode": "dd6675c3b4fb612bd29273fde91205a95ca1d435",
+                "references/Hexalith.Folders": "78c66f3f5ac1477f721505decad3fcc6621f6baa",
+                "references/Hexalith.FrontComposer": "850f1419421b5519682ff8b71908c22297c27cf8",
+                "references/Hexalith.McpCli": "29248dcc8aaa0999dd2aa237e56ae671d3a20c78",
+                "references/Hexalith.Memories": "382b8dd12b8570301985ecdaf2bb403aeb6f9f83",
+                "references/Hexalith.Parties": "b4e11826781fced8192387e23324c55199dd2e59",
+                "references/Hexalith.Platform": "c65df3ffa1f4081c8135c20e871e4dd367913211",
+                "references/Hexalith.Tenants": "4266eee52d581045ac11b4fa8208b0baad817d3d",
             },
-            "projectsBuilds": audit.PROJECTS_CATALOG,
-            "platformBuilds": {"revision": "b8ef4c255318e08d0d18515541ce93885983cb74",
-                               "sha256": "4448f2fdf4c5eb926f526749ee21d47269a721d04dadebdcf261579e65750379"},
-            "eventStoreNestedBuilds": audit.NESTED_BUILDS, "caseMapSha256": DIGEST,
+            "projectsBuilds": {"revision": "3dd0b2970434a6a6735e341c42f008a3eb5db688",
+                               "sha256": "fb977418ba62553584656ad71fb842a6c8685ee3a8bc0865b2308edf37b72b25",
+                               "runtime": "1.19.3"},
+            "platformBuilds": {"revision": "53b8ac80c4758a8df5f472be36ec87771a4a5cef",
+                               "sha256": "fb977418ba62553584656ad71fb842a6c8685ee3a8bc0865b2308edf37b72b25"},
+            "eventStoreNestedBuilds": "53b8ac80c4758a8df5f472be36ec87771a4a5cef", "caseMapSha256": DIGEST,
             "fixturePatchSha256": audit.digest(fixture), "predecessorPatchSha256": audit.PREDECESSOR_PATCH,
         }
         roots = (f"references/Hexalith.{name}" for name in ("EventStore", "Commons", "Tenants", "Builds"))
         receipt["materializedRoots"] = {key: receipt["rootGitlinks"][key] for key in roots}
+        self.assertIn(f'internal const string Revision = "{audit.EVENTSTORE}";', fixture.read_text(encoding="utf-8"))
         audit.check_source(receipt, DIGEST, fixture)
-        for field, key in (("rootGitlinks", "references/Hexalith.EventStore.PackageMode"),
+        for field, key in (("rootGitlinks", "references/Hexalith.EventStore"),
+                           ("rootGitlinks", "references/Hexalith.EventStore.PackageMode"),
+                           ("rootGitlinks", "references/Hexalith.Builds"),
                            ("rootGitlinks", "references/Hexalith.Platform"),
                            ("rootGitlinks", "references/Hexalith.FrontComposer"),
+                           ("projectsBuilds", "revision"), ("projectsBuilds", "sha256"), ("projectsBuilds", "runtime"),
                            ("platformBuilds", "revision"), ("platformBuilds", "sha256")):
             with self.subTest(field=field, key=key):
                 wrong = copy.deepcopy(receipt)
                 wrong[field][key] = "0" * len(wrong[field][key])
                 with self.assertRaises(audit.InvalidEvidence):
                     audit.check_source(wrong, DIGEST, fixture)
-        with self.assertRaisesRegex(audit.InvalidEvidence, "Wrong Projects checkout"):
-            audit.check_source(dict(receipt, projectsRevision="d826a810763d9f31040605681a64887596254863"), DIGEST, fixture)
+        equated = copy.deepcopy(receipt)
+        equated["rootGitlinks"]["references/Hexalith.EventStore.PackageMode"] = equated["eventStoreRevision"]
+        with self.assertRaisesRegex(audit.InvalidEvidence, "Projects root gitlinks differ"):
+            audit.check_source(equated, DIGEST, fixture)
+        for prior in ("86e6c0f48c80ea1ec7e85860a69b2365a131aacc", "d826a810763d9f31040605681a64887596254863"):
+            with self.subTest(prior=prior):
+                with self.assertRaisesRegex(audit.InvalidEvidence, "Wrong Projects checkout"):
+                    audit.check_source(dict(receipt, projectsRevision=prior), DIGEST, fixture)
         del receipt["rootGitlinks"]["references/Hexalith.Conversations"]
         with self.assertRaisesRegex(audit.InvalidEvidence, "Projects root gitlinks differ"):
             audit.check_source(receipt, DIGEST, fixture)

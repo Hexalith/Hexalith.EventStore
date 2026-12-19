@@ -7404,3 +7404,5 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-runtime-topology-drift-tests-plan.md`
   summary: Compare actor owners, readers, targets, principals and dispositions.
   evidence: CandidateContractTopologyProjector hashes the inventory but checks only four version pins.
+
+[Story 5.8 review follow-up and eight deferred findings](deferred-work-5-8.md)

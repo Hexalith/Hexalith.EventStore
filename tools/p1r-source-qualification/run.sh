@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 owner="$(cd -- "$here/../.." && pwd -P)"
-selected=86e6c0f48c80ea1ec7e85860a69b2365a131aacc
+selected=887e17f4e5f5f7250c9a469c6a713fec47d04c21
 fixture="tests/Hexalith.EventStore.PublishedCompatibility.Tests"
 case_method='*ProjectsPinnedSourceOnlyAsync'
 

@@ -10,19 +10,30 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 
-PROJECTS = "86e6c0f48c80ea1ec7e85860a69b2365a131aacc"
-EVENTSTORE = "a08ca16db0cd6dd8c372084019c69d2e997f6301"
-PREFLIGHT = "0d568a82ae42177a16d536fe015c73aef835d02c"
-PREFLIGHT_PROJECTS = "d826a810763d9f31040605681a64887596254863"
-PREFLIGHT_PATH = "_bmad-output/implementation-artifacts/evidence/epic7/7.1-main-source-only-preflight-d826a810.json"
-SUCCESSOR_GITLINKS = {
-    "references/Hexalith.FrontComposer": "6bcd004a65a90f51f23a99f73fc32264030f6777",
-    "references/Hexalith.Platform": "21de2beb1fc2980813f5781ac5d3a0e530300ba3",
+PROJECTS = "887e17f4e5f5f7250c9a469c6a713fec47d04c21"
+EVENTSTORE = "23acd54c4203144349dd2f1420439092823d0eb9"
+EVENTSTORE_PACKAGE_MODE = "dd6675c3b4fb612bd29273fde91205a95ca1d435"
+ROOT_GITLINKS = {
+    "references/Hexalith.AI.Tools": "4e885f780c8d92f15704085239274930107736fd",
+    "references/Hexalith.Builds": "3dd0b2970434a6a6735e341c42f008a3eb5db688",
+    "references/Hexalith.CiCd": "81f60d66cf0cdda1a2608807a3ed5c4a2fe6c591",
+    "references/Hexalith.Commons": "a9ed250c40d954ef4838f28ddd230fe18d95e3f9",
+    "references/Hexalith.Conversations": "e9f72f13f93c3f99af68f2cf51136639aec1ceb3",
+    "references/Hexalith.EventStore": EVENTSTORE,
+    "references/Hexalith.EventStore.PackageMode": EVENTSTORE_PACKAGE_MODE,
+    "references/Hexalith.Folders": "78c66f3f5ac1477f721505decad3fcc6621f6baa",
+    "references/Hexalith.FrontComposer": "850f1419421b5519682ff8b71908c22297c27cf8",
+    "references/Hexalith.McpCli": "29248dcc8aaa0999dd2aa237e56ae671d3a20c78",
+    "references/Hexalith.Memories": "382b8dd12b8570301985ecdaf2bb403aeb6f9f83",
+    "references/Hexalith.Parties": "b4e11826781fced8192387e23324c55199dd2e59",
+    "references/Hexalith.Platform": "c65df3ffa1f4081c8135c20e871e4dd367913211",
+    "references/Hexalith.Tenants": "4266eee52d581045ac11b4fa8208b0baad817d3d",
 }
-PROJECTS_CATALOG = "ebce1bacdd15f43ccaef6210f2acf2875670ee1e328c005ebe8de69856f375d4"
-PLATFORM_CATALOG = "4448f2fdf4c5eb926f526749ee21d47269a721d04dadebdcf261579e65750379"
-PLATFORM_BUILDS = "b8ef4c255318e08d0d18515541ce93885983cb74"
-NESTED_BUILDS = "0ac0eaa59ac82b3dc823741419bc22c7f9dc4bf7"
+PROJECTS_CATALOG = "fb977418ba62553584656ad71fb842a6c8685ee3a8bc0865b2308edf37b72b25"
+PROJECTS_RUNTIME = "1.19.3"
+PLATFORM_CATALOG = "fb977418ba62553584656ad71fb842a6c8685ee3a8bc0865b2308edf37b72b25"
+PLATFORM_BUILDS = "53b8ac80c4758a8df5f472be36ec87771a4a5cef"
+NESTED_BUILDS = "53b8ac80c4758a8df5f472be36ec87771a4a5cef"
 PREDECESSOR = "94a8b6089d4bde5675edfbe87f1eb83620d2ad581151032e515c5a96d49defff"
 FIXTURE_PATH = Path("tests/Hexalith.EventStore.PublishedCompatibility.Tests")
 ROLE_LIBRARIES = ("Client", "Contracts", "DomainService", "Server", "ServiceDefaults")
@@ -113,19 +124,19 @@ def verify_patch(source, patch):
 
 
 def frozen_projects_tree(projects):
-    preflight = json.loads(git(projects, "show", f"{PREFLIGHT}:{PREFLIGHT_PATH}"))["candidate"]
-    if preflight["projectsRevision"] != PREFLIGHT_PROJECTS:
-        raise ValueError("historical Projects preflight anchor differs")
     root_map = tree(projects, PROJECTS)
-    if root_map != preflight["rootGitlinks"] | SUCCESSOR_GITLINKS:
+    if root_map != ROOT_GITLINKS:
         raise ValueError("frozen Projects root gitlinks differ from the approved successor map")
     return root_map
 
 
 def prepare(projects, evidence, work):
     root_map = frozen_projects_tree(projects)
-    for key in ("references/Hexalith.EventStore", "references/Hexalith.EventStore.PackageMode"):
-        if root_map[key] != EVENTSTORE or git(projects / key, "rev-parse", EVENTSTORE + "^{commit}").decode().strip() != EVENTSTORE:
+    for key, expected_revision in (
+        ("references/Hexalith.EventStore", EVENTSTORE),
+        ("references/Hexalith.EventStore.PackageMode", EVENTSTORE_PACKAGE_MODE),
+    ):
+        if root_map[key] != expected_revision or git(projects / key, "rev-parse", expected_revision + "^{commit}").decode().strip() != expected_revision:
             raise ValueError(f"invalid pinned EventStore root: {key}")
     eventstore = projects / ROOTS[0]
     builds = projects / ROOTS[1]
@@ -142,7 +153,7 @@ def prepare(projects, evidence, work):
             raise ValueError(f"{label} bytes differ")
         (evidence / f"{label}.props").write_bytes(raw)
     catalog = ET.parse(evidence / "projects-builds-catalog.props")
-    if [node.text for node in catalog.iter("HexalithDaprRuntimeVersion")] != ["1.19.2"]:
+    if [node.text for node in catalog.iter("HexalithDaprRuntimeVersion")] != [PROJECTS_RUNTIME]:
         raise ValueError("Projects Builds runtime catalog changed")
     if digest(evidence / "predecessor-fixture.patch") != PREDECESSOR:
         raise ValueError("predecessor fixture bytes differ")
@@ -150,7 +161,7 @@ def prepare(projects, evidence, work):
     write(evidence / "source.json", {
         "projectsRevision": PROJECTS, "eventStoreRevision": EVENTSTORE, "rootGitlinks": root_map,
         "materializedRoots": actual_roots, "dependencyMode": "source",
-        "projectsBuilds": {"revision": pinned_builds, "sha256": PROJECTS_CATALOG, "runtime": "1.19.2"},
+        "projectsBuilds": {"revision": pinned_builds, "sha256": PROJECTS_CATALOG, "runtime": PROJECTS_RUNTIME},
         "platformBuilds": {"revision": PLATFORM_BUILDS, "sha256": PLATFORM_CATALOG},
         "eventStoreNestedBuilds": NESTED_BUILDS,
         "predecessorPatchSha256": PREDECESSOR, "fixturePatchSha256": digest(evidence / "fixture.patch"),

@@ -2400,8 +2400,8 @@ index 000000000..a900f0bd4
 +/// <summary>Admits only the six independently built exact source consumers into the runtime fixture.</summary>
 +internal static class SourceConsumerMaterializer
 +{
-+    /// <summary>Pins the EventStore Git revision in both Projects roots.</summary>
-+    internal const string Revision = "a08ca16db0cd6dd8c372084019c69d2e997f6301";
++    /// <summary>Pins the EventStore source Git revision from Projects.</summary>
++    internal const string Revision = "23acd54c4203144349dd2f1420439092823d0eb9";
 +    /// <summary>Names the primary independently built source cohort.</summary>
 +    internal const string Primary = "source-primary";
 +    /// <summary>Names the independent source cohort.</summary>

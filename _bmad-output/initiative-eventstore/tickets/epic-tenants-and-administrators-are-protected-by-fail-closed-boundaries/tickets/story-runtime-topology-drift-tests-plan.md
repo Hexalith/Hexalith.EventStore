@@ -321,3 +321,56 @@ Reviewed the 24 files in `a75b97a23` covering the invocation-only Admin replay. 
 - `false` — Effective retry and deadline interaction remains unresolved. The review declaration makes no claim to effective hosted retry policy. Hosted Admin is expressly Unproven at 139–140, pending the separate handoff.
 - `false` — Hosted agreement is outside the replay. Hosted readbacks require the 5.7 handoff. This change explicitly keeps that lane Unproven and the ticket open.
 - `false` — Local fixtures do not demonstrate hosted authority or production freshness. The local checks are intentionally limited to the fixture. The explicit hosted Admin, mTLS and Direct runtime limitations preclude interpreting them as production qualification.
+
+### 2026-12-19
+
+**Code review complete.** 0 `decision-needed`, 14 `patch`, 8 `defer`, 6 rejected.
+
+All four reviewers examined the 21 files changed from `1885c4e84` through `4060028da`. An isolated .NET 11 probe exercised the projectors, comparator, subscription parser and rendered argument checks. The unchanged descriptor and sample passed. A changed role was rejected and a normal added dead-letter topic produced two findings. This review did not rerun the full AppHost or live sidecar suites. Hosted parity remains unproven pending Story 5.7.
+
+- [ ] [Review][Patch] Literal dead-letter topic matches missing value [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:820]
+  High impact. Compare the nullable values before formatting diagnostics. The probe accepted a literal `<null>` under the sample waiver and reported two findings for a normal destination.
+- [ ] [Review][Patch] Route syntax ignores the subscription version [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/DaprYamlTopologyParser.cs:387]
+  High impact. Pin the route form to `apiVersion`. Replacing `routes.default` with `route` under `dapr.io/v2alpha1` produced zero findings.
+- [ ] [Review][Patch] Dynamic listener is checked only for valid range [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:683]
+  High impact. Check each rendered port against its allocated endpoint. Two dynamic sidecars both passed with port 46111.
+- [ ] [Review][Patch] Additional indexed caller input is invisible [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:218]
+  High impact. Check children of the caller binding as well as the parent. Adding `Authentication:DaprInternal:AllowedCallers:0` produced no difference even though the Aspire extension uses indexed keys.
+- [ ] [Review][Patch] Application arguments satisfy sidecar flag checks [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:669]
+  High impact. Stop parsing sidecar flags at `--`. The validator accepted configuration and health flags supplied entirely after that separator.
+- [ ] [Review][Patch] Top-level review profile is never asserted [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReplayTests.cs:40]
+  Medium impact. Assert `ProfileId` against `InvocationOnly` in the replay. The comparison accepted a changed projection profile when the workload profile stayed intact.
+- [ ] [Review][Patch] Expected receiving policy loses the configured directory [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1547]
+  Medium impact. Carry the selected relative path through to the digest lookup. The resolver accepts nested files, but the live expectation rebuilds a root-level key from the filename.
+- [ ] [Review][Patch] State probe omits two component inventories [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:529]
+  Medium impact. Verify all five state sidecars. Lines 533–535 omit the owner and subscriber, so additional components on either can go undetected.
+- [ ] [Review][Patch] Later broker outcomes lack final checks [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1424]
+  Medium impact. Assert the final stream deltas and the sealed JSON values. The last reads follow the zero-write checks, and swapping allowed and denied outcomes preserves the count and checksum checks.
+- [ ] [Review][Patch] Scope test does not require the denied files to be mounted [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:529]
+  Medium impact. Compare Admin and Tenants mount digests with those captured by the authorized owners. Removing a denied file yields the same store-not-found error as a scope denial.
+- [ ] [Review][Patch] No comparison covers replacement resiliency bytes [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/LiveDaprTopologyHarness.cs:445]
+  Medium impact. Compare the mounted resiliency digest with the independent AppHost digest. A same-name file with altered retries can pass both launch and readback checks.
+- [ ] [Review][Patch] Mixed secret declaration test repeats the marker condition [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/ReplayRegressionTests.cs:376]
+  Medium impact. Use a valid environment reference alongside the structured secret in one case. Both current cases trigger the literal-marker guard even if the mixed-binding guard is removed.
+- [ ] [Review][Patch] Blank owner test calls the wrong validator [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/ReplayRegressionTests.cs:495]
+  Medium impact. Pass empty and whitespace-only values to `ValidateOwnerEndpoint` in run mode. `HasConfiguredEnvValue` no longer validates this binding.
+- [ ] [Review][Patch] Sealing documentation names a nonexistent parameter [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftEvidenceEmitter.cs:160]
+  Low impact. Remove the `probeOutcomes` tag from `SealSanitizedDocument`. The parameter belongs to `BuildAndSanitize`.
+
+- [x] [Review][Defer] Gateway identity input references disappear [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:200] — deferred: The parent also dropped issuer and JWT references. The new input checks target store and Dapr caller bindings. Track issuer binding coverage separately.
+- [x] [Review][Defer] Bulk delivery setting is discarded [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/DaprYamlTopologyParser.cs:399] — deferred: The earlier subscription model already omitted bulk delivery. Track that field alongside other delivery options.
+- [x] [Review][Defer] The earlier suite still omits some identities [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:755] — deferred: Existing non-Admin ACL waivers are already in deferred work, along with the independent earlier issues in the plan.
+- [x] [Review][Defer] Gateway interface policy is omitted [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:294] — deferred: The parent extracts only invocation tuples. Track the interface authorization contract separately.
+- [x] [Review][Defer] Malformed descriptor subscription looks absent [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:342] — deferred: The object-only subscription guard is unchanged from the parent. Track descriptor shape validation independently.
+- [x] [Review][Defer] Unauthorized delivery observation ends after a fixed delay [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1409] — deferred: The 600 ms delay and callback check predate the change. Track a broker progress control for this lane.
+- [x] [Review][Defer] Standalone evidence is insufficient for closure [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1463] — deferred: The earlier runner provenance gap is already in deferred work and requires evidence from the runner.
+- [x] [Review][Defer] Subscription metadata may precede consumer readiness [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1331] — deferred: Medium, unverified. Trace Redis group creation versus Dapr metadata publication and the first publish on the pinned runtime to settle the ordering.
+
+#### Rejected
+
+- `false` — Input digest capture recognizes fewer forms than validation. The only real launcher at 259–269 always builds separate arguments and the staged resources in these probes are all .yaml. No alternate spelling reaches this collector.
+- `false` — Live projection falls back to the current filesystem. The real launcher always captures the config digest at 279 and ObserveAsync rechecks before returning. The fallback runs on synthetic expectations. The fixture retains the same staged directories through projection.
+- `false` — Orphaned principal strings can survive evidence redaction. The deploy projector at 165–167 derives references directly from the same components. The other projectors use named references or constants. No orphaned opaque input reaches emission here.
+- `false` — Known drift remains visible in passing replay tests. The agreed replay explicitly requires known local gaps to remain unapproved and visible. The tests pin them and make no hosted acceptance claim.
+- `false` — Local evidence does not establish hosted policy. The plan explicitly leaves hosted behavior unproven for the 5.7 handoff. No assertion treats local launch arguments as hosted qualification.
+- `false` — Fixture probes cannot establish production effects. The receiver is intentionally a local fixture and the lane labels explicitly keep production effects unproven.
