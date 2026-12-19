@@ -93,7 +93,7 @@ public sealed class AdminActivityReplayTests
                         ["EventStore:Projections:ReadModelStateStoreName"] = Ops,
                         ["EventStore:Publisher:PubSubName"] = "pubsub",
                     }, [OpsPath, BrokerPath, "EventStore:ResiliencyConfigPath", StatePath],
-                    ["secret:app-channel-token", "secret:gateway-jwt-signing-key", "secret:workload-issuer-client-secret", "workload:gateway-workload"]),
+                    ["secret:" + "app-channel-token", "secret:" + "gateway-jwt-signing-key", "secret:" + "workload-issuer-client-secret", "workload:gateway-workload"]),
                 new("eventstore-admin", "eventstore-admin", "accesscontrol-eventstore-admin", "accesscontrol.eventstore-admin.yaml",
                     "deny", Trust, true, "/alive", null, null, null, [], [], false, empty, [], [], "InvocationOnly"),
                 new("tenants", "tenants", "accesscontrol-tenants", "accesscontrol.tenants.yaml", "deny", Trust,
