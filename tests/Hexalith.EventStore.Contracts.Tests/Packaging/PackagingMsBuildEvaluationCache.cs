@@ -11,7 +11,7 @@ namespace Hexalith.EventStore.Contracts.Tests.Packaging;
 internal static class PackagingMsBuildEvaluationCache
 {
     private const string EvaluatedProperties =
-        "IsPackable,PackageId,IsAotCompatible,IsTrimmable,TargetFramework,UseHexalithProjectReferences,ContainerBaseImage,ContainerUser,ContainerRepository";
+        "IsPackable,PackageId,IsAotCompatible,IsTrimmable,TargetFramework,UseHexalithProjectReferences,ContainerBaseImage,ContainerUser,ContainerRepository,HexalithPublishContainer,ContainerRuntimeIdentifiers";
 
     private const string EvaluatedItems =
         "Compile,PackageReference,ProjectReference,ContainerPort";

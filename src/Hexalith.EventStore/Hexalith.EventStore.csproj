@@ -6,7 +6,9 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <EnableContainer>true</EnableContainer>
+    <HexalithPublishContainer>true</HexalithPublishContainer>
     <ContainerRepository>eventstore</ContainerRepository>
+    <ContainerRuntimeIdentifiers Condition="'$(ContainerRuntimeIdentifiers)' == '' and '$(ContainerRuntimeIdentifier)' == ''">linux-musl-x64;linux-musl-arm64</ContainerRuntimeIdentifiers>
   </PropertyGroup>
 
   <ItemGroup>

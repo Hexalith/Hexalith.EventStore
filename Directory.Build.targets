@@ -34,6 +34,8 @@
     Loaded as .targets (post-project) so EnableContainer set in the project is visible.
   -->
   <PropertyGroup Condition="'$(EnableContainer)' == 'true'">
+    <ContainerProvenanceSourceSha Condition="'$(ContainerProvenanceSourceSha)' == '' and '$(ContinuousIntegrationBuild)' == 'true' and '$(SourceRevisionId)' != ''">$(SourceRevisionId)</ContainerProvenanceSourceSha>
+    <ContainerProvenanceReleaseVersion Condition="'$(ContainerProvenanceReleaseVersion)' == '' and '$(ContinuousIntegrationBuild)' == 'true' and '$(SourceRevisionId)' != '' and '$(PackageVersion)' != ''">$(PackageVersion)</ContainerProvenanceReleaseVersion>
     <IsPackable>false</IsPackable>
     <IsPublishable>true</IsPublishable>
     <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:11.0-alpine</ContainerBaseImage>
