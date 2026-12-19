@@ -249,6 +249,195 @@ public sealed partial class HttpHostSecurityTests
         forwarded.ObservedAtUtc.ShouldNotBe(default);
     }
 
+    /// <summary>Counts, cursors and public action IDs stay bound to the selected drain.</summary>
+    [Fact]
+    public async Task RecoveryReadsAndActionIdentitiesAreTopicScoped()
+    {
+        IActorProxyFactory proxies = Substitute.For<IActorProxyFactory>();
+        var primary = ConfigureDrain("work", 1);
+        var secondary = ConfigureDrain("work-tree", 2);
+        await using var factory = Factory(primary, isolatedRecovery: true, proxies: proxies, additionalDomain: "work-tree");
+        using var client = factory.CreateClient();
+        const string tree = "&liveTopic=work-tree.events";
+        const string list = "/internal/dead-letters/list?tenantId=tenant-a";
+        const string count = "/internal/dead-letters/count?tenantId=tenant-a";
+        using var primaryCount = await ReadAsync(count);
+        using var secondaryCount = await ReadAsync(count + tree);
+        (await primaryCount.Content.ReadFromJsonAsync<int>()).ShouldBe(1);
+        (await secondaryCount.Content.ReadFromJsonAsync<int>()).ShouldBe(2);
+
+        using var first = await ReadAsync(list + tree);
+        var page = (await first.Content.ReadFromJsonAsync<PagedResult<DeadLetterEntry>>()).ShouldNotBeNull();
+        page.Items.ShouldHaveSingleItem().Domain.ShouldBe("work-tree");
+        string cursor = "&continuationToken=" + Uri.EscapeDataString(page.ContinuationToken.ShouldNotBeNull());
+        using var crossed = await ReadAsync(list + cursor);
+        crossed.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        _ = await primary.DidNotReceive().ListAsync(Arg.Any<DeadLetterListRequest>());
+        using var continued = await ReadAsync(list + tree + cursor);
+        continued.StatusCode.ShouldBe(HttpStatusCode.OK);
+        _ = await secondary.Received(1).ListAsync(Arg.Is<DeadLetterListRequest>(r => r.Offset == 1));
+        using var original = await ReadAsync(list);
+        (await original.Content.ReadFromJsonAsync<PagedResult<DeadLetterEntry>>()).ShouldNotBeNull()
+            .Items.ShouldHaveSingleItem().Domain.ShouldBe("work");
+
+        (await RetryAsync("")).ShouldBe("operation-a");
+        string treeOperation = await RetryAsync("?liveTopic=work-tree.events");
+        treeOperation.ShouldNotBe("operation-a");
+        (await RetryAsync("?liveTopic=work-tree.events")).ShouldBe(treeOperation);
+
+        IDeadLetterDrainActor ConfigureDrain(string domain, int total)
+        {
+            var actor = Substitute.For<IDeadLetterDrainActor>();
+            proxies.CreateActorProxy<IDeadLetterDrainActor>(Arg.Is<ActorId>(id => id.GetId() == $"deadletter.{domain}.events"),
+                DeadLetterDrainActor.ActorTypeName).Returns(actor);
+            actor.CountAsync(Arg.Any<DeadLetterCountRequest>()).Returns(new DeadLetterCountResult(total));
+            var identity = new DeadLetterSafeIdentity("message-a", "tenant-a", domain, "item", "corr", "Created");
+            actor.ListAsync(Arg.Any<DeadLetterListRequest>()).Returns(new DeadLetterListResult(
+                [new DeadLetterListItem(identity, DateTimeOffset.UtcNow, 0, DeadLetterReplayState.Pending, null)], total, total > 1 ? 1 : null));
+            actor.RetryAsync(Arg.Any<DeadLetterActionRequest>()).Returns(new DeadLetterActorActionResult(true, "accepted")
+            {
+                OperationId = "operation-a", State = "pending",
+            });
+            return actor;
+        }
+
+        async Task<HttpResponseMessage> ReadAsync(string path)
+        {
+            using var request = Authorized(HttpMethod.Get, path, "read-only");
+            return await client.SendAsync(request, TestContext.Current.CancellationToken);
+        }
+
+        async Task<string> RetryAsync(string query)
+        {
+            using var request = Authorized(HttpMethod.Post, "/internal/dead-letters/retry" + query);
+            request.Content = JsonContent.Create(new { tenantId = "tenant-a", messageIds = new[] { "message-a" } });
+            using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            return (await response.Content.ReadFromJsonAsync<AdminOperationResult>()).ShouldNotBeNull().OperationId;
+        }
+    }
+
+    /// <summary>Operator requests may select only a single configured topic after the usual tenant checks.</summary>
+    [Theory]
+    [InlineData("work-tree.events", "tenant-a", HttpStatusCode.Accepted)]
+    [InlineData("unknown.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("work.events&liveTopic=work-tree.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("work-tree.events", "tenant-b", HttpStatusCode.Forbidden)]
+    public async Task RecoveryActionsResolveOnlyOneAllowedTopic(string topic, string tenant, HttpStatusCode expected)
+    {
+        IDeadLetterDrainActor actor = Substitute.For<IDeadLetterDrainActor>();
+        actor.RetryAsync(Arg.Any<DeadLetterActionRequest>()).Returns(new DeadLetterActorActionResult(true, "accepted")
+        {
+            OperationId = "operation-a", State = "pending",
+        });
+        IActorProxyFactory proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeadLetterDrainActor>(Arg.Is<ActorId>(id => id.GetId() == "deadletter.work-tree.events"),
+            DeadLetterDrainActor.ActorTypeName).Returns(actor);
+        await using WebApplicationFactory<Program> factory = Factory(actor, isolatedRecovery: true, proxies: proxies,
+            additionalDomain: "work-tree");
+        using HttpClient client = factory.CreateClient();
+        using var request = Authorized(HttpMethod.Post, $"/internal/dead-letters/retry?liveTopic={topic}", "alias-operator");
+        request.Content = JsonContent.Create(new { tenantId = tenant, messageIds = new[] { "message-a" } });
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(expected);
+        actor.ReceivedCalls().Count().ShouldBe(expected == HttpStatusCode.Accepted ? 1 : 0);
+    }
+
+    /// <summary>Read endpoints, alias route, and skip/archive actions enforce liveTopic bounds and tenant authorization.</summary>
+    [Theory]
+    [InlineData("GET", "/internal/dead-letters/count", "work-tree.events", "tenant-a", HttpStatusCode.OK)]
+    [InlineData("GET", "/internal/dead-letters/count", "unknown.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("GET", "/internal/dead-letters/count", "work.events&liveTopic=work-tree.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("GET", "/internal/dead-letters/count", "work-tree.events", "tenant-b", HttpStatusCode.Forbidden)]
+    [InlineData("GET", "/internal/dead-letters/list", "unknown.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("GET", "/internal/dead-letters/list", "work.events&liveTopic=work-tree.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("GET", "/internal/dead-letters/list", "work-tree.events", "tenant-b", HttpStatusCode.Forbidden)]
+    [InlineData("GET", "/internal/dead-letters", "work-tree.events", "tenant-a", HttpStatusCode.OK)]
+    [InlineData("GET", "/internal/dead-letters", "unknown.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("POST", "/internal/dead-letters/skip", "work-tree.events", "tenant-a", HttpStatusCode.OK)]
+    [InlineData("POST", "/internal/dead-letters/skip", "unknown.events", "tenant-a", HttpStatusCode.BadRequest)]
+    [InlineData("POST", "/internal/dead-letters/archive", "work-tree.events", "tenant-a", HttpStatusCode.OK)]
+    [InlineData("POST", "/internal/dead-letters/archive", "unknown.events", "tenant-a", HttpStatusCode.BadRequest)]
+    public async Task RecoveryReadsAndSecondaryActionsResolveOnlyOneAllowedTopic(string verb, string path, string topic, string tenant, HttpStatusCode expected)
+    {
+        IDeadLetterDrainActor actor = Substitute.For<IDeadLetterDrainActor>();
+        actor.CountAsync(Arg.Any<DeadLetterCountRequest>()).Returns(new DeadLetterCountResult(2));
+        actor.ListAsync(Arg.Any<DeadLetterListRequest>()).Returns(new DeadLetterListResult([], 0, null));
+        actor.SkipAsync(Arg.Any<DeadLetterActionRequest>()).Returns(new DeadLetterActorActionResult(true, "skipped")
+        {
+            OperationId = "operation-skip", State = "completed",
+        });
+        actor.ArchiveAsync(Arg.Any<DeadLetterActionRequest>()).Returns(new DeadLetterActorActionResult(true, "archived")
+        {
+            OperationId = "operation-archive", State = "completed",
+        });
+        IActorProxyFactory proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeadLetterDrainActor>(Arg.Is<ActorId>(id => id.GetId() == "deadletter.work-tree.events"),
+            DeadLetterDrainActor.ActorTypeName).Returns(actor);
+        await using WebApplicationFactory<Program> factory = Factory(Substitute.For<IDeadLetterDrainActor>(),
+            isolatedRecovery: true, proxies: proxies, additionalDomain: "work-tree");
+        using HttpClient client = factory.CreateClient();
+        bool isGet = verb == "GET";
+        string url = isGet ? $"{path}?tenantId={tenant}&liveTopic={topic}" : $"{path}?liveTopic={topic}";
+        using var request = Authorized(isGet ? HttpMethod.Get : HttpMethod.Post, url, isGet ? "read-only" : "alias-operator");
+        if (!isGet)
+        {
+            request.Content = JsonContent.Create(new { tenantId = tenant, messageIds = new[] { "message-a" } });
+        }
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(expected);
+        actor.ReceivedCalls().Count().ShouldBe(expected == HttpStatusCode.OK ? 1 : 0);
+    }
+
+    /// <summary>Rejects explicit liveTopic selection when isolated subscriber recovery is disabled.</summary>
+    [Fact]
+    public async Task ExplicitLiveTopicIsRejectedWhenIsolatedRecoveryIsDisabled()
+    {
+        IDeadLetterDrainActor actor = Substitute.For<IDeadLetterDrainActor>();
+        await using WebApplicationFactory<Program> factory = Factory(actor, isolatedRecovery: false);
+        using HttpClient client = factory.CreateClient();
+        using var request = Authorized(HttpMethod.Get, "/internal/dead-letters/count?tenantId=tenant-a&liveTopic=work.events", "read-only");
+
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        actor.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    /// <summary>Development observations can reach only the drain corresponding to an enrolled live topic.</summary>
+    [Theory]
+    [InlineData("work-tree", true)]
+    [InlineData("other", false)]
+    public async Task AdditionalSubscriberRoutesOnlyToItsConfiguredActor(string domain, bool admitted)
+    {
+        var actorHttp = new ActorMethodHandler(EventStoreSubscriberPoisonOutcome.Retryable);
+        await using WebApplicationFactory<Program> factory = Factory(Substitute.For<IDeadLetterDrainActor>(),
+            isolatedRecovery: true, proxies: ActorProxies(actorHttp), additionalDomain: "work-tree");
+        using HttpClient client = factory.CreateClient();
+        var original = SubscriberDelivery();
+        var delivery = original with
+        {
+            TopicName = $"{domain}.events",
+            SubscriptionRoute = $"/{domain}/events",
+            Source = $"hexalith-eventstore/tenant-a/{domain}",
+            Envelope = original.Envelope with { Domain = domain },
+        };
+        using HttpRequestMessage request = SubscriberDeliveryRequest("works", JsonContent.Create(new { delivery }));
+        using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var outcome = await response.Content.ReadFromJsonAsync<EventStoreSubscriberPoisonOutcome>(TestContext.Current.CancellationToken);
+        if (admitted)
+        {
+            outcome.ShouldBe(EventStoreSubscriberPoisonOutcome.Retryable);
+            actorHttp.Path.ShouldNotBeNull().ShouldContain("/deadletter.work-tree.events/method/");
+        }
+        else
+        {
+            outcome.ShouldBe(EventStoreSubscriberPoisonOutcome.Conflict);
+            actorHttp.Path.ShouldBeNull();
+        }
+    }
+
     /// <summary>Verifies caller, body and profile refusals on the subscriber observation route never reach the actor.</summary>
     [Theory]
     [InlineData("wrong-caller", HttpStatusCode.Forbidden)]
@@ -340,10 +529,14 @@ public sealed partial class HttpHostSecurityTests
     }
 
     private static WebApplicationFactory<Program> Factory(IDeadLetterDrainActor actor, int maxActionItems = 100, bool isolatedRecovery = false,
-        IActorProxyFactory? proxies = null)
+        IActorProxyFactory? proxies = null, string? additionalDomain = null)
         => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
+            if (additionalDomain is not null)
+            {
+                builder.UseSetting("EventStoreOperations:AdditionalSubscriberDomains:0", additionalDomain);
+            }
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 [DaprAppChannelToken.ConfigurationKey] = Channel,

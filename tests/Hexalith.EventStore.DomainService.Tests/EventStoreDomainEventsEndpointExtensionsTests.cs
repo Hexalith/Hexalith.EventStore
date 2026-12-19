@@ -75,6 +75,110 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
         topicMetadata.Name.ShouldBe("widgets.events");
     }
 
+    /// <summary>The catalog sees both protected receivers and their actual transport metadata.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EachDomainHasItsOwnCatalogWitness(bool declarative)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.Configuration["Dapr:DeclarativeSubscriptions"] = declarative.ToString();
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly, options =>
+        {
+            options.SubscriptionRoute = "/work/events";
+            options.TopicName = "work.events";
+            options.AddDomainSubscription("work-tree");
+            options.PubSubName = "events";
+            options.AcknowledgedSkips = EventStoreSubscriptionSkipPolicy.NoHandlers;
+        });
+        await using WebApplication app = builder.Build();
+        app.MapEventStoreDomainEvents();
+        app.MapEventStoreDomainEvents();
+        RouteEndpoint[] routes = [.. ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).OfType<RouteEndpoint>()];
+        routes.Length.ShouldBe(2);
+        foreach (string domain in new[] { "work", "work-tree" })
+        {
+            RouteEndpoint route = routes.Single(r => r.RoutePattern.RawText == $"/{domain}/events");
+            var observed = DomainRouteCatalogSidecarMetadata.ObserveEndpoint(route).ShouldNotBeNull();
+            observed.PubSubName.ShouldBe("events");
+            observed.TopicName.ShouldBe($"{domain}.events");
+            observed.AcknowledgedSkips.ShouldBe(EventStoreSubscriptionSkipPolicy.NoHandlers);
+            (route.Metadata.GetMetadata<ITopicMetadata>() is null).ShouldBe(declarative);
+        }
+    }
+
+    /// <summary>Ambiguous or partially overridden subscriptions fail at startup.</summary>
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("wrong-topic")]
+    [InlineData("wrong-route")]
+    [InlineData("shadowed")]
+    [InlineData("alias")]
+    [InlineData("custom-markers")]
+    public async Task AmbiguousSubscriptionSetsAreRejected(string fault)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly, options =>
+        {
+            options.SubscriptionRoute = fault == "wrong-route" ? "/other/events" : "/work/events";
+            options.TopicName = fault == "wrong-topic" ? "work.other" : "work.events";
+            options.AddDomainSubscription(fault == "duplicate" ? "work" : "work-tree");
+        });
+        if (fault == "custom-markers")
+        {
+            builder.Services.AddSingleton(Substitute.For<IEventStoreDomainEventMarkerStore>());
+        }
+        await using WebApplication app = builder.Build();
+        if (fault is "shadowed" or "alias")
+        {
+            app.MapPost(fault == "alias" ? "WORK-TREE/events/" : "/work-tree/events", () => Results.Ok());
+        }
+
+        Should.Throw<InvalidOperationException>(() => app.MapEventStoreDomainEvents());
+        ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
+            .ShouldNotContain(endpoint => endpoint.Metadata.GetMetadata<DomainRouteCatalogSidecarMetadata>() != null);
+    }
+
+    /// <summary>A custom single-domain processor is resolved only during a delivery.</summary>
+    [Fact]
+    public async Task SingleSubscriptionDoesNotCaptureARequestScopedProcessor()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Services.AddScoped<EventStoreDomainEventProcessor>(_ => throw new InvalidOperationException("Premature resolution."));
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly);
+        await using var app = builder.Build();
+        app.MapEventStoreDomainEvents();
+        ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints).ShouldHaveSingleItem();
+    }
+
+    /// <summary>Every route attached to the built-in poison sink must fit in the Operations profile.</summary>
+    [Theory]
+    [InlineData(16)]
+    [InlineData(17)]
+    public async Task DevelopmentRecoveryRequiresRepresentableScopes(int additional)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Services.AddSingleton<IEventStoreSubscriberPoisonSink>(
+            new DevelopmentSubscriberPoisonSink(Substitute.For<DaprClient>(), Substitute.For<IHttpClientFactory>(), "operations"));
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly, options =>
+        {
+            options.SubscriptionRoute = "/work/events";
+            options.TopicName = "work.events";
+            for (int i = 0; i < additional; i++)
+            {
+                options.AddDomainSubscription($"extra-{i}");
+            }
+        });
+        await using var app = builder.Build();
+        if (additional > 16)
+        {
+            Should.Throw<InvalidOperationException>(() => app.MapEventStoreDomainEvents());
+            return;
+        }
+        app.MapEventStoreDomainEvents();
+        ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints).Count().ShouldBe(17);
+    }
+
     [Theory]
     [InlineData("removed")]
     [InlineData("component")]
@@ -138,6 +242,7 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
         IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(context, envelope,
             app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
 
+        context.Features.Get<EventStoreSubscriptionProcessed>().ShouldBeNull();
         result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(expectedStatusCode);
         _ = await sink.Received(1).ObserveAsync(
             Arg.Is<EventStoreSubscriberDelivery>(delivery => delivery.Id == messageId && delivery.SubscriptionRoute == options.SubscriptionRoute),
@@ -237,6 +342,7 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
         IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(context, envelope,
             app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
 
+        context.Features.Get<EventStoreSubscriptionProcessed>().ShouldBeNull();
         result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(statusCode);
         releases.ShouldBe(1);
     }
@@ -319,9 +425,11 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
         var options = EventStoreDomainEventsOptions.ForDomain("widgets");
         EventStoreDomainEventEnvelope envelope = KnownEnvelope(DateTimeOffset.UtcNow);
 
-        IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(DeliveryContext(app.Services, options, envelope),
+        var context = DeliveryContext(app.Services, options, envelope);
+        IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(context,
             envelope, app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
 
+        context.Features.Get<EventStoreSubscriptionProcessed>().ShouldBeNull();
         result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(expectedStatusCode);
         handler.Count.ShouldBe(0);
         _ = await sink.Received(1).ObserveAsync(Arg.Any<EventStoreSubscriberDelivery>(), Arg.Any<EventStoreSubscriberFailure?>(), Arg.Any<CancellationToken>());
@@ -387,10 +495,60 @@ public sealed class EventStoreDomainEventsEndpointExtensionsTests {
         IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(context, envelope,
             app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
 
+        context.Features.Get<EventStoreSubscriptionProcessed>().ShouldBeNull();
         result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(StatusCodes.Status200OK);
         context.Response.Headers[DevelopmentSubscriberPoisonSink.OutcomeHeader].ToString().ShouldBe("handled");
         handler.Count.ShouldBe(1);
         dapr.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task DevelopmentSingleSubscriptionWithoutCloudEventHeadersCompletesWithoutProcessedFeature()
+    {
+        var handler = new CountingWidgetHandler();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Services.AddSingleton<IEventStoreDomainEventHandler<WidgetCreated>>(handler);
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly);
+        await using WebApplication app = builder.Build();
+        EventStoreDomainEventsOptions options = EventStoreDomainEventsOptions.ForDomain("widgets");
+        EventStoreDomainEventEnvelope envelope = KnownEnvelope(DateTimeOffset.UtcNow);
+        var context = new DefaultHttpContext { RequestServices = app.Services };
+
+        IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(context, envelope,
+            app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
+
+        result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(StatusCodes.Status200OK);
+        handler.Count.ShouldBe(1);
+        context.Features.Get<EventStoreSubscriptionProcessed>().ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task MultiDomainReplayRequiresCloudEventPubSubNameHeader()
+    {
+        DaprClient dapr = Substitute.For<DaprClient>();
+        var handler = new CountingWidgetHandler();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Services.AddSingleton<IEventStoreSubscriberPoisonSink>(
+            new DevelopmentSubscriberPoisonSink(dapr, Substitute.For<IHttpClientFactory>(), "eventstore-operations"));
+        builder.Services.AddSingleton<IEventStoreDomainEventHandler<WidgetCreated>>(handler);
+        builder.Services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly, options =>
+        {
+            options.TopicName = "work.events";
+            options.SubscriptionRoute = "/work/events";
+            options.AddDomainSubscription("work-tree");
+        });
+        await using WebApplication app = builder.Build();
+        EventStoreDomainEventsOptions options = app.Services.GetRequiredService<IOptions<EventStoreDomainEventsOptions>>().Value;
+        EventStoreDomainEventEnvelope envelope = KnownEnvelope(DateTimeOffset.UtcNow) with { Domain = "work" };
+        DefaultHttpContext context = ReplayContext(app.Services, options, envelope);
+        _ = context.Request.Headers.Remove("cloudevent.pubsubname");
+
+        IResult result = await EventStoreDomainEventsEndpointExtensions.HandleDeliveryAsync(context, envelope,
+            app.Services.GetRequiredService<EventStoreDomainEventProcessor>(), options, CancellationToken.None);
+
+        result.ShouldBeAssignableTo<IStatusCodeHttpResult>().StatusCode.ShouldBe(StatusCodes.Status503ServiceUnavailable);
+        handler.Count.ShouldBe(0);
+        context.Features.Get<EventStoreSubscriptionProcessed>().ShouldBeNull();
     }
 
     [Theory]

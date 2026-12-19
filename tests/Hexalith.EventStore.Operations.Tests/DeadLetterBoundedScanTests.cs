@@ -296,6 +296,77 @@ public sealed class DeadLetterBoundedScanTests
         _ = await actor.DidNotReceiveWithAnyArgs().ListAsync(default!);
     }
 
+    /// <summary>A slow primary activation must not hide another drain's retained backlog.</summary>
+    [Fact]
+    public async Task ReconcileEachTopicIndependentlyAndPreserveBothGauges()
+    {
+        const string work = "deadletter.work.events";
+        const string tree = "deadletter.work-tree.events";
+        var options = Options.Create(new EventStoreOperationsOptions
+        {
+            IsolatedSubscriberRecovery = true,
+            AdditionalSubscriberDomains = ["work-tree"],
+        });
+        using var services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var meters = services.GetRequiredService<IMeterFactory>();
+        var telemetry = new EventStoreOperationsTelemetry(meters, TimeProvider.System, options);
+        var counts = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
+        var ages = new System.Collections.Concurrent.ConcurrentDictionary<string, double>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, active) =>
+        {
+            if (ReferenceEquals(instrument.Meter.Scope, meters) && instrument.Name.Contains(".backlog.", StringComparison.Ordinal))
+            {
+                active.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) => counts[Topic(tags)] = value);
+        listener.SetMeasurementEventCallback<double>((_, value, tags, _) => ages[Topic(tags)] = value);
+        listener.Start();
+
+        var pending = new TaskCompletionSource<DeadLetterCountResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var activated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var primary = Substitute.For<IDeadLetterDrainActor>();
+        var additional = Substitute.For<IDeadLetterDrainActor>();
+        primary.CountAsync(Arg.Any<DeadLetterCountRequest>()).Returns(pending.Task);
+        additional.CountAsync(Arg.Any<DeadLetterCountRequest>()).Returns(_ =>
+        {
+            telemetry.SetBacklog(tree, 2, DateTimeOffset.UtcNow.AddMinutes(-2));
+            activated.TrySetResult();
+            return new DeadLetterCountResult(2);
+        });
+        var proxies = Substitute.For<IActorProxyFactory>();
+        proxies.CreateActorProxy<IDeadLetterDrainActor>(Arg.Is<ActorId>(id => id.GetId() == work), DeadLetterDrainActor.ActorTypeName)
+            .Returns(primary);
+        proxies.CreateActorProxy<IDeadLetterDrainActor>(Arg.Is<ActorId>(id => id.GetId() == tree), DeadLetterDrainActor.ActorTypeName)
+            .Returns(additional);
+        using var reconciler = new DeadLetterBacklogReconciler(proxies, options);
+        await reconciler.StartAsync(TestContext.Current.CancellationToken);
+        await activated.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        telemetry.SetBacklog(work, 1, DateTimeOffset.UtcNow.AddMinutes(-1));
+        pending.SetResult(new DeadLetterCountResult(1));
+        await reconciler.ExecuteTask.ShouldNotBeNull();
+        await reconciler.StopAsync(TestContext.Current.CancellationToken);
+        _ = await primary.Received(1).CountAsync(new DeadLetterCountRequest(null));
+        listener.RecordObservableInstruments();
+        counts[work].ShouldBe(1);
+        ages[work].ShouldBeGreaterThanOrEqualTo(60);
+        counts[tree].ShouldBe(2);
+        ages[tree].ShouldBeGreaterThanOrEqualTo(120);
+
+        telemetry.SetBacklog(work, 0, null);
+        counts.Clear();
+        ages.Clear();
+        listener.RecordObservableInstruments();
+        counts[work].ShouldBe(0);
+        ages[work].ShouldBe(0);
+        counts[tree].ShouldBe(2);
+        ages[tree].ShouldBeGreaterThanOrEqualTo(120);
+
+        static string Topic(ReadOnlySpan<KeyValuePair<string, object?>> tags)
+            => (string)tags.ToArray().Single(tag => tag.Key == "topic").Value!;
+    }
+
     /// <summary>
     /// Populates 160 retained records across multiple tenants and lifecycle states:
     /// 0..39 tenant-a Archived (40 terminal), 40..59 tenant-b Replayed (20 terminal),

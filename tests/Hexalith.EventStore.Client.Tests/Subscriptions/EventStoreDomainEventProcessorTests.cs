@@ -1580,4 +1580,111 @@ public class EventStoreDomainEventProcessorTests {
             Equals(entry.GetValueOrDefault("MessageId"), s_messageId)
             && Equals(entry.GetValueOrDefault("ExceptionType"), nameof(IOException)));
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("../work")]
+    [InlineData("WORK")]
+    [InlineData("work-tree\n")]
+    public void AddDomainSubscription_RejectsInvalidDomainNames(string? domain) {
+        var options = EventStoreDomainEventsOptions.ForDomain("work");
+
+        _ = Should.Throw<ArgumentException>(() => options.AddDomainSubscription(domain!));
+    }
+
+    [Fact]
+    public void AddDomainSubscription_RejectsDuplicateAndMoreThanSixteenDomains() {
+        var options = EventStoreDomainEventsOptions.ForDomain("work");
+        options.AddDomainSubscription("work-tree");
+
+        _ = Should.Throw<InvalidOperationException>(() => options.AddDomainSubscription("work-tree"));
+
+        for (int i = 1; i < EventStoreDomainEventsOptions.MaxAdditionalSubscriptions; i++) {
+            options.AddDomainSubscription($"extra-{i}");
+        }
+
+        _ = Should.Throw<InvalidOperationException>(() => options.AddDomainSubscription("extra-overflow"));
+    }
+
+    [Theory]
+    [InlineData(null, "/work/events")]
+    [InlineData("", "/work/events")]
+    [InlineData("WORK.events", "/WORK/events")]
+    [InlineData("work.other", "/work/events")]
+    [InlineData("work.events", "/other/events")]
+    public void GetSubscriptions_RejectsNullOrNonCanonicalPrimary(string? topic, string route) {
+        var options = new EventStoreDomainEventsOptions {
+            TopicName = topic!,
+            SubscriptionRoute = route,
+        };
+        options.AddDomainSubscription("work-tree");
+
+        _ = Should.Throw<InvalidOperationException>(() => options.GetSubscriptions().ToArray());
+    }
+
+    [Fact]
+    public void GetSubscriptions_ClonesStayDomainBoundAndIsolatedFromLaterMutations() {
+        var options = EventStoreDomainEventsOptions.ForDomain("work");
+        options.AddDomainSubscription("work-tree");
+
+        EventStoreDomainEventsOptions[] subscriptions = [.. options.GetSubscriptions()];
+        subscriptions.Length.ShouldBe(2);
+        EventStoreDomainEventsOptions secondary = subscriptions[1];
+        secondary.TopicName.ShouldBe("work-tree.events");
+        secondary.SubscriptionRoute.ShouldBe("/work-tree/events");
+        secondary.HasAdditionalSubscriptions.ShouldBeTrue();
+
+        options.AddDomainSubscription("work-extra");
+        secondary.GetSubscriptions().Select(s => s.TopicName).ShouldBe(["work-tree.events"]);
+    }
+
+    [Fact]
+    public async Task InMemoryMarkerStore_ForSubscription_PreservesPrimaryBounds() {
+        var primaryOptions = new EventStoreDomainEventsOptions {
+            DevelopmentMarkerCapacity = 1,
+            DevelopmentMarkerRetention = TimeSpan.FromHours(1),
+        };
+        var primary = new InMemoryEventStoreDomainEventMarkerStore(primaryOptions);
+        var secondaryOptions = new EventStoreDomainEventsOptions {
+            TopicName = "work-tree.events",
+            SubscriptionRoute = "/work-tree/events",
+            DevelopmentMarkerCapacity = 1000,
+            DevelopmentMarkerRetention = TimeSpan.FromDays(10),
+        };
+        InMemoryEventStoreDomainEventMarkerStore secondary = primary.ForSubscription(secondaryOptions);
+
+        string fingerprint = EventStorePayloadFingerprint.Compute("payload"u8);
+        (await secondary.TryAcquireContentAsync(s_messageId, fingerprint)).Result
+            .ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.Acquired);
+        (await secondary.TryAcquireContentAsync(s_secondMessageId, fingerprint)).Result
+            .ShouldBe(EventStoreDomainEventMarkerAcquisitionResult.InProgress);
+    }
+
+    [Fact]
+    public async Task ForSubscription_ForwardsPayloadAggregateIdPropertyName() {
+        var handler = new CapturingHandler();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<TestEvent>>(handler)
+            .BuildServiceProvider();
+        var registry = new Dictionary<string, Type>(StringComparer.Ordinal) {
+            [typeof(TestEvent).FullName!] = typeof(TestEvent),
+        };
+        var primary = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            registry,
+            new InMemoryEventStoreDomainEventMarkerStore(),
+            NullLogger<EventStoreDomainEventProcessor>.Instance,
+            payloadAggregateIdPropertyName: nameof(TestEvent.TenantId));
+        EventStoreDomainEventProcessor secondary = primary.ForSubscription(EventStoreDomainEventsOptions.ForDomain("work-tree"));
+
+        EventStoreDomainEventEnvelope mismatched = Envelope(s_messageId, "other-aggregate", PayloadFor("tenant-1", 1));
+        (await secondary.ProcessAsync(mismatched)).ShouldBe(EventStoreDomainEventProcessingResult.SkippedAggregateMismatch);
+        handler.Handled.ShouldBeEmpty();
+
+        EventStoreDomainEventEnvelope matched = Envelope(s_secondMessageId, "tenant-1", PayloadFor("tenant-1", 2));
+        (await secondary.ProcessAsync(matched)).ShouldBe(EventStoreDomainEventProcessingResult.Processed);
+        handler.Handled.ShouldHaveSingleItem().Event.Value.ShouldBe(2);
+    }
 }

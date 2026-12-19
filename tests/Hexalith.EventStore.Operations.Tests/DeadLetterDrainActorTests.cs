@@ -120,6 +120,90 @@ public sealed class DeadLetterDrainActorTests
         visible.OldestFailureAt.ShouldBe(failure);
     }
 
+    /// <summary>The same message ID can be retained once per configured drain and never cross a scope.</summary>
+    [Fact]
+    public async Task AdditionalSubscriberHasAnIndependentPoisonRecordAndRefusesCrossedRoutes()
+    {
+        var options = new EventStoreOperationsOptions { IsolatedSubscriberRecovery = true, AdditionalSubscriberDomains = ["work-tree"] };
+        var (transport, dapr, handler) = DaprDeadLetterReplayTransportTests.CreateTransport(
+            System.Net.HttpStatusCode.OK, additionalDomains: options.AdditionalSubscriberDomains);
+        dapr.CreateInvokeMethodRequest(HttpMethod.Post, "works", "work-tree/events")
+            .Returns(new HttpRequestMessage(HttpMethod.Post, "http://localhost/invoke/works/work-tree/events"));
+        var (work, workState, primaryTransport) = CreateActor(options: options);
+        var (tree, treeState, _) = CreateActor(options: options, actorId: "deadletter.work-tree.events", transport: transport);
+        string id = UniqueIdHelper.GenerateSortableUniqueStringId();
+        var envelope = new EventStoreDomainEventEnvelope(id, "registry", "tenant-a", "Created", 1,
+            DateTimeOffset.UnixEpoch, "correlation-a", "json", "{}"u8.ToArray()) { Domain = "work" };
+        var primary = new EventStoreSubscriberDelivery("pubsub", "work.events", "/work/events",
+            "hexalith-eventstore/tenant-a/work", id, envelope) { SubscriberAppId = "works" };
+        var secondary = primary with
+        {
+            TopicName = "work-tree.events", SubscriptionRoute = "/work-tree/events",
+            Source = "hexalith-eventstore/tenant-a/work-tree", Envelope = envelope with { Domain = "work-tree" },
+        };
+        var observation = new SubscriberDeliveryObservation(secondary,
+            new EventStoreSubscriberFailure(EventStoreSubscriberFailureReason.UnknownEventType, false, 10), DateTimeOffset.UtcNow);
+        (await work.ObserveSubscriberDeliveryAsync(observation)).ShouldBe(EventStoreSubscriberPoisonOutcome.Conflict);
+        (await tree.ObserveSubscriberDeliveryAsync(observation with
+        {
+            Delivery = secondary with { SubscriptionRoute = primary.SubscriptionRoute },
+        })).ShouldBe(EventStoreSubscriberPoisonOutcome.Conflict);
+        (await tree.ObserveSubscriberDeliveryAsync(observation with
+        {
+            Delivery = secondary with { Source = primary.Source, Envelope = primary.Envelope },
+        })).ShouldBe(EventStoreSubscriberPoisonOutcome.Conflict);
+        (await tree.CaptureAsync(CaptureRequest(id, [1]))).Outcome.ShouldBe(DeadLetterCaptureOutcome.Unretainable);
+        (await work.CaptureAsync(CaptureRequest(id, [1]) with { Topic = "deadletter.work-tree.events" }))
+            .Outcome.ShouldBe(DeadLetterCaptureOutcome.Unretainable);
+        workState.CommittedState.ShouldBeEmpty();
+        treeState.CommittedState.ShouldBeEmpty();
+        (await tree.ObserveSubscriberDeliveryAsync(observation)).ShouldBe(EventStoreSubscriberPoisonOutcome.Retained);
+        (await work.ObserveSubscriberDeliveryAsync(observation with { Delivery = primary })).ShouldBe(EventStoreSubscriberPoisonOutcome.Retained);
+        treeState.CommittedState.Values.OfType<DeadLetterRecord>().Single().Topic.ShouldBe("deadletter.work-tree.events");
+        workState.CommittedState.Values.OfType<DeadLetterRecord>().Single().Topic.ShouldBe("deadletter.work.events");
+        Should.Throw<InvalidOperationException>(() => CreateActor(options: options, actorId: "deadletter.other.events"));
+
+        var originalWork = Record(workState, id);
+        byte[] retained = Record(treeState, id).Body.ToArray();
+        var action = new DeadLetterActionRequest("tenant-a", [id], "operator");
+        (await tree.RetryAsync(action)).State.ShouldBe("pending");
+        await tree.ReceiveReminderAsync(DeadLetterDrainActor.ReplayReminderName, [], TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        (await tree.RetryAsync(action)).State.ShouldBe("completed");
+        Record(treeState, id).State.ShouldBe(DeadLetterReplayState.Replayed);
+        Record(workState, id).ShouldBe(originalWork);
+        _ = dapr.Received(1).CreateInvokeMethodRequest(HttpMethod.Post, "works", "work-tree/events");
+        handler.Body.ShouldBe(retained);
+        handler.ReplayHeader.ShouldBe([id]);
+        primaryTransport.ReceivedCalls().ShouldBeEmpty();
+
+        (await work.RetryAsync(action)).State.ShouldBe("pending");
+        await work.ReceiveReminderAsync(DeadLetterDrainActor.ReplayReminderName, [], TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        await primaryTransport.Received(1).DeliverAsync(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        Record(workState, id).State.ShouldBe(DeadLetterReplayState.Replayed);
+    }
+
+    /// <summary>Verifies a null options value fails with ArgumentNullException rather than NullReferenceException.</summary>
+    [Fact]
+    public void ConstructorRejectsNullOptionsValueWithArgumentNullException()
+    {
+        var host = ActorHost.CreateForTest<DeadLetterDrainActor>(new ActorTestOptions
+        {
+            ActorId = new ActorId("deadletter.work.events"),
+        });
+        var telemetry = new EventStoreOperationsTelemetry(
+            s_services.GetRequiredService<IMeterFactory>(),
+            TimeProvider.System,
+            Options.Create(new EventStoreOperationsOptions()));
+        IOptions<EventStoreOperationsOptions> nullValueOptions = Substitute.For<IOptions<EventStoreOperationsOptions>>();
+        nullValueOptions.Value.Returns((EventStoreOperationsOptions)null!);
+
+        _ = Should.Throw<ArgumentNullException>(() => new DeadLetterDrainActor(
+            host,
+            Substitute.For<IDeadLetterReplayTransport>(),
+            telemetry,
+            nullValueOptions));
+    }
+
     [Fact]
     public async Task AttributedRetryDecisionsAreIdempotentAndPublishPersistedCompletion()
     {
@@ -634,17 +718,19 @@ public sealed class DeadLetterDrainActorTests
     private static (DeadLetterDrainActor Actor, InMemoryStateManager StateManager, IDeadLetterReplayTransport Transport) CreateActor(
         ActorTimerManager? timerManager = null,
         EventStoreOperationsTelemetry? telemetry = null,
-        EventStoreOperationsOptions? options = null)
+        EventStoreOperationsOptions? options = null,
+        string actorId = "deadletter.work.events",
+        IDeadLetterReplayTransport? transport = null)
     {
         var stateManager = new InMemoryStateManager();
         timerManager ??= Substitute.For<ActorTimerManager>();
         var host = ActorHost.CreateForTest<DeadLetterDrainActor>(new ActorTestOptions
         {
-            ActorId = new ActorId("deadletter.work.events"),
+            ActorId = new ActorId(actorId),
             TimerManager = timerManager,
         });
-        IDeadLetterReplayTransport transport = Substitute.For<IDeadLetterReplayTransport>();
-        telemetry ??= new EventStoreOperationsTelemetry(s_services.GetRequiredService<IMeterFactory>(), TimeProvider.System, Options.Create(new EventStoreOperationsOptions()));
+        transport ??= Substitute.For<IDeadLetterReplayTransport>();
+        telemetry ??= new EventStoreOperationsTelemetry(s_services.GetRequiredService<IMeterFactory>(), TimeProvider.System, Options.Create(options ?? new EventStoreOperationsOptions()));
         var actor = new DeadLetterDrainActor(
             host,
             transport,

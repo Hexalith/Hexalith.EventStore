@@ -11,11 +11,49 @@ public sealed class EventStoreOperationsOptions
     /// <summary>Gets or sets the Dapr pub/sub component name.</summary>
     public string PubSubName { get; set; } = "pubsub";
 
-    /// <summary>Gets or sets the one dead-letter topic drained by this workload instance.</summary>
+    /// <summary>Gets or sets the primary dead-letter topic drained by this workload instance.</summary>
     public string TopicName { get; set; } = "deadletter.work.events";
 
     /// <summary>Gets or sets the exact live topic admitted to an isolated subscriber poison sink.</summary>
     public string LiveTopicName { get; set; } = "work.events";
+
+    /// <summary>Gets or sets the additional isolated Development subscriber domains on the same app.</summary>
+    public string[] AdditionalSubscriberDomains { get; set; } = [];
+
+    /// <summary>Gets the domain bound to this actor in a multi-subscription installation.</summary>
+    internal string? SubscriberDomain { get; private set; }
+
+    /// <summary>Gets whether only scoped observation and replay are available for this drain.</summary>
+    internal bool IsAdditionalSubscriber { get; private set; }
+
+    /// <summary>Enumerates the approved actor identities, topics and replay methods without trusting delivery data.</summary>
+    internal IEnumerable<EventStoreOperationsOptions> SubscriberScopes()
+    {
+        ArgumentNullException.ThrowIfNull(AdditionalSubscriberDomains);
+        if (AdditionalSubscriberDomains.Length == 0)
+        {
+            yield return this;
+            yield break;
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(LiveTopicName);
+        foreach (string domain in AdditionalSubscriberDomains.Prepend(LiveTopicName.Split('.')[0]))
+        {
+            var scope = (EventStoreOperationsOptions)MemberwiseClone();
+            scope.SubscriberDomain = domain;
+            scope.AdditionalSubscriberDomains = [];
+            scope.LiveTopicName = $"{domain}.events";
+            scope.TopicName = $"deadletter.{domain}.events";
+            scope.IsAdditionalSubscriber = scope.TopicName != TopicName;
+            scope.ReplayMethodName = $"{domain}/events";
+            yield return scope;
+        }
+    }
+
+    /// <summary>Requires an exact, configured actor identity before any state access or replay.</summary>
+    internal EventStoreOperationsOptions ForActor(string actorId)
+        => SubscriberScopes().SingleOrDefault(scope => scope.TopicName == actorId)
+            ?? throw new InvalidOperationException("The dead-letter drain actor identity is not configured.");
 
     /// <summary>Enables subscriber observation and replay only in a Development workload.</summary>
     public bool IsolatedSubscriberRecovery { get; set; }

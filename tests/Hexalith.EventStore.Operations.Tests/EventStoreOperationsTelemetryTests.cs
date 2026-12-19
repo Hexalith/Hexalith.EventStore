@@ -151,4 +151,74 @@ public sealed class EventStoreOperationsTelemetryTests
         // published under a placeholder until the actor was first observed.
         topics.ShouldContain("deadletter.telemetry-seed.test");
     }
+
+    /// <summary>Verifies multi-scope backlog gauges seed zeros, aggregate CurrentBacklog, and ignore unconfigured topics.</summary>
+    [Fact]
+    public void MultiScopeGaugesSeedZeroAggregateCurrentBacklogAndIgnoreUnconfiguredTopics()
+    {
+        const string primary = "deadletter.work.events";
+        const string secondary = "deadletter.work-tree.events";
+        const string unconfigured = "deadletter.unconfigured-scope.test";
+        using ServiceProvider services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        IMeterFactory meters = services.GetRequiredService<IMeterFactory>();
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 8, 28, 12, 0, 0, TimeSpan.Zero));
+        var options = Options.Create(new EventStoreOperationsOptions
+        {
+            IsolatedSubscriberRecovery = true,
+            AdditionalSubscriberDomains = ["work-tree"],
+        });
+
+        var counts = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
+        var ages = new ConcurrentDictionary<string, double>(StringComparer.Ordinal);
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, active) =>
+        {
+            if (ReferenceEquals(instrument.Meter.Scope, meters)
+                && instrument.Meter.Name == EventStoreOperationsTelemetry.MeterName)
+            {
+                active.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+        {
+            if (instrument.Name == "eventstore.operations.deadletter.backlog.count")
+            {
+                counts[Topic(tags)] = value;
+            }
+        });
+        listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+        {
+            if (instrument.Name == "eventstore.operations.deadletter.backlog.oldest_age_seconds")
+            {
+                ages[Topic(tags)] = value;
+            }
+        });
+        listener.Start();
+
+        var telemetry = new EventStoreOperationsTelemetry(meters, clock, options);
+        listener.RecordObservableInstruments();
+        counts[primary].ShouldBe(0);
+        counts[secondary].ShouldBe(0);
+        ages[primary].ShouldBe(0);
+        ages[secondary].ShouldBe(0);
+        telemetry.CurrentBacklog.ShouldBe((0L, 0d));
+
+        telemetry.SetBacklog(primary, 2, clock.GetUtcNow().AddSeconds(-30));
+        telemetry.SetBacklog(secondary, 3, clock.GetUtcNow().AddSeconds(-90));
+        telemetry.CurrentBacklog.ShouldBe((5L, 90d));
+
+        telemetry.SetBacklog(secondary, 0, null);
+        telemetry.CurrentBacklog.ShouldBe((2L, 30d));
+
+        counts.Clear();
+        ages.Clear();
+        telemetry.SetBacklog(unconfigured, 99, clock.GetUtcNow().AddHours(-1));
+        telemetry.CurrentBacklog.ShouldBe((2L, 30d));
+        listener.RecordObservableInstruments();
+        counts.ContainsKey(unconfigured).ShouldBeFalse();
+        ages.ContainsKey(unconfigured).ShouldBeFalse();
+
+        static string Topic(ReadOnlySpan<KeyValuePair<string, object?>> tags)
+            => (string)tags.ToArray().Single(static tag => tag.Key == "topic").Value!;
+    }
 }

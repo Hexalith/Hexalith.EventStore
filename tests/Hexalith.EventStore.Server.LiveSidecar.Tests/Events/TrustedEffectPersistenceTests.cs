@@ -105,6 +105,7 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         const string raw = """{"coordinates":{"Tenant":"tenant-a","Parent":"parent-1","Child":"child-1","ReservationId":"reservation-1","FencingToken":7,"ReservedPayloadDigest":"4H661RF4H52B43QJ43BFBPSY5AJG6728Q6T79F53H4GD1DAHRJSG"},"childPayload":"prepare child"}""";
         byte[] bytes = Encoding.UTF8.GetBytes(raw);
         string key = EffectIdentityCodec.ComputeMessageId(identity);
+        key.ShouldBe("wrk-ZKR60YKPZEHS0V85HQ50GDD2Y2C9Y9TD0JFR2VNHE0JGBY8QYKYG");
         var submission = new TrustedEffectSubmission(identity, "CreateWorkItem", bytes, key, key);
 
         LiveRegistryIntentAdapter.ComputeDigest(submission).ShouldBe("ZPXWA6SYDX1K9A4R007STZADBAC4Z2FE0MNPCY1PAN4WZBFC0BZ0");
@@ -122,9 +123,13 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
             LiveRegistryCreationEvidenceAdapter.Digest(payload));
 
         fixture.DomainServiceInvoker.SetupHandler("CreateWorkItem", (command, _) =>
-            Task.FromResult(command.AggregateId.EndsWith("-noop", StringComparison.Ordinal)
-                ? DomainResult.NoOp()
-                : DomainResult.Success([new LiveRegistryProofEvent("WorkItemCreated", command.Payload)])));
+            Task.FromResult(command.AggregateId switch
+            {
+                var id when id.EndsWith("-noop", StringComparison.Ordinal) => DomainResult.NoOp(),
+                var id when id.EndsWith("-reject", StringComparison.Ordinal) =>
+                    DomainResult.Rejection([new Hexalith.EventStore.Sample.Counter.Events.CounterCannotGoNegative()]),
+                _ => DomainResult.Success([new LiveRegistryProofEvent("WorkItemCreated", command.Payload)]),
+            }));
 
         (EffectIdentity reserved, string reservedCause) = await AppendRegistryAsync(source, fields, "EdgeReserved");
         TrustedEffectSubmission reservedOnly = Submission(reserved, fields, payload);
@@ -132,10 +137,13 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
 
         (EffectIdentity authorized, string cause) = await AppendRegistryAsync(source, fields, "ChildCreateAuthorized");
         TrustedEffectSubmission original = Submission(authorized, fields, payload);
-        await fixture.ConfigureRegistryEffectsAsync(enabled: true, includeAdapter: false);
-        (await SubmitAsync(original, cause)).ShouldBeOfType<StatusCodeResult>()
-            .StatusCode.ShouldBe(StatusCodes.Status503ServiceUnavailable);
-        await AssertNoChildEventsAsync(authorized, expectReceipt: false);
+        foreach (int adapterCount in new[] { 0, 2 })
+        {
+            await fixture.ConfigureRegistryEffectsAsync(enabled: true, adapterCount: adapterCount);
+            (await SubmitAsync(original, cause)).ShouldBeOfType<StatusCodeResult>()
+                .StatusCode.ShouldBe(StatusCodes.Status503ServiceUnavailable);
+            await AssertNoChildEventsAsync(authorized, expectReceipt: false);
+        }
 
         await fixture.ConfigureRegistryEffectsAsync(enabled: true);
         (await SubmitAsync(original, cause, workload: "wrong-workload")).ShouldBeOfType<ForbidResult>();
@@ -191,6 +199,12 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         string[] before = await ReadStateAsync(target, stateKeys);
         EffectReceipt first = JsonSerializer.Deserialize<EffectReceipt>(before[0], JsonSerializerOptions.Web).ShouldNotBeNull();
         first.Disposition.ShouldBe(TrustedEffectDisposition.Success);
+        first.Identity.ShouldBe(authorized);
+        first.EffectId.ShouldBe(EffectIdentityCodec.ComputeEffectId(authorized));
+        first.CausationId.ShouldBe(cause);
+        first.Workload.ShouldBe(DaprTestContainerFixture.RegistryWorkload);
+        first.Purpose.ShouldBe(TrustedRegistryCreationPolicy.Purpose);
+        first.SemanticDigest.ShouldBe(LiveRegistryIntentAdapter.ComputeDigest(original));
         string originalPayloadDigest = EffectIdentityCodec.RenderDigest(SHA256.HashData(original.CommandPayload));
         first.PayloadDigest.ShouldBe(originalPayloadDigest);
         ChildInvocations(authorized).ShouldBe(1);
@@ -238,8 +252,12 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
             JsonSerializerOptions.Web)!;
         index.CollisionKeys.Length.ShouldBe(3);
         string[] collisionRecords = await ReadStateAsync(target, index.CollisionKeys);
-        collisionRecords.Select(json => JsonSerializer.Deserialize<EffectCollisionRecord>(json, JsonSerializerOptions.Web)!)
-            .ShouldContain(record => record.OriginalSemanticDigest == record.AttemptedSemanticDigest
+        EffectCollisionRecord[] collisions = [.. collisionRecords.Select(json =>
+            JsonSerializer.Deserialize<EffectCollisionRecord>(json, JsonSerializerOptions.Web).ShouldNotBeNull())];
+        collisions.ShouldAllBe(record => record.EffectId == first.EffectId && record.OriginalSemanticDigest == first.SemanticDigest);
+        collisions.ShouldContain(record => record.AttemptedIdentity == changedTuple && record.CausationId == changedCause);
+        collisions.ShouldContain(record => record.AttemptedIdentity == authorized && record.OriginalSemanticDigest != record.AttemptedSemanticDigest);
+        collisions.ShouldContain(record => record.AttemptedIdentity == authorized && record.OriginalSemanticDigest == record.AttemptedSemanticDigest
                 && record.OriginalPayloadDigest == originalPayloadDigest
                 && record.AttemptedPayloadDigest == equivalentPayloadDigest);
 
@@ -251,6 +269,17 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         string noopReceipt = await fixture.GetActorStateJsonAsync(fixture.AggregateActorTypeName, Target(noop).ActorId, noopReceiptKey);
         JsonSerializer.Deserialize<EffectReceipt>(noopReceipt, JsonSerializerOptions.Web)!.Disposition.ShouldBe(TrustedEffectDisposition.NoOp);
 
+        var rejectFields = fields with { Child = prefix + "-reject" };
+        (EffectIdentity rejected, string rejectCause) = await AppendRegistryAsync(source, rejectFields, "ChildCreateAuthorized");
+        TrustedEffectSubmission rejection = Submission(rejected, rejectFields, payload);
+        await Should.ThrowAsync<IOException>(() => SubmitAndLoseAcknowledgementAsync(rejection, rejectCause));
+        AggregateIdentity rejectedTarget = Target(rejected);
+        string[] rejectKeys = ["effect_receipt_" + EffectIdentityCodec.ComputeEffectId(rejected),
+            rejectedTarget.EventStreamKeyPrefix + "1", rejectedTarget.MetadataKey];
+        string[] rejectState = await ReadStateAsync(rejectedTarget, rejectKeys);
+        JsonSerializer.Deserialize<EffectReceipt>(rejectState[0], JsonSerializerOptions.Web)!.Disposition
+            .ShouldBe(TrustedEffectDisposition.Rejection);
+
         var staleFields = fields with { Child = prefix + "-stale" };
         (EffectIdentity superseded, string supersededCause) = await AppendRegistryAsync(source, staleFields, "ChildCreateAuthorized");
         _ = await AppendRegistryAsync(source, staleFields with { FencingToken = 2 }, "ChildCreateAuthorized");
@@ -258,7 +287,9 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
 
         var releasedFields = fields with { Child = prefix + "-released" };
         (EffectIdentity release, string releaseCause) = await AppendRegistryAsync(source, releasedFields, "EdgeReserved");
+        (EffectIdentity beforeRelease, string beforeReleaseCause) = await AppendRegistryAsync(source, releasedFields, "ChildCreateAuthorized");
         _ = await AppendRegistryAsync(source, releasedFields, "EdgeReleased");
+        await AssertDeniedAsync(Submission(beforeRelease, releasedFields, payload), beforeReleaseCause);
         TrustedEffectSubmission released = Submission(release, releasedFields, payload);
         await AssertDeniedAsync(released, releaseCause);
 
@@ -274,6 +305,12 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         await fixture.RestartHostAndSidecarAsync();
         AssertReplay(Result(await SubmitAsync(original, cause)), TrustedEffectDisposition.Success);
         AssertReplay(Result(await SubmitAsync(noopSubmission, noopCause)), TrustedEffectDisposition.NoOp);
+        AssertReplay(Result(await SubmitAsync(rejection, rejectCause)), TrustedEffectDisposition.Rejection);
+        (await ReadStateAsync(rejectedTarget, rejectKeys)).ShouldBe(rejectState);
+        (await Actor(rejectedTarget).GetCurrentSequenceAsync()).ShouldBe(1);
+        ChildInvocations(rejected).ShouldBe(1);
+        (await fixture.GetActorStateJsonAsync(fixture.AggregateActorTypeName, Target(noop).ActorId, noopReceiptKey)).ShouldBe(noopReceipt);
+        (await Actor(Target(noop)).GetCurrentSequenceAsync()).ShouldBe(0);
         AssertReplay(Result(await SubmitAsync(released, releaseCause)), TrustedEffectDisposition.Denied);
         AssertReplay(Result(await SubmitAsync(endedSubmission, endedCause)), TrustedEffectDisposition.Denied);
         (await ReadStateAsync(target, index.CollisionKeys)).ShouldBe(collisionRecords);
@@ -312,6 +349,9 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
                     committedStateSha256 = stateKeys.Zip(before).ToDictionary(
                         entry => entry.First, entry => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(entry.Second)))),
                     collisionCount = index.CollisionKeys.Length,
+                    replayedDispositions = new[] { "Success", "Rejection", "NoOp", "Denied" },
+                    rejectionStateSha256 = rejectKeys.Zip(rejectState).ToDictionary(
+                        entry => entry.First, entry => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(entry.Second)))),
                     alternateLookupInventoryUnchanged = true,
                     childInvocations = ChildInvocations(authorized),
                     retainedFloor = authorized.SourceEnvelopeSequence + 1,

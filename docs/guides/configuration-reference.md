@@ -501,6 +501,24 @@ discovery and keeps the normal interval.
 
 A domain service that consumes events through `AddEventStoreDomainEvents` binds `EventStoreDomainEventsOptions` from `EventStore:SubscriberDelivery`. The application limits decide exhaustion; Dapr inbound retries stay unbounded and no broker dead-letter route is used.
 
+Register domains from one contract assembly in a single consumer. Each callback uses the same registered handlers and policy with an independent marker store. A multi-domain registration requires conventional topic and callback names, the sidecar channel, matching CloudEvent headers and an envelope from that exact domain, including during Development.
+
+```csharp
+services.AddEventStoreDomainEvents(typeof(WorkItemCreated).Assembly, options =>
+{
+    options.TopicName = "work.events";
+    options.SubscriptionRoute = "/work/events";
+    options.AddDomainSubscription("work-tree");
+});
+services.AddDaprEventStoreDomainEventMarkerStore();
+```
+
+The example binds `work.events` to `/work/events` and `work-tree.events` to `/work-tree/events`. `AddDomainSubscription` is code-only (not bound from `EventStore:SubscriberDelivery`) and admits at most 16 additional domains. Enroll both callbacks in the route catalog. When using declarative subscriptions, provision both broker routes. For tenant-scoped publishers, configure matching `EventStore:Publisher:TopicOverrides`. Keep the existing single-domain registration for custom route names or custom marker providers. A multi-domain host must map the entire SDK subscription set together. Startup rejects conflicting callbacks before adding any routes. Because all enrolled domains share one event-type registry, handler set and `PayloadAggregateIdPropertyName`, handlers that can receive the same event type from multiple domains must inspect `context.Domain`, and enabling `PayloadAggregateIdPropertyName` requires every subscribed domain's events to expose that property. When using the built-in Development poison sink, enroll every additional domain on the same Operations host.
+
+A confirmed no-effect failure can release the delivery fence for retry only if no earlier handler completed. An ambiguous handler failure keeps the fence. Preserve the existing component, app ID, topic, route and marker prefix on upgrade so retained primary deliveries keep their marker identity.
+
+After the handler and marker complete for an admitted live CloudEvent during the current request, middleware can read `context.Features.Get<EventStoreSubscriptionProcessed>()` after awaiting the next delegate. The request feature is at-most-once and carries only `Topic`, `Route` and `Tenant`. Duplicate acknowledgements (including retries that finish a previously dispatched marker after a crash), unwrapped Development deliveries, poison capture, skips, retries that fail, and operator replays leave it absent.
+
 Configuration section: `EventStore:SubscriberDelivery`
 
 | Setting | Type | Default | Description |
@@ -508,7 +526,7 @@ Configuration section: `EventStore:SubscriberDelivery`
 | `MaximumDeliveryAttempts` | int | `10` | Failed deliveries recorded before a bound poison sink captures the event. Must be 1–1000 and equal the Operations `MaximumDeliveryAttempts` |
 | `MaximumDeliveryAge` | TimeSpan? | none | Age after the event timestamp beyond which handlers no longer run; a bound poison sink then captures the delivery. Must be positive and at most 365 days |
 | `AcknowledgedSkips` | flags | `None` | Skips acknowledged without capture: `UnknownEventType`, `NoHandlers`, `AggregateMismatch`. Each also needs the matching entry in the committed route catalog |
-| `DevelopmentMarkerCapacity` | int | `10000` | Maximum in-memory markers, including active and ambiguous attempts. The oldest completed marker is evicted first under pressure. Development and tests only |
+| `DevelopmentMarkerCapacity` | int | `10000` | Maximum in-memory markers per configured subscription, including active and ambiguous attempts. The oldest completed marker is evicted first under pressure. Development and tests only |
 | `DevelopmentMarkerRetention` | TimeSpan | `1.00:00:00` | Maximum age of a completed in-memory marker. Capacity pressure can evict it sooner. Development and tests only |
 | `DevelopmentOperationsAppId` | string? | none | Development only: binds the isolated Operations poison sink to this Dapr app ID |
 
@@ -523,8 +541,11 @@ Outside Development a delivery needs a durable marker store and the forwarded `c
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `IsolatedSubscriberRecovery` | bool | `false` | Development only: maps the subscriber observation route and enables retry, skip and archive |
-| `LiveTopicName` | string | `"work.events"` | The one live topic whose subscriber deliveries this workload admits |
+| `LiveTopicName` | string | `"work.events"` | The primary live topic admitted by this workload |
+| `AdditionalSubscriberDomains` | string[] | `[]` | Up to 16 distinct additional domains on the same isolated Development subscriber. Each receives its own drain actor and replay method |
 | `MaximumDeliveryAttempts` | int | `10` | Attempt budget agreed with the subscriber; a different subscriber value is refused. Must be 1–1000 |
+
+For the example above, enable isolated recovery on one Development Operations host and configure `EventStoreOperations:AdditionalSubscriberDomains:0` as `work-tree`. Keep the primary drain at `deadletter.work.events`. The additional actor `deadletter.work-tree.events` retains failed deliveries observed over the authenticated subscriber channel and replays only to `work-tree/events` on the configured subscriber. Grant both replay methods to the same Operations caller. This adds no raw capture endpoint or broker dead-letter topic. On existing authenticated Operations count, list and action requests, `?liveTopic=work-tree.events` selects the additional drain (the Admin API does not forward `liveTopic`). Omitting it selects the primary drain. Tenant authorization and cursor scopes still apply. Keep the same topic selector across list pages and action retries. The primary drain retains its existing operation IDs. Additional drains return distinct operation IDs even for identical tenant, operator and message IDs. Removing a domain from `AdditionalSubscriberDomains` prevents its drain actor from activating until re-added. Custom `IDeadLetterReplayTransport` implementations must implement `DeliverScopedAsync` to replay additional drains (the built-in Operations host transport supports it).
 
 The Admin `GET api/v1/admin/dead-letters/count` endpoint requires the ReadOnly role. A caller without the Admin role sees only its single tenant grant or a named granted tenant, and `detailed=true` returns the count with the oldest failure age.
 

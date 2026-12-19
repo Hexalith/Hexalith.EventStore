@@ -143,7 +143,8 @@ internal static class DeadLetterOperationsEndpointExtensions
         HttpRequest request,
         IActorProxyFactory actorProxyFactory,
         IOptions<EventStoreOperationsOptions> options,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        EventStoreOperationsTelemetry telemetry)
     {
         EventStoreOperationsOptions value = options.Value;
         var callers = request.Headers[EventStoreWorkloadAuthenticationDefaults.DaprCallerHeaderName];
@@ -185,7 +186,13 @@ internal static class DeadLetterOperationsEndpointExtensions
         {
             // The envelope contains JSON-only wire types. Use the actor's JSON invocation
             // for this operation while retaining the existing typed remoting contracts.
-            ActorProxy proxy = actorProxyFactory.Create(new ActorId(value.TopicName), DeadLetterDrainActor.ActorTypeName);
+            EventStoreOperationsOptions? scope = value.SubscriberScopes().SingleOrDefault(candidate => candidate.LiveTopicName == delivery.TopicName);
+            if (scope is null)
+            {
+                telemetry.SubscriberMismatch(value.TopicName, delivery.IsValid() ? "topic" : "identity");
+                return Results.Ok(EventStoreSubscriberPoisonOutcome.Conflict);
+            }
+            ActorProxy proxy = actorProxyFactory.Create(new ActorId(scope.TopicName), DeadLetterDrainActor.ActorTypeName);
             EventStoreSubscriberPoisonOutcome result = await proxy
                 .InvokeMethodAsync<SubscriberDeliveryObservation, EventStoreSubscriberPoisonOutcome>(
                     nameof(IDeadLetterDrainActor.ObserveSubscriberDeliveryAsync), observation with
@@ -214,9 +221,13 @@ internal static class DeadLetterOperationsEndpointExtensions
             return OpaqueForbidden();
         }
 
+        if (OperatorScope(request, options.Value) is not { } selected)
+        {
+            return Results.BadRequest();
+        }
         try
         {
-            DeadLetterCountResult result = await Actor(actorProxyFactory, options.Value)
+            DeadLetterCountResult result = await Actor(actorProxyFactory, selected)
                 .CountAsync(new DeadLetterCountRequest(tenantId))
                 .WaitAsync(request.HttpContext.RequestAborted).ConfigureAwait(false);
             if (!detailed)
@@ -248,11 +259,15 @@ internal static class DeadLetterOperationsEndpointExtensions
             return OpaqueForbidden();
         }
 
+        if (OperatorScope(request, options.Value) is not { } selected)
+        {
+            return Results.BadRequest();
+        }
         const string cursorKind = "dead-letters:list";
         string scope = QueryCursorScope.Create()
             .Add("subject", request.HttpContext.User.FindFirst("sub")?.Value)
             .Add("tenant", tenantId)
-            .Add("topic", options.Value.TopicName).Build();
+            .Add("topic", selected.TopicName).Build();
         if (!cursorCodec.TryDecode(continuationToken, cursorKind, scope, out string? position, out _))
         {
             return Results.BadRequest();
@@ -268,7 +283,7 @@ internal static class DeadLetterOperationsEndpointExtensions
         try
         {
             int boundedCount = Math.Clamp(count, 1, options.Value.MaxListItems);
-            DeadLetterListResult result = await Actor(actorProxyFactory, options.Value)
+            DeadLetterListResult result = await Actor(actorProxyFactory, selected)
                 .ListAsync(new DeadLetterListRequest(tenantId, boundedCount, offset))
                 .WaitAsync(request.HttpContext.RequestAborted).ConfigureAwait(false);
             DeadLetterEntry[] entries = [.. result.Items.Select(ToAdminEntry)];
@@ -347,10 +362,14 @@ internal static class DeadLetterOperationsEndpointExtensions
             return OpaqueForbidden();
         }
 
+        if (OperatorScope(request, options) is not { } selected)
+        {
+            return Results.BadRequest();
+        }
         DeadLetterActorActionResult result;
         try
         {
-            result = await invoke(Actor(actorProxyFactory, options), action with { RequestedBy = subject })
+            result = await invoke(Actor(actorProxyFactory, selected), action with { RequestedBy = subject })
                 .WaitAsync(request.HttpContext.RequestAborted).ConfigureAwait(false);
         }
         catch (Exception) when (!request.HttpContext.RequestAborted.IsCancellationRequested)
@@ -360,7 +379,12 @@ internal static class DeadLetterOperationsEndpointExtensions
 
         if (result.OperationId is { } operationId)
         {
-            var outcome = new AdminOperationResult(result.Success && result.State == "completed", operationId,
+            // The actor's durable action key is partition-local. Preserve it across role changes,
+            // but distinguish equal action keys from different drains on the shared HTTP surface.
+            string publicId = selected.IsAdditionalSubscriber
+                ? EventStorePayloadFingerprint.Compute(JsonSerializer.SerializeToUtf8Bytes(new[] { selected.TopicName, operationId }))
+                : operationId;
+            var outcome = new AdminOperationResult(result.Success && result.State == "completed", publicId,
                 "The recovery action state was persisted.", result.Success ? null : "InvalidOperation")
             {
                 State = result.State,
@@ -404,6 +428,17 @@ internal static class DeadLetterOperationsEndpointExtensions
         }
 
         return ([], true);
+    }
+
+    private static EventStoreOperationsOptions? OperatorScope(HttpRequest request, EventStoreOperationsOptions options)
+    {
+        var topics = request.Query["liveTopic"];
+        return topics.Count switch
+        {
+            0 => options,
+            1 when options.IsolatedSubscriberRecovery => options.SubscriberScopes().SingleOrDefault(scope => scope.LiveTopicName == topics[0]),
+            _ => null,
+        };
     }
 
     private static bool CanReadScope(HttpRequest request, string? tenantId)

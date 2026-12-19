@@ -23,12 +23,12 @@ public sealed partial class DaprTestContainerFixture
     internal const string RegistryWorkload = "synthetic-works-reactor";
     private readonly RsaSecurityKey _registrySigningKey = CreateRegistryKey();
     private bool _qualifyRegistryEffects;
-    private bool _includeRegistryAdapter;
+    private int _registryAdapterCount;
 
-    internal async Task ConfigureRegistryEffectsAsync(bool enabled, bool includeAdapter = true)
+    internal async Task ConfigureRegistryEffectsAsync(bool enabled, int adapterCount = 1)
     {
         _qualifyRegistryEffects = enabled;
-        _includeRegistryAdapter = includeAdapter;
+        _registryAdapterCount = adapterCount;
         await RestartHostAndSidecarAsync();
     }
 
@@ -106,7 +106,7 @@ public sealed partial class DaprTestContainerFixture
         services.AddEventStoreTrustedEffectRetention();
         services.AddSingleton<IIdempotencyIntentAdapterRegistry>(_ =>
             new IdempotencyIntentAdapterRegistry([new LiveRegistryIntentAdapter()], new CanonicalIdempotencyIntentEncoder()));
-        if (_includeRegistryAdapter)
+        for (int i = 0; i < _registryAdapterCount; i++)
         {
             services.AddSingleton<IRegistryChildCreationEvidenceAdapter, LiveRegistryCreationEvidenceAdapter>();
         }

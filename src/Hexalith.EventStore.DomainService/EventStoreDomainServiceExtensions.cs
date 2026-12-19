@@ -333,10 +333,10 @@ public static class EventStoreDomainServiceExtensions {
                 .GetRequiredService<IOptions<EventStoreDomainEventsOptions>>()
                 .Value;
 
-            // Each mapping is skipped when the host already mapped it, so a host that wired its own
-            // subscription surface stays authoritative — the same rule the DAPR client and Data Protection
-            // registrations follow in AddEventStoreDomainServiceCore.
-            if (!IsRouteMapped(app, domainEvents.SubscriptionRoute, HttpMethods.Post)) {
+            // Single-subscription hosts stay authoritative when they already mapped the route.
+            // Multi-domain subscriptions always delegate to MapEventStoreDomainEvents, which accepts an
+            // already-mapped SDK set and rejects conflicting or partially mapped host callbacks.
+            if (domainEvents.HasAdditionalSubscriptions || !IsRouteMapped(app, domainEvents.SubscriptionRoute, HttpMethods.Post)) {
                 _ = app.MapEventStoreDomainEvents();
             }
 
@@ -1115,6 +1115,7 @@ public static class EventStoreDomainServiceExtensions {
         return false;
     }
 
+    /// <summary>Checks whether the host has already mapped a route and HTTP method.</summary>
     private static bool IsRouteMapped(IEndpointRouteBuilder endpoints, string route, string httpMethod) {
         foreach (EndpointDataSource dataSource in endpoints.DataSources) {
             foreach (Endpoint endpoint in dataSource.Endpoints) {
@@ -1129,7 +1130,8 @@ public static class EventStoreDomainServiceExtensions {
         return false;
     }
 
-    private static bool MatchesHttpMethod(RouteEndpoint endpoint, string httpMethod) {
+    /// <summary>Includes routes that accept every HTTP method.</summary>
+    internal static bool MatchesHttpMethod(RouteEndpoint endpoint, string httpMethod) {
         IHttpMethodMetadata? metadata = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>();
         return metadata is null || metadata.HttpMethods.Count == 0
             || metadata.HttpMethods.Contains(httpMethod, StringComparer.OrdinalIgnoreCase);

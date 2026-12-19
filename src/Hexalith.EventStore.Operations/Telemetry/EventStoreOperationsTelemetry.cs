@@ -18,9 +18,7 @@ public sealed class EventStoreOperationsTelemetry
     private readonly Counter<long> _captures;
     private readonly object _observationLock = new();
     private readonly TimeProvider _timeProvider;
-    private DateTimeOffset? _oldestCapturedAtUtc;
-    private long _openCount;
-    private string _topic;
+    private readonly Dictionary<string, (long Count, DateTimeOffset? Oldest)> _backlogs;
 
     internal (long Count, double OldestAgeSeconds) CurrentBacklog
     {
@@ -28,7 +26,7 @@ public sealed class EventStoreOperationsTelemetry
         {
             lock (_observationLock)
             {
-                return (_openCount, OldestAgeSeconds());
+                return (_backlogs.Values.Sum(item => item.Count), OldestAgeSeconds(_backlogs.Values.Min(item => item.Oldest)));
             }
         }
     }
@@ -47,7 +45,10 @@ public sealed class EventStoreOperationsTelemetry
     {
         ArgumentNullException.ThrowIfNull(meterFactory);
         ArgumentNullException.ThrowIfNull(options);
-        _topic = options.Value.TopicName;
+        EventStoreOperationsOptions value = options.Value ?? throw new ArgumentNullException(nameof(options));
+        ArgumentException.ThrowIfNullOrWhiteSpace(value.TopicName);
+        _backlogs = value.SubscriberScopes().ToDictionary(scope => scope.TopicName,
+            _ => (0L, (DateTimeOffset?)null), StringComparer.Ordinal);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         Meter meter = meterFactory.Create(MeterName);
         _captures = meter.CreateCounter<long>("eventstore.operations.deadletter.capture");
@@ -85,25 +86,26 @@ public sealed class EventStoreOperationsTelemetry
     {
         lock (_observationLock)
         {
-            _topic = topic;
-            _openCount = Math.Max(0, count);
-            _oldestCapturedAtUtc = count > 0 ? oldestCapturedAtUtc : null;
+            if (_backlogs.ContainsKey(topic))
+            {
+                _backlogs[topic] = (Math.Max(0, count), count > 0 ? oldestCapturedAtUtc : null);
+            }
         }
     }
 
-    private Measurement<double> ObserveOldestAge()
+    private IEnumerable<Measurement<double>> ObserveOldestAge()
     {
         lock (_observationLock)
         {
-            return new Measurement<double>(OldestAgeSeconds(), Tags(_topic));
+            return _backlogs.Select(item => new Measurement<double>(OldestAgeSeconds(item.Value.Oldest), Tags(item.Key))).ToArray();
         }
     }
 
-    private Measurement<long> ObserveOpenCount()
+    private IEnumerable<Measurement<long>> ObserveOpenCount()
     {
         lock (_observationLock)
         {
-            return new Measurement<long>(_openCount, Tags(_topic));
+            return _backlogs.Select(item => new Measurement<long>(item.Value.Count, Tags(item.Key))).ToArray();
         }
     }
 
@@ -113,8 +115,8 @@ public sealed class EventStoreOperationsTelemetry
         { "status", "open" },
     };
 
-    private double OldestAgeSeconds()
-        => _oldestCapturedAtUtc is null
+    private double OldestAgeSeconds(DateTimeOffset? oldestCapturedAtUtc)
+        => oldestCapturedAtUtc is null
             ? 0
-            : Math.Max(0, (_timeProvider.GetUtcNow() - _oldestCapturedAtUtc.Value).TotalSeconds);
+            : Math.Max(0, (_timeProvider.GetUtcNow() - oldestCapturedAtUtc.Value).TotalSeconds);
 }

@@ -27,9 +27,11 @@ internal sealed class DeadLetterBacklogReconciler(
     private static readonly TimeSpan _retryDelay = TimeSpan.FromSeconds(5);
 
     /// <inheritdoc/>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+        => Task.WhenAll(options.Value.SubscriberScopes().Select(scope => ReconcileAsync(scope, stoppingToken)));
+
+    private async Task ReconcileAsync(EventStoreOperationsOptions value, CancellationToken stoppingToken)
     {
-        EventStoreOperationsOptions value = options.Value;
         for (int attempt = 1; attempt <= MaxAttempts && !stoppingToken.IsCancellationRequested; attempt++)
         {
             try
@@ -39,16 +41,24 @@ internal sealed class DeadLetterBacklogReconciler(
                     DeadLetterDrainActor.ActorTypeName);
                 _ = await actor
                     .CountAsync(new DeadLetterCountRequest(null))
-                    .ConfigureAwait(false);
+                    .WaitAsync(stoppingToken).ConfigureAwait(false);
                 return;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
             {
                 // The sidecar and the actor placement table are not necessarily ready when the host starts. No
                 // identifier or payload is available here to log, and a failed reconciliation degrades only the
                 // gauges, so the attempt is retried a bounded number of times and then abandoned.
             }
 
+            if (attempt == MaxAttempts)
+            {
+                return;
+            }
             try
             {
                 await Task.Delay(_retryDelay, stoppingToken).ConfigureAwait(false);

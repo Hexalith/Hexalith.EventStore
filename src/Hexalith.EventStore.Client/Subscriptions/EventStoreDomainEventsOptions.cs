@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Client.Conventions;
 using Hexalith.EventStore.Contracts.Routing;
 
 namespace Hexalith.EventStore.Client.Subscriptions;
@@ -11,6 +12,85 @@ namespace Hexalith.EventStore.Client.Subscriptions;
 /// <see cref="ForDomain(string)"/>.
 /// </remarks>
 public class EventStoreDomainEventsOptions {
+    internal const int MaxAdditionalSubscriptions = 16;
+
+    private HashSet<string> _additionalDomains = new(StringComparer.Ordinal);
+    private bool _domainBound;
+
+    /// <summary>
+    /// Adds a domain on the same component, sharing the primary contracts, handlers and delivery
+    /// policy. Each subscription has its own marker scope. All domains must use the topic and
+    /// callback conventions of <see cref="ForDomain"/> and supply a matching CloudEvent and envelope.
+    /// </summary>
+    /// <param name="domain">An additional kebab-case domain name.</param>
+    public void AddDomainSubscription(string domain)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(domain);
+        ValidateDomain(domain);
+        if (_additionalDomains.Contains(domain))
+        {
+            throw new InvalidOperationException("The domain subscription is already registered.");
+        }
+
+        if (_additionalDomains.Count >= MaxAdditionalSubscriptions)
+        {
+            throw new InvalidOperationException($"At most {MaxAdditionalSubscriptions} additional domain subscriptions may be configured.");
+        }
+
+        _ = _additionalDomains.Add(domain);
+    }
+
+    /// <summary>Gets whether this consumer requires domain-bound callbacks.</summary>
+    internal bool HasAdditionalSubscriptions => _domainBound || _additionalDomains.Count != 0;
+
+    /// <summary>Returns the effective subscriptions after all shared options have been configured.</summary>
+    internal IEnumerable<EventStoreDomainEventsOptions> GetSubscriptions()
+    {
+        if (HasAdditionalSubscriptions)
+        {
+            string primary = (TopicName ?? string.Empty).Split('.')[0];
+            if (!IsValidDomain(primary) || TopicName != $"{primary}.events" || SubscriptionRoute != $"/{primary}/events"
+                || _additionalDomains.Contains(primary))
+            {
+                throw new InvalidOperationException("Multiple subscriptions require distinct conventional domain topics and routes.");
+            }
+        }
+
+        string[] additional = [.. _additionalDomains];
+        yield return this;
+        foreach (string domain in additional)
+        {
+            var subscription = (EventStoreDomainEventsOptions)MemberwiseClone();
+            subscription._additionalDomains = new HashSet<string>(StringComparer.Ordinal);
+            subscription._domainBound = true;
+            subscription.TopicName = $"{domain}.events";
+            subscription.SubscriptionRoute = $"/{domain}/events";
+            yield return subscription;
+        }
+    }
+
+    private static bool IsValidDomain(string domain)
+    {
+        try
+        {
+            ValidateDomain(domain);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static void ValidateDomain(string domain)
+    {
+        NamingConventionEngine.ValidateKebabCase(domain, nameof(domain));
+        if (domain.Contains('\n'))
+        {
+            throw new ArgumentException("The subscription domain cannot contain a newline.", nameof(domain));
+        }
+    }
+
     /// <summary>The DAPR pub/sub component name carrying the domain's events.</summary>
     public string PubSubName { get; set; } = "pubsub";
 
