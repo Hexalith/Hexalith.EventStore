@@ -80,6 +80,9 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
         environment["ContainerProvenanceSourceSha"] = null;
         environment["ContainerProvenanceReleaseVersion"] = null;
         environment["ContainerProvenanceCreated"] = null;
+        environment["ContinuousIntegrationBuild"] = null;
+        environment["SourceRevisionId"] = null;
+        environment["PackageVersion"] = null;
 
         return await RunProcessAsync(
             FindRepositoryRoot(),
@@ -317,7 +320,191 @@ public sealed class CorrectiveOciProvenanceReleaseTests(CorrectiveOciProvenanceF
         evaluated.GetProperty("ContainerBaseImage").ShouldBe("mcr.microsoft.com/dotnet/aspnet:11.0-alpine");
         evaluated.GetProperty("ContainerUser").ShouldBe("app");
         evaluated.GetProperty("ContainerRepository").ShouldBe("eventstore");
+        evaluated.GetProperty("HexalithPublishContainer").ShouldBe("true");
+        evaluated.GetProperty("ContainerRuntimeIdentifiers").ShouldBe("linux-musl-x64;linux-musl-arm64");
         evaluated.ContainerPorts.ShouldContain("8080");
+    }
+
+    /// <summary>
+    /// Verifies non-Gateway container-enabled projects remain excluded from shared release container publication.
+    /// </summary>
+    /// <param name="projectPath">The repository-relative project path.</param>
+    [Theory]
+    [InlineData("src/Hexalith.EventStore.Admin.Server.Host/Hexalith.EventStore.Admin.Server.Host.csproj")]
+    [InlineData("src/Hexalith.EventStore.Admin.UI/Hexalith.EventStore.Admin.UI.csproj")]
+    [InlineData("src/Hexalith.EventStore.Operations/Hexalith.EventStore.Operations.csproj")]
+    [InlineData("samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csproj")]
+    [InlineData("samples/Hexalith.EventStore.Sample.Api/Hexalith.EventStore.Sample.Api.csproj")]
+    [InlineData("samples/Hexalith.EventStore.Sample.BlazorUI/Hexalith.EventStore.Sample.BlazorUI.csproj")]
+    public void NonGatewayContainerProjectsDoNotOptIntoReleasePublication(string projectPath)
+    {
+        PackagingMsBuildProjectEvaluation evaluated = PackagingMsBuildEvaluationCache.Evaluate(
+            FindRepositoryRoot(),
+            projectPath,
+            "Release",
+            useHexalithProjectReferences: false);
+
+        evaluated.GetProperty("HexalithPublishContainer").ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// Verifies an explicit single-RID container override suppresses the default multi-arch RID list.
+    /// </summary>
+    [Fact]
+    public void ContainerRuntimeIdentifiersYieldsToExplicitSingleRidOverride()
+    {
+        Dictionary<string, string?> environment = CreateMsBuildServerEnvironment();
+        environment["ContainerRuntimeIdentifiers"] = null;
+        (int exitCode, string output, string error) = RunProcess(
+            FindRepositoryRoot(),
+            "dotnet",
+            environment,
+            "msbuild",
+            "src/Hexalith.EventStore/Hexalith.EventStore.csproj",
+            "-nologo",
+            "-p:Configuration=Release",
+            "-p:UseHexalithProjectReferences=false",
+            "-p:NuGetAudit=false",
+            "-p:MinVerVersionOverride=1.0.0",
+            "-p:ContainerRuntimeIdentifier=linux-musl-x64",
+            "-getProperty:ContainerRuntimeIdentifier,ContainerRuntimeIdentifiers");
+
+        exitCode.ShouldBe(0, output + error);
+        using JsonDocument document = JsonDocument.Parse(output);
+        JsonElement properties = document.RootElement.GetProperty("Properties");
+        properties.GetProperty("ContainerRuntimeIdentifier").GetString().ShouldBe("linux-musl-x64");
+        properties.GetProperty("ContainerRuntimeIdentifiers").GetString().ShouldBeEmpty();
+    }
+
+    /// <summary>
+    /// Verifies standard CI release flags derive container provenance identity and populate all OCI labels.
+    /// </summary>
+    [Fact]
+    public void ContainerPublicationDerivesProvenanceFromStandardCiReleaseInputs()
+    {
+        Dictionary<string, string?> environment = CreateMsBuildServerEnvironment();
+        environment["ContainerProvenanceSourceSha"] = null;
+        environment["ContainerProvenanceReleaseVersion"] = null;
+        environment["ContainerProvenanceCreated"] = null;
+        environment["ContinuousIntegrationBuild"] = null;
+        environment["SourceRevisionId"] = null;
+        environment["PackageVersion"] = null;
+
+        (int exitCode, string output, string error) = RunProcess(
+            FindRepositoryRoot(),
+            "dotnet",
+            environment,
+            "msbuild",
+            "src/Hexalith.EventStore/Hexalith.EventStore.csproj",
+            "-nologo",
+            "-t:ValidateContainerProvenanceInputs",
+            "-p:Configuration=Release",
+            "-p:EnableContainer=true",
+            "-p:UseHexalithProjectReferences=false",
+            "-p:NuGetAudit=false",
+            "-p:MinVerVersionOverride=1.0.0",
+            "-p:ContinuousIntegrationBuild=true",
+            $"-p:SourceRevisionId={SourceSha}",
+            $"-p:PackageVersion={Version}",
+            $"-p:ContainerImageTag={Version}",
+            $"-p:ContainerProvenanceCreated={Created}",
+            "-getProperty:ContainerProvenanceSourceSha,ContainerProvenanceReleaseVersion,ContainerImageTag",
+            "-getItem:ContainerLabel");
+
+        exitCode.ShouldBe(0, output + error);
+        using JsonDocument document = JsonDocument.Parse(output);
+        JsonElement properties = document.RootElement.GetProperty("Properties");
+        properties.GetProperty("ContainerProvenanceSourceSha").GetString().ShouldBe(SourceSha);
+        properties.GetProperty("ContainerProvenanceReleaseVersion").GetString().ShouldBe(Version);
+        properties.GetProperty("ContainerImageTag").GetString().ShouldBe(Version);
+
+        Dictionary<string, string> labels = document.RootElement
+            .GetProperty("Items")
+            .GetProperty("ContainerLabel")
+            .EnumerateArray()
+            .ToDictionary(
+                item => item.GetProperty("Identity").GetString() ?? string.Empty,
+                item => item.GetProperty("Value").GetString() ?? string.Empty,
+                StringComparer.Ordinal);
+        foreach ((string name, string expectedValue) in ExpectedLabels())
+        {
+            labels.ShouldContainKeyAndValue(name, expectedValue);
+        }
+    }
+
+    /// <summary>
+    /// Verifies CI provenance fallback still fails closed when required inputs are missing, malformed, or outside CI.
+    /// </summary>
+    /// <param name="continuousIntegrationBuild">The <c>ContinuousIntegrationBuild</c> value to pass.</param>
+    /// <param name="sourceRevisionId">The <c>SourceRevisionId</c> value to pass, or empty to omit.</param>
+    /// <param name="packageVersion">The <c>PackageVersion</c> value to pass, or empty to pass an empty value.</param>
+    /// <param name="imageTag">The <c>ContainerImageTag</c> value to pass.</param>
+    /// <param name="created">The <c>ContainerProvenanceCreated</c> value to pass, or empty to omit.</param>
+    /// <param name="explicitSourceSha">An optional explicit <c>ContainerProvenanceSourceSha</c> override.</param>
+    /// <param name="expectedError">The expected fail-closed diagnostic substring.</param>
+    [Theory]
+    [InlineData("true", SourceSha, Version, Version, "", "", "ContainerProvenanceCreated must be an exact UTC RFC 3339 second.")]
+    [InlineData("true", "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", Version, Version, Created, "", "ContainerProvenanceSourceSha must be an exact lowercase 40-character commit SHA.")]
+    [InlineData("true", SourceSha, "01.2.3", "01.2.3", Created, "", "ContainerProvenanceReleaseVersion must be SemVer without build metadata or leading-zero numeric identifiers.")]
+    [InlineData("true", SourceSha, "", Version, Created, "", "ContainerProvenanceReleaseVersion must be SemVer")]
+    [InlineData("true", SourceSha, Version, "0.0.0-other", Created, "", "ContainerImageTag must equal ContainerProvenanceReleaseVersion.")]
+    [InlineData("false", SourceSha, Version, Version, Created, "", "ContainerProvenanceSourceSha must be an exact lowercase 40-character commit SHA.")]
+    [InlineData("false", SourceSha, Version, Version, Created, SourceSha, "ContainerProvenanceReleaseVersion must be SemVer")]
+    [InlineData("true", "", Version, Version, Created, SourceSha, "ContainerProvenanceReleaseVersion must be SemVer")]
+    public void ContainerPublicationCiFallbackRejectsMissingOrMalformedInputs(
+        string continuousIntegrationBuild,
+        string sourceRevisionId,
+        string packageVersion,
+        string imageTag,
+        string created,
+        string explicitSourceSha,
+        string expectedError)
+    {
+        List<string> arguments =
+        [
+            "msbuild",
+            "src/Hexalith.EventStore/Hexalith.EventStore.csproj",
+            "-t:ValidateContainerProvenanceInputs",
+            "-p:Configuration=Release",
+            "-p:EnableContainer=true",
+            "-p:UseHexalithProjectReferences=false",
+            "-p:NuGetAudit=false",
+            "-p:MinVerVersionOverride=1.0.0",
+            $"-p:ContinuousIntegrationBuild={continuousIntegrationBuild}",
+            $"-p:PackageVersion={packageVersion}",
+            $"-p:ContainerImageTag={imageTag}",
+        ];
+        if (!string.IsNullOrEmpty(sourceRevisionId))
+        {
+            arguments.Add($"-p:SourceRevisionId={sourceRevisionId}");
+        }
+
+        if (!string.IsNullOrEmpty(created))
+        {
+            arguments.Add($"-p:ContainerProvenanceCreated={created}");
+        }
+
+        if (!string.IsNullOrEmpty(explicitSourceSha))
+        {
+            arguments.Add($"-p:ContainerProvenanceSourceSha={explicitSourceSha}");
+        }
+
+        Dictionary<string, string?> environment = CreateMsBuildServerEnvironment();
+        environment["ContainerProvenanceSourceSha"] = null;
+        environment["ContainerProvenanceReleaseVersion"] = null;
+        environment["ContainerProvenanceCreated"] = null;
+        environment["ContinuousIntegrationBuild"] = null;
+        environment["SourceRevisionId"] = null;
+        environment["PackageVersion"] = null;
+
+        (int exitCode, string output, string error) = RunProcess(
+            FindRepositoryRoot(),
+            "dotnet",
+            environment,
+            arguments.ToArray());
+
+        exitCode.ShouldNotBe(0);
+        (output + error).ShouldContain(expectedError);
     }
 
     /// <summary>
