@@ -88,14 +88,18 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
   name: pubsub
+auth:
+  secretStore: openbao
 spec:
   type: pubsub.rabbitmq
   version: v1
   metadata:
     - name: connectionString
-      # RabbitMQ connection string. Format: amqp://<user>:<pass>@<host>:5672/
-      # Provide via environment variable -- NEVER hardcode secrets in this file (NFR14).
-      value: "{env:RABBITMQ_CONNECTION_STRING}"
+      # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+      # NEVER hardcode secrets or use {env:...} credential placeholders in production manifests.
+      secretKeyRef:
+        name: eventstore/pubsub-rabbitmq
+        key: connectionString
     - name: durable
       value: "true"
     - name: deletedWhenUnused

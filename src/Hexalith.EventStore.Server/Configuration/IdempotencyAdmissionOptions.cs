@@ -27,6 +27,12 @@ public sealed record IdempotencyAdmissionOptions
     /// <summary>Gets the required non-secret secret-map generation marker.</summary>
     public string DigestKeySecretGeneration { get; init; } = string.Empty;
 
+    /// <summary>Gets the bounded in-memory cache lifetime in seconds for secret-backed digest keys (must be shorter than overlap).</summary>
+    public int DigestKeyCacheMaxAgeSeconds { get; init; } = 300;
+
+    /// <summary>Gets the planned rotation overlap window in seconds for secret-backed digest keys.</summary>
+    public int DigestKeyRotationOverlapSeconds { get; init; } = 900;
+
     /// <summary>Gets base64-encoded local-development digest keys by version.</summary>
     public Dictionary<string, string> DigestKeys { get; init; } = new(StringComparer.Ordinal);
 }

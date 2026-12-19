@@ -43,12 +43,21 @@ internal sealed class ValidateIdempotencyAdmissionOptions(IHostEnvironment? envi
                     "The secret map key 'generation' is reserved and cannot be an active or reader digest-key version.");
             }
 
+            if (options.DigestKeyCacheMaxAgeSeconds <= 0
+                || options.DigestKeyRotationOverlapSeconds <= 0
+                || options.DigestKeyCacheMaxAgeSeconds >= options.DigestKeyRotationOverlapSeconds)
+            {
+                return ValidateOptionsResult.Fail(
+                    "Secret-backed idempotency admission requires a positive cache maxAge strictly shorter than the rotation overlap window.");
+            }
+
             return string.IsNullOrWhiteSpace(options.DigestKeySecretStoreName)
+                || !string.Equals(options.DigestKeySecretStoreName, "openbao", StringComparison.Ordinal)
                 || string.IsNullOrWhiteSpace(options.DigestKeySecretName)
                 || string.IsNullOrWhiteSpace(options.DigestKeySecretGeneration)
                 || options.DigestKeys.Count > 0
                 ? ValidateOptionsResult.Fail(
-                    "Secret-backed idempotency admission requires store, map, and generation metadata and forbids inline keys.")
+                    "Secret-backed idempotency admission requires the canonical 'openbao' store, map, and generation metadata and forbids inline keys.")
                 : ValidateOptionsResult.Success;
         }
 

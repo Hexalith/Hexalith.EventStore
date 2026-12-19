@@ -16,6 +16,8 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
   name: statestore
+auth:
+  secretStore: openbao
 spec:
   type: state.azure.cosmosdb
   version: v1
@@ -24,8 +26,11 @@ spec:
       # Cosmos DB account URL. Format: https://<account-name>.documents.azure.com:443/
       value: "{env:COSMOSDB_URL}"
     - name: masterKey
-      # Cosmos DB primary or secondary key -- NEVER hardcode (NFR14). Use Azure Key Vault in production.
-      value: "{env:COSMOSDB_KEY}"
+      # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+      # NEVER hardcode secrets or use {env:...} credential placeholders in production manifests.
+      secretKeyRef:
+        name: eventstore/statestore-cosmosdb
+        key: masterKey
     - name: database
       # Cosmos DB database name for actor state storage.
       value: "{env:COSMOSDB_DATABASE}"

@@ -38,6 +38,21 @@ public sealed class WorkloadAssertionIssuerOptions
     /// <summary>Gets or sets the client secret used for the client-credentials grant in authority mode.</summary>
     public string? ClientSecret { get; set; }
 
+    /// <summary>Gets or sets the DAPR secret-store component name holding the OIDC client credential map (must be <c>openbao</c> in production).</summary>
+    public string? ClientSecretStoreName { get; set; }
+
+    /// <summary>Gets or sets the store-relative logical secret name holding the OIDC client credential map.</summary>
+    public string? ClientSecretName { get; set; }
+
+    /// <summary>Gets or sets an optional expected non-secret generation marker for the OIDC client credential map.</summary>
+    public string? ClientSecretGeneration { get; set; }
+
+    /// <summary>Gets or sets the bounded in-memory cache lifetime in seconds for the OIDC client credential map.</summary>
+    public int ClientSecretCacheMaxAgeSeconds { get; set; } = 300;
+
+    /// <summary>Gets or sets the rotation overlap window in seconds for the OIDC client credential map.</summary>
+    public int ClientSecretRotationOverlapSeconds { get; set; } = 1800;
+
     /// <summary>Gets or sets an explicit token endpoint; when omitted it is discovered from the authority metadata.</summary>
     public string? TokenEndpoint { get; set; }
 
@@ -57,11 +72,19 @@ public sealed class WorkloadAssertionIssuerOptions
     public string OperationScopePrefix { get; set; } = DefaultOperationScopePrefix;
 
     /// <summary>
-    /// Gets whether the client-credentials grant is configured.
+    /// Gets whether the client-credentials grant is configured through either DAPR secret retrieval or local configuration.
     /// </summary>
-    /// <returns><see langword="true"/> when both the client identifier and the client secret are present.</returns>
+    /// <returns><see langword="true"/> when DAPR secret coordinates or both client identifier and client secret are present.</returns>
     public bool HasClientCredentials()
-        => !string.IsNullOrWhiteSpace(ClientId) && !string.IsNullOrWhiteSpace(ClientSecret);
+        => HasDaprSecretCredentials()
+            || (!string.IsNullOrWhiteSpace(ClientId) && !string.IsNullOrWhiteSpace(ClientSecret));
+
+    /// <summary>
+    /// Gets whether the client credentials are resolved through the DAPR OpenBao secret store.
+    /// </summary>
+    /// <returns><see langword="true"/> when both <see cref="ClientSecretStoreName"/> and <see cref="ClientSecretName"/> are configured.</returns>
+    public bool HasDaprSecretCredentials()
+        => !string.IsNullOrWhiteSpace(ClientSecretStoreName) && !string.IsNullOrWhiteSpace(ClientSecretName);
 
     /// <summary>
     /// Builds the space-separated authority scope requesting exactly one audience and one operation.

@@ -445,7 +445,7 @@ python3 -B tools/validate-dapr-phase-b-rehearsal.py /path/to/phase-b-receipt.jso
   CLI & SDK / Kafka `4.3.1` chart and immutable `@sha256:` image digests),
   Story 4.5 (`dapr-1.19.2.json` SHA-256 `4d245c22…`, Helm record `a8a65dec…`),
   Story 4.16 Path C1 (`postgresql-append-write-once-trigger`, `state.postgresql/v1`),
-  `ProductionProfileV2`'s OpenBao floor (`>= 2.7.1`, or `2.6.x >= 2.6.4`),
+  `ProductionProfileV2`'s OpenBao floor (`>= 2.7.2`, or `2.6.x >= 2.6.5`),
   Kafka-only broker, non-SQLite PostgreSQL actor state backend, all 9 Kubernetes
   checks, and all 7 Phase B vectors (including `cold-cert-revocation` with
   distinct certificates, `oldCertRejected == true`, and `staleEffects == 0`).
@@ -458,7 +458,7 @@ python3 -B tools/validate-dapr-phase-b-rehearsal.py /path/to/phase-b-receipt.jso
 - **Closed v1 receipt key structure (`hexalith.eventstore.dapr-phase-b-rehearsal-receipt.v1`):**
   All objects are closed (unknown or duplicate keys exit `2`):
   - Top-level: `schema`, `schemaVersion` (`1`), `purpose` (`"non-authorizing-phase-b-kubernetes-rehearsal"`), `target` (`"self-hosted-kubernetes"`), `executionStage` (`"phase-b-staging-kubernetes-rehearsal"`), `productionEligible` (`false`), `selectedBroker` (`null`), `broker` (`"kafka"`), `capturedAt` (UTC ISO-8601 `Z`, optional fractional seconds), `rehearsal`, `phaseA`, `runtime`, `builds`, `story45`, `story416`, `kubernetesChecks`, `vectors`.
-  - `rehearsal`: `clusterId`, `namespace` (RFC 1123 DNS label), `platformCommit`, `eventStoreCommit`, `composedWorkloadImage` (`@sha256:`), `actorStateBackend` (`"state.postgresql/v1"`), `openBao` (`version` `>= 2.7.1` or `2.6.x >= 2.6.4`, `image` `@sha256:` distinct from Phase A `2.6.2` / Dapr / Kafka / workload digests).
+  - `rehearsal`: `clusterId`, `namespace` (RFC 1123 DNS label), `platformCommit`, `eventStoreCommit`, `composedWorkloadImage` (`@sha256:`), `actorStateBackend` (`"state.postgresql/v1"`), `openBao` (`version` `>= 2.7.2` or `2.6.x >= 2.6.5`, `image` `@sha256:` distinct from Phase A `2.6.2` / Dapr / Kafka / workload digests).
   - `phaseA`: `profileId`, `profilePath`, `profileSha256`, `runId` (`46700491285`), `jobId` (`142832335572`), `tag`, `platformCommit`, `eventStoreCommit`, `platformConfigSha256`, `artifactId` (`15515797311`), `artifactName`, `artifactZipSha256`, `technicalStdoutSha256`, `authorityStdoutSha256`, `passedVectors` (`12`), `totalVectors` (`12`).
   - `runtime`: `version` (`"1.19.2"`), `minimum` (`"1.18.3"`), `componentsVersion` (`"1.19.2"`), `cliVersion` (`"1.19.1"`), `sdkVersion` (`"1.19.1"`), `kafkaVersion` (`"4.3.1"`), `chart` (`version`, `appVersion`, `sha256`), `images` (`daprd`, `operator`, `injector`, `sentry`, `placement`, `scheduler`, `kafka` — exact `@sha256:` refs from `v2` lock).
   - `builds`: `version` (`"6.12.2"`), `tag` (`"v6.12.2"`), `commit`, `publicationPath`, `publicationSha256`, `artifactDigest`, `cliArchiveSha256`.

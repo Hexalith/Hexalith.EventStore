@@ -89,18 +89,29 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
   name: pubsub
+auth:
+  secretStore: openbao
 spec:
   type: pubsub.kafka
   version: v1
   metadata:
     - name: brokers
       # Comma-separated Kafka broker addresses. Format: broker1:9092,broker2:9092
-      # Provide via environment variable -- NEVER hardcode in this file (NFR14).
+      # Supplied by the Platform deployment overlay (non-secret endpoint).
       value: "{env:KAFKA_BROKERS}"
     - name: authType
-      # Kafka authentication type: none, password, mtls, or oidc.
-      # Use 'password' for SASL/PLAIN or SASL/SCRAM, 'mtls' for certificate auth.
-      value: "{env:KAFKA_AUTH_TYPE}"
+      # Kafka authentication type: password (SASL/SCRAM or SASL/PLAIN) or mtls.
+      value: "password"
+    - name: saslUsername
+      # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+      secretKeyRef:
+        name: eventstore/pubsub-kafka
+        key: saslUsername
+    - name: saslPassword
+      # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+      secretKeyRef:
+        name: eventstore/pubsub-kafka
+        key: saslPassword
     # Subscriber failures stay on the live topic. Dapr inbound retries are unbounded
     # (resiliency.yaml) and the EventStore subscriber acknowledges a delivery only after
     # handling, a cataloged skip, or a confirmed Operations poison capture. No component

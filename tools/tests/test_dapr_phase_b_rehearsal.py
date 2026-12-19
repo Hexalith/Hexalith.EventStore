@@ -46,7 +46,7 @@ def _make_valid_receipt(repo_root: Path = ROOT) -> dict:
             "composedWorkloadImage": "ghcr.io/hexalith/platform-eventstore@sha256:" + "3" * 64,
             "actorStateBackend": "state.postgresql/v1",
             "openBao": {
-                "version": "2.7.1",
+                "version": "2.7.3",
                 "image": "quay.io/openbao/openbao@sha256:" + "4" * 64,
             },
         },
@@ -201,7 +201,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
     def test_valid_receipt_openbao_floor_boundaries_registry_port_fractional_ts_and_verified_416(self) -> None:
         with tempfile.TemporaryDirectory(prefix="phase-b-bao-") as tmp:
             tmp_path = Path(tmp)
-            for version in ("2.6.4", "2.6.9", "2.7.1", "2.8.0", "3.0.0"):
+            for version in ("2.6.5", "2.6.9", "2.7.2", "2.7.3", "2.8.0", "3.0.0"):
                 payload = _make_valid_receipt()
                 payload["rehearsal"]["openBao"]["version"] = version
                 receipt_path = _write_receipt(tmp_path, payload, f"bao-{version}.json")
@@ -391,7 +391,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             ("mutable-workload-tag", "rehearsal.composedWorkloadImage", lambda p: p["rehearsal"].__setitem__("composedWorkloadImage", "ghcr.io/hexalith/platform-eventstore:latest")),
             ("malformed-workload-dotdot", "rehearsal.composedWorkloadImage", lambda p: p["rehearsal"].__setitem__("composedWorkloadImage", "../evil@sha256:" + "3" * 64)),
             ("malformed-workload-double-slash", "rehearsal.composedWorkloadImage", lambda p: p["rehearsal"].__setitem__("composedWorkloadImage", "ghcr.io/a//b@sha256:" + "3" * 64)),
-            ("mutable-openbao-tag", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", "quay.io/openbao/openbao:2.7.1")),
+            ("mutable-openbao-tag", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", "quay.io/openbao/openbao:2.7.3")),
             ("openbao-reuses-phase-a-index", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", phase_a_bao_index)),
             ("openbao-reuses-phase-a-amd64", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", phase_a_bao_amd64)),
             ("openbao-reuses-phase-a-arm64", "rehearsal.openBao.image", lambda p: p["rehearsal"]["openBao"].__setitem__("image", phase_a_bao_arm64)),
@@ -401,7 +401,9 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             ("dapr-wrong-pin", "runtime.version", lambda p: p["runtime"].__setitem__("version", "1.19.1")),
             ("openbao-2.6.2", "rehearsal.openBao.version", lambda p: p["rehearsal"]["openBao"].__setitem__("version", "2.6.2")),
             ("openbao-2.6.3", "rehearsal.openBao.version", lambda p: p["rehearsal"]["openBao"].__setitem__("version", "2.6.3")),
+            ("openbao-2.6.4", "rehearsal.openBao.version", lambda p: p["rehearsal"]["openBao"].__setitem__("version", "2.6.4")),
             ("openbao-2.7.0", "rehearsal.openBao.version", lambda p: p["rehearsal"]["openBao"].__setitem__("version", "2.7.0")),
+            ("openbao-2.7.1", "rehearsal.openBao.version", lambda p: p["rehearsal"]["openBao"].__setitem__("version", "2.7.1")),
             ("non-kafka-broker", "broker", lambda p: p.__setitem__("broker", "rabbitmq")),
             ("sqlite-actor-backend", "rehearsal.actorStateBackend", lambda p: p["rehearsal"].__setitem__("actorStateBackend", "sqlite")),
             ("sqlite-dapr-backend", "rehearsal.actorStateBackend", lambda p: p["rehearsal"].__setitem__("actorStateBackend", "state.sqlite/v1")),

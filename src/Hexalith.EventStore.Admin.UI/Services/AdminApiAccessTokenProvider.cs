@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Contracts.Secrets;
 
 namespace Hexalith.EventStore.Admin.UI.Services;
 
@@ -19,6 +20,7 @@ public sealed class AdminApiAccessTokenProvider {
     private readonly IHostEnvironment _environment;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly DevelopmentAdminRoleState? _roleState;
+    private readonly IApplicationSecretProvider? _secretProvider;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private int _tokenVersion;
     private AccessTokenCacheEntry? _cachedToken;
@@ -36,11 +38,13 @@ public sealed class AdminApiAccessTokenProvider {
         IConfiguration configuration,
         IHostEnvironment environment,
         IHttpClientFactory httpClientFactory,
-        DevelopmentAdminRoleState? roleState = null) {
+        DevelopmentAdminRoleState? roleState = null,
+        IApplicationSecretProvider? secretProvider = null) {
         _configuration = configuration;
         _environment = environment;
         _httpClientFactory = httpClientFactory;
         _roleState = roleState;
+        _secretProvider = secretProvider;
         _roleState?.RoleChanged += _ => InvalidateCache();
     }
 
@@ -88,8 +92,18 @@ public sealed class AdminApiAccessTokenProvider {
         bool allowHttp = _environment.IsDevelopment();
         Uri authorityUri = ValidateEndpoint(authority, allowHttp, "Authority", allowQuery: false);
         string grantType = RequireTextConfiguration("GrantType");
-        string clientId = RequireTextConfiguration("ClientId");
         string scope = RequireTextConfiguration("Scope");
+        string clientId;
+        string? resolvedClientSecret = null;
+
+        bool useDaprSecret = IsDaprClientSecretConfigured();
+        if (grantType == ClientCredentialsGrantType && useDaprSecret) {
+            (clientId, resolvedClientSecret) = await ResolveDaprClientCredentialsAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else {
+            clientId = RequireTextConfiguration("ClientId");
+        }
+
         var formValues = new List<KeyValuePair<string, string>> {
             new("grant_type", grantType),
             new("client_id", clientId),
@@ -102,7 +116,7 @@ public sealed class AdminApiAccessTokenProvider {
                 formValues.Add(new("password", RequireOpaqueConfiguration("Password")));
                 break;
             case ClientCredentialsGrantType:
-                formValues.Add(new("client_secret", RequireOpaqueConfiguration("ClientSecret")));
+                formValues.Add(new("client_secret", resolvedClientSecret ?? RequireOpaqueConfiguration("ClientSecret")));
                 break;
             default:
                 throw new InvalidOperationException(
@@ -195,10 +209,59 @@ public sealed class AdminApiAccessTokenProvider {
         string encodedPayload = Base64UrlEncode(JsonSerializer.SerializeToUtf8Bytes(payload));
         string unsignedToken = $"{encodedHeader}.{encodedPayload}";
 
-        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(signingKey));
-        string signature = Base64UrlEncode(hmac.ComputeHash(Encoding.UTF8.GetBytes(unsignedToken)));
+        byte[] signingKeyBytes = Encoding.UTF8.GetBytes(signingKey);
+        try {
+            using var hmac = new HMACSHA256(signingKeyBytes);
+            string signature = Base64UrlEncode(hmac.ComputeHash(Encoding.UTF8.GetBytes(unsignedToken)));
 
-        return new AccessTokenCacheEntry($"{unsignedToken}.{signature}", expiresAt, version);
+            return new AccessTokenCacheEntry($"{unsignedToken}.{signature}", expiresAt, version);
+        }
+        finally {
+            CryptographicOperations.ZeroMemory(signingKeyBytes);
+        }
+    }
+
+    private bool IsDaprClientSecretConfigured()
+        => !string.IsNullOrWhiteSpace(_configuration["EventStore:Authentication:ClientSecretStoreName"])
+            || !string.IsNullOrWhiteSpace(_configuration["EventStore:Authentication:ClientSecretName"]);
+
+    private async Task<(string ClientId, string ClientSecret)> ResolveDaprClientCredentialsAsync(
+        CancellationToken cancellationToken) {
+        if (_secretProvider is null) {
+            throw new InvalidOperationException(
+                "DAPR secret-backed Admin.UI authentication requires an IApplicationSecretProvider registration.");
+        }
+
+        string storeName = RequireTextConfiguration("ClientSecretStoreName");
+        string logicalName = RequireTextConfiguration("ClientSecretName");
+        string? expectedGeneration = _configuration["EventStore:Authentication:ClientSecretGeneration"];
+        int cacheMaxAgeSeconds = _configuration.GetValue("EventStore:Authentication:ClientSecretCacheMaxAgeSeconds", 300);
+        int rotationOverlapSeconds = _configuration.GetValue("EventStore:Authentication:ClientSecretRotationOverlapSeconds", 1800);
+
+        var descriptor = new SecretMapDescriptor(
+            StoreName: storeName,
+            LogicalName: logicalName,
+            ExpectedKeys:
+            [
+                new SecretMapKeySpec(SecretMapDescriptor.GenerationKeyName, SecretValueShape.GenerationMarker, Required: true, Sensitive: false),
+                new SecretMapKeySpec("clientId", SecretValueShape.NonSecretText, Required: true, Sensitive: false),
+                new SecretMapKeySpec("clientSecret", SecretValueShape.OpaqueSecret, Required: true, Sensitive: true),
+            ],
+            CacheMaxAge: TimeSpan.FromSeconds(cacheMaxAgeSeconds),
+            RotationOverlap: TimeSpan.FromSeconds(rotationOverlapSeconds),
+            ExpectedGeneration: string.IsNullOrWhiteSpace(expectedGeneration) ? null : expectedGeneration.Trim(),
+            AllowExactDeclaredKeysOnly: true);
+
+        using SecretRetrievalResult result = await _secretProvider
+            .GetSecretAsync(descriptor, cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.TryGetNonSecret("clientId", out string clientId)
+            || !result.TryGetSensitiveUtf8("clientSecret", out string clientSecret)) {
+            throw new InvalidOperationException(
+                "The DAPR secret-backed Admin.UI OIDC credential map is invalid.");
+        }
+
+        return (clientId, clientSecret);
     }
 
     private void InvalidateCache() {

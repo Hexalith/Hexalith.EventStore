@@ -1,4 +1,5 @@
 using Hexalith.EventStore.Client.Registration;
+using Hexalith.EventStore.Client.Secrets;
 using Hexalith.EventStore.Admin.UI.Services;
 using Hexalith.EventStore.SignalR;
 using Hexalith.EventStore.ServiceDefaults;
@@ -42,6 +43,11 @@ public static class AdminUIServiceExtensions {
 
         // Admin API authentication for protected Admin.Server endpoints
         AdminApiAccessTokenProvider.AddHttpClient(builder.Services);
+        if (!string.IsNullOrWhiteSpace(builder.Configuration["EventStore:Authentication:ClientSecretStoreName"])
+            || !string.IsNullOrWhiteSpace(builder.Configuration["EventStore:Authentication:ClientSecretName"])) {
+            _ = builder.Services.AddEventStoreDaprSecrets();
+        }
+
         _ = builder.Services.AddScoped<AdminApiAccessTokenProvider>();
         _ = builder.Services.AddTransient<AdminApiAuthorizationHandler>();
 

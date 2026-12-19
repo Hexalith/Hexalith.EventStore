@@ -30,7 +30,30 @@ public sealed class ValidateWorkloadAssertionIssuerOptions(
         if (!options.HasClientCredentials())
         {
             failures.Add(
-                $"{WorkloadAssertionIssuerOptions.SectionName}:ClientId and {WorkloadAssertionIssuerOptions.SectionName}:ClientSecret must be configured when {EventStoreWorkloadAuthenticationDefaults.JwtContractSection}:Authority is set; without them every outbound internal call is denied.");
+                $"{WorkloadAssertionIssuerOptions.SectionName}:ClientId and {WorkloadAssertionIssuerOptions.SectionName}:ClientSecret (or DAPR OpenBao secret coordinates ClientSecretStoreName/ClientSecretName) must be configured when {EventStoreWorkloadAuthenticationDefaults.JwtContractSection}:Authority is set; without them every outbound internal call is denied.");
+        }
+
+        if (options.HasDaprSecretCredentials())
+        {
+            if (!string.Equals(options.ClientSecretStoreName, "openbao", StringComparison.Ordinal))
+            {
+                failures.Add(
+                    $"{WorkloadAssertionIssuerOptions.SectionName}:ClientSecretStoreName must be 'openbao'.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(options.ClientSecret))
+            {
+                failures.Add(
+                    $"{WorkloadAssertionIssuerOptions.SectionName}:ClientSecret must not be configured inline when DAPR secret retrieval is enabled.");
+            }
+
+            if (options.ClientSecretCacheMaxAgeSeconds <= 0
+                || options.ClientSecretRotationOverlapSeconds <= 0
+                || options.ClientSecretCacheMaxAgeSeconds >= options.ClientSecretRotationOverlapSeconds)
+            {
+                failures.Add(
+                    $"{WorkloadAssertionIssuerOptions.SectionName}:ClientSecretCacheMaxAgeSeconds must be positive and strictly shorter than ClientSecretRotationOverlapSeconds.");
+            }
         }
 
         if (string.IsNullOrWhiteSpace(options.AudienceScopePrefix) || string.IsNullOrWhiteSpace(options.OperationScopePrefix))

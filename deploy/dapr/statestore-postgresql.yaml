@@ -16,15 +16,18 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
   name: statestore
+auth:
+  secretStore: openbao
 spec:
   type: state.postgresql
   version: v1
   metadata:
     - name: connectionString
-      # PostgreSQL pgx/libpq connection string. Format: host=<host> port=5432 user=<user> password=<pass> dbname=<db> sslmode=require
-      # The deployment pipeline resolves this placeholder from its environment/secret provider.
-      # NEVER hardcode secrets in this file (NFR14).
-      value: "{env:POSTGRES_CONNECTION_STRING}"
+      # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+      # NEVER hardcode secrets or use {env:...} credential placeholders in production manifests.
+      secretKeyRef:
+        name: eventstore/statestore-postgresql
+        key: connectionString
     - name: actorStateStore
       value: "true"
 # Component-level scoping: eventstore and eventstore-admin can access this state store.

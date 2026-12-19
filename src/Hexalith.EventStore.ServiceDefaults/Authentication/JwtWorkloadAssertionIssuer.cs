@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Hexalith.EventStore.Contracts.Secrets;
+
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -39,7 +41,8 @@ public sealed partial class JwtWorkloadAssertionIssuer(
     IHostEnvironment environment,
     IHttpClientFactory httpClientFactory,
     WorkloadSecurityClock clock,
-    ILogger<JwtWorkloadAssertionIssuer> logger) : IWorkloadAssertionIssuer, IDisposable
+    ILogger<JwtWorkloadAssertionIssuer> logger,
+    IApplicationSecretProvider? secretProvider = null) : IWorkloadAssertionIssuer, IDisposable
 {
     /// <summary>Gets the named HTTP client used to reach the authority's token endpoint.</summary>
     public const string HttpClientName = "eventstore-workload-assertion-issuer";
@@ -222,7 +225,14 @@ public sealed partial class JwtWorkloadAssertionIssuer(
             return null;
         }
 
-        (string Configuration, string Audience, string Operation) key = (GetIssuerConfigurationKey(contract, issuer), audience, operation);
+        (string ClientId, string ClientSecret, string Generation)? resolvedCredentials = await ResolveClientCredentialsAsync(issuer, cancellationToken).ConfigureAwait(false);
+        if (resolvedCredentials is null)
+        {
+            return null;
+        }
+
+        (string clientId, string clientSecret, string generation) = resolvedCredentials.Value;
+        (string Configuration, string Audience, string Operation) key = (GetIssuerConfigurationKey(contract, issuer, clientId, clientSecret, generation), audience, operation);
         if (TryGetCached(key, out string? cached))
         {
             return cached;
@@ -250,8 +260,8 @@ public sealed partial class JwtWorkloadAssertionIssuer(
                 using var form = new FormUrlEncodedContent(new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["grant_type"] = "client_credentials",
-                    ["client_id"] = issuer.ClientId!,
-                    ["client_secret"] = issuer.ClientSecret!,
+                    ["client_id"] = clientId,
+                    ["client_secret"] = clientSecret,
                     ["scope"] = issuer.BuildScope(audience, operation),
                 });
                 using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint)) { Content = form };
@@ -415,12 +425,98 @@ public sealed partial class JwtWorkloadAssertionIssuer(
         finally { _ = _metadataGate.Release(); }
     }
 
-    private static string GetIssuerConfigurationKey(JwtBearerAuthenticationOptions contract, WorkloadAssertionIssuerOptions issuer)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+    /// <summary>
+    /// Builds the <see cref="SecretMapDescriptor"/> for DAPR OpenBao OIDC workload client credentials.
+    /// </summary>
+    /// <param name="issuer">The configured workload assertion issuer options.</param>
+    /// <returns>The secret map descriptor.</returns>
+    public static SecretMapDescriptor BuildClientSecretDescriptor(WorkloadAssertionIssuerOptions issuer)
+    {
+        ArgumentNullException.ThrowIfNull(issuer);
+        return new SecretMapDescriptor(
+            StoreName: issuer.ClientSecretStoreName ?? SecretMapDescriptor.CanonicalOpenBaoStoreName,
+            LogicalName: issuer.ClientSecretName ?? string.Empty,
+            ExpectedKeys:
+            [
+                new SecretMapKeySpec(SecretMapDescriptor.GenerationKeyName, SecretValueShape.GenerationMarker, Required: true, Sensitive: false),
+                new SecretMapKeySpec("clientId", SecretValueShape.NonSecretText, Required: true, Sensitive: false),
+                new SecretMapKeySpec("clientSecret", SecretValueShape.OpaqueSecret, Required: true, Sensitive: true),
+            ],
+            CacheMaxAge: TimeSpan.FromSeconds(issuer.ClientSecretCacheMaxAgeSeconds),
+            RotationOverlap: TimeSpan.FromSeconds(issuer.ClientSecretRotationOverlapSeconds),
+            ExpectedGeneration: string.IsNullOrWhiteSpace(issuer.ClientSecretGeneration) ? null : issuer.ClientSecretGeneration,
+            AllowExactDeclaredKeysOnly: true);
+    }
+
+    private async ValueTask<(string ClientId, string ClientSecret, string Generation)?> ResolveClientCredentialsAsync(
+        WorkloadAssertionIssuerOptions issuer,
+        CancellationToken cancellationToken)
+    {
+        if (issuer.HasDaprSecretCredentials())
+        {
+            if (secretProvider is null)
+            {
+                LogIssuerUnavailable(logger, "secret-provider-unavailable");
+                return null;
+            }
+
+            try
+            {
+                SecretMapDescriptor descriptor = BuildClientSecretDescriptor(issuer);
+                using SecretRetrievalResult retrieved = await secretProvider.GetSecretAsync(descriptor, cancellationToken).ConfigureAwait(false);
+                if (!retrieved.TryGetNonSecret("clientId", out string clientId)
+                    || !retrieved.TryGetSensitiveUtf8("clientSecret", out string clientSecret))
+                {
+                    LogIssuerUnavailable(logger, "client-secret-invalid");
+                    return null;
+                }
+
+                return (clientId, clientSecret, retrieved.Generation);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (SecretRetrievalException)
+            {
+                LogIssuerUnavailable(logger, "client-secret-unavailable");
+                return null;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(issuer.ClientId) || string.IsNullOrWhiteSpace(issuer.ClientSecret))
+        {
+            LogIssuerUnavailable(logger, "client-credentials-unconfigured");
+            return null;
+        }
+
+        return (issuer.ClientId, issuer.ClientSecret, "config");
+    }
+
+    private static string GetIssuerConfigurationKey(
+        JwtBearerAuthenticationOptions contract,
+        WorkloadAssertionIssuerOptions issuer,
+        string clientId,
+        string clientSecret,
+        string generation)
+    {
+        byte[] secretBytes = Encoding.UTF8.GetBytes(clientSecret);
+        string secretDigest;
+        try
+        {
+            secretDigest = Convert.ToHexString(SHA256.HashData(secretBytes));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secretBytes);
+        }
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {
             contract.Authority, contract.Issuer, contract.RequireHttpsMetadata, contract.AllowedAlgorithms,
-            issuer.ClientId, issuer.ClientSecret, issuer.TokenEndpoint, issuer.AudienceScopePrefix, issuer.OperationScopePrefix,
+            clientId, secretDigest, generation, issuer.TokenEndpoint, issuer.AudienceScopePrefix, issuer.OperationScopePrefix,
         }))));
+    }
 
     private static async Task<JsonDocument> ReadBoundedTokenResponseAsync(HttpContent content, CancellationToken cancellationToken)
     {

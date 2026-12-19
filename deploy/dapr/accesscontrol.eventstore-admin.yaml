@@ -11,6 +11,16 @@ kind: Configuration
 metadata:
   name: accesscontrol-eventstore-admin
 spec:
+  secrets:
+    scopes:
+      - storeName: openbao
+        defaultAccess: deny
+        allowedSecrets:
+          - eventstore/statestore-postgresql
+          - eventstore/statestore-cosmosdb
+      - storeName: kubernetes
+        defaultAccess: deny
+        allowedSecrets: []
   accessControl:
     defaultAction: deny  # Deny-by-default in production with mTLS identity
     trustDomain: "{env:DAPR_TRUST_DOMAIN|hexalith.io}"

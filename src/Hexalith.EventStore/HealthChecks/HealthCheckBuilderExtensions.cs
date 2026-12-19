@@ -1,7 +1,11 @@
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Client.Secrets;
+using Hexalith.EventStore.Contracts.Secrets;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.Server.Configuration;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
@@ -13,6 +17,9 @@ namespace Hexalith.EventStore.HealthChecks;
 public static class HealthCheckBuilderExtensions {
     /// <summary>Gets the registration name of the Dapr app-channel token readiness check.</summary>
     public const string AppChannelTokenHealthCheckName = "dapr-app-channel-token";
+
+    /// <summary>Gets the registration name of the Dapr OpenBao secret-store readiness check.</summary>
+    public const string SecretStoreHealthCheckName = "dapr-secretstore";
 
     /// <summary>
     /// Registers all DAPR infrastructure health checks for the EventStore EventStore.
@@ -72,6 +79,16 @@ public static class HealthCheckBuilderExtensions {
                 sp => new DaprConfigStoreHealthCheck(
                     sp.GetRequiredService<DaprClient>(), configStoreName),
                 failureStatus: HealthStatus.Degraded,
+                tags: ["ready"],
+                timeout: healthCheckTimeout))
+            .Add(new HealthCheckRegistration(
+                SecretStoreHealthCheckName,
+                sp => new DaprSecretStoreHealthCheck(
+                    sp.GetService<IApplicationSecretProvider>(),
+                    sp.GetService<IOptions<DaprOpenBaoSecretProviderOptions>>(),
+                    sp.GetService<IOptions<IdempotencyAdmissionOptions>>(),
+                    sp.GetService<IOptionsMonitor<WorkloadAssertionIssuerOptions>>()),
+                failureStatus: HealthStatus.Unhealthy,
                 tags: ["ready"],
                 timeout: healthCheckTimeout));
 

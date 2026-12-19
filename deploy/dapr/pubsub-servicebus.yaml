@@ -89,15 +89,18 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
   name: pubsub
+auth:
+  secretStore: openbao
 spec:
   type: pubsub.azure.servicebus.topics
   version: v1
   metadata:
     - name: connectionString
-      # Azure Service Bus connection string with topic management permissions.
-      # Format: Endpoint=sb://<namespace>.servicebus.windows.net/;SharedAccessKeyName=<key-name>;SharedAccessKey=<key>
-      # Alternatively, use Azure AD authentication with namespaceName metadata.
-      value: "{env:SERVICEBUS_CONNECTION_STRING}"
+      # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+      # NEVER hardcode secrets or use {env:...} credential placeholders in production manifests.
+      secretKeyRef:
+        name: eventstore/pubsub-servicebus
+        key: connectionString
     # Subscriber failures stay on the live topic. Dapr inbound retries are unbounded
     # (resiliency.yaml) and the EventStore subscriber acknowledges a delivery only after
     # handling, a cataloged skip, or a confirmed Operations poison capture. No component

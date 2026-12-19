@@ -21,6 +21,25 @@ kind: Configuration
 metadata:
   name: accesscontrol
 spec:
+  secrets:
+    scopes:
+      - storeName: openbao
+        defaultAccess: deny
+        allowedSecrets:
+          - eventstore/statestore-postgresql
+          - eventstore/statestore-cosmosdb
+          - eventstore/pubsub-kafka
+          - eventstore/pubsub-rabbitmq
+          - eventstore/pubsub-servicebus
+          - eventstore/idempotency-digest-keys
+          - eventstore/actor-context-signing-key
+          - shared/actor-context-verification-keys
+          - eventstore/gateway-proof-signing-key
+          - shared/gateway-proof-verification-keys
+          - eventstore/oidc-workload-client
+      - storeName: kubernetes
+        defaultAccess: deny
+        allowedSecrets: []
   accessControl:
     defaultAction: deny  # Deny-by-default security posture (D4, AC #4)
     # SPIFFE trust domain for mTLS identity validation (AC #11).

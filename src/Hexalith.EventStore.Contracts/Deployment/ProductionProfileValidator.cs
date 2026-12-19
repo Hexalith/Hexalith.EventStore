@@ -498,8 +498,8 @@ public static partial class ProductionProfileValidator
         StringComparer.OrdinalIgnoreCase.Equals(left.Host.TrimEnd('.'), right.Host.TrimEnd('.')) && left.Port == right.Port && left.Database == right.Database &&
         (left.TableName == right.TableName || left.TableName == right.MetadataTableName || left.MetadataTableName == right.TableName || left.MetadataTableName == right.MetadataTableName);
 
-    private static bool MeetsOpenBaoFloor(Version version) => version >= new Version(2, 7, 1) ||
-        (version.Major == 2 && version.Minor == 6 && version >= new Version(2, 6, 4));
+    private static bool MeetsOpenBaoFloor(Version version) => version >= new Version(2, 7, 2) ||
+        (version.Major == 2 && version.Minor == 6 && version >= new Version(2, 6, 5));
 
     [GeneratedRegex("\\A[0-9a-f]{64}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex Digest();

@@ -329,11 +329,12 @@ public class ProductionProfileTests
     }
 
     [Theory]
-    [InlineData("2.6.4", "2.6.4")]
-    [InlineData("2.6.4", "2.6.7")]
-    [InlineData("2.6.4", "2.7.1")]
-    [InlineData("2.7.1", "2.7.1")]
-    [InlineData("2.7.1", "2.8.0")]
+    [InlineData("2.6.5", "2.6.5")]
+    [InlineData("2.6.5", "2.6.7")]
+    [InlineData("2.6.5", "2.7.2")]
+    [InlineData("2.7.2", "2.7.2")]
+    [InlineData("2.7.2", "2.7.3")]
+    [InlineData("2.7.2", "2.8.0")]
     public void OpenBaoPatchedBranchFloorsAcceptMatchingProviderPins(string floor, string server)
     {
         JsonNode node = Node();
@@ -345,6 +346,8 @@ public class ProductionProfileTests
 
     [Theory]
     [InlineData("bao-low-self-floor", "$.template.openBaoServerFloor", "server-floor-mismatch")]
+    [InlineData("bao-old-264-floor", "$.template.openBaoServerFloor", "server-floor-mismatch")]
+    [InlineData("bao-old-271-floor", "$.template.openBaoServerFloor", "server-floor-mismatch")]
     [InlineData("bao-unpatched-branch", "$.environment.openBaoServerVersion", "server-floor-mismatch")]
     [InlineData("bao-pin-version", "$.environment.openBaoServerVersion", "secret-provider-binding-mismatch")]
     [InlineData("bao-pin-kind", "$.environment.openBaoServerVersion", "secret-provider-binding-mismatch")]
@@ -376,12 +379,22 @@ public class ProductionProfileTests
                 node["environment"]!["openBaoServerVersion"] = "2.4.0";
                 Provider(node, "provider:openbao")["version"] = "2.4.0";
                 break;
-            case "bao-unpatched-branch":
+            case "bao-old-264-floor":
                 node["template"]!["openBaoServerFloor"] = "2.6.4";
-                node["environment"]!["openBaoServerVersion"] = "2.7.0";
-                Provider(node, "provider:openbao")["version"] = "2.7.0";
+                node["environment"]!["openBaoServerVersion"] = "2.6.4";
+                Provider(node, "provider:openbao")["version"] = "2.6.4";
                 break;
-            case "bao-pin-version": Provider(node, "provider:openbao")["version"] = "2.7.2"; break;
+            case "bao-old-271-floor":
+                node["template"]!["openBaoServerFloor"] = "2.7.1";
+                node["environment"]!["openBaoServerVersion"] = "2.7.1";
+                Provider(node, "provider:openbao")["version"] = "2.7.1";
+                break;
+            case "bao-unpatched-branch":
+                node["template"]!["openBaoServerFloor"] = "2.6.5";
+                node["environment"]!["openBaoServerVersion"] = "2.7.1";
+                Provider(node, "provider:openbao")["version"] = "2.7.1";
+                break;
+            case "bao-pin-version": Provider(node, "provider:openbao")["version"] = "2.7.4"; break;
             case "bao-pin-kind": Component(node, "component:openbao")["providerId"] = "provider:postgresql"; break;
             case "management-kind": node["infrastructure"]!["topology"]!["managementProviderId"] = "provider:postgresql"; break;
             case "workload-kind": node["infrastructure"]!["topology"]!["workloadProviderId"] = "provider:postgresql"; break;

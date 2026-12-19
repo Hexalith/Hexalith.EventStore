@@ -11,6 +11,17 @@ kind: Configuration
 metadata:
   name: accesscontrol-sample
 spec:
+  secrets:
+    scopes:
+      - storeName: openbao
+        defaultAccess: deny
+        allowedSecrets:
+          - shared/actor-context-verification-keys
+          - shared/gateway-proof-verification-keys
+          - sample/oidc-workload-client
+      - storeName: kubernetes
+        defaultAccess: deny
+        allowedSecrets: []
   accessControl:
     defaultAction: deny  # Deny-by-default in production with mTLS identity
     trustDomain: "{env:DAPR_TRUST_DOMAIN|hexalith.io}"

@@ -75,10 +75,10 @@ independently of its stateful flag and semantic coverage (`placement-restore`).
 
 Both the declared OpenBao floor and observed server use three-part versions
 meeting the architecture inventory's patched branches: 2.6.x requires at least
-2.6.4; 2.7.x and later require at least 2.7.1. The observed version also meets
+2.6.5; 2.7.x and later require at least 2.7.2. The observed version also meets
 the declared floor and exactly matches the selected provider version. The
 selected provider kind is `OpenBao` with role `secrets`. Lower self-declared
-floors, unpatched 2.7.0 and mismatched provider pins refuse; patched branches
+floors, unpatched 2.6.4/2.7.1 and mismatched provider pins refuse; patched branches
 have separate positive controls. Management/workload provider selections name
 `Kubernetes` with roles `management`/`workload`, and Rancher names `Rancher`
 with role `management`. Existence of an unrelated provider ID is insufficient.

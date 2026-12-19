@@ -17,11 +17,14 @@ public sealed partial class JwtWorkloadAssertionIssuer
         using var deadline = new WorkloadIssuanceDeadline(client, clock, cancellationToken);
         try
         {
+            (string ClientId, string ClientSecret, string Generation)? resolvedCredentials = await ResolveClientCredentialsAsync(issuer, deadline.Token).ConfigureAwait(false);
+            if (resolvedCredentials is null) return null;
+            (string clientId, string clientSecret, _) = resolvedCredentials.Value;
             string? endpoint = await ResolveTokenEndpointAsync(contract, issuer, client, deadline.Token).ConfigureAwait(false);
             if (endpoint is null) return null;
             using var form = new FormUrlEncodedContent(new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                ["grant_type"] = "client_credentials", ["client_id"] = issuer.ClientId!, ["client_secret"] = issuer.ClientSecret!,
+                ["grant_type"] = "client_credentials", ["client_id"] = clientId, ["client_secret"] = clientSecret,
                 ["scope"] = issuer.BuildScope(request.Audience, request.Operation), ["authorization_details"] = encoded,
             });
             using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint)) { Content = form };

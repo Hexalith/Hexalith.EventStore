@@ -460,9 +460,9 @@ def parse_three_part_version(value: Any, field: str) -> tuple[int, int, int]:
 
 
 def meets_openbao_floor(version: tuple[int, int, int]) -> bool:
-    """Mirror ProductionProfileValidator.MeetsOpenBaoFloor (>= 2.7.1, or 2.6.x >= 2.6.4)."""
+    """Mirror ProductionProfileValidator.MeetsOpenBaoFloor (>= 2.7.2, or 2.6.x >= 2.6.5)."""
     major, minor, patch = version
-    return version >= (2, 7, 1) or (major == 2 and minor == 6 and patch >= 4)
+    return version >= (2, 7, 2) or (major == 2 and minor == 6 and patch >= 5)
 
 
 def _require_closed_dict(value: Any, keys: tuple[str, ...], field: str) -> dict[str, Any]:
@@ -830,7 +830,7 @@ def _validate_receipt_structure_and_baseline(
     _require(
         meets_openbao_floor(openbao_version),
         "rehearsal.openBao.version",
-        "OpenBao version is below ProductionProfileV2 floor (>= 2.7.1, or 2.6.x >= 2.6.4)",
+        "OpenBao version is below ProductionProfileV2 floor (>= 2.7.2, or 2.6.x >= 2.6.5)",
     )
     openbao_image = _require_immutable_image(openbao["image"], "rehearsal.openBao.image")
     openbao_digest = _extract_image_digest(openbao_image)

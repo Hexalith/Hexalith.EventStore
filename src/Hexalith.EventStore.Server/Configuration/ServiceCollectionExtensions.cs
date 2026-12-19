@@ -99,6 +99,7 @@ public static class EventStoreServerServiceCollectionExtensions {
             _ = Hexalith.EventStore.Server.Routing.RunScopedRouteCatalogGateway.AddEventStoreRunScopedCatalogGateway(services, configuration);
 
         _ = services.AddEventStoreReadModelStore();
+        _ = Hexalith.EventStore.Client.Secrets.DaprSecretProviderServiceCollectionExtensions.AddEventStoreDaprSecrets(services);
         services.TryAddSingleton<ICommandRouter, CommandRouter>();
         services.TryAddSingleton<IIdempotencyDigestKeyProvider>(static serviceProvider =>
         {

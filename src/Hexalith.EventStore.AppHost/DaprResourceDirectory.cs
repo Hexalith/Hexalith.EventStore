@@ -1,3 +1,5 @@
+using Hexalith.EventStore.Aspire;
+
 using YamlDotNet.RepresentationModel;
 
 namespace Hexalith.EventStore.AppHost;
@@ -19,6 +21,7 @@ internal sealed class DaprResourceDirectory : IDisposable
         string? resiliencyConfigPath,
         string? tenantsStateStorePath,
         string? subscriberProofStatePath,
+        string? openBaoSecretStorePath,
         string emptyResourcesPath,
         bool deleteOnDispose)
     {
@@ -31,6 +34,7 @@ internal sealed class DaprResourceDirectory : IDisposable
         ResiliencyConfigPath = resiliencyConfigPath;
         TenantsStateStorePath = tenantsStateStorePath;
         SubscriberProofStatePath = subscriberProofStatePath;
+        OpenBaoSecretStorePath = openBaoSecretStorePath;
         EmptyResourcesPath = emptyResourcesPath;
     }
 
@@ -54,6 +58,9 @@ internal sealed class DaprResourceDirectory : IDisposable
 
     /// <summary>Gets the isolated dev-only subscriber proof state-store YAML path, if staged.</summary>
     public string? SubscriberProofStatePath { get; }
+
+    /// <summary>Gets the isolated non-production OpenBao secret-store YAML path, if staged.</summary>
+    public string? OpenBaoSecretStorePath { get; }
 
     /// <summary>Gets the empty directory for sidecars that receive no components.</summary>
     public string EmptyResourcesPath { get; }
@@ -89,6 +96,7 @@ internal sealed class DaprResourceDirectory : IDisposable
                 resiliencyConfigPath: null,
                 tenantsStateStorePath: null,
                 subscriberProofStatePath: null,
+                openBaoSecretStorePath: null,
                 emptyResourcesPath,
                 deleteOnDispose: manifestPath is null);
         }
@@ -109,6 +117,9 @@ internal sealed class DaprResourceDirectory : IDisposable
     /// <param name="resiliencySource">Canonical path to <c>resiliency.yaml</c>.</param>
     /// <param name="tenantsStateStoreSource">Optional canonical path to <c>statestore-tenants.yaml</c>.</param>
     /// <param name="subscriberProofStateSource">Optional canonical path to <c>statestore-subscriber-proof.yaml</c>.</param>
+    /// <param name="openBaoSecretStoreSource">Optional canonical path to <c>secretstore-openbao.yaml</c>.</param>
+    /// <param name="openBaoTokenFilePath">Optional protected temp token file path substituted into the staged OpenBao YAML.</param>
+    /// <param name="openBaoHttpPort">Optional local OpenBao HTTP port substituted into the staged OpenBao YAML.</param>
     /// <param name="manifestPath">The generated manifest path, if exporting references for later use.</param>
     /// <returns>The directory owner for this AppHost instance.</returns>
     public static DaprResourceDirectory Create(
@@ -118,6 +129,9 @@ internal sealed class DaprResourceDirectory : IDisposable
         string resiliencySource,
         string? tenantsStateStoreSource = null,
         string? subscriberProofStateSource = null,
+        string? openBaoSecretStoreSource = null,
+        string? openBaoTokenFilePath = null,
+        int? openBaoHttpPort = null,
         string? manifestPath = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stateStoreSource);
@@ -178,6 +192,14 @@ internal sealed class DaprResourceDirectory : IDisposable
                     resourceName: "eventstore-test-subscriber",
                     optionName: "TestSubscriber:StateStoreComponentPath",
                     stagedComponentNames);
+            string? openBaoSecretStorePath = string.IsNullOrWhiteSpace(openBaoSecretStoreSource)
+                ? null
+                : StageOpenBaoComponent(
+                    root,
+                    openBaoSecretStoreSource,
+                    openBaoTokenFilePath,
+                    openBaoHttpPort,
+                    stagedComponentNames);
             string emptyResourcesPath = root.CreateSubdirectory("empty").FullName;
 
             return new DaprResourceDirectory(
@@ -189,6 +211,7 @@ internal sealed class DaprResourceDirectory : IDisposable
                 resiliencyConfigPath,
                 tenantsStateStorePath,
                 subscriberProofStatePath,
+                openBaoSecretStorePath,
                 emptyResourcesPath,
                 deleteOnDispose: manifestPath is null);
         }
@@ -252,6 +275,58 @@ internal sealed class DaprResourceDirectory : IDisposable
         string destinationPath = Path.Combine(directory, Path.GetFileName(sourcePath));
         // Copy the bytes without carrying over read-only checkout attributes.
         File.WriteAllBytes(destinationPath, content);
+        return destinationPath;
+    }
+
+    private static string StageOpenBaoComponent(
+        DirectoryInfo root,
+        string sourcePath,
+        string? tokenFilePath,
+        int? httpPort,
+        HashSet<string> stagedComponentNames)
+    {
+        byte[] content = ReadValidatedFileBytes(sourcePath, "eventstore", "EventStore:SecretStoreComponentPath");
+        string actualName = ValidateYamlDocument(
+            content,
+            sourcePath,
+            expectedKind: "Component",
+            expectedName: "openbao",
+            resourceName: "eventstore",
+            optionName: "EventStore:SecretStoreComponentPath");
+
+        if (!stagedComponentNames.Add(actualName))
+        {
+            throw new InvalidDataException(
+                $"Resource 'eventstore' option 'EventStore:SecretStoreComponentPath' ('{sourcePath}'): duplicate DAPR component name '{actualName}' detected across staged resources.");
+        }
+
+        string text = System.Text.Encoding.UTF8.GetString(content);
+        if (!string.IsNullOrWhiteSpace(tokenFilePath))
+        {
+            string normalizedTokenPath = tokenFilePath.Replace('\\', '/');
+            text = text.Replace("{env:OPENBAO_DEV_TOKEN_FILE}", normalizedTokenPath, StringComparison.Ordinal);
+        }
+
+        if (httpPort.HasValue && httpPort.Value != HexalithEventStoreOpenBaoOptions.DefaultHttpPort)
+        {
+            text = text.Replace(
+                "http://127.0.0.1:8200",
+                $"http://127.0.0.1:{httpPort.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+                StringComparison.Ordinal);
+        }
+
+        byte[] finalBytes = System.Text.Encoding.UTF8.GetBytes(text);
+        _ = ValidateYamlDocument(
+            finalBytes,
+            sourcePath,
+            expectedKind: "Component",
+            expectedName: "openbao",
+            resourceName: "eventstore",
+            optionName: "EventStore:SecretStoreComponentPath");
+
+        string directory = root.CreateSubdirectory("openbao").FullName;
+        string destinationPath = Path.Combine(directory, Path.GetFileName(sourcePath));
+        File.WriteAllBytes(destinationPath, finalBytes);
         return destinationPath;
     }
 

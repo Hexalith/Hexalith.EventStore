@@ -162,6 +162,18 @@ string resiliencyConfigPath = DaprComponentPathResolver.ResolveConfiguredOrDefau
 bool testSubscriberEnabled = bool.TryParse(builder.Configuration["EnablePubSubTestSubscriber"]?.Trim(), out bool parsed) && parsed;
 bool includeTestSubscriber = testSubscriberEnabled && builder.Environment.IsDevelopment();
 
+// Local non-production OpenBao secret store (AD-24, Story 7.6).
+// Provisioned in run mode unless EnableOpenBao=false; never provisioned in publish mode.
+HexalithEventStoreOpenBaoResources? openBao = builder.AddHexalithEventStoreOpenBao();
+string? openBaoSecretStoreSourcePath = openBao is not null
+    ? DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
+        daprComponentsRoot,
+        builder.Configuration["EventStore:SecretStoreComponentPath"],
+        "secretstore-openbao.yaml",
+        "eventstore",
+        "EventStore:SecretStoreComponentPath")
+    : null;
+
 string? tenantsStateStoreSourcePath = builder.ExecutionContext.IsRunMode
     ? DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
         daprComponentsRoot,
@@ -195,6 +207,9 @@ DaprResourceDirectory daprResources = DaprResourceDirectory.Create(
     resiliencyConfigPath,
     tenantsStateStoreSource: tenantsStateStoreSourcePath,
     subscriberProofStateSource: subscriberProofStateSourcePath,
+    openBaoSecretStoreSource: openBaoSecretStoreSourcePath,
+    openBaoTokenFilePath: openBao?.TokenFilePath,
+    openBaoHttpPort: openBao?.HttpPort,
     manifestPath: manifestPath);
 
 // Add EventStore topology using the isolated actor/operational-store extension overload.
@@ -223,6 +238,17 @@ HexalithEventStoreResources eventStoreResources = builder.AddHexalithEventStore(
     operationalStateStoreComponentName: "operational-statestore",
     resiliencyResourcesPath: daprResources.ResiliencyResourcesPath,
     emptyResourcesPath: daprResources.EmptyResourcesPath);
+
+// Scope the non-production OpenBao DAPR secret-store component strictly to requiring consumers
+// (eventstore), waiting for OpenBao health before starting dependent sidecars. Zero-infra sidecars
+// (eventstore-admin-ui, sample, sample-api, sample-blazor-ui, tenants-api) remain isolated.
+if (openBao is not null && daprResources.OpenBaoSecretStorePath is not null) {
+    IResourceBuilder<IDaprComponentResource> openBaoComponent = builder.AddDaprComponent(
+        "openbao",
+        "secretstores.hashicorp.vault",
+        new DaprComponentOptions { LocalPath = daprResources.OpenBaoSecretStorePath });
+    _ = eventStore.WithHexalithEventStoreOpenBao(openBao, openBaoComponent);
+}
 
 ForwardEventStoreEnvironment("EventStore:Publisher:TestPublishFaultFilePath", "EventStore__Publisher__TestPublishFaultFilePath");
 ForwardEventStoreEnvironment("EventStore:Publisher:TestPublishFaultCorrelationIdPrefix", "EventStore__Publisher__TestPublishFaultCorrelationIdPrefix");
@@ -547,6 +573,7 @@ if (includeTestSubscriber) {
 }
 
 await builder.Build().RunAsync().ConfigureAwait(false);
+openBao?.Dispose();
 daprResources.Dispose();
 
 // Aspire requires exactly one compute environment per resource at publish time.
