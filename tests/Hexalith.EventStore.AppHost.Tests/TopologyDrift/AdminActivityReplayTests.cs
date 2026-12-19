@@ -21,6 +21,7 @@ public sealed class AdminActivityReplayTests
         original.AclRules.Count.ShouldBe(11);
         original.SourceFileDigests.Count.ShouldBe(4);
 
+        review.ProfileId.ShouldBe("InvocationOnly");
         WorkloadTopologyEntry admin = review.Workloads.Single(static w => w.AppId == "eventstore-admin");
         admin.AdminProfile.ShouldBe("InvocationOnly");
         admin.HasOwnerEndpoint.ShouldBeFalse();

@@ -390,6 +390,29 @@ public sealed class RuntimeTopologyLiveDriftTests
                     appHostRun.SourceFileDigests["src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.sample.yaml"]));
             }
 
+            // Same filename and all the same CLI options, replacement resiliency.yaml with altered retries.
+            DirectoryInfo alteredResiliencyDir = scratch.CreateSubdirectory("altered-resiliency");
+            string alteredResiliencyPath = Path.Combine(alteredResiliencyDir.FullName, "resiliency.yaml");
+            string originalResiliencyText = File.ReadAllText(Path.Combine(daprComponentsRoot, "resiliency.yaml"));
+            string alteredResiliencyText = originalResiliencyText.Replace("maxRetries: 3", "maxRetries: 9", StringComparison.Ordinal);
+            alteredResiliencyText.ShouldNotBe(originalResiliencyText);
+            File.WriteAllText(alteredResiliencyPath, alteredResiliencyText, Encoding.UTF8);
+            await using (LiveDaprSidecarHandle alteredResiliencySidecar = await LiveDaprTopologyHarness.StartSidecarAsync(
+                daprdPath, "tenants", [Path.GetDirectoryName(staged.TenantsStateStorePath!)!, alteredResiliencyDir.FullName],
+                runNs, Path.Combine(daprComponentsRoot, "accesscontrol.tenants.yaml"),
+                enableAppHealthCheck: true, appHealthCheckPath: "/alive",
+                cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true))
+            {
+                LiveSidecarObservation obs = await alteredResiliencySidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true);
+                obs.ResiliencyLoaded.ShouldBeTrue();
+                TopologyProjection actual = LiveDaprTopologyHarness.ProjectLiveObservation("live-mutated-resiliency", obs);
+                TopologyProjection expected = DeriveExpectedLiveProjection(appHostRun, "tenants", alteredResiliencySidecar.HttpPort);
+                TopologyDriftComparer.Compare(expected, actual).UnapprovedFindings.Single().ShouldBe(new TopologyDriftFinding(
+                    "live-mutated-resiliency", "tenants", "resiliencyPolicySha256",
+                    appHostRun.SourceFileDigests["src/Hexalith.EventStore.AppHost/DaprComponents/resiliency.yaml"],
+                    StrictTopologyYamlLoader.ComputeFileSha256Hex(alteredResiliencyPath)));
+            }
+
             // Mutation C: wrong health path & wrong config file & missing resiliency on tenants (daprd still starts cleanly!).
             await using (LiveDaprSidecarHandle wrongConfigSidecar = await LiveDaprTopologyHarness.StartSidecarAsync(
                 daprdPath,
@@ -530,9 +553,15 @@ public sealed class RuntimeTopologyLiveDriftTests
             {
                 eventStoreSidecar, adminSidecar, tenantsSidecar, subscriberSidecar, sampleSidecar,
             }.Select(static sidecar => sidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken))).ConfigureAwait(true);
+            stateObservations[0].LoadedComponents.Keys.Order(StringComparer.Ordinal).ShouldBe(["operational-statestore", "statestore"]);
             stateObservations[1].LoadedComponents.Keys.ShouldBe(["operational-statestore"]);
             stateObservations[2].LoadedComponents.Keys.ShouldBe(["tenants-statestore"]);
+            stateObservations[3].LoadedComponents.Keys.ShouldBe(["subscriber-proof-state"]);
             stateObservations[4].LoadedComponents.ShouldBeEmpty();
+            stateObservations[1].InputDigests["statestore.yaml"].ShouldBe(stateObservations[0].InputDigests["statestore.yaml"]);
+            stateObservations[1].InputDigests["statestore-tenants.yaml"].ShouldBe(stateObservations[2].InputDigests["statestore-tenants.yaml"]);
+            stateObservations[1].InputDigests["operational-statestore.yaml"].ShouldBe(stateObservations[0].InputDigests["operational-statestore.yaml"]);
+            stateObservations[2].InputDigests["operational-statestore.yaml"].ShouldBe(stateObservations[0].InputDigests["operational-statestore.yaml"]);
 
             // 1. Absent DAPR_API_TOKEN credential on eventstore sidecar -> HTTP 401 and ZERO Redis DB 0 write!
             string unauthKey = keyPrefix + "unauth-db0";
@@ -1415,24 +1444,63 @@ public sealed class RuntimeTopologyLiveDriftTests
             opsMonitorApp.DeadLetterEntries.Count.ShouldBe(1);
             redis.ReadDaprStateValue(3, $"eventstore-test-subscriber||{markerKey}").ShouldBe(JsonSerializer.Serialize($"received:{runId}"));
             redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}:unexpected").ShouldBeFalse();
+            long finalLiveStreamEntries = redis.GetStreamLength(0, allowedTopic);
+            bool finalLivePersisted = redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}");
+            bool finalDeniedPersisted = redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}:unexpected");
+            int finalWrongTenantRejections = subscriberApp.RejectedForbiddenTenantCount - rejectedBefore;
+            bool finalPoisonForwardDenied = HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), poisonLogStart, deadLetterTopic);
+            long finalPoisonForwarded = redis.GetStreamLength(0, deadLetterTopic) - dlqLengthBefore;
+            long finalProducerDeadLetters = redis.GetStreamLength(0, opsMonitorDlqTopic) - opsDlqBefore;
+            bool finalUnauthorizedSubDenied = HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), 0, unauthorizedTopic);
+            int finalUnauthorizedCallbacks = subscriberApp.ReceivedBodies.Count(body => ReadTopic(body) == unauthorizedTopic);
+            long finalDeniedStreamWrites = finalLiveStreamEntries - liveStreamBeforeDeniedPub;
+
+            finalLiveStreamEntries.ShouldBe(liveStreamBeforeDeniedPub);
+            finalLiveStreamEntries.ShouldBeGreaterThan(0);
+            finalLivePersisted.ShouldBeTrue();
+            finalDeniedPersisted.ShouldBeFalse();
+            finalWrongTenantRejections.ShouldBeGreaterThan(0);
+            subscriberApp.PoisonDroppedCount.ShouldBeGreaterThan(0);
+            finalPoisonForwardDenied.ShouldBeTrue();
+            finalPoisonForwarded.ShouldBe(0);
+            finalProducerDeadLetters.ShouldBe(1);
+            opsMonitorApp.DeadLetterEntries.Count.ShouldBe(1);
+            finalUnauthorizedSubDenied.ShouldBeTrue();
+            finalUnauthorizedCallbacks.ShouldBe(0);
+            finalDeniedStreamWrites.ShouldBe(0);
+
             outcomes["live.acceptedCallbacks"] = $"{subscriberApp.AcceptedEntries.Count}";
-            outcomes["live.streamEntries"] = $"{redis.GetStreamLength(0, allowedTopic)}";
-            outcomes["live.persisted"] = redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}").ToString();
-            outcomes["denied.persisted"] = redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}:unexpected").ToString();
-            outcomes["wrongTenant.rejections"] = $"{subscriberApp.RejectedForbiddenTenantCount - rejectedBefore}";
+            outcomes["live.streamEntries"] = $"{finalLiveStreamEntries}";
+            outcomes["live.persisted"] = finalLivePersisted.ToString();
+            outcomes["denied.persisted"] = finalDeniedPersisted.ToString();
+            outcomes["wrongTenant.rejections"] = $"{finalWrongTenantRejections}";
             outcomes["poison.drops"] = $"{subscriberApp.PoisonDroppedCount}";
-            outcomes["poison.forwardDenied"] = HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), poisonLogStart, deadLetterTopic).ToString();
-            outcomes["poison.forwarded"] = $"{redis.GetStreamLength(0, deadLetterTopic) - dlqLengthBefore}";
-            outcomes["producer.deadLetters"] = $"{redis.GetStreamLength(0, opsMonitorDlqTopic) - opsDlqBefore}";
+            outcomes["poison.forwardDenied"] = finalPoisonForwardDenied.ToString();
+            outcomes["poison.forwarded"] = $"{finalPoisonForwarded}";
+            outcomes["producer.deadLetters"] = $"{finalProducerDeadLetters}";
             outcomes["producer.deadLetterCallbacks"] = $"{opsMonitorApp.DeadLetterEntries.Count}";
-            outcomes["unauthorized.subscriptionDenied"] = HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), 0, unauthorizedTopic).ToString();
-            outcomes["unauthorized.callbacks"] = $"{subscriberApp.ReceivedBodies.Count(body => ReadTopic(body) == unauthorizedTopic)}";
-            outcomes["denied.streamWrites"] = $"{redis.GetStreamLength(0, allowedTopic) - liveStreamBeforeDeniedPub}";
-            EmitProbe("broker",
+            outcomes["unauthorized.subscriptionDenied"] = finalUnauthorizedSubDenied.ToString();
+            outcomes["unauthorized.callbacks"] = $"{finalUnauthorizedCallbacks}";
+            outcomes["denied.streamWrites"] = $"{finalDeniedStreamWrites}";
+            string brokerJson = EmitProbe("broker",
                 [subObs, opsObs,
                     await publisherSidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true),
                     await isolatedSampleSidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true)],
                 outcomes, [channelToken]);
+            using JsonDocument brokerEvidenceDoc = JsonDocument.Parse(brokerJson);
+            JsonElement brokerOutcomes = brokerEvidenceDoc.RootElement.GetProperty("probeOutcomes");
+            brokerOutcomes.GetProperty("live.acceptedCallbacks").GetString().ShouldBe($"{acceptedBeforePoison}");
+            brokerOutcomes.GetProperty("live.persisted").GetString().ShouldBe("True");
+            brokerOutcomes.GetProperty("denied.persisted").GetString().ShouldBe("False");
+            brokerOutcomes.GetProperty("poison.forwardDenied").GetString().ShouldBe("True");
+            brokerOutcomes.GetProperty("poison.forwarded").GetString().ShouldBe("0");
+            brokerOutcomes.GetProperty("producer.deadLetters").GetString().ShouldBe("1");
+            brokerOutcomes.GetProperty("producer.deadLetterCallbacks").GetString().ShouldBe("1");
+            brokerOutcomes.GetProperty("unauthorized.subscriptionDenied").GetString().ShouldBe("True");
+            brokerOutcomes.GetProperty("unauthorized.callbacks").GetString().ShouldBe("0");
+            brokerOutcomes.GetProperty("denied.streamWrites").GetString().ShouldBe("0");
+            brokerOutcomes.GetProperty("subscriberPublishDenied").GetString().ShouldBe("HTTP 403 ERR_PUBSUB_FORBIDDEN");
+            brokerOutcomes.GetProperty("samplePublishDenied").GetString().ShouldBe("HTTP 404 ERR_PUBSUB_NOT_FOUND");
         }
         finally
         {
@@ -1448,7 +1516,7 @@ public sealed class RuntimeTopologyLiveDriftTests
         actual.ShouldBe(expected with { Name = $"{expected.PubSubName}:{expected.Topic}", Scopes = actual.Scopes });
     }
 
-    private static void EmitProbe(string probe, LiveSidecarObservation[] observations, IReadOnlyDictionary<string, string> outcomes, string[] secrets)
+    private static string EmitProbe(string probe, LiveSidecarObservation[] observations, IReadOnlyDictionary<string, string> outcomes, string[] secrets)
     {
         List<TopologyProjection> projections = [CandidateContractTopologyProjector.ProjectRepositoryContracts()];
         foreach (LiveSidecarObservation observation in observations)
@@ -1466,12 +1534,23 @@ public sealed class RuntimeTopologyLiveDriftTests
         evidence.ProbeOutcomes.Count.ShouldBe(outcomes.Count);
         evidence.LiveObservations.Count.ShouldBe(observations.Length);
         evidence.ContentSha256.ShouldBe(TopologyDriftEvidenceEmitter.ComputeContentSha256(evidence));
+        using (JsonDocument sealedDoc = JsonDocument.Parse(json))
+        {
+            JsonElement sealedOutcomes = sealedDoc.RootElement.GetProperty("probeOutcomes");
+            sealedOutcomes.EnumerateObject().Count().ShouldBe(outcomes.Count);
+            foreach ((string key, string expectedValue) in outcomes)
+            {
+                sealedOutcomes.GetProperty(key).GetString().ShouldBe(expectedValue);
+            }
+        }
+
         if (probe == "broker")
         {
             evidence.InputFileSha256Digests.ShouldContainKey("mounted/broker/eventstore-test-subscriber/pubsub.yaml");
         }
 
         _ = TopologyDriftEvidenceEmitter.TryWriteOptInEvidence(evidence, json);
+        return json;
     }
 
     /// <summary>Requires the same post-action line to identify both the exact topic and the denial.</summary>
@@ -1518,7 +1597,8 @@ public sealed class RuntimeTopologyLiveDriftTests
         return document.RootElement.GetProperty("data").GetProperty("runId").GetString();
     }
 
-    private static TopologyProjection DeriveExpectedLiveProjection(
+    /// <summary>Derives an independent live sidecar expectation from the AppHost run-mode projection.</summary>
+    internal static TopologyProjection DeriveExpectedLiveProjection(
         TopologyProjection appHostRun,
         string appId,
         int? allocatedPort = null,
@@ -1543,13 +1623,28 @@ public sealed class RuntimeTopologyLiveDriftTests
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(workload.ReceivingSidecarConfigFile))
+        string? configRelativePath = workload.ReceivingSidecarConfigRelativePath
+            ?? (workload.ReceivingSidecarConfigFile is { } fallbackConfig
+                ? $"src/Hexalith.EventStore.AppHost/DaprComponents/{fallbackConfig}"
+                : null);
+        Dictionary<string, string> expectedInputDigests = new(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(configRelativePath))
         {
+            string configFileName = Path.GetFileName(configRelativePath.Replace('\\', '/'));
             expectedArgs.Add("--config");
-            expectedArgs.Add(Path.Combine(LiveDaprTopologyHarness.GetAppHostDaprComponentsRoot(), workload.ReceivingSidecarConfigFile));
+            expectedArgs.Add(Path.Combine(Hexalith.EventStore.Aspire.RepositoryProjectPaths.GetRepositoryRoot(), configRelativePath));
+            expectedInputDigests[configFileName] = appHostRun.SourceFileDigests[configRelativePath];
         }
 
         bool expectsResiliency = workload.MountedResourceFiles.Contains("resiliency.yaml", StringComparer.Ordinal);
+        string? resiliencyRelativePath = expectsResiliency
+            ? workload.ResiliencyConfigRelativePath ?? "src/Hexalith.EventStore.AppHost/DaprComponents/resiliency.yaml"
+            : null;
+        if (resiliencyRelativePath is not null)
+        {
+            expectedInputDigests["resiliency.yaml"] = appHostRun.SourceFileDigests[resiliencyRelativePath];
+        }
+
         TopologyProjection expected = LiveDaprTopologyHarness.ProjectLiveObservation(
             $"expected-live-{appId}",
             new LiveSidecarObservation(
@@ -1560,14 +1655,17 @@ public sealed class RuntimeTopologyLiveDriftTests
                 LoadedSubscriptions: subscriptions ?? [],
                 AppHealthEndpointVerified: workload.AppHealthEnabled,
                 ResiliencyLoaded: expectsResiliency,
-                SanitizedLogs: string.Empty));
+                SanitizedLogs: string.Empty)
+            {
+                InputDigests = expectedInputDigests,
+            });
         return expected with
         {
             Workloads = [expected.Workloads.Single() with
             {
                 DaprHttpPort = allocatedPort,
-                ReceivingPolicySha256 = workload.ReceivingSidecarConfigFile is { } config
-                    ? appHostRun.SourceFileDigests[$"src/Hexalith.EventStore.AppHost/DaprComponents/{config}"] : null,
+                ReceivingPolicySha256 = configRelativePath is not null ? appHostRun.SourceFileDigests[configRelativePath] : null,
+                ResiliencyPolicySha256 = resiliencyRelativePath is not null ? appHostRun.SourceFileDigests[resiliencyRelativePath] : null,
                 PlacementHostAddress = string.Empty,
                 SchedulerHostAddress = string.Empty,
                 MountedResourceFiles = workload.MountedResourceFiles,

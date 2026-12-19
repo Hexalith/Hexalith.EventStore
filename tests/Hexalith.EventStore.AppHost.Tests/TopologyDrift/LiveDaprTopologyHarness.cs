@@ -421,6 +421,17 @@ internal static class LiveDaprTopologyHarness
             ? [new ResiliencyTargetTopologyEntry("sidecar", observation.AppId, "loaded", "resiliency", null, null, null, null, null)]
             : [];
 
+        string[] mountedYamlPaths = [.. observation.EffectiveArgs
+            .Select((arg, index) => arg == "--resources-path" && index + 1 < observation.EffectiveArgs.Count
+                ? observation.EffectiveArgs[index + 1]
+                : null)
+            .OfType<string>()
+            .SelectMany(static dir => Directory.EnumerateFiles(dir, "*.yaml"))];
+        string? mountedResiliencyPath = mountedYamlPaths.FirstOrDefault(
+            static path => string.Equals(Path.GetFileName(path), "resiliency.yaml", StringComparison.Ordinal));
+        string? resiliencySha256 = observation.InputDigests.GetValueOrDefault("resiliency.yaml")
+            ?? (mountedResiliencyPath is not null ? StrictTopologyYamlLoader.ComputeFileSha256Hex(mountedResiliencyPath) : null);
+
         WorkloadTopologyEntry workload = new(
             ResourceName: observation.AppId,
             AppId: observation.AppId,
@@ -434,16 +445,14 @@ internal static class LiveDaprTopologyHarness
             PlacementHostAddress: GetFlagValue(observation.EffectiveArgs, "--placement-host-address"),
             SchedulerHostAddress: GetFlagValue(observation.EffectiveArgs, "--scheduler-host-address"),
             ReferencedComponents: [.. components.Select(static c => c.Name)],
-            MountedResourceFiles: [.. observation.EffectiveArgs
-                .Select((arg, index) => arg == "--resources-path" ? observation.EffectiveArgs[index + 1] : null)
-                .OfType<string>().SelectMany(static dir => Directory.EnumerateFiles(dir, "*.yaml"))
-                .Select(static path => Path.GetFileName(path)).Order(StringComparer.Ordinal)],
+            MountedResourceFiles: [.. mountedYamlPaths.Select(static path => Path.GetFileName(path)).Order(StringComparer.Ordinal)],
             MountsIsolatedEmptyResourcesDirectory: components.Count == 0 && !observation.ResiliencyLoaded,
             ReaderAndStoreBindings: new Dictionary<string, string>(StringComparer.Ordinal),
             ComponentPathKeys: [],
             PrincipalReferences: [],
             ReceivingPolicySha256: configFile is null ? null : observation.InputDigests.GetValueOrDefault(configFile)
-                ?? StrictTopologyYamlLoader.ComputeFileSha256Hex(configArg!));
+                ?? StrictTopologyYamlLoader.ComputeFileSha256Hex(configArg!),
+            ResiliencyPolicySha256: resiliencySha256);
 
         return new TopologyProjection(
             SourceName: sourceName,

@@ -229,6 +229,18 @@ Verdict counts: `high: 4`, `medium: 3`, `low: 0`, `false: 0`, `maybe-false: 0`.
 
 ## Verification
 
+### December 19 follow-up review patches (14 items)
+
+All 14 `[Review][Patch]` items from the second 2026-12-19 review (5 High, 8 Medium, 1 Low) were resolved across `TopologyDrift` with targeted regression tests and re-verified against local `daprd` 1.19.3 and Redis `127.0.0.1:6379`:
+
+- `dotnet build tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj -c Release -m:1` — exit 0 (`0 Warning(s)`, `0 Error(s)`).
+- `dotnet tests/Hexalith.EventStore.AppHost.Tests/bin/Release/net11.0/Hexalith.EventStore.AppHost.Tests.dll -namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift` — exit 0 (`263` passed, `0` errors, `0` failed, `0` skipped, `0` not run, `8.555s`).
+- `dotnet tests/Hexalith.EventStore.AppHost.Tests/bin/Release/net11.0/Hexalith.EventStore.AppHost.Tests.dll` — exit 0 (`752` passed, `0` errors, `0` failed, `0` skipped, `0` not run, `86.783s`).
+- `dotnet build tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj -c Release -m:1 && dotnet tests/Hexalith.EventStore.Server.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.Tests.dll -class Hexalith.EventStore.Server.Tests.DaprComponents.PostgresqlStateStoreTopologyTests -class Hexalith.EventStore.Server.Tests.DaprComponents.CandidateInvocationDeliveryPolicyTests -class Hexalith.EventStore.Server.Tests.DaprComponents.DaprComponentValidationTests -class Hexalith.EventStore.Server.Tests.DaprComponents.ProductionDaprComponentValidationTests` — exit 0 (`0 Warning(s)`, `0 Error(s)`; `182` passed, `0` errors, `0` failed, `0` skipped, `0` not run, `0.306s`).
+- `git diff --check && bash scripts/check-committed-files.sh` — exit 0 (`check-committed-files: tracked files pass (10194 checked)`).
+
+Final production closure on Story 5.8 remains gated on Story 5.7 (hosted production profile `production-postgresql-kafka-v1` and `admin-activity-hosted` remain **Unproven**; Phase B remains `BLOCKED_NOT_FOR_EXECUTION`).
+
 ### December 19 local corrections
 
 The topology suite addresses all 20 original patches and all seven patches from the verification review. The seven previous deferrals remain open, including the sample ACL waiver. The actor state inventory comparison is a further deferral. The commands under Invocation-only Admin replay ran in a disposable copy based on `0ab83bead5b86e43d244833d93853f88331ee94d` with the uncommitted workspace changes. All 38 topology C# files matched the workspace. Both Release builds had 0 warnings and 0 errors. The topology namespace passed 251 tests including 66 additional cases. The full AppHost suite passed 740 tests including those 251. The four Server classes passed 182 tests. All reported 0 errors, failures, skipped or unrun tests. The whitespace and tracked-file checks passed (10,190 files).
@@ -328,33 +340,33 @@ Reviewed the 24 files in `a75b97a23` covering the invocation-only Admin replay. 
 
 All four reviewers examined the 21 files changed from `1885c4e84` through `4060028da`. An isolated .NET 11 probe exercised the projectors, comparator, subscription parser and rendered argument checks. The unchanged descriptor and sample passed. A changed role was rejected and a normal added dead-letter topic produced two findings. This review did not rerun the full AppHost or live sidecar suites. Hosted parity remains unproven pending Story 5.7.
 
-- [ ] [Review][Patch] Literal dead-letter topic matches missing value [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:820]
+- [x] [Review][Patch] Literal dead-letter topic matches missing value [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:820]
   High impact. Compare the nullable values before formatting diagnostics. The probe accepted a literal `<null>` under the sample waiver and reported two findings for a normal destination.
-- [ ] [Review][Patch] Route syntax ignores the subscription version [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/DaprYamlTopologyParser.cs:387]
+- [x] [Review][Patch] Route syntax ignores the subscription version [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/DaprYamlTopologyParser.cs:387]
   High impact. Pin the route form to `apiVersion`. Replacing `routes.default` with `route` under `dapr.io/v2alpha1` produced zero findings.
-- [ ] [Review][Patch] Dynamic listener is checked only for valid range [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:683]
+- [x] [Review][Patch] Dynamic listener is checked only for valid range [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:683]
   High impact. Check each rendered port against its allocated endpoint. Two dynamic sidecars both passed with port 46111.
-- [ ] [Review][Patch] Additional indexed caller input is invisible [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:218]
+- [x] [Review][Patch] Additional indexed caller input is invisible [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:218]
   High impact. Check children of the caller binding as well as the parent. Adding `Authentication:DaprInternal:AllowedCallers:0` produced no difference even though the Aspire extension uses indexed keys.
-- [ ] [Review][Patch] Application arguments satisfy sidecar flag checks [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:669]
+- [x] [Review][Patch] Application arguments satisfy sidecar flag checks [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:669]
   High impact. Stop parsing sidecar flags at `--`. The validator accepted configuration and health flags supplied entirely after that separator.
-- [ ] [Review][Patch] Top-level review profile is never asserted [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReplayTests.cs:40]
+- [x] [Review][Patch] Top-level review profile is never asserted [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReplayTests.cs:40]
   Medium impact. Assert `ProfileId` against `InvocationOnly` in the replay. The comparison accepted a changed projection profile when the workload profile stayed intact.
-- [ ] [Review][Patch] Expected receiving policy loses the configured directory [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1547]
+- [x] [Review][Patch] Expected receiving policy loses the configured directory [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1547]
   Medium impact. Carry the selected relative path through to the digest lookup. The resolver accepts nested files, but the live expectation rebuilds a root-level key from the filename.
-- [ ] [Review][Patch] State probe omits two component inventories [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:529]
+- [x] [Review][Patch] State probe omits two component inventories [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:529]
   Medium impact. Verify all five state sidecars. Lines 533–535 omit the owner and subscriber, so additional components on either can go undetected.
-- [ ] [Review][Patch] Later broker outcomes lack final checks [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1424]
+- [x] [Review][Patch] Later broker outcomes lack final checks [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1424]
   Medium impact. Assert the final stream deltas and the sealed JSON values. The last reads follow the zero-write checks, and swapping allowed and denied outcomes preserves the count and checksum checks.
-- [ ] [Review][Patch] Scope test does not require the denied files to be mounted [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:529]
+- [x] [Review][Patch] Scope test does not require the denied files to be mounted [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:529]
   Medium impact. Compare Admin and Tenants mount digests with those captured by the authorized owners. Removing a denied file yields the same store-not-found error as a scope denial.
-- [ ] [Review][Patch] No comparison covers replacement resiliency bytes [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/LiveDaprTopologyHarness.cs:445]
+- [x] [Review][Patch] No comparison covers replacement resiliency bytes [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/LiveDaprTopologyHarness.cs:445]
   Medium impact. Compare the mounted resiliency digest with the independent AppHost digest. A same-name file with altered retries can pass both launch and readback checks.
-- [ ] [Review][Patch] Mixed secret declaration test repeats the marker condition [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/ReplayRegressionTests.cs:376]
+- [x] [Review][Patch] Mixed secret declaration test repeats the marker condition [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/ReplayRegressionTests.cs:376]
   Medium impact. Use a valid environment reference alongside the structured secret in one case. Both current cases trigger the literal-marker guard even if the mixed-binding guard is removed.
-- [ ] [Review][Patch] Blank owner test calls the wrong validator [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/ReplayRegressionTests.cs:495]
+- [x] [Review][Patch] Blank owner test calls the wrong validator [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/ReplayRegressionTests.cs:495]
   Medium impact. Pass empty and whitespace-only values to `ValidateOwnerEndpoint` in run mode. `HasConfiguredEnvValue` no longer validates this binding.
-- [ ] [Review][Patch] Sealing documentation names a nonexistent parameter [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftEvidenceEmitter.cs:160]
+- [x] [Review][Patch] Sealing documentation names a nonexistent parameter [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftEvidenceEmitter.cs:160]
   Low impact. Remove the `probeOutcomes` tag from `SealSanitizedDocument`. The parameter belongs to `BuildAndSanitize`.
 
 - [x] [Review][Defer] Gateway identity input references disappear [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:200] — deferred: The parent also dropped issuer and JWT references. The new input checks target store and Dapr caller bindings. Track issuer binding coverage separately.

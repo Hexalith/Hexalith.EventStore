@@ -119,6 +119,8 @@ public sealed class ReplayRegressionTests
     [InlineData("configurationInputs.EventStore:Projections:CheckpointStateStoreName.reference")]
     [InlineData("configurationInputs.Authentication:DaprInternal:AllowedCallers.reference")]
     [InlineData("configurationInputs.Authentication:DaprInternal:AllowedCallers.source")]
+    [InlineData("Authentication:DaprInternal:AllowedCallers:0")]
+    [InlineData("Authentication__DaprInternal__AllowedCallers__0")]
     [InlineData("interfaces.routePrefix")]
     [InlineData("interfaces.callers")]
     [InlineData("AdminServer:StateStoreName")]
@@ -182,8 +184,10 @@ public sealed class ReplayRegressionTests
             case "AdminServer:Profile":
             case "AdminServer:StateStoreName":
             case "AdminServer:EventStoreDaprHttpEndpoint":
+            case "Authentication:DaprInternal:AllowedCallers:0":
+            case "Authentication__DaprInternal__AllowedCallers__0":
                 module["runtime"]!["extensions"]![0]!["configurationInputs"]!.AsArray().Add(
-                    new JsonObject { ["key"] = field, ["value"] = "" });
+                    new JsonObject { ["key"] = field, ["source"] = "configuration", ["reference"] = "indexed" });
                 break;
             case "servers":
                 module["runtime"]!["dapr"]![0]!["servers"]![0] = "eventstore-admin";
@@ -371,7 +375,7 @@ public sealed class ReplayRegressionTests
         }))).Message.ShouldContain($"resource=invocation.channelOnly, field={field}, expected=");
     }
 
-    /// <summary>A literal marker cannot impersonate a secret binding.</summary>
+    /// <summary>A mixed or literal marker declaration cannot impersonate a structured secret binding.</summary>
     [Fact]
     public void CredentialReferenceRequiresStructuredNode()
     {
@@ -386,8 +390,12 @@ public sealed class ReplayRegressionTests
         ComponentTopologyEntry Parse() => DaprYamlTopologyParser.ParseComponent(component, "fixture", "component");
         Parse().PrincipalRef.ShouldBe("secretKeyRef:vault/pg");
         YamlMappingNode item = (YamlMappingNode)component["spec"]["metadata"][0];
-        item.Add("value", "secretKeyRef:vault/pg");
-        Should.Throw<InvalidDataException>(() => Parse());
+        // Exercise the mixed-binding guard independently with a valid env reference alongside secretKeyRef.
+        item.Add("value", "{env:PG_CONNECTION_STRING}");
+        Should.Throw<InvalidDataException>(() => Parse()).Message.ShouldBe(
+            "source=fixture, resource=db, field=spec.metadata.connectionString, expected=structured-secretKeyRef, observed=<redacted>");
+        // Exercise the literal-marker guard independently without secretKeyRef.
+        item.Children["value"] = new YamlScalarNode("secretKeyRef:vault/pg");
         item.Children.Remove("secretKeyRef").ShouldBeTrue();
         Should.Throw<InvalidDataException>(() => Parse()).Message.ShouldBe(
             "source=fixture, resource=db, field=spec.metadata.connectionString, expected=structured-secretKeyRef, observed=<redacted>");
@@ -437,12 +445,13 @@ public sealed class ReplayRegressionTests
         result.UnapprovedFindings.ShouldContain(static f => f.Field == "production-grant-widening");
     }
 
-    /// <summary>A route-only subscription waiver cannot admit changed delivery effects.</summary>
+    /// <summary>A route-only subscription waiver cannot admit changed delivery effects or literal sentinel strings.</summary>
     [Theory]
     [InlineData("scopes", "sample", "eventstore-admin")]
     [InlineData("name", "sample-counter-events", "alternative")]
     [InlineData("rawPayload", "False", "True")]
     [InlineData("deadLetterTopic", "<null>", "other")]
+    [InlineData("deadLetterTopic", "<null>", "<null>")]
     public void SubscriptionGrantIsExact(string field, string expected, string observed)
     {
         TopologyProjection baseline = CandidateContractTopologyProjector.ProjectRepositoryContracts();
@@ -460,23 +469,47 @@ public sealed class ReplayRegressionTests
         TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(baseline, deploy,
             ApprovedTopologyExceptionCatalog.GetLegacyDeployTemplatesVsCandidateExceptions());
         result.MatchedExceptionFindings.ShouldBeEmpty();
+        result.UnapprovedFindings.Count.ShouldBe(2);
+        result.UnapprovedFindings.ShouldContain(new TopologyDriftFinding(Source, sample.SubscriptionKey, "subscription", "<absent>", sample.SubscriptionKey));
         result.UnapprovedFindings.ShouldContain(new TopologyDriftFinding(Source, sample.SubscriptionKey, field, expected, observed));
     }
 
-    /// <summary>Conditional callbacks, dual routes and malformed payload declarations fail before comparison.</summary>
+    /// <summary>Conditional callbacks, mismatched apiVersion route syntax, dual routes and malformed payload declarations fail before comparison.</summary>
     [Theory]
-    [InlineData("routes: { default: /delivery, rules: [{ match: x, path: /secret }] }", "routes")]
-    [InlineData("route: /delivery, routes: { default: /delivery }", "routes")]
-    [InlineData("route: /delivery, metadata: { rawPayload: invalid }", "rawPayload")]
-    public void SubscriptionRoutesCannotHideAdditionalRules(string extra, string field)
+    [InlineData("dapr.io/v2alpha1", "routes: { default: /delivery, rules: [{ match: x, path: /secret }] }", "routes")]
+    [InlineData("dapr.io/v2alpha1", "route: /delivery", "routes")]
+    [InlineData("dapr.io/v2alpha1", "route: /delivery, routes: { default: /delivery }", "routes")]
+    [InlineData("dapr.io/v1alpha1", "routes: { default: /delivery }", "routes")]
+    [InlineData("dapr.io/v1alpha1", "route: /delivery, routes: { default: /delivery }", "routes")]
+    [InlineData("dapr.io/v1alpha1", "route: /delivery, metadata: { rawPayload: invalid }", "rawPayload")]
+    [InlineData("dapr.io/v3alpha1", "route: /delivery", "apiVersion")]
+    [InlineData(null, "route: /delivery", "apiVersion")]
+    public void SubscriptionRoutesCannotHideAdditionalRules(string? apiVersion, string extra, string field)
     {
+        string versionLine = apiVersion is null ? string.Empty : $"apiVersion: {apiVersion}\n";
         YamlMappingNode root = StrictTopologyYamlLoader.LoadText($$"""
-            kind: Subscription
+            {{versionLine}}kind: Subscription
             metadata: { name: sample }
             spec: { pubsubname: pubsub, topic: fixture, {{extra}} }
             """, "fixture", "subscription");
         Should.Throw<InvalidDataException>(() => DaprYamlTopologyParser.ParseSubscription(root, "fixture", "subscription"))
             .Message.ShouldContain($"field={field}, expected=");
+    }
+
+    /// <summary>Valid v1alpha1 and v2alpha1 subscription route syntaxes parse when pinned to their declared apiVersion.</summary>
+    [Theory]
+    [InlineData("dapr.io/v1alpha1", "route: /delivery")]
+    [InlineData("dapr.io/v2alpha1", "routes: { default: /delivery }")]
+    public void SubscriptionAcceptsVersionMatchedRouteSyntax(string apiVersion, string routeBlock)
+    {
+        YamlMappingNode root = StrictTopologyYamlLoader.LoadText($$"""
+            apiVersion: {{apiVersion}}
+            kind: Subscription
+            metadata: { name: sample }
+            spec: { pubsubname: pubsub, topic: fixture, {{routeBlock}} }
+            """, "fixture", "subscription");
+        SubscriptionTopologyEntry parsed = DaprYamlTopologyParser.ParseSubscription(root, "fixture", "subscription");
+        parsed.Route.ShouldBe("/delivery");
     }
 
     /// <summary>Only a fresh denial for the full selected topic can prove forwarding was rejected.</summary>
@@ -492,14 +525,19 @@ public sealed class ReplayRegressionTests
         RuntimeTopologyLiveDriftTests.HasTopicDenial(current + $"not allowed '{Topic}'", Previous.Length, Topic).ShouldBeTrue();
     }
 
-    /// <summary>Blank endpoints are not usable owner bindings.</summary>
+    /// <summary>Blank endpoints are rejected by the run-mode owner binding validator.</summary>
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
     public void BlankOwnerEndpointIsUnbound(string value)
     {
-        const string Key = "AdminServer__EventStoreDaprHttpEndpoint";
-        AppHostTopologyProjector.HasConfiguredEnvValue(new Dictionary<string, object> { [Key] = value }, Key).ShouldBeFalse();
+        foreach (string key in new[] { "AdminServer__EventStoreDaprHttpEndpoint", "adminserver:eventstoredaprhttpendpoint" })
+        {
+            Dictionary<string, object> env = new() { [key] = value };
+            InvalidDataException failure = Should.Throw<InvalidDataException>(() =>
+                AppHostTopologyProjector.ValidateOwnerEndpoint(env, "eventstore-admin", 3501, publish: false));
+            failure.Message.ShouldContain("field=hasOwnerEndpoint");
+        }
     }
 
     /// <summary>The owner binding is local to run mode and the selected sidecar listener.</summary>
@@ -575,6 +613,96 @@ public sealed class ReplayRegressionTests
 
         static void Validate(string[] rendered) => AppHostTopologyProjector.ValidateRenderedArgs(
             rendered, "app", "config", true, "/alive", "placement", "scheduler", 3501);
+    }
+
+    /// <summary>Dynamic sidecar ports must match their exact allocated endpoint, and flags after '--' are application arguments.</summary>
+    [Fact]
+    public void RenderedArgsPinAllocatedPortAndStopAtAppSeparator()
+    {
+        string[] sidecarOne = ["--app-id", "svc-a", "--config", "cfg", "--placement-host-address", "p",
+            "--scheduler-host-address", "s", "--app-health-check-path", "/alive", "--dapr-http-port", "46111", "--enable-app-health-check"];
+        string[] sidecarTwo = ["--app-id", "svc-b", "--config", "cfg", "--placement-host-address", "p",
+            "--scheduler-host-address", "s", "--app-health-check-path", "/alive", "--dapr-http-port", "46111", "--enable-app-health-check"];
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.ValidateRenderedArgs(
+            sidecarOne, "svc-a", "cfg", true, "/alive", "p", "s", 46001)).Message.ShouldContain("field=--dapr-http-port,");
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.ValidateRenderedArgs(
+            sidecarTwo, "svc-b", "cfg", true, "/alive", "p", "s", 46002)).Message.ShouldContain("field=--dapr-http-port,");
+
+        // Valid sidecar flags before '--' accept arbitrary application flags after '--'.
+        string[] withAppArgs = [.. sidecarOne, "--", "dotnet", "App.dll", "--config", "app-cfg", "--enable-app-health-check"];
+        AppHostTopologyProjector.ValidateRenderedArgs(withAppArgs, "svc-a", "cfg", true, "/alive", "p", "s", 46111);
+
+        // Moving --config or --enable-app-health-check after '--' must fail sidecar validation.
+        string[] configAfterSeparator = ["--app-id", "svc-a", "--placement-host-address", "p", "--scheduler-host-address", "s",
+            "--app-health-check-path", "/alive", "--dapr-http-port", "46111", "--enable-app-health-check", "--", "--config", "cfg"];
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.ValidateRenderedArgs(
+            configAfterSeparator, "svc-a", "cfg", true, "/alive", "p", "s", 46111)).Message.ShouldContain("field=--config,");
+
+        string[] healthAfterSeparator = ["--app-id", "svc-a", "--config", "cfg", "--placement-host-address", "p", "--scheduler-host-address", "s",
+            "--app-health-check-path", "/alive", "--dapr-http-port", "46111", "--", "--enable-app-health-check"];
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.ValidateRenderedArgs(
+            healthAfterSeparator, "svc-a", "cfg", true, "/alive", "p", "s", 46111)).Message.ShouldContain("field=--enable-app-health-check,");
+
+        Dictionary<string, string[]> rendered = new(StringComparer.Ordinal);
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.AddRenderedArgs(rendered, ["--", "--app-id", "svc-a"]))
+            .Message.ShouldContain("field=--app-id,");
+    }
+
+    /// <summary>Live expectation derivation resolves nested policy and resiliency paths through carried relative keys.</summary>
+    [Fact]
+    public void LiveExpectationUsesCarriedNestedRelativePaths()
+    {
+        const string NestedPolicyRel = "src/Hexalith.EventStore.AppHost/DaprComponents/nested/accesscontrol.tenants.yaml";
+        const string NestedResiliencyRel = "src/Hexalith.EventStore.AppHost/DaprComponents/nested/resiliency.yaml";
+        const string RootPolicyDigest = "0000000000000000000000000000000000000000000000000000000000000001";
+        const string NestedPolicyDigest = "0000000000000000000000000000000000000000000000000000000000000002";
+        const string RootResiliencyDigest = "0000000000000000000000000000000000000000000000000000000000000003";
+        const string NestedResiliencyDigest = "0000000000000000000000000000000000000000000000000000000000000004";
+
+        TopologyProjection synthetic = new(
+            SourceName: AppHostTopologyProjector.RunModeSourceName,
+            ProfileId: "development-apphost",
+            Posture: new("local", "local", "1.19.3", "1.19.1", "17.0.1", "17.0.0", new Dictionary<string, string>(StringComparer.Ordinal)),
+            Workloads:
+            [
+                new WorkloadTopologyEntry(
+                    ResourceName: "tenants",
+                    AppId: "tenants",
+                    ReceivingSidecarConfigName: "accesscontrol-tenants",
+                    ReceivingSidecarConfigFile: "accesscontrol.tenants.yaml",
+                    AclDefaultAction: "allow",
+                    AclTrustDomain: "public",
+                    AppHealthEnabled: true,
+                    AppHealthPath: "/alive",
+                    DaprHttpPort: null,
+                    PlacementHostAddress: "localhost:6050",
+                    SchedulerHostAddress: "localhost:6060",
+                    ReferencedComponents: [],
+                    MountedResourceFiles: ["resiliency.yaml"],
+                    MountsIsolatedEmptyResourcesDirectory: false,
+                    ReaderAndStoreBindings: new Dictionary<string, string>(StringComparer.Ordinal),
+                    ComponentPathKeys: [],
+                    PrincipalReferences: [],
+                    ReceivingSidecarConfigRelativePath: NestedPolicyRel,
+                    ResiliencyConfigRelativePath: NestedResiliencyRel),
+            ],
+            Components: [],
+            AclRules: [],
+            Subscriptions: [],
+            ResiliencyTargets: [],
+            LaneStatuses: [],
+            SourceFileDigests: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.tenants.yaml"] = RootPolicyDigest,
+                [NestedPolicyRel] = NestedPolicyDigest,
+                ["src/Hexalith.EventStore.AppHost/DaprComponents/resiliency.yaml"] = RootResiliencyDigest,
+                [NestedResiliencyRel] = NestedResiliencyDigest,
+            });
+
+        TopologyProjection expected = RuntimeTopologyLiveDriftTests.DeriveExpectedLiveProjection(synthetic, "tenants", 46001);
+        WorkloadTopologyEntry expectedWorkload = expected.Workloads.Single();
+        expectedWorkload.ReceivingPolicySha256.ShouldBe(NestedPolicyDigest);
+        expectedWorkload.ResiliencyPolicySha256.ShouldBe(NestedResiliencyDigest);
     }
 
     /// <summary>The selected file and configured file must have identical bytes and names.</summary>
