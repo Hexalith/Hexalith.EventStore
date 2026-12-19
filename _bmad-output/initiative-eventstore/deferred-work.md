@@ -7406,3 +7406,5 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
   evidence: CandidateContractTopologyProjector hashes the inventory but checks only four version pins.
 
 [Story 5.8 review follow-up and eight deferred findings](deferred-work-5-8.md)
+
+[Story 7.4 findings](deferred-work-7-4.md)
