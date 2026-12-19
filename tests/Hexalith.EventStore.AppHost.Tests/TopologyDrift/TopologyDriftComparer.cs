@@ -660,6 +660,7 @@ internal static partial class TopologyDriftComparer
             CompareScalar(source, appId, "receivingSidecarConfigName", exp.ReceivingSidecarConfigName, obs.ReceivingSidecarConfigName, findings);
             CompareScalar(source, appId, "receivingSidecarConfigFile", exp.ReceivingSidecarConfigFile, obs.ReceivingSidecarConfigFile, findings);
             CompareScalar(source, appId, "receivingPolicySha256", exp.ReceivingPolicySha256, obs.ReceivingPolicySha256, findings);
+            CompareScalar(source, appId, "resiliencyPolicySha256", exp.ResiliencyPolicySha256, obs.ResiliencyPolicySha256, findings);
             CompareScalar(source, appId, "adminProfile", exp.AdminProfile, obs.AdminProfile, findings);
             CompareScalar(source, appId, "hasOwnerEndpoint", exp.HasOwnerEndpoint.ToString(), obs.HasOwnerEndpoint.ToString(), findings);
             CompareScalar(source, appId, "aclDefaultAction", exp.AclDefaultAction, obs.AclDefaultAction, findings);
@@ -873,11 +874,14 @@ internal static partial class TopologyDriftComparer
         string? observed,
         List<TopologyDriftFinding> findings)
     {
-        string expValue = expected ?? "<null>";
-        string obsValue = observed ?? "<null>";
-        if (!string.Equals(expValue, obsValue, StringComparison.Ordinal))
+        if (!string.Equals(expected, observed, StringComparison.Ordinal))
         {
-            findings.Add(new TopologyDriftFinding(source, resource, field, expValue, obsValue));
+            findings.Add(new TopologyDriftFinding(
+                source,
+                resource,
+                field,
+                expected ?? "<null>",
+                observed ?? "<null>"));
         }
     }
 

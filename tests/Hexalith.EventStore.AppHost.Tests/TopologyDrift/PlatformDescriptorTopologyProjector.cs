@@ -216,7 +216,8 @@ internal static class PlatformDescriptorTopologyProjector
             {
                 string key = input.GetProperty("key").GetString() ?? string.Empty;
                 string normalized = key.Replace("__", ":", StringComparison.Ordinal);
-                if (normalized.StartsWith("AdminServer:", StringComparison.OrdinalIgnoreCase))
+                if (normalized.StartsWith("AdminServer:", StringComparison.OrdinalIgnoreCase)
+                    || normalized.StartsWith("Authentication:DaprInternal:AllowedCallers:", StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidDataException($"source={sourceName}, resource={appId}, field=configurationInputs.{key}, expected=<absent>, observed=present");
                 }

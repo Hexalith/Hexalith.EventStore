@@ -370,6 +370,13 @@ internal static partial class DaprYamlTopologyParser
         string sourceFileName)
     {
         ArgumentNullException.ThrowIfNull(root);
+        string apiVersion = StrictTopologyYamlLoader.GetRequiredScalar(root, "apiVersion", sourceName, sourceFileName);
+        if (apiVersion is not ("dapr.io/v1alpha1" or "dapr.io/v2alpha1"))
+        {
+            throw new InvalidDataException(
+                $"source={sourceName}, resource={sourceFileName}, field=apiVersion, expected=dapr.io/v1alpha1 or dapr.io/v2alpha1, observed={apiVersion}");
+        }
+
         string kind = StrictTopologyYamlLoader.GetRequiredScalar(root, "kind", sourceName, sourceFileName);
         if (!string.Equals(kind, "Subscription", StringComparison.Ordinal))
         {
@@ -384,19 +391,30 @@ internal static partial class DaprYamlTopologyParser
         string topic = StrictTopologyYamlLoader.GetRequiredScalar(spec, "topic", sourceName, name);
         string? deadLetterTopic = StrictTopologyYamlLoader.GetOptionalScalar(spec, "deadLetterTopic");
 
-        bool legacyRoute = spec.Children.ContainsKey("route");
-        if (legacyRoute == spec.Children.ContainsKey("routes"))
+        bool hasRoute = spec.Children.ContainsKey("route");
+        bool hasRoutes = spec.Children.ContainsKey("routes");
+        bool isV1 = string.Equals(apiVersion, "dapr.io/v1alpha1", StringComparison.Ordinal);
+        if (isV1 ? (!hasRoute || hasRoutes) : (hasRoute || !hasRoutes))
         {
-            throw new InvalidDataException($"source={sourceName}, resource={name}, field=routes, expected=one unconditional route, observed=missing-or-ambiguous");
+            string expectedForm = isV1 ? "route" : "routes.default";
+            string observedForm = hasRoute && hasRoutes
+                ? "route+routes"
+                : hasRoute
+                    ? "route"
+                    : hasRoutes
+                        ? "routes"
+                        : "<missing>";
+            throw new InvalidDataException(
+                $"source={sourceName}, resource={name}, field=routes, expected={expectedForm} for {apiVersion}, observed={observedForm}");
         }
 
-        YamlMappingNode routes = legacyRoute ? spec : StrictTopologyYamlLoader.GetRequiredMapping(spec, "routes", sourceName, name);
-        if (!legacyRoute && routes.Children.Count != 1)
+        YamlMappingNode routes = isV1 ? spec : StrictTopologyYamlLoader.GetRequiredMapping(spec, "routes", sourceName, name);
+        if (!isV1 && routes.Children.Count != 1)
         {
             throw new InvalidDataException($"source={sourceName}, resource={name}, field=routes, expected=one unconditional route, observed={string.Join(",", routes.Children.Keys)}");
         }
 
-        string route = StrictTopologyYamlLoader.GetRequiredScalar(routes, legacyRoute ? "route" : "default", sourceName, name);
+        string route = StrictTopologyYamlLoader.GetRequiredScalar(routes, isV1 ? "route" : "default", sourceName, name);
         bool rawPayload = false;
         if (spec.Children.ContainsKey("metadata"))
         {

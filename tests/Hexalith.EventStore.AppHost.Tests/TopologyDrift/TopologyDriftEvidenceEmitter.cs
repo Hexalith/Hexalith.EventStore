@@ -157,7 +157,6 @@ internal static class TopologyDriftEvidenceEmitter
     /// <param name="knownTenantIds">Optional tenant identifiers to scrub and assert absent.</param>
     /// <param name="knownRawPayloads">Optional raw payloads to scrub and assert absent.</param>
     /// <param name="knownSecrets">Optional secrets to scrub and assert absent.</param>
-    /// <param name="probeOutcomes">Measured status and end-state observations for this probe.</param>
     /// <returns>The sealed document and canonical JSON text.</returns>
     public static (TopologyDriftEvidenceDocument Document, string CanonicalJson) SealSanitizedDocument(
         TopologyDriftEvidenceDocument unsanitized,

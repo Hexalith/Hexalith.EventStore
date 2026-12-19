@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 
 /// <summary>
@@ -23,6 +25,9 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 /// <param name="AdminProfile">Explicit Admin profile selection.</param>
 /// <param name="HasOwnerEndpoint">Presence of an owner endpoint binding without retaining its value.</param>
 /// <param name="ReceivingPolicySha256">Digest of the policy selected for a live sidecar, when measured.</param>
+/// <param name="ResiliencyPolicySha256">Digest of the resiliency file mounted into a live sidecar, when measured.</param>
+/// <param name="ReceivingSidecarConfigRelativePath">Repository-relative path of the selected receiving policy YAML, when known.</param>
+/// <param name="ResiliencyConfigRelativePath">Repository-relative path of the selected resiliency YAML, when known.</param>
 public sealed record WorkloadTopologyEntry(
     string ResourceName,
     string AppId,
@@ -43,4 +48,7 @@ public sealed record WorkloadTopologyEntry(
     IReadOnlyList<string> PrincipalReferences,
     string? AdminProfile = null,
     bool HasOwnerEndpoint = false,
-    string? ReceivingPolicySha256 = null);
+    string? ReceivingPolicySha256 = null,
+    string? ResiliencyPolicySha256 = null,
+    [property: JsonIgnore] string? ReceivingSidecarConfigRelativePath = null,
+    [property: JsonIgnore] string? ResiliencyConfigRelativePath = null);
