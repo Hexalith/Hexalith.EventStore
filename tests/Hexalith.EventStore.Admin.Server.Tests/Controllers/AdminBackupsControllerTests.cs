@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
@@ -79,135 +81,74 @@ public class AdminBackupsControllerTests {
         objectResult.StatusCode.ShouldBe(StatusCodes.Status500InternalServerError);
     }
 
-    // === TriggerBackup ===
+    // === TriggerBackup (deferred 501) ===
 
     [Fact]
-    public async Task TriggerBackup_ReturnsAccepted_WhenServiceSucceeds() {
-        var expected = new AdminOperationResult(true, "op-1", "Backup started", null);
-        _ = _commandService.TriggerBackupAsync("tenant-a", "nightly", true, Arg.Any<CancellationToken>())
-            .Returns(expected);
-
+    public async Task TriggerBackup_ValidRequest_ReturnsTyped501WithoutCallingService() {
         IActionResult result = await _sut.TriggerBackup("tenant-a", "nightly", true);
 
-        AcceptedResult acceptedResult = result.ShouldBeOfType<AcceptedResult>();
-        acceptedResult.Value.ShouldBe(expected);
+        AssertDeferred501(result, DeferredCapabilityCatalog.BackupCreate, "NFR15", "7.22");
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task TriggerBackup_ReturnsErrorCode_WhenServiceFails() {
-        var failed = new AdminOperationResult(false, "op-1", "Not found", "NotFound");
-        _ = _commandService.TriggerBackupAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(failed);
+    public async Task TriggerBackup_OverlongDescription_Returns400Before501WithoutEchoingInput() {
+        string sentinel = "DESC_SECRET_" + new string('x', 260);
 
-        IActionResult result = await _sut.TriggerBackup("tenant-a", null, true);
+        IActionResult result = await _sut.TriggerBackup("tenant-a", sentinel, true);
 
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(failed);
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        problem.Detail!.ShouldNotContain("DESC_SECRET_");
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
-    [Fact]
-    public async Task TriggerBackup_ReturnsOkWithTypedResult_WhenOperationDeferred() {
-        var expected = new AdminOperationResult(false, "deferred-backup-trigger", "Backup creation is deferred.", "Deferred");
-        _ = _commandService.TriggerBackupAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
-
-        IActionResult result = await _sut.TriggerBackup("tenant-a", null, true);
-
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
-    }
+    // === ValidateBackup (deferred 501) ===
 
     [Fact]
-    public async Task TriggerBackup_ReturnsUnprocessable_WhenInvalidOperation() {
-        var failed = new AdminOperationResult(false, "op-1", "Already running", "InvalidOperation");
-        _ = _commandService.TriggerBackupAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(failed);
-
-        IActionResult result = await _sut.TriggerBackup("tenant-a", null, true);
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status422UnprocessableEntity);
-    }
-
-    [Fact]
-    public async Task TriggerBackup_Returns503_WhenServiceUnavailable() {
-        _ = _commandService.TriggerBackupAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new TimeoutException("Timed out"));
-
-        IActionResult result = await _sut.TriggerBackup("tenant-a", null, true);
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status503ServiceUnavailable);
-    }
-
-    // === ValidateBackup ===
-
-    [Fact]
-    public async Task ValidateBackup_ReturnsAccepted_WhenServiceSucceeds() {
-        var expected = new AdminOperationResult(true, "op-2", "Valid", null);
-        _ = _commandService.ValidateBackupAsync("backup-123", Arg.Any<CancellationToken>())
-            .Returns(expected);
-
+    public async Task ValidateBackup_ValidRequest_ReturnsTyped501WithoutCallingService() {
         IActionResult result = await _sut.ValidateBackup("backup-123");
 
-        AcceptedResult acceptedResult = result.ShouldBeOfType<AcceptedResult>();
-        acceptedResult.Value.ShouldBe(expected);
-    }
-
-    // === TriggerRestore ===
-
-    [Fact]
-    public async Task TriggerRestore_ReturnsAccepted_WhenServiceSucceeds() {
-        var expected = new AdminOperationResult(true, "op-3", "Restore started", null);
-        _ = _commandService.TriggerRestoreAsync("backup-123", Arg.Any<DateTimeOffset?>(), false, Arg.Any<CancellationToken>())
-            .Returns(expected);
-
-        IActionResult result = await _sut.TriggerRestore("backup-123", null, false);
-
-        AcceptedResult acceptedResult = result.ShouldBeOfType<AcceptedResult>();
-        acceptedResult.Value.ShouldBe(expected);
+        AssertDeferred501(result, DeferredCapabilityCatalog.BackupValidate, "NFR15", "7.22");
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Theory]
-    [InlineData("Deferred")]
-    [InlineData("RejectedValidation")]
-    [InlineData("RejectedUnauthorized")]
-    [InlineData("NotFound")]
-    [InlineData("UpstreamUnavailable")]
-    [InlineData("UnsupportedBackend")]
-    [InlineData("UnexpectedError")]
-    public async Task ValidateBackup_ReturnsOkWithTypedOperationOutcome(string errorCode) {
-        var expected = new AdminOperationResult(false, $"op-{errorCode}", $"{errorCode} outcome", errorCode);
-        _ = _commandService.ValidateBackupAsync("backup-123", Arg.Any<CancellationToken>())
-            .Returns(expected);
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("../escape")]
+    public async Task ValidateBackup_InvalidBackupId_Returns400Before501WithoutEchoingInput(string backupId) {
+        IActionResult result = await _sut.ValidateBackup(backupId);
 
-        IActionResult result = await _sut.ValidateBackup("backup-123");
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        if (!string.IsNullOrWhiteSpace(backupId)) {
+            problem.Detail!.ShouldNotContain(backupId);
+        }
 
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
+        _commandService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    // === TriggerRestore (deferred 501) ===
+
+    [Fact]
+    public async Task TriggerRestore_ValidRequest_ReturnsTyped501WithoutCallingService() {
+        IActionResult result = await _sut.TriggerRestore("backup-123", DateTimeOffset.UtcNow.AddHours(-1), false);
+
+        AssertDeferred501(result, DeferredCapabilityCatalog.BackupRestore, "NFR15", "7.22");
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task TriggerRestore_ReturnsOkWithTypedResult_WhenOperationDeferred() {
-        var expected = new AdminOperationResult(false, "deferred-backup-restore", "Restore is deferred.", "Deferred");
-        _ = _commandService.TriggerRestoreAsync("backup-123", Arg.Any<DateTimeOffset?>(), false, Arg.Any<CancellationToken>())
-            .Returns(expected);
+    public async Task TriggerRestore_FuturePointInTime_Returns400Before501() {
+        IActionResult result = await _sut.TriggerRestore("backup-123", DateTimeOffset.UtcNow.AddHours(2), false);
 
-        IActionResult result = await _sut.TriggerRestore("backup-123", null, false);
-
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
-    }
-
-    [Fact]
-    public async Task TriggerRestore_Returns500_WhenNullResult() {
-        _ = _commandService.TriggerRestoreAsync(Arg.Any<string>(), Arg.Any<DateTimeOffset?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns((AdminOperationResult)null!);
-
-        IActionResult result = await _sut.TriggerRestore("backup-123", null, false);
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status500InternalServerError);
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     // === ExportStream (SEC-2: manual tenant validation) ===
@@ -225,30 +166,24 @@ public class AdminBackupsControllerTests {
         okResult.Value.ShouldBe(expected);
     }
 
-    // === ImportStream ===
+    // === ImportStream (deferred 501) ===
 
     [Fact]
-    public async Task ImportStream_AdminRole_AllowsAnyTenant() {
-        var expected = new AdminOperationResult(true, "op-5", "Import done", null);
-        _ = _commandService.ImportStreamAsync("tenant-b", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
-
+    public async Task ImportStream_ValidRequest_ReturnsTyped501WithoutCallingService() {
         IActionResult result = await _sut.ImportStream("tenant-b", "{}");
 
-        AcceptedResult acceptedResult = result.ShouldBeOfType<AcceptedResult>();
-        acceptedResult.Value.ShouldBe(expected);
+        AssertDeferred501(result, DeferredCapabilityCatalog.StreamImport, "NFR15", "7.22");
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task ImportStream_ReturnsOkWithTypedResult_WhenOperationDeferred() {
-        var expected = new AdminOperationResult(false, "deferred-backup-import-stream", "Stream import is deferred.", "Deferred");
-        _ = _commandService.ImportStreamAsync("tenant-a", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(expected);
+    public async Task ImportStream_BlankContent_Returns400Before501() {
+        IActionResult result = await _sut.ImportStream("tenant-a", "   ");
 
-        IActionResult result = await _sut.ImportStream("tenant-a", "{}");
-
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     // === Story 22.7c admission/workflow endpoints ===
@@ -376,36 +311,10 @@ public class AdminBackupsControllerTests {
         objectResult.Value.ShouldBe(decision);
     }
 
-    // === Error code mapping ===
-
-    [Fact]
-    public async Task MapOperationResult_Unauthorized_Returns403() {
-        var failed = new AdminOperationResult(false, "op-1", "Denied", "Unauthorized");
-        _ = _commandService.TriggerBackupAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(failed);
-
-        IActionResult result = await _sut.TriggerBackup("tenant-a", null, true);
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
-    }
-
-    [Fact]
-    public async Task MapOperationResult_UnknownErrorCode_Returns500() {
-        var failed = new AdminOperationResult(false, "op-1", "Unknown", "SomethingElse");
-        _ = _commandService.TriggerBackupAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(failed);
-
-        IActionResult result = await _sut.TriggerBackup("tenant-a", null, true);
-
-        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
-        objectResult.StatusCode.ShouldBe(StatusCodes.Status500InternalServerError);
-    }
-
     // === ProblemDetails format ===
 
     [Fact]
-    public async Task ErrorResponse_ContainsProblemDetails_WithCorrelationId() {
+    public async Task ErrorResponse_ContainsProblemDetails_WithUlidCorrelationId() {
         _ = _queryService.GetBackupJobsAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("Unexpected"));
 
@@ -414,6 +323,27 @@ public class AdminBackupsControllerTests {
         ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
         ProblemDetails problemDetails = objectResult.Value.ShouldBeOfType<ProblemDetails>();
         problemDetails.Extensions.ShouldContainKey("correlationId");
+        MessageIdGrammar.IsValid(problemDetails.Extensions["correlationId"]?.ToString(), 2).ShouldBeTrue();
+    }
+
+    private static void AssertDeferred501(
+        IActionResult result,
+        string expectedCapabilityId,
+        string expectedTrackingArtifact,
+        string expectedTrackingStory) {
+        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
+        objectResult.StatusCode.ShouldBe(StatusCodes.Status501NotImplemented);
+        objectResult.ContentTypes.ShouldContain("application/problem+json");
+        ProblemDetails problem = objectResult.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Type.ShouldBe(AdminDeferredOperationProblem.TypeUri);
+        problem.Title.ShouldBe(AdminDeferredOperationProblem.DefaultTitle);
+        problem.Status.ShouldBe(StatusCodes.Status501NotImplemented);
+        problem.Detail.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionReasonCode].ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionCapabilityId].ShouldBe(expectedCapabilityId);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingArtifact].ShouldBe(expectedTrackingArtifact);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingStory].ShouldBe(expectedTrackingStory);
+        MessageIdGrammar.IsValid(problem.Extensions[AdminDeferredOperationProblem.ExtensionCorrelationId]?.ToString(), 2).ShouldBeTrue();
     }
 
     private static RestoredBackupAdmissionRequest ValidAdmissionRequest()

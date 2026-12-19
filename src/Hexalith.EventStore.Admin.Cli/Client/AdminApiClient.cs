@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Security;
 using Hexalith.EventStore.Admin.Cli.Formatting;
 using Hexalith.EventStore.Contracts.Problems;
@@ -97,6 +98,8 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})");
                 case 404:
                     throw new AdminApiException($"Endpoint not found at {resolvedUrl}{path}. Verify the Admin API version matches the CLI version.");
+                case 501:
+                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})");
             }
@@ -156,6 +159,8 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Authentication required. Use --token to provide a JWT token. (URL: {resolvedUrl})");
                 case 403:
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})");
+                case 501:
+                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})");
             }
@@ -218,6 +223,8 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
                 case 404:
                     throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
+                case 501:
+                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
             }
@@ -284,6 +291,8 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
                 case 404:
                     throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
+                case 501:
+                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
             }
@@ -342,6 +351,8 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
                 case 404:
                     throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
+                case 501:
+                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
             }
@@ -475,7 +486,9 @@ public class AdminApiClient : IDisposable {
     }
 
     private static AdminApiException CreateGenericFailure(int statusCode, string resolvedUrl, string path)
-        => new($"Admin API request failed with HTTP {statusCode}. (URL: {resolvedUrl}{path})", statusCode);
+        => statusCode == AdminDeferredOperationProblem.StatusCode
+            ? new(AdminDeferredOperationProblem.UnavailableDetail, statusCode)
+            : new($"Admin API request failed with HTTP {statusCode}. (URL: {resolvedUrl}{path})", statusCode);
 
     private static AdminApiProblemDetails ParseSafeProblemDetails(JsonElement root, int fallbackStatusCode) {
         string? type = GetSafeString(root, "type");
@@ -500,6 +513,12 @@ public class AdminApiClient : IDisposable {
     }
 
     private static string BuildProblemMessage(AdminApiProblemDetails problem, int statusCode) {
+        if (statusCode == AdminDeferredOperationProblem.StatusCode) {
+            _ = problem.Extensions.TryGetValue(AdminDeferredOperationProblem.ExtensionTrackingArtifact, out string? trackingArtifact);
+            _ = problem.Extensions.TryGetValue(AdminDeferredOperationProblem.ExtensionTrackingStory, out string? trackingStory);
+            return AdminDeferredOperationProblem.FormatUnavailableWithTracking(trackingArtifact, trackingStory);
+        }
+
         string title = string.IsNullOrWhiteSpace(problem.Title)
             ? "Admin API request failed"
             : problem.Title;
@@ -553,6 +572,9 @@ public class AdminApiClient : IDisposable {
         || propertyName.Equals(GatewayProblemDetailsExtensions.TenantId, StringComparison.Ordinal)
         || propertyName.Equals(GatewayProblemDetailsExtensions.Reason, StringComparison.Ordinal)
         || propertyName.Equals(GatewayProblemDetailsExtensions.ReasonCode, StringComparison.Ordinal)
+        || propertyName.Equals(AdminDeferredOperationProblem.ExtensionCapabilityId, StringComparison.Ordinal)
+        || propertyName.Equals(AdminDeferredOperationProblem.ExtensionTrackingArtifact, StringComparison.Ordinal)
+        || propertyName.Equals(AdminDeferredOperationProblem.ExtensionTrackingStory, StringComparison.Ordinal)
         || propertyName.Equals(GatewayProblemDetailsExtensions.RetryAfter, StringComparison.Ordinal)
         || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionReasonCategory, StringComparison.Ordinal)
         || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionStage, StringComparison.Ordinal)

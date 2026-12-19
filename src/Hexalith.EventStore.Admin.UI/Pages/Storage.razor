@@ -147,17 +147,6 @@
                              aria-label="@($"Growth severity: {GetGrowthSeverity(context.GrowthRatePerDay)}")"
                              Content="@GetGrowthSeverity(context.GrowthRatePerDay)" />
             </TemplateColumn>
-            <TemplateColumn Title="Actions">
-                <div @onclick:stopPropagation="true">
-                    @if (context.EventCount > 50_000)
-                    {
-                        <FluentLink Href="@($"/compaction?tenant={Uri.EscapeDataString(context.TenantId)}")"
-                                    Appearance="LinkAppearance.Default">
-                            Run Compaction
-                        </FluentLink>
-                    }
-                </div>
-            </TemplateColumn>
         </FluentDataGrid>
     }
 }

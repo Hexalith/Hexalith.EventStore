@@ -1,7 +1,7 @@
-using System.Net;
 using System.Text;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
@@ -30,30 +30,31 @@ public class AdminBackupApiClient(
             : $"api/v1/admin/backups?tenantId={Uri.EscapeDataString(tenantId)}";
         try {
             using HttpResponseMessage response = await client.GetAsync(url, ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct).ConfigureAwait(false);
             IReadOnlyList<BackupJob>? result = await response.Content
                 .ReadFromJsonAsync<IReadOnlyList<BackupJob>>(ct)
                 .ConfigureAwait(false);
             return result ?? [];
         }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning(ex, "Request timed out fetching backup jobs from {Url}", url);
+            throw new TimeoutException("The request to load backup jobs timed out.", ex);
+        }
+        catch (HttpRequestException ex) {
             logger.LogError(ex, "Failed to fetch backup jobs from {Url}", url);
-            throw new ServiceUnavailableException("Unable to load backup jobs.");
+            throw new ServiceUnavailableException("Unable to load backup jobs.", ex);
         }
     }
 
     /// <summary>
-    /// Triggers a full tenant backup.
+    /// Calls the deferred tenant backup creation endpoint.
+    /// Rejects spoofed success responses while the capability remains deferred in <see cref="DeferredCapabilityCatalog"/>.
     /// </summary>
     /// <param name="tenantId">The tenant identifier.</param>
     /// <param name="description">Optional description.</param>
     /// <param name="includeSnapshots">Whether to include snapshots.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The operation result.</returns>
+    /// <returns>The operation result when the capability is promoted.</returns>
     public virtual async Task<AdminOperationResult?> TriggerBackupAsync(
         string tenantId,
         string? description = null,
@@ -67,59 +68,45 @@ public class AdminBackupApiClient(
         }
 
         string url = urlBuilder.ToString();
-        try {
-            using HttpResponseMessage response = await client.PostAsync(url, null, ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
-            return await response.Content
-                .ReadFromJsonAsync<AdminOperationResult>(ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
-            logger.LogError(ex, "Failed to trigger backup at {Url}", url);
-            throw new ServiceUnavailableException("Unable to trigger backup.");
-        }
+        return await PostDeferredOperationAsync(
+            client,
+            url,
+            content: null,
+            DeferredCapabilityCatalog.BackupCreate,
+            "Unable to trigger backup.",
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Validates integrity of a completed backup.
+    /// Calls the deferred backup validation endpoint.
+    /// Rejects spoofed success responses while the capability remains deferred in <see cref="DeferredCapabilityCatalog"/>.
     /// </summary>
     /// <param name="backupId">The backup identifier.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The operation result.</returns>
+    /// <returns>The operation result when the capability is promoted.</returns>
     public virtual async Task<AdminOperationResult?> ValidateBackupAsync(
         string backupId,
         CancellationToken ct = default) {
         HttpClient client = httpClientFactory.CreateClient("AdminApi");
         string url = $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate";
-        try {
-            using HttpResponseMessage response = await client.PostAsync(url, null, ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
-            return await response.Content
-                .ReadFromJsonAsync<AdminOperationResult>(ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
-            logger.LogError(ex, "Failed to validate backup at {Url}", url);
-            throw new ServiceUnavailableException("Unable to validate backup.");
-        }
+        return await PostDeferredOperationAsync(
+            client,
+            url,
+            content: null,
+            DeferredCapabilityCatalog.BackupValidate,
+            "Unable to validate backup.",
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Initiates a restore from a backup.
+    /// Calls the deferred backup restore endpoint.
+    /// Rejects spoofed success responses while the capability remains deferred in <see cref="DeferredCapabilityCatalog"/>.
     /// </summary>
     /// <param name="backupId">The backup identifier.</param>
     /// <param name="pointInTime">Optional point-in-time cutoff.</param>
     /// <param name="dryRun">Whether to validate without applying.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The operation result.</returns>
+    /// <returns>The operation result when the capability is promoted.</returns>
     public virtual async Task<AdminOperationResult?> TriggerRestoreAsync(
         string backupId,
         DateTimeOffset? pointInTime = null,
@@ -133,21 +120,13 @@ public class AdminBackupApiClient(
         }
 
         string url = urlBuilder.ToString();
-        try {
-            using HttpResponseMessage response = await client.PostAsync(url, null, ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
-            return await response.Content
-                .ReadFromJsonAsync<AdminOperationResult>(ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
-            logger.LogError(ex, "Failed to trigger restore at {Url}", url);
-            throw new ServiceUnavailableException("Unable to trigger restore.");
-        }
+        return await PostDeferredOperationAsync(
+            client,
+            url,
+            content: null,
+            DeferredCapabilityCatalog.BackupRestore,
+            "Unable to trigger restore.",
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -163,90 +142,73 @@ public class AdminBackupApiClient(
         const string url = "api/v1/admin/backups/export-stream";
         try {
             using HttpResponseMessage response = await client.PostAsJsonAsync(url, request, ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct, allowAccepted: true).ConfigureAwait(false);
             return await response.Content
                 .ReadFromJsonAsync<StreamExportResult>(ct)
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning(ex, "Request timed out exporting stream at {Url}", url);
+            throw new TimeoutException("The stream export request timed out.", ex);
+        }
+        catch (HttpRequestException ex) {
             logger.LogError(ex, "Failed to export stream at {Url}", url);
-            throw new ServiceUnavailableException("Unable to export stream.");
+            throw new ServiceUnavailableException("Unable to export stream.", ex);
         }
     }
 
     /// <summary>
-    /// Imports events into a stream from exported content.
+    /// Calls the deferred stream import endpoint.
+    /// Rejects spoofed success responses while the capability remains deferred in <see cref="DeferredCapabilityCatalog"/>.
     /// </summary>
     /// <param name="tenantId">The tenant identifier.</param>
     /// <param name="content">The exported content to import.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The operation result.</returns>
+    /// <returns>The operation result when the capability is promoted.</returns>
     public virtual async Task<AdminOperationResult?> ImportStreamAsync(
         string tenantId,
         string content,
         CancellationToken ct = default) {
         HttpClient client = httpClientFactory.CreateClient("AdminApi");
         string url = $"api/v1/admin/backups/import-stream?tenantId={Uri.EscapeDataString(tenantId)}";
-        try {
-            using HttpResponseMessage response = await client.PostAsync(
-                url,
-                new StringContent(content, Encoding.UTF8, "application/json"),
-                ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
-            return await response.Content
-                .ReadFromJsonAsync<AdminOperationResult>(ct)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
-            logger.LogError(ex, "Failed to import stream at {Url}", url);
-            throw new ServiceUnavailableException("Unable to import stream.");
-        }
+        using StringContent httpContent = new(JsonSerializer.Serialize(content), Encoding.UTF8, "application/json");
+        return await PostDeferredOperationAsync(
+            client,
+            url,
+            httpContent,
+            DeferredCapabilityCatalog.StreamImport,
+            "Unable to import stream.",
+            ct).ConfigureAwait(false);
     }
 
-    private static async Task HandleErrorStatusAsync(HttpResponseMessage response) {
-        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Accepted) {
-            return;
-        }
+    private async Task<AdminOperationResult?> PostDeferredOperationAsync(
+        HttpClient client,
+        string url,
+        HttpContent? content,
+        string capabilityId,
+        string unavailableMessage,
+        CancellationToken ct) {
+        try {
+            using HttpResponseMessage response = await client.PostAsync(url, content, ct).ConfigureAwait(false);
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct, allowAccepted: true).ConfigureAwait(false);
+            AdminOperationResult? result = await response.Content
+                .ReadFromJsonAsync<AdminOperationResult>(ct)
+                .ConfigureAwait(false);
 
-        HttpStatusCode statusCode = response.StatusCode;
-        string? reasonPhrase = response.ReasonPhrase;
-
-        if (statusCode == HttpStatusCode.UnprocessableEntity) {
-            string? errorDetail = null;
-            try {
-                string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                using var doc = JsonDocument.Parse(body);
-                if (doc.RootElement.TryGetProperty("detail", out JsonElement detail)) {
-                    errorDetail = detail.GetString();
-                }
-            }
-            catch {
-                // Ignore parse failures — fall through to default message
+            if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(capabilityId)) {
+                throw AdminProblemResponseParser.CreateDeferredCapabilityException(
+                    DeferredCapabilityCatalog.GetRequired(capabilityId));
             }
 
-            throw new InvalidOperationException(
-                errorDetail ?? reasonPhrase ?? "The operation was rejected by the server.");
+            return result;
         }
-
-        throw statusCode switch {
-            HttpStatusCode.Unauthorized => new UnauthorizedAccessException(
-                "Authentication required. Please sign in again."),
-            HttpStatusCode.Forbidden => new ForbiddenAccessException(
-                "Access denied. Insufficient permissions to access this resource."),
-            HttpStatusCode.ServiceUnavailable => new ServiceUnavailableException(
-                "The admin backend service is temporarily unavailable."),
-            _ => new HttpRequestException(
-                $"Admin API returned {(int)statusCode}: {reasonPhrase}",
-                null,
-                statusCode),
-        };
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning(ex, "Request timed out calling {Url}", url);
+            throw new TimeoutException("The admin API request timed out.", ex);
+        }
+        catch (HttpRequestException ex) {
+            logger.LogError(ex, "Failed calling {Url}", url);
+            throw new ServiceUnavailableException(unavailableMessage, ex);
+        }
     }
 }

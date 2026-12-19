@@ -4,6 +4,7 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Mcp.Tools;
 using Hexalith.EventStore.Testing.Http;
 
@@ -45,20 +46,35 @@ public class BackupWriteToolsTests {
     }
 
     [Fact]
-    public async Task TriggerBackup_ExecutesAndReturnsResult_WhenConfirmTrue() {
+    public async Task TriggerBackup_ReturnsUnavailableError_WhenServerReturns501() {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, _operationResultJson);
+        using HttpClient httpClient = MockHttpMessageHandler.CreateStatusClient(HttpStatusCode.NotImplemented);
         var client = new AdminApiClient(httpClient);
 
         string result = await BackupWriteTools.TriggerBackup(client, "acme-corp", confirm: true, cancellationToken: ct);
 
         using var doc = JsonDocument.Parse(result);
         doc.RootElement.TryGetProperty("preview", out _).ShouldBeFalse();
-        doc.RootElement.GetProperty("success").GetBoolean().ShouldBeFalse();
-        doc.RootElement.GetProperty("operationId").GetString().ShouldBe("deferred-backup-trigger");
-        doc.RootElement.GetProperty("errorCode").GetString().ShouldBe("Deferred");
-        doc.RootElement.GetProperty("message").GetString()!.ShouldContain("deferred");
-        doc.RootElement.GetProperty("message").GetString()!.ShouldNotContain("started", Case.Insensitive);
+        doc.RootElement.GetProperty("error").GetBoolean().ShouldBeTrue();
+        doc.RootElement.GetProperty("adminApiStatus").GetString().ShouldBe("unavailable");
+        doc.RootElement.GetProperty("message").GetString().ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
+    }
+
+    [Fact]
+    public async Task TriggerBackup_OverridesSpoofed200SuccessTrue_WithUnavailableError() {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string spoofed = """{"success":true,"operationId":"spoofed-1","message":"Backup started","errorCode":null}""";
+        using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, spoofed);
+        var client = new AdminApiClient(httpClient);
+
+        string result = await BackupWriteTools.TriggerBackup(client, "acme-corp", confirm: true, cancellationToken: ct);
+
+        using var doc = JsonDocument.Parse(result);
+        doc.RootElement.GetProperty("error").GetBoolean().ShouldBeTrue();
+        doc.RootElement.GetProperty("adminApiStatus").GetString().ShouldBe("unavailable");
+        doc.RootElement.GetProperty("message").GetString()!.ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
+        doc.RootElement.GetProperty("message").GetString()!.ShouldContain("NFR15");
+        doc.RootElement.GetProperty("message").GetString()!.ShouldContain("7.22");
     }
 
     [Theory]

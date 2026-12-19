@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models;
 using Hexalith.EventStore.Admin.Abstractions.Security;
 
@@ -186,6 +187,8 @@ internal static class ToolHelper {
             => SerializeError("invalid-operation", "Operation rejected by Admin API policy."),
         HttpStatusCode.ServiceUnavailable
             => SerializeError("service-unavailable", "Tenant service temporarily unavailable. Retry shortly."),
+        HttpStatusCode.NotImplemented
+            => SerializeError("unavailable", AdminDeferredOperationProblem.UnavailableDetail),
         not null when (int)ex.StatusCode >= 500
             => SerializeError("server-error", $"HTTP {(int)ex.StatusCode} {ex.StatusCode}"),
         null

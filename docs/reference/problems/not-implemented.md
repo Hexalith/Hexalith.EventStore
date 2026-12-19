@@ -47,6 +47,38 @@ Content-Type: application/problem+json
 2. Check the API documentation for supported query types.
 3. If the query type should be available, confirm the domain service that provides it is registered and running.
 
+## Admin API Deferred Operations
+
+Retained deferred Admin API routes also return `501 Not Implemented` with this problem type after
+authentication (`401`), authorization and canonical tenant scoping (`403`), request-size checks (`413`),
+and bounded input validation (`400`) pass. Deferred requests perform zero EventStore, DAPR, broker,
+audit, or background-job side effects.
+
+### Admin API Deferred Example
+
+```http
+HTTP/1.1 501 Not Implemented
+Content-Type: application/problem+json
+X-Correlation-ID: 01J8Z9Y0X1W2V3U4T5S6R7Q8P9
+
+{
+    "type": "https://hexalith.io/problems/not-implemented",
+    "title": "Not Implemented",
+    "status": 501,
+    "detail": "Unavailable in this release.",
+    "instance": "/api/v1/admin/backups/tenant-a",
+    "correlationId": "01J8Z9Y0X1W2V3U4T5S6R7Q8P9",
+    "reasonCode": "operation-deferred",
+    "capabilityId": "backup-create",
+    "trackingArtifact": "NFR15",
+    "trackingStory": "7.22"
+}
+```
+
+When DAPR health history collection is disabled (`AdminServer:HealthHistoryEnabled = false`),
+`GET /api/v1/admin/health/dapr/history` returns the same contract with
+`"reasonCode": "health-history-disabled"` and `"capabilityId": "health-history"`.
+
 ## Related
 
 - [Error Reference Index](./index.md)

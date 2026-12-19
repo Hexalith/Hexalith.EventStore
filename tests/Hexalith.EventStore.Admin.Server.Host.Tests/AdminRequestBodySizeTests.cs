@@ -10,6 +10,7 @@ using System.Text.Json;
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
@@ -77,8 +78,13 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
             _ = await factory.BackupCommandService.DidNotReceiveWithAnyArgs().ImportStreamAsync(default!, default!, default);
         }
         else if (import) {
-            _ = await factory.BackupCommandService.Received(1)
-                .ImportStreamAsync("tenant-a", Arg.Any<string>(), Arg.Any<CancellationToken>());
+            response.StatusCode.ShouldBe(HttpStatusCode.NotImplemented);
+            response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
+            using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            problem.RootElement.GetProperty("detail").GetString().ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
+            problem.RootElement.GetProperty("capabilityId").GetString().ShouldBe(DeferredCapabilityCatalog.StreamImport);
+            _ = await factory.BackupCommandService.DidNotReceiveWithAnyArgs()
+                .ImportStreamAsync(default!, default!, default);
         }
         else {
             _ = await factory.StreamService.Received(1).SandboxCommandAsync(
@@ -318,8 +324,13 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
                 .ImportStreamAsync(default!, default!, default);
         }
         else {
-            _ = await _factory.BackupCommandService.Received(1)
-                .ImportStreamAsync("tenant-a", Arg.Any<string>(), Arg.Any<CancellationToken>());
+            response.StatusCode.ShouldBe(HttpStatusCode.NotImplemented);
+            response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
+            using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            problem.RootElement.GetProperty("detail").GetString().ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
+            problem.RootElement.GetProperty("capabilityId").GetString().ShouldBe(DeferredCapabilityCatalog.StreamImport);
+            _ = await _factory.BackupCommandService.DidNotReceiveWithAnyArgs()
+                .ImportStreamAsync(default!, default!, default);
         }
     }
 

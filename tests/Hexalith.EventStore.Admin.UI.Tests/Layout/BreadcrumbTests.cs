@@ -280,4 +280,15 @@ public class BreadcrumbTests : AdminUITestContext {
         AngleSharp.Dom.IElement current = cut.Find("[aria-current='page']");
         current.ClassList.ShouldContain("monospace");
     }
+
+    [Fact]
+    public void Breadcrumb_RendersSemanticLabel_ForDeferredRoute() {
+        NavigationManager navMan = Services.GetRequiredService<NavigationManager>();
+        navMan.NavigateTo("/deferred");
+
+        IRenderedComponent<Breadcrumb> cut = Render<Breadcrumb>();
+
+        AngleSharp.Dom.IElement current = cut.Find("[aria-current='page']");
+        current.TextContent.ShouldBe("Deferred & Backlog");
+    }
 }

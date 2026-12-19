@@ -30,7 +30,7 @@ public class StubCommandsTests {
 
             // Assert
             exitCode.ShouldBe(ExitCodes.Error);
-            stderr.ToString().ShouldContain("unavailable", Case.Insensitive);
+            stderr.ToString().ShouldContain("Unavailable in this release.");
             stderr.ToString().ShouldNotContain("success", Case.Insensitive);
             stderr.ToString().ShouldNotContain("completed", Case.Insensitive);
         }

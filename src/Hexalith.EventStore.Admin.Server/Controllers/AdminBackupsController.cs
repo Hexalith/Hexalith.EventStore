@@ -1,8 +1,12 @@
+using System.Text;
+
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Problems;
 using Hexalith.EventStore.Contracts.Security;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
@@ -54,89 +58,108 @@ public class AdminBackupsController(
     }
 
     /// <summary>
-    /// Submits a request to the deferred tenant-backup backend.
+    /// Deferred tenant backup creation endpoint. Always returns typed HTTP 501 Not Implemented after
+    /// authentication, canonical tenant authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{tenantId:regex(^(?!export-stream$|import-stream$).+$)}")]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> TriggerBackup(
         string tenantId,
         [FromQuery] string? description,
         [FromQuery] bool includeSnapshots = true,
         CancellationToken ct = default) {
-        try {
-            AdminOperationResult result = await backupCommandService
-                .TriggerBackupAsync(tenantId, description, includeSnapshots, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+        _ = includeSnapshots;
+        _ = ct;
+        await Task.CompletedTask.ConfigureAwait(false);
+        if (!TenantCanonicalizer.TryCanonicalize(tenantId, out _)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Backup Request",
+                "Tenant identifier must be a valid canonical tenant identifier.");
         }
-        catch (Exception ex) when (IsServiceUnavailable(ex)) {
-            return ServiceUnavailable(nameof(TriggerBackup), ex);
+
+        if (!AdminDeferredOperationResult.IsValidOptionalDescription(description)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Backup Request",
+                "Backup description must be support-safe text of at most 256 characters.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) {
-            return UnexpectedError(nameof(TriggerBackup), ex);
-        }
+
+        return AdminDeferredOperationResult.Create(
+            HttpContext,
+            DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupCreate));
     }
 
     /// <summary>
-    /// Validates integrity of a completed backup.
+    /// Deferred backup validation endpoint. Always returns typed HTTP 501 Not Implemented after
+    /// authentication, authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{backupId}/validate")]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> ValidateBackup(
         string backupId,
         CancellationToken ct = default) {
-        try {
-            AdminOperationResult result = await backupCommandService
-                .ValidateBackupAsync(backupId, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+        _ = ct;
+        await Task.CompletedTask.ConfigureAwait(false);
+        if (!AdminDeferredOperationResult.IsValidBackupId(backupId)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Backup Validation Request",
+                "Backup identifier must be 1 to 128 ASCII letters, digits, hyphens, or underscores.");
         }
-        catch (Exception ex) when (IsServiceUnavailable(ex)) {
-            return ServiceUnavailable(nameof(ValidateBackup), ex);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException) {
-            return UnexpectedError(nameof(ValidateBackup), ex);
-        }
+
+        return AdminDeferredOperationResult.Create(
+            HttpContext,
+            DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupValidate));
     }
 
     /// <summary>
-    /// Initiates a restore from a backup.
+    /// Deferred backup restore endpoint. Always returns typed HTTP 501 Not Implemented after
+    /// authentication, authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{backupId}/restore")]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> TriggerRestore(
         string backupId,
         [FromQuery] DateTimeOffset? pointInTime,
         [FromQuery] bool dryRun = false,
         CancellationToken ct = default) {
-        try {
-            AdminOperationResult result = await backupCommandService
-                .TriggerRestoreAsync(backupId, pointInTime, dryRun, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+        _ = dryRun;
+        _ = ct;
+        await Task.CompletedTask.ConfigureAwait(false);
+        if (!AdminDeferredOperationResult.IsValidBackupId(backupId)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Restore Request",
+                "Backup identifier must be 1 to 128 ASCII letters, digits, hyphens, or underscores.");
         }
-        catch (Exception ex) when (IsServiceUnavailable(ex)) {
-            return ServiceUnavailable(nameof(TriggerRestore), ex);
+
+        if (pointInTime.HasValue && pointInTime.Value > DateTimeOffset.UtcNow) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Restore Request",
+                "Point-in-time cutoff cannot be in the future.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) {
-            return UnexpectedError(nameof(TriggerRestore), ex);
-        }
+
+        return AdminDeferredOperationResult.Create(
+            HttpContext,
+            DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupRestore));
     }
 
     /// <summary>
@@ -171,34 +194,48 @@ public class AdminBackupsController(
     }
 
     /// <summary>
-    /// Imports events into a stream from exported content.
+    /// Deferred stream import endpoint. Always returns typed HTTP 501 Not Implemented after
+    /// authentication, canonical tenant authorization, body-size enforcement, and bounded input validation.
     /// </summary>
     [HttpPost("import-stream")]
     [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [RequestSizeLimit(AdminRequestSizeLimits.BackupImportJsonBody)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status413PayloadTooLarge)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> ImportStream(
         [FromQuery] string tenantId,
         [FromBody] string content,
         CancellationToken ct = default) {
-        try {
-            AdminOperationResult result = await backupCommandService
-                .ImportStreamAsync(tenantId, content, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+        _ = ct;
+        await Task.CompletedTask.ConfigureAwait(false);
+        if (!TenantCanonicalizer.TryCanonicalize(tenantId, out _)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Stream Import Request",
+                "Tenant identifier must be a valid canonical tenant identifier.");
         }
-        catch (Exception ex) when (IsServiceUnavailable(ex)) {
-            return ServiceUnavailable(nameof(ImportStream), ex);
+
+        if (string.IsNullOrWhiteSpace(content)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Stream Import Request",
+                "Stream import content is required and must not be blank.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) {
-            return UnexpectedError(nameof(ImportStream), ex);
+
+        if (Encoding.UTF8.GetByteCount(content) > AdminRequestSizeLimits.BackupImportJsonBody) {
+            return AdminDeferredOperationResult.PayloadTooLarge(
+                HttpContext,
+                "Stream import content exceeds the maximum allowed size.");
         }
+
+        return AdminDeferredOperationResult.Create(
+            HttpContext,
+            DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.StreamImport));
     }
 
     /// <summary>
@@ -492,27 +529,6 @@ public class AdminBackupsController(
         return StatusCode(statusCode, problem);
     }
 
-    private IActionResult MapAsyncOperationResult(AdminOperationResult? result) {
-        if (result is null) {
-            return CreateProblemResult(StatusCodes.Status500InternalServerError, "Internal Server Error", "No result returned from the service.");
-        }
-
-        if (result.Success) {
-            return Accepted(result);
-        }
-
-        if (IsTypedBusinessOutcome(result.ErrorCode)) {
-            return Ok(result);
-        }
-
-        return result.ErrorCode switch {
-            "NotFound" => CreateProblemResult(StatusCodes.Status404NotFound, "Not Found", result.Message),
-            "Unauthorized" => CreateProblemResult(StatusCodes.Status403Forbidden, "Forbidden", result.Message),
-            "InvalidOperation" => CreateProblemResult(StatusCodes.Status422UnprocessableEntity, "Invalid Operation", result.Message),
-            _ => CreateProblemResult(StatusCodes.Status500InternalServerError, "Internal Server Error", result.Message),
-        };
-    }
-
     private static bool IsServiceUnavailable(Exception ex)
         => ex is HttpRequestException or TimeoutException
             || (ex is Grpc.Core.RpcException rpc && rpc.StatusCode is
@@ -520,16 +536,6 @@ public class AdminBackupsController(
                 Grpc.Core.StatusCode.DeadlineExceeded or
                 Grpc.Core.StatusCode.Aborted or
                 Grpc.Core.StatusCode.ResourceExhausted);
-
-    private static bool IsTypedBusinessOutcome(string? errorCode)
-        => errorCode is "Deferred"
-            or "Blocked"
-            or "RejectedValidation"
-            or "RejectedUnauthorized"
-            or "NotFound"
-            or "UpstreamUnavailable"
-            or "UnsupportedBackend"
-            or "UnexpectedError";
 
     private ObjectResult ServiceUnavailable(string method, Exception ex) {
         logger.LogError(ex, "Admin service unavailable: {Method}", method);
@@ -548,8 +554,7 @@ public class AdminBackupsController(
     }
 
     private ObjectResult CreateProblemResult(int statusCode, string title, string? detail = null) {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString()
-            ?? Guid.NewGuid().ToString();
+        string correlationId = AdminAuthorizationDenial.EnsureCorrelationId(HttpContext);
         return new ObjectResult(new ProblemDetails {
             Status = statusCode,
             Title = title,

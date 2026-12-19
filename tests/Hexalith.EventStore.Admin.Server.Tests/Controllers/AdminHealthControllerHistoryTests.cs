@@ -1,14 +1,18 @@
 using System.Security.Claims;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Dapr;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Admin.Abstractions.Models.Health;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
+using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Controllers;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 using NSubstitute;
 
@@ -107,6 +111,57 @@ public class AdminHealthControllerHistoryTests {
             Arg.Any<DateTimeOffset>(),
             "statestore",
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task GetComponentHealthHistory_WhenDisabled_ReturnsTyped501WithoutCallingService() {
+        AdminHealthController disabledController = new(
+            _service,
+            NullLogger<AdminHealthController>.Instance,
+            Options.Create(new AdminServerOptions { HealthHistoryEnabled = false })) {
+            ControllerContext = new ControllerContext {
+                HttpContext = new DefaultHttpContext {
+                    User = CreatePrincipal("ReadOnly"),
+                },
+            },
+        };
+
+        IActionResult result = await disabledController.GetComponentHealthHistoryAsync();
+
+        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
+        objectResult.StatusCode.ShouldBe(StatusCodes.Status501NotImplemented);
+        objectResult.ContentTypes.ShouldContain("application/problem+json");
+        ProblemDetails problem = objectResult.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Type.ShouldBe(AdminDeferredOperationProblem.TypeUri);
+        problem.Detail.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionReasonCode].ShouldBe(AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionCapabilityId].ShouldBe(DeferredCapabilityCatalog.HealthHistory);
+        MessageIdGrammar.IsValid(problem.Extensions[AdminDeferredOperationProblem.ExtensionCorrelationId]?.ToString(), 2).ShouldBeTrue();
+        _service.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GetComponentHealthHistory_WhenDisabledAndRangeExceeds7Days_Returns400Before501() {
+        AdminHealthController disabledController = new(
+            _service,
+            NullLogger<AdminHealthController>.Instance,
+            Options.Create(new AdminServerOptions { HealthHistoryEnabled = false })) {
+            ControllerContext = new ControllerContext {
+                HttpContext = new DefaultHttpContext {
+                    User = CreatePrincipal("ReadOnly"),
+                },
+            },
+        };
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        IActionResult result = await disabledController.GetComponentHealthHistoryAsync(
+            from: now.AddDays(-8), to: now);
+
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        problem.Title.ShouldBe("Time range too large");
+        _service.ReceivedCalls().ShouldBeEmpty();
     }
 
     private static ClaimsPrincipal CreatePrincipal(string adminRole) {

@@ -1,5 +1,6 @@
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Server.Configuration;
@@ -45,9 +46,9 @@ public class DaprStorageCommandServiceTests {
         AdminOperationResult result = await service.TriggerCompactionAsync("tenant-a", "Counter");
 
         result.Success.ShouldBeFalse();
-        result.OperationId.ShouldBe("deferred-compaction");
-        result.ErrorCode.ShouldBe("Deferred");
-        result.Message!.ShouldContain("Compaction is deferred");
+        result.OperationId.ShouldBe("error-no-operation");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 

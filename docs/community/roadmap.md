@@ -20,6 +20,7 @@ Upcoming work organized by priority:
 ### Near-Term
 
 - **Production resource sizing guidance** — capacity planning, infrastructure sizing recommendations, and performance tuning guidance for production deployments
+- **Deferred Admin operations & backlog** — backup creation, validation, restore, stream import, storage compaction, editable dashboard settings, and planning-only backlog tracks (`GDPR-1` / Story 7.15, `IAM-1` / Story 7.16, `KIT-1` / Story 7.17, `REST-GEN-HARDENING` / Story 7.18) remain unavailable in this release and are surfaced read-only in the Admin UI `/deferred` catalog and via typed HTTP `501 Not Implemented` on retained deferred Admin endpoints
 
 ### Future Considerations
 

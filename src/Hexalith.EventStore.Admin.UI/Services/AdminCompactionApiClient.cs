@@ -1,6 +1,4 @@
-using System.Net;
-using System.Text.Json;
-
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
@@ -29,29 +27,30 @@ public class AdminCompactionApiClient(
             : $"api/v1/admin/storage/compaction-jobs?tenantId={Uri.EscapeDataString(tenantId)}";
         try {
             using HttpResponseMessage response = await client.GetAsync(url, ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct).ConfigureAwait(false);
             IReadOnlyList<CompactionJob>? result = await response.Content
                 .ReadFromJsonAsync<IReadOnlyList<CompactionJob>>(ct)
                 .ConfigureAwait(false);
             return result ?? [];
         }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning(ex, "Request timed out fetching compaction jobs from {Url}", url);
+            throw new TimeoutException("The request to load compaction jobs timed out.", ex);
+        }
+        catch (HttpRequestException ex) {
             logger.LogError(ex, "Failed to fetch compaction jobs from {Url}", url);
-            throw new ServiceUnavailableException("Unable to load compaction jobs.");
+            throw new ServiceUnavailableException("Unable to load compaction jobs.", ex);
         }
     }
 
     /// <summary>
-    /// Triggers compaction for a tenant, optionally scoped to a specific domain.
+    /// Calls the deferred compaction trigger endpoint.
+    /// Rejects spoofed success responses while the capability remains deferred in <see cref="DeferredCapabilityCatalog"/>.
     /// </summary>
     /// <param name="tenantId">The tenant identifier.</param>
     /// <param name="domain">Optional domain scope.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The operation result.</returns>
+    /// <returns>The operation result when the capability is promoted.</returns>
     public virtual async Task<AdminOperationResult?> TriggerCompactionAsync(
         string tenantId,
         string? domain = null,
@@ -62,57 +61,25 @@ public class AdminCompactionApiClient(
             : $"api/v1/admin/storage/{Uri.EscapeDataString(tenantId)}/compact?domain={Uri.EscapeDataString(domain)}";
         try {
             using HttpResponseMessage response = await client.PostAsync(url, null, ct).ConfigureAwait(false);
-            await HandleErrorStatusAsync(response).ConfigureAwait(false);
-            return await response.Content
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct, allowAccepted: true).ConfigureAwait(false);
+            AdminOperationResult? result = await response.Content
                 .ReadFromJsonAsync<AdminOperationResult>(ct)
                 .ConfigureAwait(false);
+
+            if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.CompactionTrigger)) {
+                throw AdminProblemResponseParser.CreateDeferredCapabilityException(
+                    DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.CompactionTrigger));
+            }
+
+            return result;
         }
-        catch (Exception ex) when (ex is not UnauthorizedAccessException
-            and not ForbiddenAccessException
-            and not InvalidOperationException
-            and not ServiceUnavailableException
-            and not OperationCanceledException) {
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning(ex, "Request timed out triggering compaction at {Url}", url);
+            throw new TimeoutException("The compaction request timed out.", ex);
+        }
+        catch (HttpRequestException ex) {
             logger.LogError(ex, "Failed to trigger compaction at {Url}", url);
-            throw new ServiceUnavailableException("Unable to trigger compaction.");
+            throw new ServiceUnavailableException("Unable to trigger compaction.", ex);
         }
-    }
-
-    private static async Task HandleErrorStatusAsync(HttpResponseMessage response) {
-        if (response.IsSuccessStatusCode) {
-            return;
-        }
-
-        HttpStatusCode statusCode = response.StatusCode;
-        string? reasonPhrase = response.ReasonPhrase;
-
-        if (statusCode == HttpStatusCode.UnprocessableEntity) {
-            string? errorDetail = null;
-            try {
-                string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                using var doc = JsonDocument.Parse(body);
-                if (doc.RootElement.TryGetProperty("detail", out JsonElement detail)) {
-                    errorDetail = detail.GetString();
-                }
-            }
-            catch {
-                // Ignore parse failures — fall through to default message
-            }
-
-            throw new InvalidOperationException(
-                errorDetail ?? reasonPhrase ?? "The operation was rejected by the server.");
-        }
-
-        throw statusCode switch {
-            HttpStatusCode.Unauthorized => new UnauthorizedAccessException(
-                "Authentication required. Please sign in again."),
-            HttpStatusCode.Forbidden => new ForbiddenAccessException(
-                "Access denied. Insufficient permissions to access this resource."),
-            HttpStatusCode.ServiceUnavailable => new ServiceUnavailableException(
-                "The admin backend service is temporarily unavailable."),
-            _ => new HttpRequestException(
-                $"Admin API returned {(int)statusCode}: {reasonPhrase}",
-                null,
-                statusCode),
-        };
     }
 }

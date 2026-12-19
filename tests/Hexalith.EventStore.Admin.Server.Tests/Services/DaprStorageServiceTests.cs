@@ -4,6 +4,7 @@ using System.Net;
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
@@ -167,8 +168,8 @@ public class DaprStorageServiceTests {
         AdminOperationResult result = await service.TriggerCompactionAsync("tenant1", "orders");
 
         result.Success.ShouldBeFalse();
-        result.ErrorCode.ShouldBe("Deferred");
-        result.Message!.ShouldContain("Compaction is deferred");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 
@@ -197,7 +198,8 @@ public class DaprStorageServiceTests {
         AdminOperationResult result = await service.TriggerCompactionAsync("tenant1", null);
 
         result.Success.ShouldBeFalse();
-        result.ErrorCode.ShouldBe("Deferred");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 
@@ -230,7 +232,8 @@ public class DaprStorageServiceTests {
         AdminOperationResult result = await service.TriggerCompactionAsync("tenant1", null, cts.Token);
 
         result.Success.ShouldBeFalse();
-        result.ErrorCode.ShouldBe("Deferred");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 

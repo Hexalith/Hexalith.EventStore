@@ -18,6 +18,7 @@ public class ToolHelperTests {
     [InlineData(HttpStatusCode.InternalServerError, "server-error")]
     [InlineData(HttpStatusCode.BadGateway, "server-error")]
     [InlineData(HttpStatusCode.ServiceUnavailable, "service-unavailable")]
+    [InlineData(HttpStatusCode.NotImplemented, "unavailable")]
     public void HandleHttpException_CategorizesStatusCodes(HttpStatusCode statusCode, string expectedStatus) {
         var ex = new HttpRequestException("Test error", null, statusCode);
 
@@ -632,6 +633,18 @@ public class ToolHelperTests {
         using var doc = JsonDocument.Parse(result);
         doc.RootElement.GetProperty("adminApiStatus").GetString().ShouldBe("service-unavailable");
         doc.RootElement.GetProperty("message").GetString().ShouldBe("Tenant service temporarily unavailable. Retry shortly.");
+    }
+
+    [Fact]
+    public void HandleHttpException_501_ReturnsCanonicalUnavailableMessage() {
+        var ex = new HttpRequestException("Not Implemented", null, HttpStatusCode.NotImplemented);
+
+        string result = ToolHelper.HandleHttpException(ex);
+
+        using var doc = JsonDocument.Parse(result);
+        doc.RootElement.GetProperty("error").GetBoolean().ShouldBeTrue();
+        doc.RootElement.GetProperty("adminApiStatus").GetString().ShouldBe("unavailable");
+        doc.RootElement.GetProperty("message").GetString().ShouldBe("Unavailable in this release.");
     }
 
     private static void AssertAllStringsBounded(JsonElement element, int maxLength)

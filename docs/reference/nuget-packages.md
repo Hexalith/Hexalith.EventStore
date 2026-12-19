@@ -648,7 +648,7 @@ $ dotnet add package Hexalith.EventStore.Gateway
 
 ### Hexalith.EventStore.Admin.Abstractions
 
-Admin service interfaces and DTOs shared by the admin Web UI, CLI, MCP surface, and server implementations.
+Admin service interfaces, DTOs, and the closed deferred-capability matrix (`DeferredCapabilityCatalog`, `AdminDeferredOperationProblem`) shared by the admin Web UI, CLI, MCP surface, and server implementations.
 
 ```bash
 $ dotnet add package Hexalith.EventStore.Admin.Abstractions
@@ -656,7 +656,7 @@ $ dotnet add package Hexalith.EventStore.Admin.Abstractions
 
 ### Hexalith.EventStore.Admin.Cli
 
-Packaged .NET tool for operating EventStore from the terminal. It supports stream, projection, snapshot, backup, tenant, and health operations with JSON/CSV/table output for humans and CI/CD.
+Packaged .NET tool for operating EventStore from the terminal. It supports stream, projection, snapshot, tenant, and health operations with JSON/CSV/table output for humans and CI/CD. Registered `backup` subcommands are explicitly unavailable in this release (`Unavailable in this release.`, exit code `2`).
 
 ```bash
 $ dotnet tool install --global Hexalith.EventStore.Admin.Cli

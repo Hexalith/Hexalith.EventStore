@@ -91,7 +91,11 @@ public class StubPageTests : AdminUITestContext {
     [Fact]
     public void SettingsPage_RendersCorrectContent() {
         IRenderedComponent<Hexalith.EventStore.Admin.UI.Pages.Settings> cut = Render<Hexalith.EventStore.Admin.UI.Pages.Settings>();
-        cut.Markup.ShouldContain("Configure admin dashboard preferences.");
+        cut.Markup.ShouldContain("Unavailable in this release.");
+        cut.Markup.ShouldContain("UX-DR22");
+        cut.Markup.ShouldContain("7.20");
+        cut.Markup.ShouldContain("/deferred");
+        cut.Markup.ShouldNotContain("will be available here");
     }
 
     [Fact]

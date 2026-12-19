@@ -1,6 +1,8 @@
 using System.Security.Claims;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
@@ -40,26 +42,34 @@ public class AdminStorageControllerTests {
     }
 
     [Fact]
-    public async Task TriggerCompaction_DelegatesToCommandService() {
-        var expected = new AdminOperationResult(true, "op-1", "Compacted", null);
-        _ = _commandService.TriggerCompactionAsync("tenant-a", null, Arg.Any<CancellationToken>())
-            .Returns(expected);
+    public async Task TriggerCompaction_ValidRequest_ReturnsTyped501WithoutCallingService() {
+        IActionResult result = await _sut.TriggerCompaction("tenant-a", "orders");
 
-        IActionResult result = await _sut.TriggerCompaction("tenant-a", null);
-
-        _ = result.ShouldBeOfType<AcceptedResult>();
+        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
+        objectResult.StatusCode.ShouldBe(StatusCodes.Status501NotImplemented);
+        objectResult.ContentTypes.ShouldContain("application/problem+json");
+        ProblemDetails problem = objectResult.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Type.ShouldBe(AdminDeferredOperationProblem.TypeUri);
+        problem.Title.ShouldBe(AdminDeferredOperationProblem.DefaultTitle);
+        problem.Status.ShouldBe(StatusCodes.Status501NotImplemented);
+        problem.Detail.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionReasonCode].ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionCapabilityId].ShouldBe(DeferredCapabilityCatalog.CompactionTrigger);
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingArtifact].ShouldBe("NFR15");
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingStory].ShouldBe("7.4");
+        MessageIdGrammar.IsValid(problem.Extensions[AdminDeferredOperationProblem.ExtensionCorrelationId]?.ToString(), 2).ShouldBeTrue();
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task TriggerCompaction_ReturnsOkWithTypedResult_WhenOperationDeferred() {
-        var expected = new AdminOperationResult(false, "deferred-compaction", "Compaction is deferred.", "Deferred");
-        _ = _commandService.TriggerCompactionAsync("tenant-a", null, Arg.Any<CancellationToken>())
-            .Returns(expected);
+    public async Task TriggerCompaction_InvalidDomain_Returns400Before501WithoutEchoingInput() {
+        IActionResult result = await _sut.TriggerCompaction("tenant-a", "BAD$DOMAIN");
 
-        IActionResult result = await _sut.TriggerCompaction("tenant-a", null);
-
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        problem.Detail!.ShouldNotContain("BAD$DOMAIN");
+        _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -75,15 +85,15 @@ public class AdminStorageControllerTests {
     }
 
     [Fact]
-    public async Task CreateSnapshot_ReturnsOkWithTypedResult_WhenOperationDeferred() {
-        var expected = new AdminOperationResult(false, "deferred-manual-snapshot", "Manual snapshot creation is deferred.", "Deferred");
+    public async Task CreateSnapshot_DoesNotTreatDeferredErrorCodeAs200Ok() {
+        var expected = new AdminOperationResult(false, "error-no-operation", "Unavailable in this release.", "Deferred");
         _ = _commandService.CreateSnapshotAsync("tenant-a", "domain1", "agg1", Arg.Any<CancellationToken>())
             .Returns(expected);
 
         IActionResult result = await _sut.CreateSnapshot("tenant-a", "domain1", "agg1");
 
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
+        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
+        objectResult.StatusCode.ShouldBe(StatusCodes.Status500InternalServerError);
     }
 
     [Theory]
@@ -110,15 +120,15 @@ public class AdminStorageControllerTests {
     }
 
     [Fact]
-    public async Task DeleteSnapshotPolicy_ReturnsOkWithTypedResult_WhenOperationDeferred() {
-        var expected = new AdminOperationResult(false, "deferred-snapshot-policy-delete", "Snapshot policy deletion is deferred.", "Deferred");
+    public async Task DeleteSnapshotPolicy_DoesNotTreatDeferredErrorCodeAs200Ok() {
+        var expected = new AdminOperationResult(false, "error-no-operation", "Unavailable in this release.", "Deferred");
         _ = _commandService.DeleteSnapshotPolicyAsync("tenant-a", "domain1", "aggType", Arg.Any<CancellationToken>())
             .Returns(expected);
 
         IActionResult result = await _sut.DeleteSnapshotPolicy("tenant-a", "domain1", "aggType");
 
-        OkObjectResult okResult = result.ShouldBeOfType<OkObjectResult>();
-        okResult.Value.ShouldBe(expected);
+        ObjectResult objectResult = result.ShouldBeOfType<ObjectResult>();
+        objectResult.StatusCode.ShouldBe(StatusCodes.Status500InternalServerError);
     }
 
     [Fact]

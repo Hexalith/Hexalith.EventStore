@@ -1,0 +1,97 @@
+@page "/deferred"
+@page "/backups/restore"
+@page "/backups/import"
+@page "/restore"
+@page "/import"
+@page "/backups/create"
+@page "/backups/validate"
+@page "/compaction/trigger"
+
+@using Hexalith.EventStore.Admin.Abstractions.Deferred
+@using Hexalith.EventStore.Admin.UI.Components.Shared
+
+@inject NavigationManager NavigationManager
+@inject IStringLocalizer<AdminResources> Text
+
+<PageTitle>@Text["DeferredPageTitle"] - Hexalith EventStore</PageTitle>
+
+<div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;">
+    <h1 tabindex="-1" style="margin: 0;">@Text["DeferredPageTitle"]</h1>
+</div>
+
+@if (_isLegacyRoute)
+{
+    <DeferredOperationBanner Title="@Text["DeferredPageTitle"]"
+                             CapabilityId="legacy-deferred-route"
+                             TrackingArtifact="NFR15"
+                             TrackingStory="7.4"
+                             Summary="@Text["DeferredLegacyRouteNotice"]"
+                             ShowCatalogLink="false" />
+}
+else
+{
+    <DeferredOperationBanner Title="@Text["DeferredCatalogBannerTitle"]"
+                             CapabilityId="deferred-catalog"
+                             TrackingArtifact="NFR15"
+                             TrackingStory="7.4"
+                             ShowCatalogLink="false" />
+}
+
+<FluentAccordion Style="width: 100%;" aria-label="Deferred and backlog capabilities">
+    <FluentAccordionItem Heading="@Text["DeferredOperationsSectionHeading"]" Expanded="true">
+        <FluentDataGrid Items="@DeferredCapabilityCatalog.DeferredOperations.AsQueryable()"
+                        TGridItem="DeferredCapabilityEntry"
+                        Style="width: 100%;"
+                        aria-label="Deferred operations">
+            <PropertyColumn Property="@(e => e.DisplayName)" Title="Capability" />
+            <TemplateColumn Title="Status">
+                <FluentBadge Appearance="BadgeAppearance.Ghost"
+                             Content="@Text["DeferredUnavailableMessage"]" />
+            </TemplateColumn>
+            <PropertyColumn Property="@(e => e.TrackingArtifact)" Title="Tracking" Class="monospace" />
+            <PropertyColumn Property="@(e => e.TrackingStory)" Title="Story" Class="monospace" />
+            <TemplateColumn Title="Disposition">
+                <FluentText>@($"{context.UiDisposition} / {context.ServerDisposition}")</FluentText>
+            </TemplateColumn>
+            <TemplateColumn Title="Surface">
+                @if (!string.Equals(context.CanonicalDestination, "/deferred", StringComparison.OrdinalIgnoreCase))
+                {
+                    <FluentLink Href="@context.CanonicalDestination" Appearance="LinkAppearance.Default">
+                        @context.CanonicalDestination
+                    </FluentLink>
+                }
+                else
+                {
+                    <span class="monospace">@context.CanonicalDestination</span>
+                }
+            </TemplateColumn>
+            <PropertyColumn Property="@(e => e.Summary)" Title="Details" />
+        </FluentDataGrid>
+    </FluentAccordionItem>
+
+    <FluentAccordionItem Heading="@Text["DeferredPlanningSectionHeading"]" Expanded="true">
+        <FluentDataGrid Items="@DeferredCapabilityCatalog.PlanningOnlyArtifacts.AsQueryable()"
+                        TGridItem="DeferredCapabilityEntry"
+                        Style="width: 100%;"
+                        aria-label="Planning-only backlog artifacts">
+            <PropertyColumn Property="@(e => e.TrackingArtifact)" Title="Artifact" Class="monospace" />
+            <PropertyColumn Property="@(e => e.TrackingStory)" Title="Story" Class="monospace" />
+            <PropertyColumn Property="@(e => e.DisplayName)" Title="Capability" />
+            <TemplateColumn Title="Status">
+                <FluentBadge Appearance="BadgeAppearance.Ghost"
+                             Content="@Text["DeferredUnavailableMessage"]" />
+            </TemplateColumn>
+            <PropertyColumn Property="@(e => e.Summary)" Title="Details" />
+        </FluentDataGrid>
+    </FluentAccordionItem>
+</FluentAccordion>
+
+@code {
+    private bool _isLegacyRoute;
+
+    protected override void OnParametersSet()
+    {
+        string relativePath = NavigationManager.ToBaseRelativePath(NavigationManager.Uri);
+        _isLegacyRoute = DeferredCapabilityCatalog.IsLegacyDeferredRoute(relativePath);
+    }
+}

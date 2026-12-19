@@ -1,11 +1,13 @@
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
+using Hexalith.EventStore.Admin.Server.Controllers;
 using Hexalith.EventStore.Admin.Server.OpenApi;
 using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -76,6 +78,14 @@ public static class ServiceCollectionExtensions {
 
         // 5. OpenAPI document generation (Story 14-5)
         _ = services.AddAdminOpenApi();
+
+        // 6. Support-safe model-validation errors (no caller-input echoing, ULID correlationId)
+        _ = services.PostConfigure<ApiBehaviorOptions>(options =>
+            options.InvalidModelStateResponseFactory = context =>
+                AdminDeferredOperationResult.BadRequest(
+                    context.HttpContext,
+                    "Invalid Request",
+                    "One or more request parameters are invalid."));
 
         return services;
     }
