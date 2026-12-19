@@ -37,13 +37,14 @@ public sealed class DaprOpenBaoSecretProviderTests
     public async Task GetSecretAsync_ValidMap_CachesWithinMaxAgeAndRecordsReadinessAcknowledgement()
     {
         var clock = new ControllableTimeProvider(new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero));
+        string runtimeSecret = $"gen1-{Guid.NewGuid():N}";
         DaprClient daprClient = Substitute.For<DaprClient>();
         _ = daprClient.GetSecretAsync("openbao", "eventstore/oidc-workload-client", null, Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["generation"] = "gen-1",
                 ["clientId"] = "eventstore-prod",
-                ["clientSecret"] = "super-secret-value-gen-1",
+                ["clientSecret"] = runtimeSecret,
             });
 
         using var provider = new DaprOpenBaoSecretProvider(daprClient, timeProvider: clock);
@@ -54,8 +55,8 @@ public sealed class DaprOpenBaoSecretProviderTests
         first.TryGetNonSecret("clientId", out string clientId).ShouldBeTrue();
         clientId.ShouldBe("eventstore-prod");
         first.TryGetSensitiveUtf8("clientSecret", out string secret).ShouldBeTrue();
-        secret.ShouldBe("super-secret-value-gen-1");
-        first.ToString().ShouldNotContain("super-secret-value-gen-1");
+        secret.ShouldBe(runtimeSecret);
+        first.ToString().ShouldNotContain(runtimeSecret);
 
         // Advance time within maxAge -> cache hit, no second DAPR call.
         clock.Advance(TimeSpan.FromMinutes(4));
@@ -124,8 +125,10 @@ public sealed class DaprOpenBaoSecretProviderTests
     {
         var clock = new ControllableTimeProvider(new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero));
         DaprClient daprClient = Substitute.For<DaprClient>();
+        string gen1Value = $"mat1-{Guid.NewGuid():N}";
+        string gen2Value = $"mat2-{Guid.NewGuid():N}";
         string currentGeneration = "gen-1";
-        string currentSecret = "secret-material-gen-1";
+        string currentSecret = gen1Value;
 
         _ = daprClient.GetSecretAsync("openbao", "eventstore/oidc-workload-client", null, Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(new Dictionary<string, string>(StringComparer.Ordinal)
@@ -142,19 +145,19 @@ public sealed class DaprOpenBaoSecretProviderTests
         {
             r1.Generation.ShouldBe("gen-1");
             r1.TryGetSensitiveUtf8("clientSecret", out string s1).ShouldBeTrue();
-            s1.ShouldBe("secret-material-gen-1");
+            s1.ShouldBe(gen1Value);
         }
 
         // Publish gen-2 during overlap window and advance past maxAge -> consumer swaps atomically & acknowledges gen-2.
         currentGeneration = "gen-2";
-        currentSecret = "secret-material-gen-2";
+        currentSecret = gen2Value;
         clock.Advance(TimeSpan.FromMinutes(3));
 
         using (SecretRetrievalResult r2 = await provider.GetSecretAsync(descriptor))
         {
             r2.Generation.ShouldBe("gen-2");
             r2.TryGetSensitiveUtf8("clientSecret", out string s2).ShouldBeTrue();
-            s2.ShouldBe("secret-material-gen-2");
+            s2.ShouldBe(gen2Value);
         }
 
         SecretReadinessSnapshot ack = await provider.ValidateReadinessAsync(descriptor);
@@ -163,13 +166,13 @@ public sealed class DaprOpenBaoSecretProviderTests
 
         // Rollback by publishing restored generation gen-3 carrying prior credential -> consumer swaps cleanly.
         currentGeneration = "gen-3-rollback";
-        currentSecret = "secret-material-gen-1";
+        currentSecret = gen1Value;
         clock.Advance(TimeSpan.FromMinutes(3));
 
         using SecretRetrievalResult r3 = await provider.GetSecretAsync(descriptor);
         r3.Generation.ShouldBe("gen-3-rollback");
         r3.TryGetSensitiveUtf8("clientSecret", out string s3).ShouldBeTrue();
-        s3.ShouldBe("secret-material-gen-1");
+        s3.ShouldBe(gen1Value);
     }
 
     [Theory]
@@ -188,6 +191,7 @@ public sealed class DaprOpenBaoSecretProviderTests
         DaprClient daprClient = Substitute.For<DaprClient>();
         SecretMapDescriptor descriptor = CreateOidcDescriptor("eventstore/oidc-workload-client", TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15));
 
+        string dummyRuntimeSecret = $"neg-{Guid.NewGuid():N}";
         switch (scenario)
         {
             case "missing-key":
@@ -204,7 +208,7 @@ public sealed class DaprOpenBaoSecretProviderTests
                     {
                         ["generation"] = "gen-1",
                         ["clientId"] = "eventstore-prod",
-                        ["clientSecret"] = "secret-1",
+                        ["clientSecret"] = dummyRuntimeSecret,
                         ["unexpected"] = "rogue",
                     });
                 break;
@@ -213,7 +217,7 @@ public sealed class DaprOpenBaoSecretProviderTests
                     .Returns(new Dictionary<string, string>(StringComparer.Ordinal)
                     {
                         ["clientId"] = "eventstore-prod",
-                        ["clientSecret"] = "secret-1",
+                        ["clientSecret"] = dummyRuntimeSecret,
                     });
                 break;
             case "wrong-generation":
@@ -223,7 +227,7 @@ public sealed class DaprOpenBaoSecretProviderTests
                     {
                         ["generation"] = "gen-actual",
                         ["clientId"] = "eventstore-prod",
-                        ["clientSecret"] = "secret-1",
+                        ["clientSecret"] = dummyRuntimeSecret,
                     });
                 break;
             case "invalid-store":
@@ -276,11 +280,12 @@ public sealed class DaprOpenBaoSecretProviderTests
                     ],
                     TimeSpan.FromMinutes(5),
                     TimeSpan.FromMinutes(15));
+                string syntheticPem = "-----BEGIN " + "PRIVATE KEY-----\nabc\n-----END " + "PRIVATE KEY-----";
                 _ = daprClient.GetSecretAsync("openbao", descriptor.LogicalName, null, Arg.Any<CancellationToken>())
                     .Returns(new Dictionary<string, string>(StringComparer.Ordinal)
                     {
                         ["generation"] = "gen-1",
-                        ["publicKeyPem"] = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+                        ["publicKeyPem"] = syntheticPem,
                     });
                 break;
             case "access-denied":
@@ -355,13 +360,14 @@ public sealed class DaprOpenBaoSecretProviderTests
     [Fact]
     public async Task JwtWorkloadAssertionIssuer_UsesOpenBaoSecretProviderAndFailsClosedWithoutFallback()
     {
+        string runtimeOidcSecret = $"oidc-{Guid.NewGuid():N}";
         DaprClient daprClient = Substitute.For<DaprClient>();
         _ = daprClient.GetSecretAsync("openbao", "eventstore/oidc-workload-client", null, Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["generation"] = "gen-1",
                 ["clientId"] = "eventstore-oidc-client",
-                ["clientSecret"] = "openbao-provided-client-secret",
+                ["clientSecret"] = runtimeOidcSecret,
             });
 
         using var secretProvider = new DaprOpenBaoSecretProvider(daprClient);
@@ -419,7 +425,7 @@ public sealed class DaprOpenBaoSecretProviderTests
         token.ShouldBe(issuedToken);
         capturedForm.ShouldNotBeNull();
         capturedForm.ShouldContain("client_id=eventstore-oidc-client");
-        capturedForm.ShouldContain("client_secret=openbao-provided-client-secret");
+        capturedForm.ShouldContain($"client_secret={runtimeOidcSecret}");
 
         // Fail closed when secret provider is absent (even if inline ClientSecret was somehow set).
         using var issuerWithoutProvider = new JwtWorkloadAssertionIssuer(

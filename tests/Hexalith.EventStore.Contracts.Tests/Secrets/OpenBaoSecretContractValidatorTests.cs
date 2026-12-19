@@ -48,20 +48,7 @@ public sealed class OpenBaoSecretContractValidatorTests
                 ]),
             new("accesscontrol.tenants.yaml", "tenants", "kubernetes", "deny", []),
         ];
-        OpenBaoPolicyManifest[] policies =
-        [
-            new("eventstore.hcl", "eventstore", new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
-            {
-                ["secret/data/dapr/eventstore/statestore-postgresql"] = ["read"],
-                ["secret/data/dapr/eventstore/actor-context-signing-key"] = ["read"],
-                ["secret/data/dapr/shared/actor-context-verification-keys"] = ["read"],
-                ["secret/data/dapr/eventstore/oidc-workload-client"] = ["read"],
-            }),
-            new("tenants.hcl", "tenants", new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
-            {
-                ["secret/data/dapr/shared/actor-context-verification-keys"] = ["read"],
-            }),
-        ];
+        OpenBaoPolicyManifest[] policies = CreateValidPolicies();
 
         SecretContractValidationResult result = OpenBaoSecretContractValidator.ValidateDeployment(
             contract,
@@ -179,20 +166,7 @@ public sealed class OpenBaoSecretContractValidatorTests
             new("accesscontrol.tenants.yaml", "tenants", "openbao", "deny", ["shared/actor-context-verification-keys"]),
             new("accesscontrol.tenants.yaml", "tenants", "kubernetes", "deny", []),
         ];
-        List<OpenBaoPolicyManifest> policies =
-        [
-            new("eventstore.hcl", "eventstore", new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
-            {
-                ["secret/data/dapr/eventstore/statestore-postgresql"] = ["read"],
-                ["secret/data/dapr/eventstore/actor-context-signing-key"] = ["read"],
-                ["secret/data/dapr/shared/actor-context-verification-keys"] = ["read"],
-                ["secret/data/dapr/eventstore/oidc-workload-client"] = ["read"],
-            }),
-            new("tenants.hcl", "tenants", new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
-            {
-                ["secret/data/dapr/shared/actor-context-verification-keys"] = ["read"],
-            }),
-        ];
+        List<OpenBaoPolicyManifest> policies = [.. CreateValidPolicies()];
 
         switch (scenario)
         {
@@ -242,11 +216,18 @@ public sealed class OpenBaoSecretContractValidatorTests
                 scopes[1] = scopes[1] with { DefaultAccess = "allow" };
                 break;
             case "scope-extra-secret":
+            {
+                string[] extraScopeEntries =
+                [
+                    "shared/actor-context-verification-keys",
+                    "eventstore/actor-context-signing-key",
+                ];
                 scopes[2] = scopes[2] with
                 {
-                    AllowedSecrets = ["shared/actor-context-verification-keys", "eventstore/actor-context-signing-key"],
+                    AllowedSecrets = extraScopeEntries,
                 };
                 break;
+            }
             case "policy-wildcard":
                 policies[1] = policies[1] with
                 {
@@ -377,8 +358,29 @@ public sealed class OpenBaoSecretContractValidatorTests
             },
             ["eventstore", "tenants"]);
 
+    private static OpenBaoPolicyManifest[] CreateValidPolicies()
+    {
+        var eventStorePaths = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        eventStorePaths.Add("secret/data/dapr/eventstore/statestore-postgresql", ["read"]);
+        eventStorePaths.Add("secret/data/dapr/eventstore/actor-context-signing-key", ["read"]);
+        eventStorePaths.Add("secret/data/dapr/shared/actor-context-verification-keys", ["read"]);
+        eventStorePaths.Add("secret/data/dapr/eventstore/oidc-workload-client", ["read"]);
+
+        var tenantsPaths = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        tenantsPaths.Add("secret/data/dapr/shared/actor-context-verification-keys", ["read"]);
+
+        return
+        [
+            new("eventstore.hcl", "eventstore", eventStorePaths),
+            new("tenants.hcl", "tenants", tenantsPaths),
+        ];
+    }
+
     private static DependentComponentSecretBinding CreateValidDependent()
-        => new(
+    {
+        var refs = new Dictionary<string, (string SecretName, string Key)>(StringComparer.Ordinal);
+        refs.Add("connectionString", ("eventstore/statestore-postgresql", "connectionString"));
+        return new(
             "statestore-postgresql.yaml",
             "statestore",
             "openbao",
@@ -387,8 +389,6 @@ public sealed class OpenBaoSecretContractValidatorTests
             {
                 ["actorStateStore"] = "true",
             },
-            new Dictionary<string, (string SecretName, string Key)>(StringComparer.Ordinal)
-            {
-                ["connectionString"] = ("eventstore/statestore-postgresql", "connectionString"),
-            });
+            refs);
+    }
 }

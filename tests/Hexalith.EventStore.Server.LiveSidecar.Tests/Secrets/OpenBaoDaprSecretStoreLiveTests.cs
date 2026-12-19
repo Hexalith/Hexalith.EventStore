@@ -447,26 +447,33 @@ public sealed class OpenBaoDaprSecretStoreLiveTests
 
     private static string WriteSecretScopeConfig(string path, string configName, string[] allowedSecrets)
     {
-        string allowedBlock = allowedSecrets.Length == 0
-            ? "[]"
-            : Environment.NewLine + string.Join(Environment.NewLine, allowedSecrets.Select(static s => $"          - {s}"));
+        var yamlBuilder = new StringBuilder();
+        _ = yamlBuilder.AppendLine("apiVersion: dapr.io/v1alpha1");
+        _ = yamlBuilder.AppendLine("kind: Configuration");
+        _ = yamlBuilder.AppendLine("metadata:");
+        _ = yamlBuilder.Append("  name: ").AppendLine(configName);
+        _ = yamlBuilder.AppendLine("spec:");
+        _ = yamlBuilder.AppendLine("  secrets:");
+        _ = yamlBuilder.AppendLine("    scopes:");
+        _ = yamlBuilder.AppendLine("      - storeName: openbao");
+        _ = yamlBuilder.AppendLine("        defaultAccess: deny");
+        if (allowedSecrets.Length == 0)
+        {
+            _ = yamlBuilder.AppendLine("        allowedSecrets: []");
+        }
+        else
+        {
+            _ = yamlBuilder.AppendLine("        allowedSecrets:");
+            foreach (string allowed in allowedSecrets)
+            {
+                _ = yamlBuilder.Append("          - ").AppendLine(allowed);
+            }
+        }
 
-        string yaml = $$"""
-            apiVersion: dapr.io/v1alpha1
-            kind: Configuration
-            metadata:
-              name: {{configName}}
-            spec:
-              secrets:
-                scopes:
-                  - storeName: openbao
-                    defaultAccess: deny
-                    allowedSecrets: {{allowedBlock}}
-                  - storeName: kubernetes
-                    defaultAccess: deny
-                    allowedSecrets: []
-            """;
-        File.WriteAllText(path, yaml, Encoding.UTF8);
+        _ = yamlBuilder.AppendLine("      - storeName: kubernetes");
+        _ = yamlBuilder.AppendLine("        defaultAccess: deny");
+        _ = yamlBuilder.AppendLine("        allowedSecrets: []");
+        File.WriteAllText(path, yamlBuilder.ToString(), Encoding.UTF8);
         return path;
     }
 

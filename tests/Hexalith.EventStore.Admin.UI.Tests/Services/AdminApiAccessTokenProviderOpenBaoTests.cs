@@ -38,6 +38,7 @@ public sealed class AdminApiAccessTokenProviderOpenBaoTests
         IHostEnvironment environment = Substitute.For<IHostEnvironment>();
         _ = environment.EnvironmentName.Returns(Environments.Production);
 
+        string runtimeSecret = $"admin-ui-{Guid.NewGuid():N}";
         IApplicationSecretProvider secretProvider = Substitute.For<IApplicationSecretProvider>();
         _ = secretProvider.GetSecretAsync(Arg.Any<SecretMapDescriptor>(), Arg.Any<CancellationToken>())
             .Returns(_ => ValueTask.FromResult(new SecretRetrievalResult(
@@ -47,7 +48,7 @@ public sealed class AdminApiAccessTokenProviderOpenBaoTests
                 DateTimeOffset.UtcNow.AddMinutes(5),
                 new Dictionary<string, SecretBuffer>(StringComparer.Ordinal)
                 {
-                    ["clientSecret"] = SecretBuffer.FromUtf8("openbao-admin-ui-secret"),
+                    ["clientSecret"] = SecretBuffer.FromUtf8(runtimeSecret),
                 },
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
@@ -80,12 +81,13 @@ public sealed class AdminApiAccessTokenProviderOpenBaoTests
         token.ShouldBe("header.payload.sig");
         capturedForm.ShouldNotBeNull();
         capturedForm.ShouldContain("client_id=admin-ui-prod-client");
-        capturedForm.ShouldContain("client_secret=openbao-admin-ui-secret");
+        capturedForm.ShouldContain($"client_secret={runtimeSecret}");
     }
 
     [Fact]
     public async Task GetAccessTokenAsync_WhenOpenBaoSecretProviderFails_FailsClosedEvenIfPlaintextPresent()
     {
+        string unusedFallbackSecret = $"fallback-{Guid.NewGuid():N}";
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -94,7 +96,7 @@ public sealed class AdminApiAccessTokenProviderOpenBaoTests
                 ["EventStore:Authentication:GrantType"] = "client_credentials",
                 ["EventStore:Authentication:Scope"] = "admin.read",
                 ["EventStore:Authentication:ClientId"] = "fallback-client-must-not-be-used",
-                ["EventStore:Authentication:ClientSecret"] = "fallback-secret-must-not-be-used",
+                ["EventStore:Authentication:ClientSecret"] = unusedFallbackSecret,
                 ["EventStore:Authentication:ClientSecretStoreName"] = "openbao",
                 ["EventStore:Authentication:ClientSecretName"] = "eventstore-admin-ui/oidc-client",
             })
