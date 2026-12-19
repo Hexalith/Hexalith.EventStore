@@ -477,12 +477,12 @@ public sealed partial class SecretsProtectionTests
         }
 
         string candidate = scalar.Trim().Trim('"', '\'');
-        return DaprAllowedSecretNamePattern().IsMatch(candidate);
+        return candidate.Length <= 128 && DaprAllowedSecretNamePattern().IsMatch(candidate);
     }
 
     [GeneratedRegex(@"(?<![A-Za-z0-9_-])--(?<name>[A-Za-z][A-Za-z0-9_-]*)(?:[\t ]|\\\r?\n)+", RegexOptions.CultureInvariant)]
     private static partial Regex ShellSecretOptionPattern();
 
-    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A[a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]+)+\z", RegexOptions.CultureInvariant)]
     private static partial Regex DaprAllowedSecretNamePattern();
 }

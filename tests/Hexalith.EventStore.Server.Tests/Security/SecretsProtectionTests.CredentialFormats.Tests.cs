@@ -38,6 +38,8 @@ public sealed partial class SecretsProtectionTests
         FindViolations(path, header + "          - eventstore/statestore-postgresql\n          - shared/actor-context-verification-keys\n")
             .ShouldBeEmpty();
         FindViolations(path, header + "          - " + RandomSecret() + "\n").ShouldBe([path + ":8"]);
+        FindViolations(path, header + "          - hvs." + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(12)) + "\n")
+            .ShouldBe([path + ":8"]);
         FindViolations("config/values.yaml", owner + ":\n  - " + RandomSecret() + "\n")
             .ShouldBe(["config/values.yaml:2"]);
     }
