@@ -117,6 +117,18 @@ public partial class EventStoreDomainEventProcessor {
         CancellationToken cancellationToken = default)
         => ProcessAsync(envelope, dispatchAllowed: true, cancellationToken);
 
+    /// <summary>Shares the registered contracts and handlers while isolating subscription markers.</summary>
+    internal EventStoreDomainEventProcessor ForSubscription(EventStoreDomainEventsOptions options)
+    {
+        IEventStoreDomainEventMarkerStore markers = _markerStore switch
+        {
+            DaprEventStoreDomainEventMarkerStore durable => durable.ForSubscription(options),
+            InMemoryEventStoreDomainEventMarkerStore memory => memory.ForSubscription(options),
+            _ => throw new InvalidOperationException("Multiple subscriptions require an SDK marker store with isolated scopes."),
+        };
+        return new(_serviceScopeFactory, _eventTypeRegistry, markers, _logger, _payloadAggregateIdPropertyName, _evolution);
+    }
+
     /// <summary>Reports whether the configured marker admits content-bound durable processing.</summary>
     internal bool HasDurableAdmission => _markerStore.IsDurable && _markerStore.SupportsContentBoundAdmission;
 

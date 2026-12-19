@@ -66,11 +66,78 @@ public static class EventStoreDomainEventsEndpointExtensions {
                 "The subscription delivery policy is invalid: AcknowledgedSkips contains an unsupported skip policy.");
         }
 
+        if (!options.HasAdditionalSubscriptions)
+        {
+            MapSubscription(endpoints, options, null);
+            return endpoints;
+        }
+
+        EventStoreDomainEventsOptions[] subscriptions = [.. options.GetSubscriptions()];
+        if (subscriptions.Length > 17
+            && endpoints.ServiceProvider.GetService<IEventStoreSubscriberPoisonSink>() is DevelopmentSubscriberPoisonSink)
+        {
+            throw new InvalidOperationException("Isolated Operations recovery supports at most 16 additional subscriber domains.");
+        }
+
+        // Validate the entire set before changing the route table. A host may have explicitly
+        // mapped this same SDK set before UseEventStoreDomainService activates the subscriber.
+        if (AlreadyMapped(endpoints, subscriptions))
+        {
+            return endpoints;
+        }
+
+        var processor = endpoints.ServiceProvider.GetRequiredService<EventStoreDomainEventProcessor>();
+        EventStoreDomainEventProcessor[] processors = [.. subscriptions.Select(subscription =>
+            ReferenceEquals(options, subscription) ? processor : processor.ForSubscription(subscription))];
+        foreach (var (subscription, scopedProcessor) in subscriptions.Zip(processors))
+        {
+            MapSubscription(endpoints, subscription, scopedProcessor);
+        }
+
+        return endpoints;
+    }
+
+    private static bool AlreadyMapped(IEndpointRouteBuilder endpoints, EventStoreDomainEventsOptions[] subscriptions)
+    {
+        string? developmentReplayAppId = (endpoints.ServiceProvider.GetService<IEventStoreSubscriberPoisonSink>()
+            as DevelopmentSubscriberPoisonSink)?.OperationsAppId;
+        var callbacks = endpoints.DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>()
+            .Where(route => EventStoreDomainServiceExtensions.MatchesHttpMethod(route, HttpMethods.Post))
+            .ToLookup(route => EventStoreDomainServiceRoutes.Normalize(route.RoutePattern.RawText), StringComparer.OrdinalIgnoreCase);
+        int mapped = 0;
+        foreach (var subscription in subscriptions)
+        {
+            var matches = callbacks[subscription.SubscriptionRoute].ToArray();
+            if (matches.Length == 0)
+            {
+                continue;
+            }
+
+            if (matches.Length != 1 || DomainRouteCatalogSidecarMetadata.ObserveEndpoint(matches[0]) is not { } observed
+                || observed.TopicName != subscription.TopicName || observed.PubSubName != subscription.PubSubName
+                || observed.AcknowledgedSkips != subscription.AcknowledgedSkips
+                || observed.DevelopmentReplayAppId != developmentReplayAppId)
+            {
+                throw new InvalidOperationException("An SDK subscription conflicts with an existing callback.");
+            }
+            mapped++;
+        }
+
+        if (mapped != 0 && mapped != subscriptions.Length)
+        {
+            throw new InvalidOperationException("The SDK subscription set is only partially mapped.");
+        }
+        return mapped != 0;
+    }
+
+    private static void MapSubscription(IEndpointRouteBuilder endpoints, EventStoreDomainEventsOptions options,
+        EventStoreDomainEventProcessor? processor)
+    {
         RouteHandlerBuilder endpoint = endpoints.MapPost(options.SubscriptionRoute, (
             HttpContext context,
             EventStoreDomainEventEnvelope envelope,
-            EventStoreDomainEventProcessor processor,
-            CancellationToken cancellationToken) => HandleDeliveryAsync(context, envelope, processor, options, cancellationToken))
+            CancellationToken cancellationToken) => HandleDeliveryAsync(context, envelope,
+                processor ?? context.RequestServices.GetRequiredService<EventStoreDomainEventProcessor>(), options, cancellationToken))
             .RequireEventStoreSidecarChannel();
 
         string path = options.SubscriptionRoute;
@@ -86,8 +153,6 @@ public static class EventStoreDomainEventsEndpointExtensions {
         {
             _ = endpoint.WithTopic(options.PubSubName, options.TopicName);
         }
-
-        return endpoints;
     }
 
     internal static async Task<IResult> HandleDeliveryAsync(HttpContext context, EventStoreDomainEventEnvelope envelope,
@@ -116,11 +181,12 @@ public static class EventStoreDomainEventsEndpointExtensions {
         }
         bool metadataPresent = context.Request.Headers.Keys.Any(key => key.StartsWith("cloudevent.", StringComparison.OrdinalIgnoreCase));
         EventStoreSubscriberDelivery? delivery = null;
-        if (metadataPresent || !development || sink is not null)
+        if (options.HasAdditionalSubscriptions || metadataPresent || !development || sink is not null)
         {
             string? component = Header(context, "cloudevent.pubsubname");
-            bool legacyReplay = replay && !context.Request.Headers.ContainsKey("cloudevent.pubsubname");
+            bool legacyReplay = !options.HasAdditionalSubscriptions && replay && !context.Request.Headers.ContainsKey("cloudevent.pubsubname");
             if (id is null || source is null || Header(context, "cloudevent.topic") != options.TopicName
+                || (options.HasAdditionalSubscriptions && $"{envelope.Domain}.events" != options.TopicName)
                 || (component != options.PubSubName && !legacyReplay)
                 || Header(context, "cloudevent.type") != envelope.EventTypeName || Header(context, "cloudevent.specversion") != "1.0")
             {
@@ -181,6 +247,11 @@ public static class EventStoreDomainEventsEndpointExtensions {
                 if (replay)
                 {
                     context.Response.Headers[DevelopmentSubscriberPoisonSink.OutcomeHeader] = "handled";
+                }
+                else if (result == EventStoreDomainEventProcessingResult.Processed && delivery is not null)
+                {
+                    context.Features.Set(new EventStoreSubscriptionProcessed(delivery.TopicName,
+                        delivery.SubscriptionRoute, envelope.TenantId));
                 }
 
                 return Results.Ok();

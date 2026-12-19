@@ -787,6 +787,75 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
             Arg.Any<CancellationToken>());
     }
 
+    /// <summary>Both callbacks reject forged, unscoped and cross-domain deliveries before any marker or handler.</summary>
+    [Fact]
+    public async Task MultipleSubscriptionsRequireChannelAndMatchDomainToTopicBeforeAdmission()
+    {
+        var handler = new CountingWidgetEventHandler();
+        var completed = new ConcurrentQueue<EventStoreSubscriptionProcessed>();
+        await using WebApplication app = await StartAsync(configureServices: services =>
+        {
+            services.AddSingleton<IEventStoreDomainEventHandler<WidgetCreated>>(handler);
+            services.AddEventStoreDomainEvents(typeof(WidgetCreated).Assembly, options =>
+            {
+                options.TopicName = "work.events";
+                options.SubscriptionRoute = "/work/events";
+                options.AddDomainSubscription("work-tree");
+            });
+        }, beforeSdk: host => host.Use(async (context, next) =>
+        {
+            await next(context);
+            if (context.Features.Get<EventStoreSubscriptionProcessed>() is { } processed)
+            {
+                completed.Enqueue(processed);
+            }
+        }));
+        using HttpClient client = app.GetTestClient();
+        string id = UniqueIdHelper.GenerateSortableUniqueStringId();
+        int expected = 0;
+        foreach (string route in new[] { "work", "work-tree" })
+        {
+            string other = route == "work" ? "work-tree" : "work";
+            (await SendAsync(route, route, route, authenticated: false)).ShouldBe(HttpStatusCode.Unauthorized);
+            (await SendAsync(route, route, route, structured: false)).ShouldBe(HttpStatusCode.ServiceUnavailable);
+            (await SendAsync(route, other, other)).ShouldBe(HttpStatusCode.ServiceUnavailable);
+            (await SendAsync(route, route, other)).ShouldBe(HttpStatusCode.ServiceUnavailable);
+            handler.Count.ShouldBe(expected);
+            completed.ShouldBeEmpty();
+            (await SendAsync(route, route, route)).ShouldBe(HttpStatusCode.OK);
+            (await SendAsync(route, route, route)).ShouldBe(HttpStatusCode.OK);
+            handler.Count.ShouldBe(++expected);
+            completed.TryDequeue(out var observed).ShouldBeTrue();
+            observed.ShouldBe(new EventStoreSubscriptionProcessed($"{route}.events", $"/{route}/events", "tenant-a"));
+            completed.ShouldBeEmpty();
+        }
+
+        async Task<HttpStatusCode> SendAsync(string route, string topic, string domain,
+            bool authenticated = true, bool structured = true)
+        {
+            var envelope = new EventStoreDomainEventEnvelope(id, "id", "tenant-a", typeof(WidgetCreated).FullName!,
+                1, DateTimeOffset.UnixEpoch, "corr", "json", "{}"u8.ToArray()) { Domain = domain };
+            string body = structured
+                ? JsonSerializer.Serialize(new
+                {
+                    specversion = "1.0", id, source = $"hexalith-eventstore/tenant-a/{domain}", type = envelope.EventTypeName,
+                    topic = $"{topic}.events", pubsubname = "pubsub", datacontenttype = "application/json", data = envelope,
+                }, JsonSerializerOptions.Web)
+                : JsonSerializer.Serialize(envelope, JsonSerializerOptions.Web);
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/{route}/events")
+            {
+                Content = new StringContent(body, Encoding.UTF8, structured ? "application/cloudevents+json" : "application/json"),
+            };
+            if (authenticated)
+            {
+                request.Headers.Add(DaprAppChannelToken.HeaderName, ChannelToken);
+            }
+
+            using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+            return response.StatusCode;
+        }
+    }
+
     /// <summary>The <c>EventStore:SubscriberDelivery</c> section binds the delivery policy and the isolated sink.</summary>
     [Fact]
     public async Task SubscriberDeliverySettingsBindFromConfiguration()

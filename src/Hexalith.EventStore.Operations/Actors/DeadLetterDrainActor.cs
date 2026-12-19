@@ -33,12 +33,17 @@ public sealed class DeadLetterDrainActor(
     internal const string ReplayExhaustedPrefix = "replay-exhausted:";
     internal const string ReplayReminderName = "replay-drain";
 
-    private readonly EventStoreOperationsOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
+    private readonly EventStoreOperationsOptions _options = (options?.Value ?? throw new ArgumentNullException(nameof(options))).ForActor(host.Id.GetId());
     private readonly IDeadLetterReplayTransport _replayTransport = replayTransport ?? throw new ArgumentNullException(nameof(replayTransport));
     private readonly EventStoreOperationsTelemetry _telemetry = telemetry ?? throw new ArgumentNullException(nameof(telemetry));
 
     /// <inheritdoc/>
-    public async Task<DeadLetterCaptureResult> CaptureAsync(DeadLetterCaptureRequest request)
+    public Task<DeadLetterCaptureResult> CaptureAsync(DeadLetterCaptureRequest request)
+        => _options.IsAdditionalSubscriber
+            ? Task.FromResult(new DeadLetterCaptureResult(DeadLetterCaptureOutcome.Unretainable))
+            : CaptureCoreAsync(request);
+
+    private async Task<DeadLetterCaptureResult> CaptureCoreAsync(DeadLetterCaptureRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Identity);
@@ -47,6 +52,7 @@ public sealed class DeadLetterDrainActor(
         if (string.IsNullOrWhiteSpace(request.Identity.MessageId)
             || string.IsNullOrWhiteSpace(request.BodySha256)
             || string.IsNullOrWhiteSpace(request.Topic)
+            || (_options.SubscriberDomain is not null && request.Topic != _options.TopicName)
             || !request.Identity.HasBoundedRetainedValues()
             || !DeadLetterSafeIdentity.IsValidValue(request.Topic)
             || request.Body.Length is < 1
@@ -141,6 +147,7 @@ public sealed class DeadLetterDrainActor(
         string? mismatch = delivery is null || !delivery.IsValid() ? "identity"
             : delivery.SubscriberAppId != _options.ReplayAppId ? "app"
             : delivery.PubSubName != _options.PubSubName ? "pubsub"
+            : _options.SubscriberDomain is { } domain && delivery.Envelope.Domain != domain ? "domain"
             : delivery.TopicName != _options.LiveTopicName ? "topic"
             : delivery.SubscriptionRoute != "/" + _options.ReplayMethodName.TrimStart('/') ? "route"
             : observation.Failure is { } invalid && !Enum.IsDefined(invalid.Reason) ? "failure-reason"
@@ -231,7 +238,7 @@ public sealed class DeadLetterDrainActor(
             pubsubname = delivery.PubSubName,
             data = envelope,
         }, JsonSerializerOptions.Web);
-        var capture = await CaptureAsync(new DeadLetterCaptureRequest(identity, _options.TopicName,
+        var capture = await CaptureCoreAsync(new DeadLetterCaptureRequest(identity, _options.TopicName,
             body, Convert.ToHexStringLower(SHA256.HashData(body)), now)
         {
             DeliveryFingerprint = fingerprint,
@@ -805,7 +812,14 @@ public sealed class DeadLetterDrainActor(
             string? failure = null;
             try
             {
-                await _replayTransport.DeliverAsync(replaying.Body).ConfigureAwait(false);
+                if (!_options.IsAdditionalSubscriber)
+                {
+                    await _replayTransport.DeliverAsync(replaying.Body).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _replayTransport.DeliverScopedAsync(_options.TopicName, replaying.Body).ConfigureAwait(false);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

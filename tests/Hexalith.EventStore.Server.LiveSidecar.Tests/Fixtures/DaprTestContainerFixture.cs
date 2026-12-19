@@ -168,6 +168,9 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
     /// <summary>Gets the fake domain service invoker for configuring test responses.</summary>
     public FakeDomainServiceInvoker DomainServiceInvoker { get; } = new();
 
+    /// <summary>Gets or sets the opt-in subscriber probe applied on the next host restart.</summary>
+    internal LiveDomainSubscriptions? Subscriptions { get; set; }
+
     /// <summary>Gets the fake event publisher for test assertions.</summary>
     public FakeEventPublisher EventPublisher { get; } = new();
 
@@ -349,8 +352,14 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
     /// </summary>
     public async Task RestartHostAndSidecarAsync()
     {
+        if (Subscriptions is not null && (_replicaTestHost is not null || _replicaDaprProcess is not null))
+        {
+            await CleanupReplicaAsync().ConfigureAwait(false);
+        }
+
         await StopDaprSidecarAsync().ConfigureAwait(false);
         await StopTestHostAsync().ConfigureAwait(false);
+        SyncSubscriberRetryPolicy();
 
         _hostStopping = false;
         _hostStopStackTrace = null;
@@ -373,6 +382,11 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
     /// </summary>
     public async Task EnsureReplicaAsync()
     {
+        if (Subscriptions is not null)
+        {
+            throw new InvalidOperationException("The live-sidecar replica cannot run while subscriber probe overrides are active.");
+        }
+
         if (_replicaTestHost is not null
             && _replicaDaprProcess is not null
             && !_replicaDaprProcess.HasExited)
@@ -729,8 +743,29 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         }
     }
 
+    private void SyncSubscriberRetryPolicy()
+    {
+        if (_componentsDir is null)
+        {
+            return;
+        }
+
+        // Match the EventStore AppHost's inbound policy only while the subscriber fixture owns the host.
+        string subscriberPolicy = Path.Combine(_componentsDir, "subscriber-retry.yaml");
+        if (Subscriptions is not null)
+        {
+            File.WriteAllText(subscriberPolicy, LiveDomainSubscriptions.InboundPolicy);
+        }
+        else if (File.Exists(subscriberPolicy))
+        {
+            File.Delete(subscriberPolicy);
+        }
+    }
+
     private void StartDaprSidecar()
     {
+        SyncSubscriberRetryPolicy();
+
         string daprdPath = ResolveDaprdPath();
 
         _daprProcess = new Process
@@ -1098,6 +1133,7 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         _ = builder.Services.Configure<SnapshotOptions>(o => o.DomainIntervals["foldedcounter"] = 10);
         ConfigureTypedReminders(builder);
 
+        Subscriptions?.Register(builder.Services);
         _testHost = builder.Build();
         EnsureTestingEnvironment(_testHost.Services, "primary");
 
@@ -1107,6 +1143,7 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
             _hostStopStackTrace = Environment.StackTrace;
         });
 
+        Subscriptions?.Map(_testHost);
         _ = _testHost.MapActorsHandlers();
 
         // The actor handlers are already mapped, so this proves the SDK mapping yields to the host.

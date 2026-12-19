@@ -37,6 +37,10 @@ public sealed class DaprEventStoreDomainEventMarkerStore(
     private readonly SemaphoreSlim _qualificationGate = new(1);
     private string? _qualifiedKeyPrefix;
 
+    /// <summary>Creates an isolated marker namespace for another subscription.</summary>
+    internal DaprEventStoreDomainEventMarkerStore ForSubscription(EventStoreDomainEventsOptions options)
+        => new(_daprClient, Options.Create(options));
+
     /// <inheritdoc/>
     public bool SupportsContentBoundAdmission => true;
 

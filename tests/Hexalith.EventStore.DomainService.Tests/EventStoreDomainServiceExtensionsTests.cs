@@ -345,6 +345,59 @@ public sealed class EventStoreDomainServiceExtensionsTests {
     }
 
     /// <summary>
+    /// Proves multi-domain registration rejects a host-mapped primary route instead of silently skipping
+    /// the remaining SDK subscriptions during <see cref="EventStoreDomainServiceExtensions.UseEventStoreDomainService"/>.
+    /// </summary>
+    [Fact]
+    public void UseEventStoreDomainService_MultiSubscriptionPreMappedPrimary_Throws() {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        _ = builder.AddEventStoreDomainService();
+        _ = builder.Services.AddEventStoreDomainEvents(
+            typeof(EventStoreDomainServiceExtensionsTests).Assembly,
+            options => {
+                options.TopicName = "work.events";
+                options.SubscriptionRoute = "/work/events";
+                options.AddDomainSubscription("work-tree");
+            });
+        WebApplication app = builder.Build();
+
+        _ = app.MapPost("/work/events", () => "bespoke primary handler");
+
+        _ = Should.Throw<InvalidOperationException>(() => app.UseEventStoreDomainService());
+    }
+
+    /// <summary>
+    /// Proves calling <see cref="EventStoreDomainEventsEndpointExtensions.MapEventStoreDomainEvents"/> before
+    /// <see cref="EventStoreDomainServiceExtensions.UseEventStoreDomainService"/> keeps exactly one endpoint per
+    /// configured domain without treating the SDK's own callbacks as a conflict.
+    /// </summary>
+    [Fact]
+    public void UseEventStoreDomainService_MultiSubscriptionPreMappedBySdk_DoesNotDuplicate() {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        _ = builder.AddEventStoreDomainService();
+        _ = builder.Services.AddEventStoreDomainEvents(
+            typeof(EventStoreDomainServiceExtensionsTests).Assembly,
+            options => {
+                options.TopicName = "work.events";
+                options.SubscriptionRoute = "/work/events";
+                options.AddDomainSubscription("work-tree");
+            });
+        WebApplication app = builder.Build();
+
+        _ = app.MapEventStoreDomainEvents();
+        _ = app.UseEventStoreDomainService();
+
+        foreach (string route in new[] { "/work/events", "/work-tree/events" }) {
+            GetRouteEndpoints(app)
+                .Count(endpoint => string.Equals(
+                    endpoint.RoutePattern.RawText,
+                    route,
+                    StringComparison.OrdinalIgnoreCase))
+                .ShouldBe(1);
+        }
+    }
+
+    /// <summary>
     /// Proves the SDK yields when an app maps its own exact <c>/project</c> endpoint before the canonical
     /// endpoint set, preserving bespoke projection wire behavior without creating ambiguous route matches.
     /// </summary>

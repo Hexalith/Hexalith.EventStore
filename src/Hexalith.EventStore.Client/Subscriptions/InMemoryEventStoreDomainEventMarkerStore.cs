@@ -31,6 +31,20 @@ public sealed class InMemoryEventStoreDomainEventMarkerStore : IEventStoreDomain
         _time = timeProvider ?? TimeProvider.System;
     }
 
+    /// <summary>Creates an isolated marker namespace for another subscription, preserving this store's bounds.</summary>
+    internal InMemoryEventStoreDomainEventMarkerStore ForSubscription(EventStoreDomainEventsOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return new(_capacity, _retention, _time);
+    }
+
+    private InMemoryEventStoreDomainEventMarkerStore(int capacity, TimeSpan retention, TimeProvider timeProvider)
+    {
+        _capacity = capacity;
+        _retention = retention;
+        _time = timeProvider;
+    }
+
     /// <inheritdoc/>
     public bool SupportsContentBoundAdmission => true;
 

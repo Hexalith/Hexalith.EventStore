@@ -226,4 +226,33 @@ public sealed class VersionedSubscriptionTests
         fields.Values.Any(value => value is string text
             && text.Contains("secret payload detail", StringComparison.Ordinal)).ShouldBeFalse();
     }
+
+    [Fact]
+    public async Task ForSubscription_ForwardsEventPayloadEvolutionRegistry()
+    {
+        var handler = new CapturingHandler();
+        using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<IEventStoreDomainEventHandler<VersionedTestEvent>>(handler)
+            .BuildServiceProvider();
+        string currentName = typeof(VersionedTestEvent).FullName!;
+        var registry = new EventPayloadEvolutionRegistry([typeof(VersionedTestEvent)],
+            [new TestPayloadUpcaster(currentName, 1, null, static json => { json["Value"] = 42; return json; }),
+             new TestPayloadUpcaster(currentName, 2, null, static json => json)]);
+        var primary = new EventStoreDomainEventProcessor(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new Dictionary<string, Type> { [currentName] = typeof(VersionedTestEvent) },
+            new InMemoryEventStoreDomainEventMarkerStore(),
+            NullLogger<EventStoreDomainEventProcessor>.Instance,
+            evolution: registry);
+        EventStoreDomainEventProcessor secondary = primary.ForSubscription(EventStoreDomainEventsOptions.ForDomain("work-tree"));
+        var envelope = new EventStoreDomainEventEnvelope(
+            UniqueIdHelper.GenerateSortableUniqueStringId(), "account-1", "tenant-1", currentName,
+            1, DateTimeOffset.UnixEpoch, "correlation-1", "json", "{\"Value\":1}"u8.ToArray())
+        {
+            PayloadVersion = 1,
+        };
+
+        (await secondary.ProcessAsync(envelope)).ShouldBe(EventStoreDomainEventProcessingResult.Processed);
+        handler.Values.ShouldBe([42]);
+    }
 }
