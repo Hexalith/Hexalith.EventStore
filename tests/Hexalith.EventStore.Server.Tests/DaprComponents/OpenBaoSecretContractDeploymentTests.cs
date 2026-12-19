@@ -257,6 +257,8 @@ public sealed partial class OpenBaoSecretContractDeploymentTests
         [
             ("accesscontrol.yaml", "eventstore"),
             ("accesscontrol.eventstore-admin.yaml", "eventstore-admin"),
+            ("accesscontrol.eventstore-admin-ui.yaml", "eventstore-admin-ui"),
+            ("accesscontrol.tenants.yaml", "tenants"),
             ("accesscontrol.sample.yaml", "sample"),
         ];
 

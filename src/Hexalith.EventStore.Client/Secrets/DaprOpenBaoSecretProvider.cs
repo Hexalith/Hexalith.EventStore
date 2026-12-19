@@ -24,6 +24,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<DaprOpenBaoSecretProvider> _logger;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lock> _cacheSyncs = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CachedEntry> _cache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ReadinessState> _readiness = new(StringComparer.Ordinal);
     private bool _disposed;
@@ -138,9 +139,9 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                 throw;
             }
 
-            SwapCachedEntry(descriptor.LogicalName, validated, now);
+            SecretRetrievalResult callerClone = SwapCachedEntry(descriptor, validated, now);
             LogSecretRefreshed(_logger, descriptor.LogicalName, validated.Generation, validated.ExpiresAtUtc);
-            return validated.Clone();
+            return callerClone;
         }
         finally
         {
@@ -158,23 +159,33 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         ValidateDescriptor(descriptor);
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
-        if (_cache.TryGetValue(descriptor.LogicalName, out CachedEntry? cached))
+        string descriptorFingerprint = ComputeDescriptorFingerprint(descriptor);
+        Lock cacheSync = _cacheSyncs.GetOrAdd(descriptor.LogicalName, static _ => new Lock());
+        lock (cacheSync)
         {
-            if (now < cached.ExpiresAtUtc
-                && (descriptor.ExpectedGeneration is null
-                    || string.Equals(cached.Result.Generation, descriptor.ExpectedGeneration, StringComparison.Ordinal)))
+            if (_cache.TryGetValue(descriptor.LogicalName, out CachedEntry? cached))
             {
-                return new SecretReadinessSnapshot(
-                    descriptor.LogicalName,
-                    IsReady: true,
-                    AcknowledgedGeneration: cached.Result.Generation,
-                    LastSuccessfulRefreshUtc: cached.Result.RetrievedAtUtc,
-                    CacheExpiresAtUtc: cached.ExpiresAtUtc,
-                    FailureCategory: null);
-            }
+                DateTimeOffset effectiveExpiry = GetEffectiveExpiry(cached, descriptor);
+                if (now < effectiveExpiry
+                    && string.Equals(cached.DescriptorFingerprint, descriptorFingerprint, StringComparison.Ordinal)
+                    && (descriptor.ExpectedGeneration is null
+                        || string.Equals(cached.Result.Generation, descriptor.ExpectedGeneration, StringComparison.Ordinal)))
+                {
+                    return new SecretReadinessSnapshot(
+                        descriptor.LogicalName,
+                        IsReady: true,
+                        AcknowledgedGeneration: cached.Result.Generation,
+                        LastSuccessfulRefreshUtc: cached.Result.RetrievedAtUtc,
+                        CacheExpiresAtUtc: effectiveExpiry,
+                        FailureCategory: null);
+                }
 
-            // Expired entry immediately marks readiness unhealthy and zeroes expired buffers.
-            EvictAndZero(descriptor.LogicalName);
+                // Expired or incompatible entry immediately marks readiness unhealthy and zeroes expired buffers.
+                if (now >= effectiveExpiry && _cache.TryRemove(descriptor.LogicalName, out CachedEntry? expired))
+                {
+                    expired.Result.Dispose();
+                }
+            }
         }
 
         if (_readiness.TryGetValue(descriptor.LogicalName, out ReadinessState? currentState)
@@ -272,9 +283,13 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         _disposed = true;
         foreach (string key in _cache.Keys)
         {
-            if (_cache.TryRemove(key, out CachedEntry? entry))
+            Lock cacheSync = _cacheSyncs.GetOrAdd(key, static _ => new Lock());
+            lock (cacheSync)
             {
-                entry.Result.Dispose();
+                if (_cache.TryRemove(key, out CachedEntry? entry))
+                {
+                    entry.Result.Dispose();
+                }
             }
         }
 
@@ -286,9 +301,10 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         _locks.Clear();
     }
 
-    private static void ValidateDescriptor(SecretMapDescriptor descriptor)
+    private void ValidateDescriptor(SecretMapDescriptor descriptor)
     {
-        if (!string.Equals(descriptor.StoreName, SecretMapDescriptor.CanonicalOpenBaoStoreName, StringComparison.Ordinal))
+        if (!string.Equals(_options.StoreName, SecretMapDescriptor.CanonicalOpenBaoStoreName, StringComparison.Ordinal)
+            || !string.Equals(descriptor.StoreName, _options.StoreName, StringComparison.Ordinal))
         {
             throw new SecretRetrievalException(
                 descriptor.LogicalName,
@@ -346,26 +362,42 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         DateTimeOffset now,
         out SecretRetrievalResult? clone)
     {
-        if (_cache.TryGetValue(descriptor.LogicalName, out CachedEntry? entry))
+        string descriptorFingerprint = ComputeDescriptorFingerprint(descriptor);
+        Lock cacheSync = _cacheSyncs.GetOrAdd(descriptor.LogicalName, static _ => new Lock());
+        lock (cacheSync)
         {
-            if (now < entry.ExpiresAtUtc
-                && (descriptor.ExpectedGeneration is null
-                    || string.Equals(entry.Result.Generation, descriptor.ExpectedGeneration, StringComparison.Ordinal)))
+            if (_cache.TryGetValue(descriptor.LogicalName, out CachedEntry? entry))
             {
-                try
+                DateTimeOffset effectiveExpiry = GetEffectiveExpiry(entry, descriptor);
+                if (now < effectiveExpiry
+                    && string.Equals(entry.DescriptorFingerprint, descriptorFingerprint, StringComparison.Ordinal)
+                    && (descriptor.ExpectedGeneration is null
+                        || string.Equals(entry.Result.Generation, descriptor.ExpectedGeneration, StringComparison.Ordinal)))
                 {
                     clone = entry.Result.Clone();
                     return true;
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Entry was swapped/disposed concurrently; fall through to locked refresh.
                 }
             }
         }
 
         clone = null;
         return false;
+    }
+
+    private static DateTimeOffset GetEffectiveExpiry(CachedEntry entry, SecretMapDescriptor descriptor)
+    {
+        DateTimeOffset descriptorExpiry = entry.Result.RetrievedAtUtc.Add(descriptor.CacheMaxAge);
+        return descriptorExpiry < entry.ExpiresAtUtc ? descriptorExpiry : entry.ExpiresAtUtc;
+    }
+
+    private static string ComputeDescriptorFingerprint(SecretMapDescriptor descriptor)
+    {
+        string keysPart = string.Join(
+            '|',
+            descriptor.ExpectedKeys
+                .OrderBy(static k => k.Name, StringComparer.Ordinal)
+                .Select(static k => $"{k.Name}:{(int)k.Shape}:{k.Required}:{k.Sensitive}"));
+        return $"{descriptor.StoreName}|{descriptor.AllowExactDeclaredKeysOnly}|{keysPart}";
     }
 
     private static SecretRetrievalResult ValidateAndBuildResult(
@@ -605,17 +637,25 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         }
     }
 
-    private void SwapCachedEntry(string logicalName, SecretRetrievalResult nextResult, DateTimeOffset now)
+    private SecretRetrievalResult SwapCachedEntry(SecretMapDescriptor descriptor, SecretRetrievalResult nextResult, DateTimeOffset now)
     {
-        var next = new CachedEntry(nextResult, nextResult.ExpiresAtUtc);
-        if (_cache.TryGetValue(logicalName, out CachedEntry? prior))
+        string logicalName = descriptor.LogicalName;
+        var next = new CachedEntry(nextResult, nextResult.ExpiresAtUtc, ComputeDescriptorFingerprint(descriptor));
+        SecretRetrievalResult callerClone;
+        Lock cacheSync = _cacheSyncs.GetOrAdd(logicalName, static _ => new Lock());
+        lock (cacheSync)
         {
-            _cache[logicalName] = next;
-            prior.Result.Dispose();
-        }
-        else
-        {
-            _cache[logicalName] = next;
+            if (_cache.TryGetValue(logicalName, out CachedEntry? prior))
+            {
+                _cache[logicalName] = next;
+                prior.Result.Dispose();
+            }
+            else
+            {
+                _cache[logicalName] = next;
+            }
+
+            callerClone = nextResult.Clone();
         }
 
         _readiness[logicalName] = new ReadinessState(
@@ -627,6 +667,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                 CacheExpiresAtUtc: nextResult.ExpiresAtUtc,
                 FailureCategory: null),
             NextRecheckAfterUtc: null);
+        return callerClone;
     }
 
     private void RecordFailure(string logicalName, string failureCategory, DateTimeOffset now)
@@ -654,17 +695,27 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
 
     private void EvictIfExpired(string logicalName, DateTimeOffset now)
     {
-        if (_cache.TryGetValue(logicalName, out CachedEntry? existing) && now >= existing.ExpiresAtUtc)
+        Lock cacheSync = _cacheSyncs.GetOrAdd(logicalName, static _ => new Lock());
+        lock (cacheSync)
         {
-            EvictAndZero(logicalName);
+            if (_cache.TryGetValue(logicalName, out CachedEntry? existing)
+                && now >= existing.ExpiresAtUtc
+                && _cache.TryRemove(logicalName, out CachedEntry? removed))
+            {
+                removed.Result.Dispose();
+            }
         }
     }
 
     private void EvictAndZero(string logicalName)
     {
-        if (_cache.TryRemove(logicalName, out CachedEntry? removed))
+        Lock cacheSync = _cacheSyncs.GetOrAdd(logicalName, static _ => new Lock());
+        lock (cacheSync)
         {
-            removed.Result.Dispose();
+            if (_cache.TryRemove(logicalName, out CachedEntry? removed))
+            {
+                removed.Result.Dispose();
+            }
         }
     }
 
@@ -712,7 +763,10 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         string logicalName,
         string failureCategory);
 
-    private sealed record CachedEntry(SecretRetrievalResult Result, DateTimeOffset ExpiresAtUtc);
+    private sealed record CachedEntry(
+        SecretRetrievalResult Result,
+        DateTimeOffset ExpiresAtUtc,
+        string DescriptorFingerprint);
 
     private sealed record ReadinessState(SecretReadinessSnapshot Snapshot, DateTimeOffset? NextRecheckAfterUtc);
 }

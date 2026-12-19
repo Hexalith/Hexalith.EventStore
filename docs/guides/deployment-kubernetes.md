@@ -474,83 +474,43 @@ kubectl apply -f deploy/dapr/subscription-sample-counter.yaml -n hexalith
 
 The production DAPR component files already include `scopes: [eventstore]` on state store, pub/sub, and config store CRDs. This restricts access to eventstore only — domain services have zero infrastructure access (D4).
 
-> **Warning:** `DAPR_TRUST_DOMAIN` and `DAPR_NAMESPACE` in the `accesscontrol*.yaml` files **must** be explicitly set. The fallback defaults (`hexalith.io` and `hexalith`) are reference values only — `hexalith.io` is a real domain and not safe for production use without intentional configuration. See [Adapt DAPR Components for Kubernetes Secrets](#adapt-dapr-components-for-kubernetes-secrets) for how to provide these values.
+> **Warning:** `DAPR_TRUST_DOMAIN` and `DAPR_NAMESPACE` in the `accesscontrol*.yaml` files **must** be explicitly set. The fallback defaults (`hexalith.io` and `hexalith`) are reference values only — `hexalith.io` is a real domain and not safe for production use without intentional configuration. See [Configure OpenBao Secret Store and Bootstrap Inputs (AD-24)](#configure-openbao-secret-store-and-bootstrap-inputs-ad-24) for secret custody and overlay variables.
 
-## Adapt DAPR Components for Kubernetes Secrets
+## Configure OpenBao Secret Store and Bootstrap Inputs (AD-24)
 
-**Critical:** The `{env:VAR}` syntax in production DAPR component YAMLs (e.g., `{env:POSTGRES_CONNECTION_STRING}`) does **not** work with Kubernetes auto-injected sidecars. The DAPR sidecar container does not inherit environment variables from the application container. You must use one of two approaches to provide secrets to DAPR components.
+**Critical:** Production operational and application credentials must **never** use `{env:VAR}` placeholders or general-purpose `secretstores.kubernetes` components (`dapr-secrets`). All production state-store and pub/sub components (`deploy/dapr/statestore-*.yaml`, `deploy/dapr/pubsub-*.yaml`) declare `auth.secretStore: openbao` and bind credentials through `secretKeyRef` against the singleton `openbao` component (`deploy/dapr/secretstore-openbao.yaml`, `secretstores.hashicorp.vault/v1`, `vaultValueType: map`, `vaultKVUsePrefix: true`).
 
-### Approach A: DAPR Secret Store with `secretKeyRef` (Recommended)
+### Step 1: Seed Secrets and Apply Least-Privilege OpenBao Policies
 
-This approach uses DAPR's built-in Kubernetes secret store to reference Kubernetes Secrets from component metadata.
+Seed the logical secret maps defined in `deploy/dapr/openbao-secret-contract.yaml` under `secret/data/dapr/*` in OpenBao (`>= 2.7.2` or `2.6.x >= 2.6.5`), and apply the five read-only per-app HCL policies under `deploy/dapr/openbao/policies/` (`eventstore.hcl`, `eventstore-admin.hcl`, `eventstore-admin-ui.hcl`, `tenants.hcl`, `sample.hcl`).
 
-#### Step 1: Create a Kubernetes Secret
+### Step 2: Provision Bootstrap Inputs Outside the Lookup Cycle
+
+Prefer a projected token volume at `vaultTokenMountPath: "/var/run/secrets/openbao/token"`. Only when no projected workload-identity token mount is available on the target cluster, create the documented bootstrap-only Kubernetes Secret (`openbao-bootstrap-token`) plus per-app startup-only `app-api-token` and `dapr-api-token` Secrets (see `samples/deploy/kubernetes/secrets-template.yaml`):
 
 ```bash
-  kubectl create secret generic dapr-secrets \
-    --from-literal=postgres-connection-string="${POSTGRES_CONNECTION_STRING}" \
-  --from-literal=dapr-trust-domain='your-trust-domain.example.com' \
-  --from-literal=dapr-namespace='hexalith' \
+kubectl create secret generic openbao-bootstrap-token \
+  --from-literal=token="${OPENBAO_BOOTSTRAP_TOKEN}" \
   -n hexalith
 ```
 
-#### Step 2: Create a DAPR Kubernetes Secret Store Component
+Do **not** store database, broker, signing, or OIDC client secrets in Kubernetes Secrets. Every per-app DAPR `Configuration` CRD (`deploy/dapr/accesscontrol*.yaml`) enforces `defaultAccess: deny` on both `openbao` and automatic `kubernetes` secret stores.
 
-```yaml
-apiVersion: dapr.io/v1alpha1
-kind: Component
-metadata:
-    name: kubernetes-secrets
-    namespace: hexalith
-spec:
-    type: secretstores.kubernetes
-    version: v1
-    metadata: []
-```
-
-Apply it:
+### Step 3: Apply the Singleton `openbao` Component and Dependent Components
 
 ```bash
-kubectl apply -f - <<EOF
-apiVersion: dapr.io/v1alpha1
-kind: Component
-metadata:
-  name: kubernetes-secrets
-  namespace: hexalith
-spec:
-  type: secretstores.kubernetes
-  version: v1
-  metadata: []
-EOF
+kubectl apply -f deploy/dapr/secretstore-openbao.yaml -n hexalith
+kubectl apply -f deploy/dapr/statestore-postgresql.yaml -n hexalith
+kubectl apply -f deploy/dapr/pubsub-kafka.yaml -n hexalith
+kubectl apply -f deploy/dapr/resiliency.yaml -n hexalith
+kubectl apply -f deploy/dapr/accesscontrol.yaml -n hexalith
+kubectl apply -f deploy/dapr/accesscontrol.eventstore-admin.yaml -n hexalith
+kubectl apply -f deploy/dapr/accesscontrol.eventstore-admin-ui.yaml -n hexalith
+kubectl apply -f deploy/dapr/accesscontrol.tenants.yaml -n hexalith
+kubectl apply -f deploy/dapr/accesscontrol.sample.yaml -n hexalith
 ```
 
-#### Step 3: Modify DAPR Component YAMLs to Use `secretKeyRef`
-
-Replace `{env:VAR}` references with `secretKeyRef`. For example, modify `statestore-postgresql.yaml`:
-
-```yaml
-apiVersion: dapr.io/v1alpha1
-kind: Component
-metadata:
-    name: statestore
-    namespace: hexalith
-spec:
-    type: state.postgresql
-    version: v1
-    metadata:
-        - name: connectionString
-          secretKeyRef:
-              name: dapr-secrets
-              key: postgres-connection-string
-        - name: actorStateStore
-          value: "true"
-auth:
-    secretStore: kubernetes-secrets
-scopes:
-    - eventstore
-```
-
-#### Step 4: Verify Component Loading
+### Step 4: Verify Component Loading and Secret-Store Readiness
 
 ```bash
 kubectl logs <eventstore-pod> -c daprd -n hexalith | grep "component loaded"
@@ -562,18 +522,7 @@ kubectl logs <eventstore-pod> -c daprd -n hexalith | grep "component loaded"
 > kubectl logs <eventstore-pod> -c daprd -n hexalith | Select-String "component loaded"
 > ```
 
-### Approach B: Sidecar Environment Variable Injection
-
-Use the `dapr.io/env` annotation to inject environment variables directly into the DAPR sidecar container:
-
-```yaml
-annotations:
-    dapr.io/enabled: "true"
-    dapr.io/app-id: "eventstore"
-    dapr.io/env: "POSTGRES_CONNECTION_STRING=${POSTGRES_CONNECTION_STRING},DAPR_TRUST_DOMAIN=your-trust-domain.example.com,DAPR_NAMESPACE=hexalith"
-```
-
-> **Note:** Approach A (secretKeyRef) is recommended because it avoids exposing secrets in pod annotations and integrates with Kubernetes secret rotation.
+**Bootstrap Token Rotation:** `secretstores.hashicorp.vault/v1` does not automatically reload rotated Vault tokens. Rotate the OpenBao bootstrap token via a controlled DAPR sidecar rollout/restart, keeping readiness (`/ready` / `dapr-secretstore`) false until the replacement sidecar initializes `openbao` and validates declared runtime secrets before revoking the prior token.
 
 ### Subscriber and Monitor App IDs
 
@@ -706,9 +655,9 @@ kubectl create namespace hexalith
 
 Apply all selected DAPR components to the `hexalith` namespace (see [Apply DAPR Components](#apply-dapr-components) for component selection).
 
-### Step 3: Create Secrets and Secret Store Component
+### Step 3: Seed OpenBao and Apply the Singleton `openbao` Component
 
-Create Kubernetes Secrets and the DAPR secret store component (see [Adapt DAPR Components for Kubernetes Secrets](#adapt-dapr-components-for-kubernetes-secrets)).
+Seed operational and application secrets in OpenBao, provision bootstrap-only inputs (`vaultTokenMountPath` or the documented `openbao-bootstrap-token` exception), and apply `deploy/dapr/secretstore-openbao.yaml` (see [Configure OpenBao Secret Store and Bootstrap Inputs (AD-24)](#configure-openbao-secret-store-and-bootstrap-inputs-ad-24)).
 
 ### Step 4: Deploy the Application
 
@@ -1039,7 +988,7 @@ For the full list of supported backends and their environment variables, see [de
 **Causes:**
 
 - Wrong namespace on `kubectl apply` — use `-n hexalith` on all component apply commands
-- Missing secrets — verify the Kubernetes Secret exists: `kubectl get secret dapr-secrets -n hexalith`
+- Missing OpenBao secrets or bootstrap token — verify `secretstore-openbao.yaml`, OpenBao policy paths (`deploy/dapr/openbao/policies/`), and the mounted `vaultTokenMountPath` (or bootstrap-only `openbao-bootstrap-token` Secret)
 - CRDs not installed — verify: `kubectl get crd | grep dapr`
 - Component YAML syntax errors — check sidecar logs: `kubectl logs <pod> -c daprd -n hexalith`
 

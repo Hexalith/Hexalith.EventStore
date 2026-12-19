@@ -174,7 +174,7 @@ scopes:
     - eventstore
 ```
 
-Azure Container Apps uses a simplified component schema (no `apiVersion`, `kind`, `metadata.name` wrapper). The equivalent ACA DAPR component configuration:
+Azure Container Apps uses a simplified component schema (no `apiVersion`, `kind`, `metadata.name` wrapper). Note that ACA managed DAPR / Azure Key Vault is **nonconforming for AD-24** (see the [Azure Container Apps Deployment Guide](deployment-azure-container-apps.md)). The Azure-specific ACA component configuration binds secrets via ACA secret references rather than plaintext `{env:...}` values:
 
 ```yaml
 componentType: state.azure.cosmosdb
@@ -183,7 +183,7 @@ metadata:
     - name: url
       value: "{env:COSMOSDB_URL}"
     - name: masterKey
-      value: "{env:COSMOSDB_KEY}"
+      secretRef: cosmosdb-master-key
     - name: database
       value: "{env:COSMOSDB_DATABASE}"
     - name: collection
@@ -346,14 +346,17 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
     name: pubsub
+auth:
+    secretStore: openbao
 spec:
     type: pubsub.rabbitmq
     version: v1
     metadata:
         - name: connectionString
-          # RabbitMQ connection string. Format: amqp://<user>:<pass>@<host>:5672/
-          # Provide via environment variable -- NEVER hardcode secrets in this file (NFR14).
-          value: "{env:RABBITMQ_CONNECTION_STRING}"
+          # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+          secretKeyRef:
+              name: eventstore/pubsub-rabbitmq
+              key: connectionString
         - name: durable
           # RabbitMQ queue durability flag (true = survives broker restart).
           value: "true"
@@ -501,18 +504,29 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
     name: pubsub
+auth:
+    secretStore: openbao
 spec:
     type: pubsub.kafka
     version: v1
     metadata:
         - name: brokers
           # Comma-separated Kafka broker addresses. Format: broker1:9092,broker2:9092
-          # Provide via environment variable -- NEVER hardcode in this file (NFR14).
+          # Supplied by the Platform deployment overlay (non-secret endpoint).
           value: "{env:KAFKA_BROKERS}"
         - name: authType
-          # Kafka authentication type: none, password, mtls, or oidc.
-          # Use 'password' for SASL/PLAIN or SASL/SCRAM, 'mtls' for certificate auth.
-          value: "{env:KAFKA_AUTH_TYPE}"
+          # Kafka authentication type: password (SASL/SCRAM or SASL/PLAIN) or mtls.
+          value: "password"
+        - name: saslUsername
+          # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+          secretKeyRef:
+              name: eventstore/pubsub-kafka
+              key: saslUsername
+        - name: saslPassword
+          # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+          secretKeyRef:
+              name: eventstore/pubsub-kafka
+              key: saslPassword
         # Subscriber failures stay on the live topic; no component setting routes them.
         # Keep topic retention (retention.ms) unbounded or longer than the subscriber's
         # maximum delivery age so broker expiry cannot remove an unacknowledged event.
@@ -654,15 +668,17 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
     name: pubsub
+auth:
+    secretStore: openbao
 spec:
     type: pubsub.azure.servicebus.topics
     version: v1
     metadata:
         - name: connectionString
-          # Azure Service Bus connection string with topic management permissions.
-          # Format: Endpoint=sb://<namespace>.servicebus.windows.net/;SharedAccessKeyName=<key-name>;SharedAccessKey=<key>
-          # Alternatively, use Azure AD authentication with namespaceName metadata.
-          value: "{env:SERVICEBUS_CONNECTION_STRING}"
+          # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+          secretKeyRef:
+              name: eventstore/pubsub-servicebus
+              key: connectionString
         - name: enableDeadLetter
           # Not poison evidence. Do not set a message time-to-live or a low maxDeliveryCount:
           # Service Bus expiry or native dead-lettering bypasses Operations capture.
@@ -681,14 +697,14 @@ scopes:
     - "{env:OPS_MONITOR_APP_ID}"
 ```
 
-Azure Container Apps equivalent (simplified schema):
+Azure Container Apps equivalent (simplified schema; **nonconforming for AD-24**, uses ACA secret references):
 
 ```yaml
 componentType: pubsub.azure.servicebus.topics
 version: v1
 metadata:
     - name: connectionString
-      value: "{env:SERVICEBUS_CONNECTION_STRING}"
+      secretRef: servicebus-connection-string
     - name: enableDeadLetter
       value: "true"
     - name: publishingScopes

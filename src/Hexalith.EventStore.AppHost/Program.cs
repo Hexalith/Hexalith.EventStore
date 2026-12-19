@@ -164,7 +164,7 @@ bool includeTestSubscriber = testSubscriberEnabled && builder.Environment.IsDeve
 
 // Local non-production OpenBao secret store (AD-24, Story 7.6).
 // Provisioned in run mode unless EnableOpenBao=false; never provisioned in publish mode.
-HexalithEventStoreOpenBaoResources? openBao = builder.AddHexalithEventStoreOpenBao();
+using HexalithEventStoreOpenBaoResources? openBao = builder.AddHexalithEventStoreOpenBao();
 string? openBaoSecretStoreSourcePath = openBao is not null
     ? DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(
         daprComponentsRoot,
@@ -200,7 +200,7 @@ string? manifestPath = builder.ExecutionContext.IsPublishMode
 // DistributedApplicationTestingBuilder.BuildAsync continues the entry point into
 // RunAsync; a failed DCP start must not delete these directories while another
 // AppHost model is still inspecting them.
-DaprResourceDirectory daprResources = DaprResourceDirectory.Create(
+using DaprResourceDirectory daprResources = DaprResourceDirectory.Create(
     stateStoreSourcePath,
     operationalStateStoreSourcePath,
     pubSubSourcePath,
@@ -573,8 +573,6 @@ if (includeTestSubscriber) {
 }
 
 await builder.Build().RunAsync().ConfigureAwait(false);
-openBao?.Dispose();
-daprResources.Dispose();
 
 // Aspire requires exactly one compute environment per resource at publish time.
 // Set PUBLISH_TARGET to select the target publisher:

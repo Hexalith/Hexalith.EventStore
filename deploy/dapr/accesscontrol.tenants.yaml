@@ -1,0 +1,37 @@
+# DAPR Access Control Configuration for the tenants sidecar -- Production (D4, FR34, NFR15, AD-24)
+# ================================================================================================
+# This Configuration CRD is bound ONLY to the tenants sidecar and therefore governs which
+# CALLERS may invoke the tenants domain service through DAPR service invocation and which
+# OpenBao secrets the tenants sidecar may retrieve.
+#
+# Allowed callers in the production topology:
+#   - eventstore: actor host / domain service invoker. Uses POST-only DAPR service invocation
+#     to process domain commands.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: accesscontrol-tenants
+spec:
+  secrets:
+    scopes:
+      - storeName: openbao
+        defaultAccess: deny
+        allowedSecrets:
+          - shared/actor-context-verification-keys
+          - shared/gateway-proof-verification-keys
+          - tenants/oidc-bootstrap-credential
+      - storeName: kubernetes
+        defaultAccess: deny
+        allowedSecrets: []
+  accessControl:
+    defaultAction: deny  # Deny-by-default in production with mTLS identity
+    trustDomain: "{env:DAPR_TRUST_DOMAIN|hexalith.io}"
+    policies:
+      - appId: eventstore
+        defaultAction: deny
+        trustDomain: "{env:DAPR_TRUST_DOMAIN|hexalith.io}"
+        namespace: "{env:DAPR_NAMESPACE|hexalith}"
+        operations:
+          - name: /**
+            httpVerb: ['POST']
+            action: allow

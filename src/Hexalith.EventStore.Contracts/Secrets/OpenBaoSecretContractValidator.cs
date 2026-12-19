@@ -345,7 +345,7 @@ public static partial class OpenBaoSecretContractValidator
 
         ValidateOpenBaoComponents(contract, openBaoComponents, contractConsumers, issues);
         ValidateDependentComponents(entriesByName, dependentComponents, issues);
-        ValidateSecretScopes(contract, secretScopes, issues);
+        ValidateSecretScopes(contract, secretScopes, contractConsumers, issues);
         ValidatePolicies(contract, policies, contractConsumers, issues);
 
         return Finalize(issues);
@@ -494,14 +494,53 @@ public static partial class OpenBaoSecretContractValidator
     private static void ValidateSecretScopes(
         OpenBaoSecretContractDocument contract,
         IReadOnlyList<DaprSecretScopeManifest> secretScopes,
+        HashSet<string> contractConsumers,
         List<SecretContractValidationIssue> issues)
     {
-        IEnumerable<IGrouping<string, DaprSecretScopeManifest>> byApp = secretScopes.GroupBy(static s => s.AppId, StringComparer.Ordinal);
-        foreach (IGrouping<string, DaprSecretScopeManifest> group in byApp)
+        Dictionary<string, List<DaprSecretScopeManifest>> byApp = secretScopes
+            .GroupBy(static s => s.AppId, StringComparer.Ordinal)
+            .ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.Ordinal);
+
+        foreach (string consumerApp in contractConsumers)
         {
-            string appId = group.Key;
-            DaprSecretScopeManifest? openBaoScope = group.FirstOrDefault(static s => string.Equals(s.StoreName, SecretMapDescriptor.CanonicalOpenBaoStoreName, StringComparison.Ordinal));
-            DaprSecretScopeManifest? k8sScope = group.FirstOrDefault(static s => string.Equals(s.StoreName, "kubernetes", StringComparison.Ordinal));
+            if (!byApp.ContainsKey(consumerApp))
+            {
+                issues.Add(new($"scopes.{consumerApp}", "missing-app-secret-scope", $"Consumer app '{consumerApp}' must declare DAPR secret scopes."));
+            }
+        }
+
+        foreach ((string appId, List<DaprSecretScopeManifest> appScopes) in byApp)
+        {
+            DaprSecretScopeManifest[] openBaoScopes = appScopes
+                .Where(static s => string.Equals(s.StoreName, SecretMapDescriptor.CanonicalOpenBaoStoreName, StringComparison.Ordinal))
+                .ToArray();
+            DaprSecretScopeManifest[] k8sScopes = appScopes
+                .Where(static s => string.Equals(s.StoreName, "kubernetes", StringComparison.Ordinal))
+                .ToArray();
+
+            if (openBaoScopes.Length > 1)
+            {
+                issues.Add(new($"scopes.{appId}.openbao", "duplicate-secret-scope", $"App '{appId}' declares duplicate 'openbao' secret scopes."));
+            }
+
+            if (k8sScopes.Length > 1)
+            {
+                issues.Add(new($"scopes.{appId}.kubernetes", "duplicate-secret-scope", $"App '{appId}' declares duplicate 'kubernetes' secret scopes."));
+            }
+
+            foreach (DaprSecretScopeManifest extraStore in appScopes.Where(static s =>
+                !string.Equals(s.StoreName, SecretMapDescriptor.CanonicalOpenBaoStoreName, StringComparison.Ordinal)
+                && !string.Equals(s.StoreName, "kubernetes", StringComparison.Ordinal)))
+            {
+                if (!string.Equals(extraStore.DefaultAccess, "deny", StringComparison.Ordinal)
+                    || extraStore.AllowedSecrets.Count > 0)
+                {
+                    issues.Add(new($"{extraStore.SourceFile}.secrets.scopes.{extraStore.StoreName}", "unexpected-secret-scope-grant", $"App '{appId}' grants access to unapproved secret store '{extraStore.StoreName}'."));
+                }
+            }
+
+            DaprSecretScopeManifest? openBaoScope = openBaoScopes.FirstOrDefault();
+            DaprSecretScopeManifest? k8sScope = k8sScopes.FirstOrDefault();
 
             if (openBaoScope is null)
             {

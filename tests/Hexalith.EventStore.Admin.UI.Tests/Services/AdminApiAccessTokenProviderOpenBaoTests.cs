@@ -5,6 +5,7 @@ using Hexalith.EventStore.Admin.UI.Services;
 using Hexalith.EventStore.Contracts.Secrets;
 
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 using NSubstitute;
@@ -85,9 +86,8 @@ public sealed class AdminApiAccessTokenProviderOpenBaoTests
     }
 
     [Fact]
-    public async Task GetAccessTokenAsync_WhenOpenBaoSecretProviderFails_FailsClosedEvenIfPlaintextPresent()
+    public async Task GetAccessTokenAsync_WhenOpenBaoSecretProviderFails_FailsClosed()
     {
-        string unusedFallbackSecret = $"fallback-{Guid.NewGuid():N}";
         IConfiguration configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -95,8 +95,6 @@ public sealed class AdminApiAccessTokenProviderOpenBaoTests
                 ["EventStore:Authentication:TokenEndpoint"] = "https://idp.example.test/oauth/token",
                 ["EventStore:Authentication:GrantType"] = "client_credentials",
                 ["EventStore:Authentication:Scope"] = "admin.read",
-                ["EventStore:Authentication:ClientId"] = "fallback-client-must-not-be-used",
-                ["EventStore:Authentication:ClientSecret"] = unusedFallbackSecret,
                 ["EventStore:Authentication:ClientSecretStoreName"] = "openbao",
                 ["EventStore:Authentication:ClientSecretName"] = "eventstore-admin-ui/oidc-client",
             })
@@ -123,6 +121,86 @@ public sealed class AdminApiAccessTokenProviderOpenBaoTests
 
         ex.FailureCategory.ShouldBe("store-unavailable");
         _ = httpClientFactory.DidNotReceive().CreateClient(Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task GetAccessTokenAsync_WhenInlineClientSecretAndOpenBaoCoordinatesBothPresent_FailsClosed()
+    {
+        string forbiddenInlineSecret = $"inline-{Guid.NewGuid():N}";
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["EventStore:Authentication:Authority"] = "https://idp.example.test",
+                ["EventStore:Authentication:TokenEndpoint"] = "https://idp.example.test/oauth/token",
+                ["EventStore:Authentication:GrantType"] = "client_credentials",
+                ["EventStore:Authentication:Scope"] = "admin.read",
+                ["EventStore:Authentication:ClientSecret"] = forbiddenInlineSecret,
+                ["EventStore:Authentication:ClientSecretStoreName"] = "openbao",
+                ["EventStore:Authentication:ClientSecretName"] = "eventstore-admin-ui/oidc-client",
+            })
+            .Build();
+
+        IHostEnvironment environment = Substitute.For<IHostEnvironment>();
+        _ = environment.EnvironmentName.Returns(Environments.Production);
+
+        IApplicationSecretProvider secretProvider = Substitute.For<IApplicationSecretProvider>();
+        IHttpClientFactory httpClientFactory = Substitute.For<IHttpClientFactory>();
+        var provider = new AdminApiAccessTokenProvider(
+            configuration,
+            environment,
+            httpClientFactory,
+            roleState: null,
+            secretProvider: secretProvider);
+
+        InvalidOperationException ex = await Should.ThrowAsync<InvalidOperationException>(
+            async () => await provider.GetAccessTokenAsync());
+
+        ex.Message.ShouldContain("Inline EventStore:Authentication:ClientSecret is forbidden");
+        ex.Message.ShouldNotContain(forbiddenInlineSecret);
+        _ = httpClientFactory.DidNotReceive().CreateClient(Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task AdminUiDaprSecretStoreHealthCheck_ValidatesDeclaredOpenBaoSecretReadiness()
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["EventStore:Authentication:ClientSecretStoreName"] = "openbao",
+                ["EventStore:Authentication:ClientSecretName"] = "eventstore-admin-ui/oidc-client",
+                ["EventStore:Authentication:ClientSecretGeneration"] = "gen-2",
+            })
+            .Build();
+
+        IApplicationSecretProvider secretProvider = Substitute.For<IApplicationSecretProvider>();
+        _ = secretProvider.ValidateReadinessAsync(Arg.Any<SecretMapDescriptor>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(new SecretReadinessSnapshot(
+                "eventstore-admin-ui/oidc-client",
+                IsReady: false,
+                AcknowledgedGeneration: null,
+                LastSuccessfulRefreshUtc: null,
+                CacheExpiresAtUtc: null,
+                FailureCategory: "access-denied")));
+
+        Microsoft.AspNetCore.Builder.WebApplicationBuilder builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
+        _ = builder.Configuration.AddConfiguration(configuration);
+        _ = builder.AddAdminUI();
+        builder.Services.AddSingleton(secretProvider);
+
+        using Microsoft.AspNetCore.Builder.WebApplication app = builder.Build();
+        Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions healthOptions = app.Services
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckServiceOptions>>().Value;
+
+        Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckRegistration registration = healthOptions.Registrations
+            .Single(static r => r.Name == "dapr-secretstore");
+        registration.FailureStatus.ShouldBe(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy);
+        registration.Tags.ShouldContain("ready");
+
+        Microsoft.Extensions.Diagnostics.HealthChecks.IHealthCheck check = registration.Factory(app.Services);
+        Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult result = await check.CheckHealthAsync(
+            new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckContext());
+        result.Status.ShouldBe(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy);
+        result.Data["secret:eventstore-admin-ui/oidc-client:failureCategory"].ShouldBe("access-denied");
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler

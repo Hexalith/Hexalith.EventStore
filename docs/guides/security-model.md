@@ -526,13 +526,14 @@ Secrets must never be stored in application code or committed to source control.
 
 ### Per-Environment Secrets Management
 
-| Secret                         | Docker Compose             | Kubernetes                            | Azure Container Apps           |
-| ------------------------------ | -------------------------- | ------------------------------------- | ------------------------------ |
-| JWT signing key (dev only)     | `.env` file (gitignored)   | N/A (use OIDC)                        | N/A (use OIDC)                 |
-| OIDC client secret             | `.env` file (gitignored)   | `kubectl create secret`               | Managed Identity (recommended) |
-| Database connection string     | `.env` file (gitignored)   | `secretKeyRef` in DAPR component YAML | Managed Identity or Key Vault  |
-| Message broker credentials     | `.env` file (gitignored)   | `secretKeyRef` in DAPR component YAML | Managed Identity or Key Vault  |
-| DAPR trust domain certificates | Auto-generated (local dev) | DAPR Sentry auto-managed              | DAPR managed by ACA            |
+| Secret                         | Docker Compose             | Kubernetes (AD-24 Conforming)                               | Azure Container Apps (Nonconforming for AD-24) |
+| ------------------------------ | -------------------------- | ----------------------------------------------------------- | ---------------------------------------------- |
+| JWT signing key (dev only)     | `.env` file (gitignored)   | N/A (use OIDC)                                              | N/A (use OIDC)                                 |
+| OIDC client secret             | `.env` file (gitignored)   | OpenBao via `openbao` DAPR component (`GetSecretAsync`)     | Managed Identity / Key Vault (nonconforming)   |
+| Database connection string     | `.env` file (gitignored)   | OpenBao `secretKeyRef` (`auth.secretStore: openbao`)        | Managed Identity / Key Vault (nonconforming)   |
+| Message broker credentials     | `.env` file (gitignored)   | OpenBao `secretKeyRef` (`auth.secretStore: openbao`)        | Managed Identity / Key Vault (nonconforming)   |
+| OpenBao bootstrap token        | Local dev temp token file  | `vaultTokenMountPath` (or documented K8s bootstrap exception) | N/A (ACA lacks AD-24 OpenBao profile)        |
+| DAPR trust domain certificates | Auto-generated (local dev) | DAPR Sentry auto-managed                                    | DAPR managed by ACA                            |
 
 #### Docker Compose
 
