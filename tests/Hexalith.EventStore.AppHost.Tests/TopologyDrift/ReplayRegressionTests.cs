@@ -102,6 +102,25 @@ public sealed class ReplayRegressionTests
     [InlineData("server")]
     [InlineData("configurationKey")]
     [InlineData("identity.servers")]
+    [InlineData("AdminServer:Profile")]
+    [InlineData("identity.servers.gateway.enabled")]
+    [InlineData("identity.servers.gateway.required")]
+    [InlineData("runtime.dapr.EventStore:CommandStatus:StateStoreName.role")]
+    [InlineData("configurationInputs.EventStore:DaprConfigPath.reference")]
+    [InlineData("configurationInputs.EventStore:DaprConfigPath.source")]
+    [InlineData("integration.topics")]
+    [InlineData("integration.topics.role")]
+    [InlineData("integration.topics.deadLetter.strategy")]
+    [InlineData("identityNeeds.roles")]
+    [InlineData("identityNeeds.audience")]
+    [InlineData("identityNeeds.claims")]
+    [InlineData("identityNeeds.applicationPrincipal")]
+    [InlineData("configurationInputs.EventStore:Projections:ReadModelStateStoreName.reference")]
+    [InlineData("configurationInputs.EventStore:Projections:CheckpointStateStoreName.reference")]
+    [InlineData("configurationInputs.Authentication:DaprInternal:AllowedCallers.reference")]
+    [InlineData("configurationInputs.Authentication:DaprInternal:AllowedCallers.source")]
+    [InlineData("interfaces.routePrefix")]
+    [InlineData("interfaces.callers")]
     [InlineData("AdminServer:StateStoreName")]
     [InlineData("AdminServer:EventStoreDaprHttpEndpoint")]
     public void DescriptorRejectsWrongOwnership(string field)
@@ -114,6 +133,53 @@ public sealed class ReplayRegressionTests
             case "identity.servers":
                 module["identity"]!["servers"]!.AsArray().Add(new JsonObject { ["id"] = "eventstore-admin" });
                 break;
+            case "identity.servers.gateway.enabled":
+            case "identity.servers.gateway.required":
+                module["identity"]!["servers"]![0]![field.Split('.')[^1]] = false;
+                break;
+            case "runtime.dapr.EventStore:CommandStatus:StateStoreName.role":
+                module["runtime"]!["dapr"]![0]!["role"] = "events";
+                break;
+            case "configurationInputs.EventStore:DaprConfigPath.reference":
+            case "configurationInputs.EventStore:DaprConfigPath.source":
+                module["runtime"]!["extensions"]![0]!["configurationInputs"]![0]![field.Split('.')[^1]] = "redirect";
+                break;
+            case "integration.topics":
+                module["integration"]!["topics"]!.AsArray().Add(new JsonObject { ["name"] = "other" });
+                break;
+            case "integration.topics.role":
+                module["integration"]!["topics"]![0]!["role"] = "other";
+                break;
+            case "integration.topics.deadLetter.strategy":
+                module["integration"]!["topics"]![0]!["deadLetter"]!["strategy"] = "redirect";
+                break;
+            case "configurationInputs.EventStore:Projections:ReadModelStateStoreName.reference":
+            case "configurationInputs.EventStore:Projections:CheckpointStateStoreName.reference":
+            case "configurationInputs.Authentication:DaprInternal:AllowedCallers.reference":
+            case "configurationInputs.Authentication:DaprInternal:AllowedCallers.source":
+                string[] binding = field.Split('.');
+                module["runtime"]!["extensions"]![0]!["configurationInputs"]!.AsArray()
+                    .Single(item => item!["key"]!.GetValue<string>() == binding[1])![binding[2]] = "other";
+                break;
+            case "identityNeeds.audience":
+                module["integration"]!["identityNeeds"]![0]!["audience"] = "other";
+                break;
+            case "identityNeeds.claims":
+                module["integration"]!["identityNeeds"]![0]!["claims"]!.AsArray().Add("other");
+                break;
+            case "identityNeeds.applicationPrincipal":
+                module["integration"]!["identityNeeds"]![0]!["applicationPrincipal"] = false;
+                break;
+            case "identityNeeds.roles":
+                module["integration"]!["identityNeeds"]![0]!["roles"]!.AsArray().Add("other");
+                break;
+            case "interfaces.routePrefix":
+                module["surfaces"]!["interfaces"]![0]!["routePrefix"] = "/other";
+                break;
+            case "interfaces.callers":
+                module["surfaces"]!["interfaces"]![0]!["callers"]!.AsArray().Add("intruder");
+                break;
+            case "AdminServer:Profile":
             case "AdminServer:StateStoreName":
             case "AdminServer:EventStoreDaprHttpEndpoint":
                 module["runtime"]!["extensions"]![0]!["configurationInputs"]!.AsArray().Add(
@@ -278,6 +344,258 @@ public sealed class ReplayRegressionTests
                 ApprovedTopologyExceptionCatalog.GetAppHostRunVsCandidateExceptions());
             result.MatchedExceptionFindings.ShouldBeEmpty();
             result.UnapprovedFindings.ShouldContain(f => f.Field == field && f.Resource == rule.RuleKey);
+        }
+    }
+
+    /// <summary>Neither GET can overlap an exact channel exclusion or the framework prefix.</summary>
+    [Theory]
+    [InlineData("subscriptionCallbacks", "/internal/admin/v1/streams/activity")]
+    [InlineData("subscriptionCallbacks", "/internal/admin/v1/ready")]
+    [InlineData("frameworkHealth", "/internal/admin/v1/ready")]
+    [InlineData("frameworkConfiguration", "/internal/admin/v1/streams/activity")]
+    [InlineData("subscriptionDiscovery", "/internal/admin/v1/ready")]
+    [InlineData("actorRoutePrefix", "/internal/")]
+    public void ChannelExclusionsAreClosed(string field, string path)
+    {
+        Should.Throw<InvalidDataException>(() => AdminActivityReviewProjector.Project(MutateCandidate((_, policy) =>
+        {
+            YamlMappingNode channel = (YamlMappingNode)policy["invocation"]["channelOnly"];
+            if (channel[field] is YamlSequenceNode list)
+            {
+                list.Add(path);
+            }
+            else
+            {
+                channel.Children[field] = path;
+            }
+        }))).Message.ShouldContain($"resource=invocation.channelOnly, field={field}, expected=");
+    }
+
+    /// <summary>A literal marker cannot impersonate a secret binding.</summary>
+    [Fact]
+    public void CredentialReferenceRequiresStructuredNode()
+    {
+        YamlMappingNode component = StrictTopologyYamlLoader.LoadText("""
+            kind: Component
+            metadata: { name: db }
+            spec:
+              type: state.postgresql
+              version: v1
+              metadata: [{ name: connectionString, secretKeyRef: { name: vault, key: pg } }]
+            """, "fixture", "component");
+        ComponentTopologyEntry Parse() => DaprYamlTopologyParser.ParseComponent(component, "fixture", "component");
+        Parse().PrincipalRef.ShouldBe("secretKeyRef:vault/pg");
+        YamlMappingNode item = (YamlMappingNode)component["spec"]["metadata"][0];
+        item.Add("value", "secretKeyRef:vault/pg");
+        Should.Throw<InvalidDataException>(() => Parse());
+        item.Children.Remove("secretKeyRef").ShouldBeTrue();
+        Should.Throw<InvalidDataException>(() => Parse()).Message.ShouldBe(
+            "source=fixture, resource=db, field=spec.metadata.connectionString, expected=structured-secretKeyRef, observed=<redacted>");
+    }
+
+    /// <summary>Grant additions remain visible even if a field discrepancy can be waived.</summary>
+    [Fact]
+    public void PublishTrustWaiverCannotHideAdminWildcard()
+    {
+        TopologyProjection baseline = CandidateContractTopologyProjector.ProjectRepositoryContracts();
+        AclRuleTopologyEntry rule = new("eventstore", "accesscontrol", "allow", "public", "eventstore-admin",
+            "deny", "default", "other", "/**", "GET", "allow");
+        TopologyProjection publish = baseline with { SourceName = "apphost-publish", AclRules = [.. baseline.AclRules, rule] };
+        BoundedTopologyException waiver = new("case", "owner", "reason", "apphost-publish", rule.RuleKey, "callerTrustDomain", "public", "other", "5.7");
+        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(baseline, publish, [waiver]);
+        result.MatchedExceptionFindings.ShouldBeEmpty();
+        result.UnapprovedFindings.ShouldContain(new TopologyDriftFinding("apphost-publish", rule.RuleKey, "aclRule", "<absent>", rule.RuleKey));
+    }
+
+    /// <summary>Same-route identity changes cannot be waived outside the catalogued translations.</summary>
+    [Theory]
+    [InlineData("production", "callerNamespace")]
+    [InlineData("production", "callerTrustDomain")]
+    [InlineData("production", "receiverTrustDomain")]
+    [InlineData("apphost-publish", "callerTrustDomain")]
+    [InlineData("apphost-run", "callerNamespace")]
+    public void IdentityChangesRejectWaivers(string source, string field)
+    {
+        TopologyProjection baseline = CandidateContractTopologyProjector.ProjectRepositoryContracts();
+        AclRuleTopologyEntry rule = baseline.AclRules.Single(static r => r.RuleKey == "eventstore<-tenants-api:POST:/api/v1/commands");
+        AclRuleTopologyEntry altered = field switch
+        {
+            "callerNamespace" => rule with { CallerNamespace = "other" },
+            "callerTrustDomain" => rule with { CallerTrustDomain = "other" },
+            _ => rule with { ReceiverTrustDomain = "other" },
+        };
+        TopologyProjection observed = baseline with
+        {
+            SourceName = source,
+            AclRules = [.. baseline.AclRules.Select(r => r == rule ? altered : r)],
+        };
+        string expected = field == "callerNamespace" ? "eventstore-review" : "eventstore-review.invalid";
+        BoundedTopologyException waiver = new("case", "owner", "reason", source, rule.RuleKey, field, expected, "other", "5.7");
+        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(baseline, observed, [waiver]);
+        result.MatchedExceptionFindings.ShouldBeEmpty();
+        result.UnapprovedFindings.ShouldContain(new TopologyDriftFinding(source, rule.RuleKey, field, expected, "other"));
+        result.UnapprovedFindings.ShouldContain(static f => f.Field == "production-grant-widening");
+    }
+
+    /// <summary>A route-only subscription waiver cannot admit changed delivery effects.</summary>
+    [Theory]
+    [InlineData("scopes", "sample", "eventstore-admin")]
+    [InlineData("name", "sample-counter-events", "alternative")]
+    [InlineData("rawPayload", "False", "True")]
+    [InlineData("deadLetterTopic", "<null>", "other")]
+    public void SubscriptionGrantIsExact(string field, string expected, string observed)
+    {
+        TopologyProjection baseline = CandidateContractTopologyProjector.ProjectRepositoryContracts();
+        SubscriptionTopologyEntry sample = new("sample-counter-events", "pubsub", "sample.counter.events",
+            "/events/idempotency-demo", null, false, ["sample"]);
+        SubscriptionTopologyEntry altered = field switch
+        {
+            "scopes" => sample with { Scopes = [observed] },
+            "name" => sample with { Name = observed },
+            "rawPayload" => sample with { RawPayload = true },
+            _ => sample with { DeadLetterTopic = observed },
+        };
+        const string Source = "deploy-dapr-postgresql-kafka";
+        TopologyProjection deploy = baseline with { SourceName = Source, Subscriptions = [altered] };
+        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(baseline, deploy,
+            ApprovedTopologyExceptionCatalog.GetLegacyDeployTemplatesVsCandidateExceptions());
+        result.MatchedExceptionFindings.ShouldBeEmpty();
+        result.UnapprovedFindings.ShouldContain(new TopologyDriftFinding(Source, sample.SubscriptionKey, field, expected, observed));
+    }
+
+    /// <summary>Conditional callbacks, dual routes and malformed payload declarations fail before comparison.</summary>
+    [Theory]
+    [InlineData("routes: { default: /delivery, rules: [{ match: x, path: /secret }] }", "routes")]
+    [InlineData("route: /delivery, routes: { default: /delivery }", "routes")]
+    [InlineData("route: /delivery, metadata: { rawPayload: invalid }", "rawPayload")]
+    public void SubscriptionRoutesCannotHideAdditionalRules(string extra, string field)
+    {
+        YamlMappingNode root = StrictTopologyYamlLoader.LoadText($$"""
+            kind: Subscription
+            metadata: { name: sample }
+            spec: { pubsubname: pubsub, topic: fixture, {{extra}} }
+            """, "fixture", "subscription");
+        Should.Throw<InvalidDataException>(() => DaprYamlTopologyParser.ParseSubscription(root, "fixture", "subscription"))
+            .Message.ShouldContain($"field={field}, expected=");
+    }
+
+    /// <summary>Only a fresh denial for the full selected topic can prove forwarding was rejected.</summary>
+    [Fact]
+    public void ForwardingRequiresFreshExactDenial()
+    {
+        const string Topic = "deadletter.other.domain.events";
+        const string Previous = "not allowed on previous\n";
+        string current = Previous + $"error sending message to dead letter {Topic}\n";
+        RuntimeTopologyLiveDriftTests.HasTopicDenial(current, Previous.Length, Topic).ShouldBeFalse();
+        RuntimeTopologyLiveDriftTests.HasTopicDenial(current + $"not allowed {Topic}.more", Previous.Length, Topic).ShouldBeFalse();
+        RuntimeTopologyLiveDriftTests.HasTopicDenial(current + $"not allowed prefix.{Topic}", Previous.Length, Topic).ShouldBeFalse();
+        RuntimeTopologyLiveDriftTests.HasTopicDenial(current + $"not allowed '{Topic}'", Previous.Length, Topic).ShouldBeTrue();
+    }
+
+    /// <summary>Blank endpoints are not usable owner bindings.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void BlankOwnerEndpointIsUnbound(string value)
+    {
+        const string Key = "AdminServer__EventStoreDaprHttpEndpoint";
+        AppHostTopologyProjector.HasConfiguredEnvValue(new Dictionary<string, object> { [Key] = value }, Key).ShouldBeFalse();
+    }
+
+    /// <summary>The owner binding is local to run mode and the selected sidecar listener.</summary>
+    [Theory]
+    [InlineData("http://localhost:3502", false)]
+    [InlineData("http://redirected:3501", false)]
+    [InlineData("http://localhost:3501", true)]
+    [InlineData(" ", true)]
+    public void OwnerBindingCannotRedirectOrPublish(string endpoint, bool publish)
+    {
+        Dictionary<string, object> env = new() { ["AdminServer__EventStoreDaprHttpEndpoint"] = endpoint };
+        InvalidDataException failure = Should.Throw<InvalidDataException>(() =>
+            AppHostTopologyProjector.ValidateOwnerEndpoint(env, "eventstore-admin", 3501, publish));
+        failure.Message.ShouldContain("field=hasOwnerEndpoint");
+        failure.Message.ShouldNotContain("http://");
+        env.Clear();
+        env.Add("adminserver:eventstoredaprhttpendpoint", endpoint);
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.ValidateOwnerEndpoint(env, "eventstore-admin", 3501, publish));
+    }
+
+    /// <summary>A generic 403 response is insufficient evidence of Dapr ACL enforcement.</summary>
+    [Fact]
+    public void PolicyDenialMustIdentifyTheDaprAccessControlPolicy()
+    {
+        RuntimeTopologyLiveDriftTests.IsPolicyDenial("403 Forbidden").ShouldBeFalse();
+        RuntimeTopologyLiveDriftTests.IsPolicyDenial("access control policy has denied access").ShouldBeTrue();
+    }
+
+    /// <summary>Gateway transport overrides cannot re-enable retired callback delivery.</summary>
+    [Theory]
+    [InlineData("EventStore__ProjectionChanges__Transport")]
+    [InlineData("eventstore:projectionchanges:transport")]
+    public void GatewayTransportRejectsOverrides(string key)
+    {
+        Dictionary<string, object> env = new() { [key] = "Direct" };
+        AppHostTopologyProjector.ValidateProjectionTransport(env, "fixture");
+        env[key] = "PubSub";
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.ValidateProjectionTransport(env, "fixture"))
+            .Message.ShouldContain("field=EventStore:ProjectionChanges:Transport, expected=Direct, observed=PubSub");
+    }
+
+    /// <summary>A second sidecar cannot replace an emitted identity by dictionary assignment.</summary>
+    [Fact]
+    public void RenderedIdentitiesAreUnique()
+    {
+        Dictionary<string, string[]> rendered = new(StringComparer.Ordinal);
+        string[] args = ["--app-id", "app"];
+        AppHostTopologyProjector.AddRenderedArgs(rendered, args);
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.AddRenderedArgs(rendered, args));
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.AddRenderedArgs(rendered, []));
+        Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.AddRenderedArgs(rendered, ["--app-id", "one", "--app-id", "two"]));
+    }
+
+    /// <summary>Missing and ambiguous emitted options may never fall back to the model.</summary>
+    [Theory]
+    [InlineData("--app-id")]
+    [InlineData("--config")]
+    [InlineData("--placement-host-address")]
+    [InlineData("--scheduler-host-address")]
+    [InlineData("--app-health-check-path")]
+    [InlineData("--dapr-http-port")]
+    [InlineData("--enable-app-health-check")]
+    public void EmittedOptionsAreExact(string flag)
+    {
+        string[] args = ["--app-id", "app", "--config", "config", "--placement-host-address", "placement",
+            "--scheduler-host-address", "scheduler", "--app-health-check-path", "/alive", "--dapr-http-port", "3501", "--enable-app-health-check"];
+        int index = Array.IndexOf(args, flag);
+        int length = flag == "--enable-app-health-check" ? 1 : 2;
+        Validate(args);
+        Should.Throw<InvalidDataException>(() => Validate([.. args[..index], .. args[(index + length)..]])).Message.ShouldContain($"field={flag},");
+        Should.Throw<InvalidDataException>(() => Validate([.. args, .. args[index..(index + length)]])).Message.ShouldContain($"field={flag},");
+        Should.Throw<InvalidDataException>(() => Validate([.. args, flag + "=other"])).Message.ShouldContain($"field={flag},");
+
+        static void Validate(string[] rendered) => AppHostTopologyProjector.ValidateRenderedArgs(
+            rendered, "app", "config", true, "/alive", "placement", "scheduler", 3501);
+    }
+
+    /// <summary>The selected file and configured file must have identical bytes and names.</summary>
+    [Fact]
+    public void StagedInputsAreBoundToConfiguredBytes()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string configured = Path.Combine(directory.FullName, "policy.yaml");
+            string copy = Path.Combine(directory.CreateSubdirectory("mounted").FullName, "policy.yaml");
+            File.WriteAllText(configured, "defaultAction: deny");
+            File.Copy(configured, copy);
+            AppHostTopologyProjector.VerifySelection(configured, copy, "fixture", "receiver").ShouldBe(File.ReadAllBytes(configured));
+            File.WriteAllText(copy, "defaultAction: allow");
+            Should.Throw<InvalidDataException>(() => AppHostTopologyProjector.VerifySelection(configured, copy, "fixture", "receiver"))
+                .Message.ShouldContain("field=selectedYaml, expected=");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 

@@ -99,7 +99,8 @@ public sealed class TopologyDriftEvidenceSanitizationTests
         json.ShouldNotContain(repoRoot);
         json.ShouldNotContain("/tmp/secret-run");
         json.ShouldNotContain("secret-run");
-        json.ShouldNotContain("accesscontrol.yaml");
+        doc.LiveObservations.Single().EffectiveArgs.Last().ShouldBe("accesscontrol.yaml");
+        doc.NormalizedMappings.Single().GetProperty("workloads")[0].GetProperty("receivingSidecarConfigFile").GetString().ShouldBe("accesscontrol.yaml");
         json.ShouldNotContain(fakeJwt);
         json.ShouldNotContain(pgPass);
         json.ShouldNotContain(quotedPass);
@@ -318,6 +319,39 @@ public sealed class TopologyDriftEvidenceSanitizationTests
                 externalDir.Delete(recursive: true);
             }
         }
+    }
+
+    /// <summary>Opaque values and tenant-prefixed topics must be absent across mappings and both finding lists.</summary>
+    [Fact]
+    public void OpaqueFindingsAndUnlistedTopicsAreScrubbedBeforeHashing()
+    {
+        const string Opaque = "unlisted-opaque-913";
+        const string Other = "another-opaque-827";
+        const string Tenant = "northwind";
+        TopologyProjection deploy = DeployTemplateVariantProjector.ProjectVariantPair();
+        deploy = deploy with
+        {
+            Components = [.. deploy.Components.Select(c => c.Name == "pubsub" ? c with
+            {
+                PrincipalRef = Opaque,
+                ProviderOwnedMetadata = new Dictionary<string, string>(c.ProviderOwnedMetadata) { ["authType"] = Opaque },
+            } : c)],
+            Workloads = [.. deploy.Workloads.Select(w => w.AppId == "eventstore"
+                ? w with { PrincipalReferences = [Opaque] } : w)],
+        };
+        TopologyProjection platform = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
+        TopologyDriftFinding finding = new("provider", "store", "providerOwnedMetadata.setting", Opaque, Other);
+        TopologyDriftComparisonResult comparison = new("baseline", "provider",
+            [finding, new("provider", "pubsub:northwind.orders.events", "topic", "deadletter.northwind.orders.events", "sample.counter.events")],
+            [finding with { MatchedExceptionId = "fixture" }], []);
+        (TopologyDriftEvidenceDocument doc, string json) = TopologyDriftEvidenceEmitter.BuildAndSanitize(
+            "fixture", "1.19.3", [deploy, platform], [comparison]);
+        TopologyEvidenceSanitizer.AssertZeroSensitiveLeaks(json, [Opaque, Other, Tenant, "sample.counter.events"]);
+        doc.ContentSha256.ShouldBe(TopologyDriftEvidenceEmitter.ComputeContentSha256(doc));
+        doc.LaneStatuses.ShouldNotContain(static lane =>
+            lane.State == LaneVerificationState.Verified && lane.Scope.Contains("parity", StringComparison.Ordinal));
+        doc.MatchedExceptionFindings.Single().Observed.ShouldBe("<redacted-value>");
+        doc.UnapprovedFindings[0].Expected.ShouldBe("<redacted-value>");
     }
 
     /// <summary>Proves the retained document redacts actual probe topic tenants before sealing.</summary>

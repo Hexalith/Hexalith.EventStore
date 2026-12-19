@@ -253,11 +253,11 @@ internal static class DeployTemplateVariantProjector
         List<ProviderLaneStatus> lanes =
         [
             new ProviderLaneStatus(
-                LaneId: "deploy-template-provider-neutral-invariants",
+                LaneId: "deploy-template-parse",
                 Provider: $"{stateComponent.Type}+{pubSubComponent.Type}",
-                Scope: "deterministic-template-parity",
+                Scope: "deterministic-template-parse",
                 State: LaneVerificationState.Verified,
-                Reason: "Provider-neutral template invariants verified statically across deploy/dapr/ variants.",
+                Reason: "Template pair parsed. Provider parity requires a separate comparison.",
                 OwnerStory: "5.8"),
             new ProviderLaneStatus(
                 LaneId: "production-postgresql-kafka-v1",

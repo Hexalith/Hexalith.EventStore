@@ -7400,3 +7400,7 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - Preserve caller identities when a deny policy has no operations. The comparison currently drops those callers.
 - Verify physical targets, principals and key prefixes independently. The live comparison currently substitutes the same values on both sides.
 - Link retained evidence to the command and individual test outcomes so reviewers can identify what ran.
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-runtime-topology-drift-tests-plan.md`
+  summary: Compare actor owners, readers, targets, principals and dispositions.
+  evidence: CandidateContractTopologyProjector hashes the inventory but checks only four version pins.

@@ -57,25 +57,20 @@ internal static partial class TopologyEvidenceSanitizer
             cleanDigests[Scrub(normalizedPath)] = Scrub(digest);
         }
 
-        List<TopologyDriftFinding> cleanUnapproved = document.UnapprovedFindings
-            .Select(f => new TopologyDriftFinding(
-                Scrub(f.Source),
-                Scrub(f.Resource),
-                Scrub(f.Field),
-                Scrub(f.Expected),
-                Scrub(f.Observed),
-                f.MatchedExceptionId is null ? null : Scrub(f.MatchedExceptionId)))
-            .ToList();
+        TopologyDriftFinding CleanFinding(TopologyDriftFinding finding)
+        {
+            bool opaque = finding.Field.StartsWith("providerOwnedMetadata", StringComparison.OrdinalIgnoreCase)
+                || finding.Field.StartsWith("physicalTarget", StringComparison.Ordinal)
+                || finding.Field.StartsWith("principalRef", StringComparison.Ordinal);
+            string Value(string value) => opaque && value is not ("<absent>" or "<missing>" or "<null>")
+                ? "<redacted-value>" : Scrub(value);
+            return new(Scrub(finding.Source), Scrub(finding.Resource), Scrub(finding.Field),
+                Value(finding.Expected), Value(finding.Observed),
+                finding.MatchedExceptionId is null ? null : Scrub(finding.MatchedExceptionId));
+        }
 
-        List<TopologyDriftFinding> cleanMatched = document.MatchedExceptionFindings
-            .Select(f => new TopologyDriftFinding(
-                Scrub(f.Source),
-                Scrub(f.Resource),
-                Scrub(f.Field),
-                Scrub(f.Expected),
-                Scrub(f.Observed),
-                f.MatchedExceptionId is null ? null : Scrub(f.MatchedExceptionId)))
-            .ToList();
+        List<TopologyDriftFinding> cleanUnapproved = [.. document.UnapprovedFindings.Select(CleanFinding)];
+        List<TopologyDriftFinding> cleanMatched = [.. document.MatchedExceptionFindings.Select(CleanFinding)];
 
         List<ProviderLaneStatus> cleanLanes = document.LaneStatuses
             .Select(l => new ProviderLaneStatus(
@@ -91,7 +86,8 @@ internal static partial class TopologyEvidenceSanitizer
             .Select(o => new LiveSidecarObservation(
                 Scrub(o.AppId),
                 Scrub(o.RuntimeVersion),
-                o.EffectiveArgs.Select(Scrub).ToList(),
+                o.EffectiveArgs.Select((arg, index) => Scrub(index > 0 && o.EffectiveArgs[index - 1] == "--config"
+                    ? Path.GetFileName(arg.Replace('\\', '/')) : arg)).ToList(),
                 o.LoadedComponents.OrderBy(static kv => kv.Key, StringComparer.Ordinal)
                     .ToDictionary(kv => Scrub(kv.Key), kv => Scrub(kv.Value), StringComparer.Ordinal),
                 o.LoadedSubscriptions.Select(s => new SubscriptionTopologyEntry(
@@ -104,7 +100,11 @@ internal static partial class TopologyEvidenceSanitizer
                     s.Scopes.Select(Scrub).ToList())).ToList(),
                 o.AppHealthEndpointVerified,
                 o.ResiliencyLoaded,
-                Scrub(o.SanitizedLogs)))
+                Scrub(o.SanitizedLogs))
+            {
+                InputDigests = o.InputDigests.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                    .ToDictionary(pair => Scrub(pair.Key), pair => Scrub(pair.Value), StringComparer.Ordinal),
+            })
             .ToList();
 
         JsonNode? CleanMapping(JsonElement item)
@@ -129,6 +129,8 @@ internal static partial class TopologyEvidenceSanitizer
             MatchedExceptionFindings = cleanMatched,
             LaneStatuses = cleanLanes,
             LiveObservations = cleanObs,
+            ProbeOutcomes = document.ProbeOutcomes.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                .ToDictionary(pair => Scrub(pair.Key), pair => Scrub(pair.Value), StringComparer.Ordinal),
             NormalizedMappings = [.. document.NormalizedMappings.Select(m => JsonSerializer.SerializeToElement(CleanMapping(m)))],
             UnprovenLimits = document.UnprovenLimits.Select(Scrub).ToList(),
             ContentSha256 = string.Empty,
@@ -197,7 +199,7 @@ internal static partial class TopologyEvidenceSanitizer
                 throw new InvalidOperationException("Evidence leak detected: raw event/command payload survived sanitization.");
             }
 
-            if (TenantPatternRegex().IsMatch(surface))
+            if (TenantPatternRegex().IsMatch(surface) || TopicTenantRegex().IsMatch(string.IsNullOrEmpty(decodedSurface) ? surface : decodedSurface))
             {
                 throw new InvalidOperationException("Evidence leak detected: tenant identifier survived sanitization.");
             }
@@ -273,6 +275,7 @@ internal static partial class TopologyEvidenceSanitizer
         text = UriCredentialsRegex().Replace(text, RedactedConnectionString);
         text = SecretAssignmentRegex().Replace(text, RedactedSecret);
         text = RawPayloadMarkerRegex().Replace(text, RedactedPayload);
+        text = TopicTenantRegex().Replace(text, RedactedTenant);
         text = TenantPatternRegex().Replace(text, RedactedTenant);
         text = PosixHostPathRegex().Replace(text, RedactedPath);
         text = WindowsHostPathRegex().Replace(text, RedactedPath);
@@ -467,6 +470,10 @@ internal static partial class TopologyEvidenceSanitizer
 
     [GeneratedRegex(@"(?:\\?""(?:rawPayload|payload)\\?""\s*:\s*\\?""(?:\\.|[^""\\])*\\?""|\brawPayload\s*=\s*(?:""[^""]*""|[^\s,;]+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RawPayloadMarkerRegex();
+
+    // D6 topic identities can occur in scope maps, route keys, findings, and broker diagnostics.
+    [GeneratedRegex(@"(?<![a-z0-9_-])[a-z0-9_-]+(?=\.[a-z0-9_-]+\.events\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TopicTenantRegex();
 
     [GeneratedRegex(@"\b(?:tenant-[a-z0-9][a-z0-9_-]*|alpha|acme|globex)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TenantPatternRegex();

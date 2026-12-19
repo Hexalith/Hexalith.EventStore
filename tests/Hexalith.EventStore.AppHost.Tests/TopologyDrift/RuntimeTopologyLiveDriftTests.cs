@@ -113,7 +113,7 @@ public sealed class RuntimeTopologyLiveDriftTests
             cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true);
 
         LiveSidecarObservation esObs = await eventStoreSidecar
-            .ObserveAsync(eventStoreProbeApp, TestContext.Current.CancellationToken)
+            .ObserveAsync(eventStoreProbeApp, TestContext.Current.CancellationToken, expectedSubscriptions: 1)
             .ConfigureAwait(true);
 
         esObs.AppHealthEndpointVerified.ShouldBeTrue("Live eventstore daprd must probe /alive and report healthy.");
@@ -209,7 +209,7 @@ public sealed class RuntimeTopologyLiveDriftTests
             [
                 .. appHostRun.LaneStatuses,
                 new ProviderLaneStatus("direct-projection-runtime", "Direct", "actor-and-signalr",
-                    LaneVerificationState.Unproven, "Direct startup policy checked. Actor and SignalR delivery were not observed in the local probe.", "5.7"),
+                    LaneVerificationState.Unproven, "The AppHost gateway model has no override away from Direct. Gateway startup and actor and SignalR delivery were not observed.", "5.7"),
                 new ProviderLaneStatus(
                     LaneId: "local-live-daprd-runtime",
                     Provider: "state.redis+pubsub.redis",
@@ -285,10 +285,6 @@ public sealed class RuntimeTopologyLiveDriftTests
                 DaprComponentPathResolver.ResolveCanonicalPath(daprComponentsRoot, "resiliency.yaml", "eventstore", "EventStore:ResiliencyConfigPath"),
                 tenantsStateStoreSource: DaprComponentPathResolver.ResolveCanonicalPath(daprComponentsRoot, "statestore-tenants.yaml", "tenants", "Tenants:StateStoreComponentPath"));
 
-            TopologyProjection expectedEventStore = DeriveExpectedLiveProjection(appHostRun, "eventstore");
-            TopologyProjection expectedAdmin = DeriveExpectedLiveProjection(appHostRun, "eventstore-admin");
-            TopologyProjection expectedTenants = DeriveExpectedLiveProjection(appHostRun, "tenants");
-
             // Mutation A: missing operational-statestore YAML (daprd still starts cleanly!).
             await using (LiveDaprSidecarHandle missingStoreSidecar = await LiveDaprTopologyHarness.StartSidecarAsync(
                 daprdPath,
@@ -309,7 +305,9 @@ public sealed class RuntimeTopologyLiveDriftTests
                     .ObserveAsync(cancellationToken: TestContext.Current.CancellationToken)
                     .ConfigureAwait(true);
                 TopologyProjection observedProj = LiveDaprTopologyHarness.ProjectLiveObservation("live-mutated-missing-yaml", obs);
+                TopologyProjection expectedEventStore = DeriveExpectedLiveProjection(appHostRun, "eventstore", missingStoreSidecar.HttpPort);
                 TopologyDriftComparisonResult diff = TopologyDriftComparer.Compare(expectedEventStore, observedProj);
+                diff.UnapprovedFindings.ShouldNotContain(static f => f.Field == "daprHttpPort");
 
                 diff.IsMatch.ShouldBeFalse();
                 diff.UnapprovedFindings.ShouldContain(static f =>
@@ -362,7 +360,9 @@ public sealed class RuntimeTopologyLiveDriftTests
                     .ObserveAsync(cancellationToken: TestContext.Current.CancellationToken)
                     .ConfigureAwait(true);
                 TopologyProjection observedProj = LiveDaprTopologyHarness.ProjectLiveObservation("live-mutated-extra-component", obs);
+                TopologyProjection expectedAdmin = DeriveExpectedLiveProjection(appHostRun, "eventstore-admin", rogueAdminSidecar.HttpPort);
                 TopologyDriftComparisonResult diff = TopologyDriftComparer.Compare(expectedAdmin, observedProj);
+                diff.UnapprovedFindings.ShouldNotContain(static f => f.Field == "daprHttpPort");
 
                 diff.IsMatch.ShouldBeFalse();
                 diff.UnapprovedFindings.ShouldContain(static f =>
@@ -371,6 +371,23 @@ public sealed class RuntimeTopologyLiveDriftTests
                     && f.Field == "component"
                     && f.Expected == "<absent>"
                     && f.Observed == "rogue-statestore");
+            }
+
+            // Same filename and all the same CLI options, different receiving policy.
+            string redirected = Path.Combine(scratch.FullName, "accesscontrol.tenants.yaml");
+            File.Copy(Path.Combine(daprComponentsRoot, "accesscontrol.sample.yaml"), redirected);
+            await using (LiveDaprSidecarHandle redirectedSidecar = await LiveDaprTopologyHarness.StartSidecarAsync(
+                daprdPath, "tenants", [Path.GetDirectoryName(staged.TenantsStateStorePath!)!, staged.ResiliencyResourcesPath!],
+                runNs, redirected, enableAppHealthCheck: true, appHealthCheckPath: "/alive",
+                cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true))
+            {
+                LiveSidecarObservation obs = await redirectedSidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true);
+                TopologyProjection actual = LiveDaprTopologyHarness.ProjectLiveObservation("live-redirected-policy", obs);
+                TopologyProjection expected = DeriveExpectedLiveProjection(appHostRun, "tenants", redirectedSidecar.HttpPort);
+                TopologyDriftComparer.Compare(expected, actual).UnapprovedFindings.Single().ShouldBe(new TopologyDriftFinding(
+                    "live-redirected-policy", "tenants", "receivingPolicySha256",
+                    appHostRun.SourceFileDigests["src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.tenants.yaml"],
+                    appHostRun.SourceFileDigests["src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.sample.yaml"]));
             }
 
             // Mutation C: wrong health path & wrong config file & missing resiliency on tenants (daprd still starts cleanly!).
@@ -388,7 +405,9 @@ public sealed class RuntimeTopologyLiveDriftTests
                     .ObserveAsync(cancellationToken: TestContext.Current.CancellationToken)
                     .ConfigureAwait(true);
                 TopologyProjection observedProj = LiveDaprTopologyHarness.ProjectLiveObservation("live-mutated-wrong-config", obs);
+                TopologyProjection expectedTenants = DeriveExpectedLiveProjection(appHostRun, "tenants", wrongConfigSidecar.HttpPort);
                 TopologyDriftComparisonResult diff = TopologyDriftComparer.Compare(expectedTenants, observedProj);
+                diff.UnapprovedFindings.ShouldNotContain(static f => f.Field == "daprHttpPort");
 
                 diff.IsMatch.ShouldBeFalse();
                 diff.UnapprovedFindings.ShouldContain(static f =>
@@ -462,11 +481,14 @@ public sealed class RuntimeTopologyLiveDriftTests
                 daprApiToken: requiredSidecarToken,
                 cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true);
 
+            // Mount the denied files as well. Only component scopes can hide them from this sidecar.
             await using LiveDaprSidecarHandle adminSidecar = await LiveDaprTopologyHarness.StartSidecarAsync(
                 daprdPath,
                 appId: "eventstore-admin",
                 resourcesPaths:
                 [
+                    Path.GetDirectoryName(staged.StateStorePath)!,
+                    Path.GetDirectoryName(staged.TenantsStateStorePath!)!,
                     Path.GetDirectoryName(staged.OperationalStateStorePath!)!,
                     staged.ResiliencyResourcesPath!,
                 ],
@@ -479,6 +501,7 @@ public sealed class RuntimeTopologyLiveDriftTests
                 resourcesPaths:
                 [
                     Path.GetDirectoryName(staged.TenantsStateStorePath!)!,
+                    Path.GetDirectoryName(staged.OperationalStateStorePath!)!,
                     staged.ResiliencyResourcesPath!,
                 ],
                 namespaceName: runNs,
@@ -502,12 +525,22 @@ public sealed class RuntimeTopologyLiveDriftTests
                 namespaceName: runNs,
                 cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true);
 
+            SortedDictionary<string, string> outcomes = new(StringComparer.Ordinal);
+            LiveSidecarObservation[] stateObservations = await Task.WhenAll(new[]
+            {
+                eventStoreSidecar, adminSidecar, tenantsSidecar, subscriberSidecar, sampleSidecar,
+            }.Select(static sidecar => sidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken))).ConfigureAwait(true);
+            stateObservations[1].LoadedComponents.Keys.ShouldBe(["operational-statestore"]);
+            stateObservations[2].LoadedComponents.Keys.ShouldBe(["tenants-statestore"]);
+            stateObservations[4].LoadedComponents.ShouldBeEmpty();
+
             // 1. Absent DAPR_API_TOKEN credential on eventstore sidecar -> HTTP 401 and ZERO Redis DB 0 write!
             string unauthKey = keyPrefix + "unauth-db0";
             using (HttpResponseMessage unauthResp = await PostStateAsync(http, eventStoreSidecar.HttpEndpoint, "statestore", unauthKey, "blocked", daprApiToken: null)
                 .ConfigureAwait(true))
             {
                 unauthResp.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+                outcomes["eventstore.statestore.write.missingCredential"] = unauthResp.StatusCode.ToString();
             }
 
             redis.KeyExists(0, unauthKey).ShouldBeFalse("Absent DAPR_API_TOKEN must persist zero state to Redis DB 0.");
@@ -577,6 +610,7 @@ public sealed class RuntimeTopologyLiveDriftTests
 
                 using HttpResponseMessage response = await http.SendAsync(read, TestContext.Current.CancellationToken).ConfigureAwait(true);
                 response.StatusCode.ShouldBe(HttpStatusCode.OK);
+                outcomes[$"{sidecar.AppId}.{store}.read"] = response.StatusCode.ToString();
                 JsonSerializer.Deserialize<string>(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken).ConfigureAwait(true)).ShouldBe(expected);
             }
 
@@ -590,7 +624,7 @@ public sealed class RuntimeTopologyLiveDriftTests
             })
             {
                 using HttpResponseMessage denied = await http.GetAsync($"{sidecar.HttpEndpoint}/v1.0/state/{store}/{key}", TestContext.Current.CancellationToken).ConfigureAwait(true);
-                denied.IsSuccessStatusCode.ShouldBeFalse();
+                outcomes[$"{sidecar.AppId}.{store}.read.denied"] = await AssertStateDenialAsync(denied, sidecar).ConfigureAwait(true);
             }
 
             redis.ReadDaprStateValue(1, opsKey).ShouldBe("\"ops-shared\"");
@@ -599,7 +633,7 @@ public sealed class RuntimeTopologyLiveDriftTests
             string adminDeniedActorKey = keyPrefix + "admin-denied-db0";
             using (HttpResponseMessage adminToActor = await PostStateAsync(http, adminSidecar.HttpEndpoint, "statestore", adminDeniedActorKey, "hack").ConfigureAwait(true))
             {
-                adminToActor.IsSuccessStatusCode.ShouldBeFalse("eventstore-admin must be denied access to actor statestore.");
+                outcomes[$"{adminSidecar.AppId}.statestore.write.denied"] = await AssertStateDenialAsync(adminToActor, adminSidecar).ConfigureAwait(true);
             }
 
             redis.KeyExists(0, adminDeniedActorKey).ShouldBeFalse();
@@ -607,7 +641,7 @@ public sealed class RuntimeTopologyLiveDriftTests
             string adminDeniedTenantsKey = keyPrefix + "admin-denied-db2";
             using (HttpResponseMessage adminToTenants = await PostStateAsync(http, adminSidecar.HttpEndpoint, "tenants-statestore", adminDeniedTenantsKey, "hack").ConfigureAwait(true))
             {
-                adminToTenants.IsSuccessStatusCode.ShouldBeFalse("eventstore-admin must be denied access to tenants-statestore.");
+                outcomes[$"{adminSidecar.AppId}.tenants-statestore.write.denied"] = await AssertStateDenialAsync(adminToTenants, adminSidecar).ConfigureAwait(true);
             }
 
             redis.KeyExists(2, adminDeniedTenantsKey).ShouldBeFalse();
@@ -615,7 +649,7 @@ public sealed class RuntimeTopologyLiveDriftTests
             string tenantsDeniedOpsKey = keyPrefix + "tenants-denied-db1";
             using (HttpResponseMessage tenantsToOps = await PostStateAsync(http, tenantsSidecar.HttpEndpoint, "operational-statestore", tenantsDeniedOpsKey, "hack").ConfigureAwait(true))
             {
-                tenantsToOps.IsSuccessStatusCode.ShouldBeFalse("tenants must be denied access to operational-statestore.");
+                outcomes[$"{tenantsSidecar.AppId}.operational-statestore.write.denied"] = await AssertStateDenialAsync(tenantsToOps, tenantsSidecar).ConfigureAwait(true);
             }
 
             redis.KeyExists(1, tenantsDeniedOpsKey).ShouldBeFalse();
@@ -623,19 +657,32 @@ public sealed class RuntimeTopologyLiveDriftTests
             string sampleDeniedKey = keyPrefix + "sample-denied";
             using (HttpResponseMessage sampleToState = await PostStateAsync(http, sampleSidecar.HttpEndpoint, "statestore", sampleDeniedKey, "hack").ConfigureAwait(true))
             {
-                sampleToState.IsSuccessStatusCode.ShouldBeFalse("Isolated sample sidecar must be denied all state stores.");
+                outcomes[$"{sampleSidecar.AppId}.statestore.write.denied"] = await AssertStateDenialAsync(sampleToState, sampleSidecar).ConfigureAwait(true);
             }
 
             redis.KeyExists(0, sampleDeniedKey).ShouldBeFalse();
             redis.KeyExists(1, sampleDeniedKey).ShouldBeFalse();
             redis.KeyExists(2, sampleDeniedKey).ShouldBeFalse();
+            string[] ownerKeys = [actorKey, opsKey, tenantsKey, $"eventstore-test-subscriber||{proofKey}"];
+            for (int db = 0; db < ownerKeys.Length; db++)
+            {
+                string[] persisted = [.. redis.FindKeys(db, keyPrefix + "*"), .. redis.FindKeys(db, $"eventstore-test-subscriber||{keyPrefix}*")];
+                persisted.ShouldBe([ownerKeys[db]]);
+                outcomes[$"redis.db{db}.ownerWrites"] = persisted.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            outcomes["eventstore-admin.operational-statestore.sharedRead"] = (adminReadOps == "\"ops-shared\"").ToString();
+            EmitProbe("state", stateObservations, outcomes, [requiredSidecarToken]);
         }
         finally
         {
-            redis.DeleteKey(0, keyPrefix + "actor-db0");
-            redis.DeleteKey(1, keyPrefix + "ops-db1");
-            redis.DeleteKey(2, keyPrefix + "tenants-db2");
-            redis.DeleteKey(3, $"eventstore-test-subscriber||{keyPrefix}proof-db3");
+            for (int db = 0; db <= 3; db++)
+            {
+                foreach (string key in redis.FindKeys(db, keyPrefix + "*").Concat(redis.FindKeys(db, $"eventstore-test-subscriber||{keyPrefix}*")))
+                {
+                    redis.DeleteKey(db, key);
+                }
+            }
         }
     }
 
@@ -714,6 +761,28 @@ public sealed class RuntimeTopologyLiveDriftTests
                 runNs,
                 "[]");
 
+            // The strict receiver files must encode the exact local translations of the 5.17 grants.
+            TopologyProjection contract = CandidateContractTopologyProjector.ProjectRepositoryContracts();
+            VerifyPolicy(eventStoreAclPath, "eventstore", "accesscontrol");
+            VerifyPolicy(adminAclPath, "eventstore-admin", "accesscontrol-eventstore-admin");
+
+            void VerifyPolicy(string path, string receiver, string config)
+            {
+                var policy = DaprYamlTopologyParser.ParseAccessControl(
+                    StrictTopologyYamlLoader.LoadFile(path, "strict", receiver), "strict", receiver, Path.GetFileName(path));
+                policy.ConfigurationName.ShouldBe(config);
+                policy.TrustDomain.ShouldBe("public");
+                policy.DefaultAction.ShouldBe("deny");
+                policy.Rules.ShouldBe(contract.AclRules.Where(rule => rule.ReceiverAppId == receiver)
+                    .Select(rule => rule with
+                    {
+                        CallerAppId = $"{rule.CallerAppId}-{runId}",
+                        CallerNamespace = runNs,
+                        CallerTrustDomain = "public",
+                        ReceiverTrustDomain = "public",
+                    }), ignoreOrder: true);
+            }
+
             DirectoryInfo scopedOpsDir = scratch.CreateSubdirectory("ops-store");
             File.WriteAllText(
                 Path.Combine(scopedOpsDir.FullName, "operational-statestore.yaml"),
@@ -759,9 +828,11 @@ public sealed class RuntimeTopologyLiveDriftTests
             LiveSidecarObservation strictAdmin;
             List<string> denials = [];
 
-            void RecordDenial(HttpResponseMessage response)
+            async Task RecordDenialAsync(HttpResponseMessage response)
             {
                 response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+                string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+                IsPolicyDenial(body).ShouldBeTrue("Expected Dapr access-control policy denial.");
                 HttpRequestMessage request = response.RequestMessage!;
                 string caller = request.Headers.GetValues("x-caller-app-id").Single();
                 denials.Add($"{caller} {request.Method} {request.RequestUri!.AbsolutePath} HTTP {(int)response.StatusCode}");
@@ -804,31 +875,31 @@ public sealed class RuntimeTopologyLiveDriftTests
                 using (HttpResponseMessage wrongVerb = await InvokeAsync(http, tenantsApiCaller, denyEventStoreAppId, HttpMethod.Get, "api/v1/commands", AllowedTenant)
                     .ConfigureAwait(true))
                 {
-                    RecordDenial(wrongVerb);
+                    await RecordDenialAsync(wrongVerb).ConfigureAwait(true);
                 }
 
                 using (HttpResponseMessage wrongPath = await InvokeAsync(http, tenantsApiCaller, denyEventStoreAppId, HttpMethod.Post, "api/v1/commands/bound/workload", AllowedTenant)
                     .ConfigureAwait(true))
                 {
-                    RecordDenial(wrongPath);
+                    await RecordDenialAsync(wrongPath).ConfigureAwait(true);
                 }
 
                 using (HttpResponseMessage channelRoute = await InvokeAsync(http, tenantsApiCaller, denyEventStoreAppId, HttpMethod.Post, "actors/AggregateActor/id/method/m", AllowedTenant)
                     .ConfigureAwait(true))
                 {
-                    RecordDenial(channelRoute);
+                    await RecordDenialAsync(channelRoute).ConfigureAwait(true);
                 }
 
                 using (HttpResponseMessage wrongCaller = await InvokeAsync(http, adminSidecar, denyEventStoreAppId, HttpMethod.Post, "api/v1/commands", AllowedTenant)
                     .ConfigureAwait(true))
                 {
-                    RecordDenial(wrongCaller);
+                    await RecordDenialAsync(wrongCaller).ConfigureAwait(true);
                 }
 
                 using (HttpResponseMessage emptyPolicyReceiver = await InvokeAsync(http, tenantsApiCaller, adminAppId, HttpMethod.Get, "ready", AllowedTenant)
                     .ConfigureAwait(true))
                 {
-                    RecordDenial(emptyPolicyReceiver);
+                    await RecordDenialAsync(emptyPolicyReceiver).ConfigureAwait(true);
                 }
 
                 denyEventStoreReceiver.TotalProtectedAttempts.ShouldBe(0, "Sidecar ACL denials must never reach the receiving application.");
@@ -987,12 +1058,17 @@ public sealed class RuntimeTopologyLiveDriftTests
             LiveSidecarObservation liveEsObs = await eventStoreSidecar
                 .ObserveAsync(eventStoreReceiver, TestContext.Current.CancellationToken)
                 .ConfigureAwait(true);
+            strictOwner.InputDigests["accesscontrol.yaml"].ShouldBe(StrictTopologyYamlLoader.ComputeFileSha256Hex(eventStoreAclPath));
+            strictAdmin.InputDigests["accesscontrol.eventstore-admin.yaml"].ShouldBe(StrictTopologyYamlLoader.ComputeFileSha256Hex(adminAclPath));
             TopologyProjection mtlsUnprovenProj = LiveDaprTopologyHarness.ProjectLiveObservation("live-acl-invocation", liveEsObs) with
             {
                 SourceFileDigests = new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     [$"generated/{strictOwner.AppId}/accesscontrol.yaml"] = StrictTopologyYamlLoader.ComputeFileSha256Hex(eventStoreAclPath),
                     [$"generated/{strictAdmin.AppId}/accesscontrol.eventstore-admin.yaml"] = StrictTopologyYamlLoader.ComputeFileSha256Hex(adminAclPath),
+                    [$"mounted/acl/{liveEsObs.AppId}/accesscontrol.yaml"] = liveEsObs.InputDigests["accesscontrol.yaml"],
+                    [$"mounted/acl/{liveEsObs.AppId}/operational-statestore.yaml"] = liveEsObs.InputDigests["operational-statestore.yaml"],
+                    [$"mounted/acl/{liveEsObs.AppId}/resiliency.yaml"] = liveEsObs.InputDigests["resiliency.yaml"],
                 },
                 LaneStatuses =
                 [
@@ -1004,12 +1080,24 @@ public sealed class RuntimeTopologyLiveDriftTests
             (TopologyDriftEvidenceDocument aclEvidence, string aclEvidenceJson) = TopologyDriftEvidenceEmitter.BuildAndSanitize(
                 modelId: "hexalith-eventstore-story-5.8-live-acl",
                 daprRuntimeVersion: liveEsObs.RuntimeVersion,
-                projections: [mtlsUnprovenProj, CandidateContractTopologyProjector.ProjectRepositoryContracts(),
+                projections: [mtlsUnprovenProj, contract,
+                    LiveDaprTopologyHarness.ProjectLiveObservation("strict-owner", strictOwner),
+                    LiveDaprTopologyHarness.ProjectLiveObservation("strict-admin", strictAdmin),
                     DeployTemplateVariantProjector.ProjectVariantPair(), PlatformDescriptorTopologyProjector.ProjectPlatformDescriptor()],
                 comparisonResults: [],
                 liveObservations: [strictOwner, strictAdmin, liveEsObs],
                 knownSecrets: [channelToken],
-                knownTenantIds: [AllowedTenant, "tenant-other"]);
+                knownTenantIds: [AllowedTenant, "tenant-other"],
+                probeOutcomes: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["acl.sidecarDenials"] = $"{denials.Count}",
+                    ["acl.persistedInvocations"] = $"{redis.FindKeys(1, $"{keyPrefix}*").Count}",
+                    ["acl.deniedWrites"] = $"{redis.FindKeys(1, $"{keyPrefix}*").Count - persistedBeforeDenials}",
+                    ["acl.missingChannelToken"] = $"{eventStoreReceiver.RejectedUnauthorizedCount}",
+                    ["acl.operationRejections"] = $"{eventStoreReceiver.RejectedForbiddenOperationCount}",
+                    ["acl.callerRejections"] = $"{eventStoreReceiver.RejectedForbiddenCallerCount}",
+                    ["acl.tenantRejections"] = $"{eventStoreReceiver.RejectedForbiddenTenantCount}",
+                });
 
             aclEvidence.LiveObservations.Select(static o => o.AppId).ShouldBe([denyEventStoreAppId, adminAppId, eventStoreAppId]);
             aclEvidence.InputFileSha256Digests.Keys.Count(static k => k.StartsWith("generated/", StringComparison.Ordinal)).ShouldBe(2);
@@ -1021,8 +1109,11 @@ public sealed class RuntimeTopologyLiveDriftTests
         }
         finally
         {
-            redis.DeleteKey(1, $"{keyPrefix}invoked-1");
-            redis.DeleteKey(1, $"{keyPrefix}invoked-2");
+            foreach (string key in redis.FindKeys(1, $"{keyPrefix}invoked-*"))
+            {
+                redis.DeleteKey(1, key);
+            }
+
             if (scratch.Exists)
             {
                 scratch.Delete(recursive: true);
@@ -1085,10 +1176,13 @@ public sealed class RuntimeTopologyLiveDriftTests
                 subscriptions: [liveSub, liveSub with { Name = "denied", Topic = unauthorizedTopic, DeadLetterTopic = null }],
                 onAcceptedRequestAsync: async (_, _, body, ct) =>
                 {
-                    if (subscriberSidecarRef is not null && ReadDeliveryId(body) == runId)
+                    if (subscriberSidecarRef is not null)
                     {
-                        using HttpResponseMessage writeResp = await PostStateAsync(http, subscriberSidecarRef.HttpEndpoint, "subscriber-proof-state", markerKey, $"received:{runId}", cancellationToken: ct)
+                        string delivery = ReadDeliveryId(body) ?? "missing";
+                        string effect = delivery == runId ? markerKey : markerKey + ":unexpected";
+                        using HttpResponseMessage writeResp = await PostStateAsync(http, subscriberSidecarRef.HttpEndpoint, "subscriber-proof-state", effect, $"received:{delivery}", cancellationToken: ct)
                             .ConfigureAwait(false);
+                        writeResp.EnsureSuccessStatusCode();
                     }
                 });
 
@@ -1128,17 +1222,16 @@ public sealed class RuntimeTopologyLiveDriftTests
                 cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true);
 
             LiveSidecarObservation subObs = await subscriberSidecar
-                .ObserveAsync(subscriberApp, TestContext.Current.CancellationToken)
+                .ObserveAsync(subscriberApp, TestContext.Current.CancellationToken, expectedSubscriptions: 2)
                 .ConfigureAwait(true);
-            subObs.LoadedSubscriptions.ShouldContain(s =>
-                s.PubSubName == "pubsub"
-                && s.Topic == allowedTopic
-                && s.Route == "/domain-events"
-                && s.DeadLetterTopic == deadLetterTopic);
+            // Metadata reports both requests, including the one subsequently denied by topic scopes.
+            subObs.AppHealthEndpointVerified.ShouldBeTrue();
+            subObs.LoadedSubscriptions.Count.ShouldBe(2);
+            AssertSubscription(subObs, liveSub);
+            AssertSubscription(subObs, liveSub with { Topic = unauthorizedTopic, DeadLetterTopic = null });
 
-            string[] denialLogs = subscriberSidecar.GetLogsSnapshot().Split('\n')
-                .Where(line => line.Contains(unauthorizedTopic, StringComparison.Ordinal)).ToArray();
-            denialLogs.ShouldContain(line => line.Contains("not allowed", StringComparison.OrdinalIgnoreCase), string.Join(",", denialLogs));
+            await WaitUntilAsync(() => HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), 0, unauthorizedTopic),
+                TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken).ConfigureAwait(true);
 
             long dlqLengthBefore = redis.GetStreamLength(0, deadLetterTopic);
 
@@ -1164,12 +1257,13 @@ public sealed class RuntimeTopologyLiveDriftTests
             // 2. POISON callback -> dropped by subscriber (zero extra live-handler write) AND subscriber's
             //    empty publishingScopes (`eventstore-test-subscriber=`) prevents unauthorized subscriber DLQ publish.
             int acceptedBeforePoison = subscriberApp.AcceptedEntries.Count;
+            int poisonLogStart = subscriberSidecar.GetLogsSnapshot().Length;
             using (HttpResponseMessage publishPoison = await PublishAsync(
                 http,
                 publisherSidecar.HttpEndpoint,
                 "pubsub",
                 allowedTopic,
-                $$$"""{"runId":"{{{runId}}}","tenant":"tenant-a","poison":true}""")
+                $$$"""{"runId":"poison-{{{runId}}}","tenant":"tenant-a","poison":true}""")
                 .ConfigureAwait(true))
             {
                 publishPoison.IsSuccessStatusCode.ShouldBeTrue();
@@ -1182,35 +1276,26 @@ public sealed class RuntimeTopologyLiveDriftTests
 
             // Wait for daprd to process the DROP response and emit sidecar publishingScopes denial evidence
             // when attempting to forward the dropped message to deadLetterTopic.
-            await WaitUntilAsync(
-                () =>
-                {
-                    string logs = subscriberSidecar.GetLogsSnapshot();
-                    return logs.Contains(deadLetterTopic, StringComparison.Ordinal)
-                        && (logs.Contains("not allowed", StringComparison.OrdinalIgnoreCase)
-                            || logs.Contains("error sending message to dead letter", StringComparison.OrdinalIgnoreCase)
-                            || logs.Contains("forbidden", StringComparison.OrdinalIgnoreCase));
-                },
-                TimeSpan.FromSeconds(10),
-                TestContext.Current.CancellationToken).ConfigureAwait(true);
-
-            string subscriberLogsAfterPoison = subscriberSidecar.GetLogsSnapshot();
-            subscriberLogsAfterPoison.ShouldContain(deadLetterTopic);
+            await WaitUntilAsync(() => HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), poisonLogStart, deadLetterTopic),
+                TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken).ConfigureAwait(true);
             subscriberApp.PoisonDroppedCount.ShouldBeGreaterThan(0);
             subscriberApp.AcceptedEntries.Count.ShouldBe(acceptedBeforePoison, "Poison delivery must not execute live handler side effects.");
+            redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}:unexpected").ShouldBeFalse();
             redis.GetStreamLength(0, deadLetterTopic).ShouldBe(dlqLengthBefore, "Subscriber with empty publishingScopes must not publish to dead-letter stream.");
 
+            int rejectedBefore = subscriberApp.RejectedForbiddenTenantCount;
             using (HttpResponseMessage wrongTenant = await PublishAsync(
                 http, publisherSidecar.HttpEndpoint, "pubsub", allowedTopic,
-                JsonSerializer.Serialize(new { runId, tenant = "tenant-b", note = "tenant-a" })).ConfigureAwait(true))
+                JsonSerializer.Serialize(new { runId = "wrong-" + runId, tenant = "tenant-b", note = "tenant-a" })).ConfigureAwait(true))
             {
                 wrongTenant.IsSuccessStatusCode.ShouldBeTrue();
             }
 
-            await WaitUntilAsync(() => subscriberApp.RejectedForbiddenTenantCount == 1,
+            await WaitUntilAsync(() => subscriberApp.RejectedForbiddenTenantCount > rejectedBefore,
                 TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken).ConfigureAwait(true);
             subscriberApp.AcceptedEntries.Count.ShouldBe(acceptedBeforePoison);
             redis.ReadDaprStateValue(3, $"eventstore-test-subscriber||{markerKey}").ShouldBe($"\"received:{runId}\"");
+            redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}:unexpected").ShouldBeFalse();
             redis.GetStreamLength(0, deadLetterTopic).ShouldBe(dlqLengthBefore);
 
             // 2b. PRODUCER dead-letter publication by eventstore -> ops-monitor /deadletter-events callback + Redis stream!
@@ -1245,12 +1330,11 @@ public sealed class RuntimeTopologyLiveDriftTests
 
             // Await ops-monitor subscription registration before publishing to avoid Redis Streams '$' consumer-group race.
             LiveSidecarObservation opsObs = await opsMonitorSidecar
-                .ObserveAsync(opsMonitorApp, TestContext.Current.CancellationToken)
+                .ObserveAsync(opsMonitorApp, TestContext.Current.CancellationToken, expectedSubscriptions: 1)
                 .ConfigureAwait(true);
-            opsObs.LoadedSubscriptions.ShouldContain(s =>
-                s.PubSubName == "pubsub"
-                && s.Topic == opsMonitorDlqTopic
-                && s.Route == "/deadletter-events");
+            opsObs.AppHealthEndpointVerified.ShouldBeTrue();
+            opsObs.LoadedSubscriptions.Count.ShouldBe(1);
+            AssertSubscription(opsObs, opsDlqSub);
 
             using (HttpResponseMessage publishProducerDlq = await PublishAsync(
                 http,
@@ -1275,6 +1359,7 @@ public sealed class RuntimeTopologyLiveDriftTests
             opsMonitorApp.AcceptedEntries.ShouldBeEmpty();
             opsMonitorApp.DeadLetterEntries.Count.ShouldBe(1);
 
+            Dictionary<string, string> outcomes = new(StringComparer.Ordinal);
             // 3. DENIED publish by subscriber (publishingScopes: eventstore-test-subscriber=) -> 403 Forbidden + zero stream write!
             long liveStreamBeforeDeniedPub = redis.GetStreamLength(0, allowedTopic);
             using (HttpResponseMessage subscriberPublishDenied = await PublishAsync(
@@ -1285,7 +1370,7 @@ public sealed class RuntimeTopologyLiveDriftTests
                 $$$"""{"runId":"{{{runId}}}","from":"unauthorized-subscriber"}""")
                 .ConfigureAwait(true))
             {
-                subscriberPublishDenied.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+                outcomes["subscriberPublishDenied"] = await AssertBrokerDenialAsync(subscriberPublishDenied, "ERR_PUBSUB_FORBIDDEN", HttpStatusCode.Forbidden).ConfigureAwait(true);
             }
 
             redis.GetStreamLength(0, allowedTopic).ShouldBe(liveStreamBeforeDeniedPub);
@@ -1299,7 +1384,7 @@ public sealed class RuntimeTopologyLiveDriftTests
                 $$$"""{"runId":"{{{runId}}}","from":"isolated-sample"}""")
                 .ConfigureAwait(true))
             {
-                samplePublishDenied.IsSuccessStatusCode.ShouldBeFalse();
+                outcomes["samplePublishDenied"] = await AssertBrokerDenialAsync(samplePublishDenied, "ERR_PUBSUB_NOT_FOUND", HttpStatusCode.NotFound).ConfigureAwait(true);
             }
 
             redis.GetStreamLength(0, allowedTopic).ShouldBe(liveStreamBeforeDeniedPub);
@@ -1329,11 +1414,96 @@ public sealed class RuntimeTopologyLiveDriftTests
             subscriberApp.AcceptedEntries.Count.ShouldBe(acceptedBeforePoison);
             opsMonitorApp.DeadLetterEntries.Count.ShouldBe(1);
             redis.ReadDaprStateValue(3, $"eventstore-test-subscriber||{markerKey}").ShouldBe(JsonSerializer.Serialize($"received:{runId}"));
+            redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}:unexpected").ShouldBeFalse();
+            outcomes["live.acceptedCallbacks"] = $"{subscriberApp.AcceptedEntries.Count}";
+            outcomes["live.streamEntries"] = $"{redis.GetStreamLength(0, allowedTopic)}";
+            outcomes["live.persisted"] = redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}").ToString();
+            outcomes["denied.persisted"] = redis.KeyExists(3, $"eventstore-test-subscriber||{markerKey}:unexpected").ToString();
+            outcomes["wrongTenant.rejections"] = $"{subscriberApp.RejectedForbiddenTenantCount - rejectedBefore}";
+            outcomes["poison.drops"] = $"{subscriberApp.PoisonDroppedCount}";
+            outcomes["poison.forwardDenied"] = HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), poisonLogStart, deadLetterTopic).ToString();
+            outcomes["poison.forwarded"] = $"{redis.GetStreamLength(0, deadLetterTopic) - dlqLengthBefore}";
+            outcomes["producer.deadLetters"] = $"{redis.GetStreamLength(0, opsMonitorDlqTopic) - opsDlqBefore}";
+            outcomes["producer.deadLetterCallbacks"] = $"{opsMonitorApp.DeadLetterEntries.Count}";
+            outcomes["unauthorized.subscriptionDenied"] = HasTopicDenial(subscriberSidecar.GetLogsSnapshot(), 0, unauthorizedTopic).ToString();
+            outcomes["unauthorized.callbacks"] = $"{subscriberApp.ReceivedBodies.Count(body => ReadTopic(body) == unauthorizedTopic)}";
+            outcomes["denied.streamWrites"] = $"{redis.GetStreamLength(0, allowedTopic) - liveStreamBeforeDeniedPub}";
+            EmitProbe("broker",
+                [subObs, opsObs,
+                    await publisherSidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true),
+                    await isolatedSampleSidecar.ObserveAsync(cancellationToken: TestContext.Current.CancellationToken).ConfigureAwait(true)],
+                outcomes, [channelToken]);
         }
         finally
         {
             redis.DeleteKey(3, $"eventstore-test-subscriber||{markerKey}");
+            redis.DeleteKey(3, $"eventstore-test-subscriber||{markerKey}:unexpected");
         }
+    }
+
+    private static void AssertSubscription(LiveSidecarObservation observation, SubscriptionTopologyEntry expected)
+    {
+        SubscriptionTopologyEntry actual = observation.LoadedSubscriptions.Single(s => s.Topic == expected.Topic);
+        actual.Scopes.ShouldBe(expected.Scopes);
+        actual.ShouldBe(expected with { Name = $"{expected.PubSubName}:{expected.Topic}", Scopes = actual.Scopes });
+    }
+
+    private static void EmitProbe(string probe, LiveSidecarObservation[] observations, IReadOnlyDictionary<string, string> outcomes, string[] secrets)
+    {
+        List<TopologyProjection> projections = [CandidateContractTopologyProjector.ProjectRepositoryContracts()];
+        foreach (LiveSidecarObservation observation in observations)
+        {
+            observation.RuntimeVersion.ShouldBe("1.19.3");
+            TopologyProjection mapping = LiveDaprTopologyHarness.ProjectLiveObservation($"live-{probe}-{observation.AppId}", observation);
+            Dictionary<string, string> digests = observation.InputDigests.ToDictionary(
+                pair => $"mounted/{probe}/{observation.AppId}/{pair.Key}", static pair => pair.Value, StringComparer.Ordinal);
+            projections.Add(mapping with { SourceFileDigests = digests });
+        }
+
+        (TopologyDriftEvidenceDocument evidence, string json) = TopologyDriftEvidenceEmitter.BuildAndSanitize(
+            $"hexalith-eventstore-story-5.8-live-{probe}", observations[0].RuntimeVersion, projections, [], observations,
+            knownSecrets: secrets, probeOutcomes: outcomes);
+        evidence.ProbeOutcomes.Count.ShouldBe(outcomes.Count);
+        evidence.LiveObservations.Count.ShouldBe(observations.Length);
+        evidence.ContentSha256.ShouldBe(TopologyDriftEvidenceEmitter.ComputeContentSha256(evidence));
+        if (probe == "broker")
+        {
+            evidence.InputFileSha256Digests.ShouldContainKey("mounted/broker/eventstore-test-subscriber/pubsub.yaml");
+        }
+
+        _ = TopologyDriftEvidenceEmitter.TryWriteOptInEvidence(evidence, json);
+    }
+
+    /// <summary>Requires the same post-action line to identify both the exact topic and the denial.</summary>
+    internal static bool HasTopicDenial(string logs, int start, string topic)
+        => logs[start..].Split('\n').Any(line => line.Contains("not allowed", StringComparison.OrdinalIgnoreCase)
+            && line.Split([' ', '\t', '"', '\'', '\\', ':', ',', '[', ']', '(', ')', '='], StringSplitOptions.RemoveEmptyEntries)
+                .Contains(topic, StringComparer.Ordinal));
+
+    private static async Task<string> AssertBrokerDenialAsync(HttpResponseMessage response, string code, HttpStatusCode status)
+    {
+        string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+        response.StatusCode.ShouldBe(status, body);
+        using JsonDocument error = JsonDocument.Parse(body);
+        error.RootElement.GetProperty("errorCode").GetString().ShouldBe(code, body);
+        return $"HTTP {(int)response.StatusCode} {code}";
+    }
+
+    private static async Task<string> AssertStateDenialAsync(HttpResponseMessage response, LiveDaprSidecarHandle sidecar)
+    {
+        if (sidecar.DaprApiToken is not null)
+        {
+            response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            return response.StatusCode.ToString();
+        }
+
+        string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+        bool isolated = sidecar.AppId == "sample";
+        response.StatusCode.ShouldBe(isolated ? HttpStatusCode.InternalServerError : HttpStatusCode.BadRequest, body);
+        using JsonDocument error = JsonDocument.Parse(body);
+        string code = error.RootElement.GetProperty("errorCode").GetString()!;
+        code.ShouldBe(isolated ? "ERR_STATE_STORE_NOT_CONFIGURED" : "ERR_STATE_STORE_NOT_FOUND");
+        return $"HTTP {(int)response.StatusCode} {code}";
     }
 
     private static string? ReadTopic(string body)
@@ -1376,7 +1546,7 @@ public sealed class RuntimeTopologyLiveDriftTests
         if (!string.IsNullOrWhiteSpace(workload.ReceivingSidecarConfigFile))
         {
             expectedArgs.Add("--config");
-            expectedArgs.Add(workload.ReceivingSidecarConfigFile);
+            expectedArgs.Add(Path.Combine(LiveDaprTopologyHarness.GetAppHostDaprComponentsRoot(), workload.ReceivingSidecarConfigFile));
         }
 
         bool expectsResiliency = workload.MountedResourceFiles.Contains("resiliency.yaml", StringComparer.Ordinal);
@@ -1396,6 +1566,8 @@ public sealed class RuntimeTopologyLiveDriftTests
             Workloads = [expected.Workloads.Single() with
             {
                 DaprHttpPort = allocatedPort,
+                ReceivingPolicySha256 = workload.ReceivingSidecarConfigFile is { } config
+                    ? appHostRun.SourceFileDigests[$"src/Hexalith.EventStore.AppHost/DaprComponents/{config}"] : null,
                 PlacementHostAddress = string.Empty,
                 SchedulerHostAddress = string.Empty,
                 MountedResourceFiles = workload.MountedResourceFiles,
@@ -1458,6 +1630,10 @@ public sealed class RuntimeTopologyLiveDriftTests
         return await client.SendAsync(request, TestContext.Current.CancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Identifies the Dapr policy denial without storing the response body.</summary>
+    internal static bool IsPolicyDenial(string body)
+        => body.Contains("access control policy has denied access", StringComparison.OrdinalIgnoreCase);
+
     private static async Task WaitForSidecarDenyAclAsync(
         HttpClient client,
         string callerEndpoint,
@@ -1476,9 +1652,8 @@ public sealed class RuntimeTopologyLiveDriftTests
                     .GetAsync($"{callerEndpoint}/v1.0/invoke/{targetAppId}/method/{trimmedPath}", cancellationToken)
                     .ConfigureAwait(false);
                 string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                lastObservation = $"HTTP {(int)response.StatusCode}: {body}";
-                if (response.StatusCode == HttpStatusCode.Forbidden
-                    && body.Contains("access control policy has denied access", StringComparison.OrdinalIgnoreCase))
+                lastObservation = $"HTTP {(int)response.StatusCode}";
+                if (response.StatusCode == HttpStatusCode.Forbidden && IsPolicyDenial(body))
                 {
                     return;
                 }

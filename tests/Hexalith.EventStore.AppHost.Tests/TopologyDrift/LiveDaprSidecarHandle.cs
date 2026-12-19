@@ -13,6 +13,7 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
     private readonly Process _process;
     private readonly StringBuilder _logs;
     private readonly object _logLock;
+    private readonly IReadOnlyDictionary<string, string> _inputDigests;
 
     /// <summary>
     /// Initializes a live sidecar handle around a started <c>daprd</c> process.
@@ -24,6 +25,7 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
     /// <param name="process">The running <c>daprd</c> process.</param>
     /// <param name="logs">The shared log buffer.</param>
     /// <param name="logLock">Synchronization lock protecting <paramref name="logs"/>.</param>
+    /// <param name="inputDigests">Digests captured immediately before launching the sidecar.</param>
     public LiveDaprSidecarHandle(
         string appId,
         int httpPort,
@@ -31,8 +33,10 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
         string? daprApiToken,
         Process process,
         StringBuilder logs,
-        object logLock)
+        object logLock,
+        IReadOnlyDictionary<string, string> inputDigests)
     {
+        _inputDigests = inputDigests;
         AppId = appId;
         HttpPort = httpPort;
         HttpEndpoint = $"http://127.0.0.1:{httpPort}";
@@ -86,20 +90,18 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
     /// </summary>
     /// <param name="appEndpoint">Optional probe HTTP endpoint to confirm live <c>/alive</c> probes.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="expectedSubscriptions">Wait for this many discovered subscriptions before returning the full inventory.</param>
     /// <returns>The verified <see cref="LiveSidecarObservation"/>.</returns>
     public async Task<LiveSidecarObservation> ObserveAsync(
         TopologyProbeHttpEndpoint? appEndpoint = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int expectedSubscriptions = 0)
     {
         using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(5) };
         if (!string.IsNullOrEmpty(DaprApiToken))
         {
             client.DefaultRequestHeaders.Add("dapr-api-token", DaprApiToken);
         }
-
-        string metadataJson = await client.GetStringAsync($"{HttpEndpoint}/v1.0/metadata", cancellationToken).ConfigureAwait(false);
-        using JsonDocument doc = JsonDocument.Parse(metadataJson);
-        JsonElement root = doc.RootElement;
 
         bool healthVerified = false;
         if (appEndpoint is not null)
@@ -114,10 +116,29 @@ internal sealed class LiveDaprSidecarHandle : IAsyncDisposable
             healthVerified = healthz.IsSuccessStatusCode && appEndpoint.AliveProbeCount > 0;
         }
 
-        string rawLogs = GetLogsSnapshot();
-        bool resiliencyLoaded = rawLogs.Contains("Loading Resiliency configuration: resiliency", StringComparison.OrdinalIgnoreCase);
+        DateTimeOffset registrationDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        LiveSidecarObservation observation;
+        while (true)
+        {
+            string metadataJson = await client.GetStringAsync($"{HttpEndpoint}/v1.0/metadata", cancellationToken).ConfigureAwait(false);
+            using JsonDocument doc = JsonDocument.Parse(metadataJson);
+            bool resiliencyLoaded = GetLogsSnapshot().Contains("Loading Resiliency configuration: resiliency", StringComparison.OrdinalIgnoreCase);
+            observation = ParseMetadata(doc.RootElement, EffectiveArgs, healthVerified, resiliencyLoaded);
+            if (observation.LoadedSubscriptions.Count >= expectedSubscriptions || DateTimeOffset.UtcNow >= registrationDeadline)
+            {
+                break;
+            }
 
-        return ParseMetadata(root, EffectiveArgs, healthVerified, resiliencyLoaded);
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+
+        IReadOnlyDictionary<string, string> current = LiveDaprTopologyHarness.CaptureInputDigests(EffectiveArgs);
+        if (!_inputDigests.SequenceEqual(current))
+        {
+            throw new InvalidDataException($"source=live, resource={AppId}, field=inputDigests, expected={string.Join(",", _inputDigests)}, observed={string.Join(",", current)}");
+        }
+
+        return observation with { InputDigests = _inputDigests };
     }
 
     /// <summary>Decodes a single, unambiguous sidecar metadata snapshot.</summary>

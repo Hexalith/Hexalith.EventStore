@@ -12,7 +12,7 @@ review: quick
 review_source: pinned
 lenses_ran:
   - quick
-review_loop_iteration: 1
+review_loop_iteration: 2
 context:
   - docs/architecture/candidates/eventstore-admin-activity.yaml
   - docs/architecture/candidates/eventstore-postgresql-state-stores.yaml
@@ -75,6 +75,8 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
+- [x] In `tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/`, address the December 19 patch list and follow-up triage. In the comparator and parsers pin subscription details, route grants, channel exclusions, descriptor fields, staged inputs and emitted arguments. Pin the expected overlay independently and bound the whole discrepancy set. Test each rejected mutation.
+- [x] In the same directory verify receiving policy content, mounted scope denials, token and sidecar error identities, distinct delivery effects, scoped cleanup and post-action log evidence. Retain sanitized per-probe observations and digests, including state and broker outcomes. Distinguish parsing from parity. Repeat all verification commands.
 - [x] In `tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/`, project the synthetic 5.18 overlay on 5.16/5.17 separately from the original projection. Compare it with independent exact expectations. Exercise both literal GETs, distinct authorities, channel, deadlines, default deny, zero retries and blocked handoff. Reject legacy state, defaults, inherited DB access, new grants, callbacks/subscriptions and orphaned policy targets. Track AppHost Compatibility explicitly, including the run-only endpoint without recording endpoint values. Keep discrepancies with publish, provider templates and Platform visible and non-waivable. No final hosted render is available.
 - [x] In the same directory, correct the specific projection, comparison, live probe and evidence omissions in the 5.18 replay triage below with focused regression tests. Keep all existing tests. Use only fixture-owned Redis data. Verify lawful owner writes, scoped reads, domain-event/Direct and independent dead-letter behavior and no protected effects on denials to the extent supported locally. Keep unobserved behavior Unproven.
 - [x] Rerun the topology namespace, full AppHost suite and the four Server classes against the revised source. Keep hosted comparison in review pending the approved 5.7 handoff. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
@@ -100,7 +102,7 @@ context:
 
 ## Review Status
 
-The 5.18 replay is ready for review. The separate InvocationOnly model admits only the two scoped Admin GETs and preserves the 5.16/5.17 inputs. Local run and publish retain Compatibility. Only run binds the owner endpoint. The replay reports differences from the legacy sources without applying exceptions.
+The 5.18 replay and December 19 corrections are ready for review. The separate InvocationOnly model admits only the two scoped Admin GETs and preserves the 5.16/5.17 inputs. Local run and publish retain Compatibility. Only run binds the owner endpoint. The replay reports differences from the legacy sources without applying exceptions.
 
 The [original topology suite](https://github.com/Hexalith/Hexalith.EventStore/pull/452) is on main. The new comparison is local. The Platform descriptor declares only the gateway. The provider templates still give Admin state access. The final Platform render and hosted readbacks depend on 5.7. Phase B remains `BLOCKED_NOT_FOR_EXECUTION`.
 
@@ -112,7 +114,44 @@ On fresh `origin/main` at `4185df4de65c048508501268cdf72fc3368fc698`, the AppHos
 
 The 5.18 handoff exposed a gap in the original comparison plan. Preserve the baseline projections, negative cases and local Dapr results. Add a separate review projection and the missing independent comparisons below. Do not reinterpret local Compatibility or an earlier synthetic Platform descriptor as hosted proof. The original implementation is already on main. Apply corrections in place and preserve unrelated work.
 
+The December 19 quick review found that the replay could accept extra grants and report unmeasured results. Correct the existing merged suite in place. KEEP all existing independent cases, fixture isolation, explicit Unproven limitations and separate baseline and overlay. Preserve concurrent 5.7 work.
+
 ## Review Triage Log
+
+### December 19 verification review (quick)
+
+| Finding | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| Sample ACL | high | defer | Carried from the non-Admin waiver review. DEP-014 and DEP-033 match the extra sample workload and route by key, so a change of receiver default remains invisible. |
+| Descriptor bindings | high | patch | The new reference checks only cover paths. Non-secret store and caller mappings and the workload audience, claims and principal flag are present in the manifest but omitted from validation. |
+| Inventory coverage | high | defer | The merged version reader predates the Admin replay. It reads four bound versions and leaves the actor state matrix, including reader and owner declarations, outside semantic comparison. |
+| Owner address | high | patch | The new presence check accepts a different host or port despite the explicit owner sidecar port in the model. |
+| Identity waiver | high | patch | A same-route namespace or trust change has no added rule finding. A production exception can therefore hide an authority change. |
+| ACL provenance | medium | patch | RecordDenial accepts HTTP 403 by itself. Only the initial probe confirms the policy message. |
+| Stale observation | medium | patch | Metadata is read before waiting for the health callback. The returned subscription snapshot can predate readiness. |
+| Direct claim | medium | patch | A default options instance exercises the validator but cannot establish configured transport for the running model. |
+| Workload principals | high | patch | The template copies the provider principal into workload references, so an opaque authType evades component and finding redaction. |
+
+### December 19 replay follow-up (quick)
+
+| Finding | Verdict | Route | Evidence |
+| --- | --- | --- | --- |
+| Subscription waiver | high | bad_plan | DEP-053 matches a route key alone. The extra subscription exits before scope, payload, name and dead-letter checks. The parser drops conditional rules. |
+| Admin wildcard | high | patch | The synthetic rule suppresses the addition when a field differs, letting a publish field waiver hide the grant. |
+| Rendered arguments | high | bad_plan | Run rendering overwrites duplicate app IDs and falls back to model config on ambiguous or missing flags. |
+| Staged inputs | medium | bad_plan | AppHost hashes the source directory separately from parsed files and reconstructs keys from names. Verify selected files against configured paths. |
+| Descriptor | high | bad_plan | Activation, roles, paths, profile, callers and unsubscribed producer topics bypass the current gateway projection. |
+| Channel-only GETs | high | patch | Base validation runs before the two GETs are appended. Neither is checked against the channel-only paths. |
+| Replay oracle | high | bad_plan | Copying the review and checking selected differences allows changed inherited health or additional grants. |
+| Empty endpoint | medium | patch | ContainsKey accepts a blank configuration value. |
+| Live receiving policy | high | bad_plan | Launch validation reuses the supplied path and runtime mapping retains only its basename. |
+| State denials | high | bad_plan | Missing mounts and arbitrary unsuccessful reads cannot establish enforcement of scopes or token requirements. |
+| Poison and subscription logs | high | patch | The initial snapshot can race log callbacks and its denial can satisfy the unrelated poison predicate. |
+| Wrong tenant | high | patch | The marker is identical across requests and equality to one misses repeated rejections. |
+| Tenant topics | high | bad_plan | The sample counter topic appears in both evidence inputs and is absent from both tenant lists. Unknown tenant prefixes also survive. |
+| Provider findings | high | patch | The emitter replaces metadata in components alone. Both finding lists contain original values. |
+| Lane claims | medium | bad_plan | Parsing marks template and descriptor comparisons verified even when the ACL writer supplies no comparisons. |
+| Persisted evidence | medium | bad_plan | Neither writer runs in the state or broker probes, omitting persisted outcomes and the bound broker digest. |
 
 The following two tables record findings before correction. All 22 were addressed in the local replay. No findings were deferred. Hosted qualification remains separate.
 
@@ -190,13 +229,21 @@ Verdict counts: `high: 4`, `medium: 3`, `low: 0`, `false: 0`, `maybe-false: 0`.
 
 ## Verification
 
+### December 19 local corrections
+
+The topology suite addresses all 20 original patches and all seven patches from the verification review. The seven previous deferrals remain open, including the sample ACL waiver. The actor state inventory comparison is a further deferral. The commands under Invocation-only Admin replay ran in a disposable copy based on `0ab83bead5b86e43d244833d93853f88331ee94d` with the uncommitted workspace changes. All 38 topology C# files matched the workspace. Both Release builds had 0 warnings and 0 errors. The topology namespace passed 251 tests including 66 additional cases. The full AppHost suite passed 740 tests including those 251. The four Server classes passed 182 tests. All reported 0 errors, failures, skipped or unrun tests. The whitespace and tracked-file checks passed (10,190 files).
+
+The matrix ran through DeterministicTopologyDriftTests, AdminActivityReplayTests, AdversarialTopologyDriftTests, ReplayRegressionTests, ProviderVariantParityTests, RuntimeTopologyLiveDriftTests (including both missing prerequisites) and TopologyDriftEvidenceSanitizationTests. The local Dapr 1.19.3 and Redis runs used `HEXALITH_TOPOLOGY_DRIFT_EVIDENCE_DIR` outside the checkout. The four documents covered metadata, state, invocation and broker delivery. Their hashes recomputed independently. The 41 outcomes included one owner write per database, zero denied invocation writes, zero unauthorized callbacks, zero poison forwards and one producer dead-letter callback. The isolated broker denial returned HTTP 404 with `ERR_PUBSUB_NOT_FOUND`. The test now distinguishes it from the publisher scope denial (HTTP 403).
+
+These results cover the local replay only. The exact hosted render, replacement and sidecar readbacks remain Unproven pending 5.7. No CI or maintainer approval is claimed.
+
 ### Invocation-only Admin replay
 
 On 2026-12-18 the revised source based on `4eea72479d8f2a6dc01e16691d20e817ced8960b` passed the commands below in a fresh `run-with-temp` clone. Both Release builds had zero warnings and errors. The full AppHost suite passed 674 tests, including all 185 topology tests. The four Server classes passed 182 tests. Neither suite had failures or skips. All 38 topology source files matched the verified copy by SHA-256. The tracked-file and whitespace checks passed.
 
 The local Dapr 1.19.3 and Redis probes verified scoped state reads and writes, denied invocations, a refused subscription, wrong-tenant delivery rejection and independent dead-letter handling. The opt-in evidence included both strict receiver observations, generated policy digests and five denials. Tests checked redaction and hashes before writing to disposable storage.
 
-Direct transport selection was verified locally. Actor and SignalR delivery, authenticated SPIFFE caller grants, hosted Admin activity and provider runtimes remain **Unproven**. Repeat the comparison against the approved Platform render, cold boot, replacement and runtime observations when 5.7 supplies them. The original review remains open.
+The local check covered the Direct default and validator. The December 19 replay also checks gateway transport overrides emitted by AppHost. Actor and SignalR delivery, authenticated SPIFFE caller grants, hosted Admin activity and provider runtimes remain **Unproven**. Repeat the comparison against the approved Platform render, cold boot, replacement and runtime observations when 5.7 supplies them. The original review remains open.
 
 **Commands:**
 - `dotnet build tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj -c Release -m:1` -- expected: 0 warnings, 0 errors.
@@ -216,49 +263,49 @@ Direct transport selection was verified locally. Actor and SignalR delivery, aut
 
 ### 2026-12-19
 
-**Code review complete.** 0 `decision-needed`, 20 `patch`, 7 `defer`, 3 rejected.
+**Original code review complete.** 0 `decision-needed`, 20 `patch`, 7 `defer`, 3 rejected.
 
 Reviewed the 24 files in `a75b97a23` covering the invocation-only Admin replay. All four reviewers reported. An isolated .NET probe reproduced eight comparison, parsing and evidence issues. This review did not rerun the live Dapr or hosted suites. Story 5.7 still owns hosted parity.
 
-- [ ] [Review][Patch] A publish waiver can hide an added Admin wildcard [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:725]
+- [x] [Review][Patch] A publish waiver can hide an added Admin wildcard [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:725]
   In the isolated comparison the added GET wildcard passed with one trust-domain waiver and zero outstanding findings.
-- [ ] [Review][Patch] Comparison findings preserve opaque provider values [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftEvidenceEmitter.cs:96]
+- [x] [Review][Patch] Comparison findings preserve opaque provider values [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftEvidenceEmitter.cs:96]
   An opaque fixture value survived in the sealed JSON. CompareDictionary copies the original values and the sanitizer treats them as ordinary strings.
-- [ ] [Review][Patch] New Admin GETs escape channel-only validation [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReviewProjector.cs:107]
+- [x] [Review][Patch] New Admin GETs escape channel-only validation [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReviewProjector.cs:107]
   Adding the readiness GET to channelOnly.subscriptionCallbacks still yielded an identical review. The contradictory grant survives the overlay.
-- [ ] [Review][Patch] Descriptor discards activation flags and Admin profile [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:116]
+- [x] [Review][Patch] Descriptor discards activation flags and Admin profile [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/PlatformDescriptorTopologyProjector.cs:116]
   Setting enabled to false still compared equal in the isolated probe. Neither the activation flags nor non-path Admin profile feed the projection.
-- [ ] [Review][Patch] Live comparison accepts a different receiving policy with the same filename [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/LiveDaprTopologyHarness.cs:259]
+- [x] [Review][Patch] Live comparison accepts a different receiving policy with the same filename [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/LiveDaprTopologyHarness.cs:259]
   The path added at 262 is also the expectation at 276, then reduced to its basename at 390. A different same-name config has no independent check.
-- [ ] [Review][Patch] A previous subscription denial can satisfy the poison check [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1139]
+- [x] [Review][Patch] A previous subscription denial can satisfy the poison check [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1139]
   The denial at 1141 guarantees the second half of the 1189 predicate before forwarding. A generic broker error can pass.
-- [ ] [Review][Patch] Any unsuccessful state read counts as an access denial [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:583]
+- [x] [Review][Patch] Any unsuccessful state read counts as an access denial [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:583]
   The read assertion at 593 accepts a server error, whereas the missing-token write at 510 specifically requires 401.
-- [ ] [Review][Patch] Absent mounts mask component scope enforcement [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:465]
+- [x] [Review][Patch] Absent mounts mask component scope enforcement [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:465]
   The mounted directories at 465–503 show that missing-file isolation is covered. Scope enforcement on an available file has no independent live check.
-- [ ] [Review][Patch] Failed negative cases leave Redis keys behind [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:635]
+- [x] [Review][Patch] Failed negative cases leave Redis keys behind [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:635]
   The finally blocks at 635–638 and 1024–1025 omit denied keys and any extra invocation sequence numbers.
-- [ ] [Review][Patch] Overlay expectations copy the reviewed projection [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReplayTests.cs:62]
+- [x] [Review][Patch] Overlay expectations copy the reviewed projection [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReplayTests.cs:62]
   A changed inherited Tenants health path is copied into both operands at 62. The test only checks selected fields beyond ACLs.
-- [ ] [Review][Patch] Retained mappings lose the receiving file identity [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftEvidenceEmitter.cs:126]
+- [x] [Review][Patch] Retained mappings lose the receiving file identity [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftEvidenceEmitter.cs:126]
   The emitter nulls the receiving filename, and cleaned launch paths no longer identify which file each sidecar selected. This weakens traceability.
-- [ ] [Review][Patch] Retained evidence omits state and broker outcomes [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:230]
+- [x] [Review][Patch] Retained evidence omits state and broker outcomes [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:230]
   The two writer calls cannot include the other test methods’ end states or the rewritten broker configuration. The three pairs do include all provider types.
-- [ ] [Review][Patch] An empty owner endpoint counts as configured [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:382]
+- [x] [Review][Patch] An empty owner endpoint counts as configured [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AppHostTopologyProjector.cs:382]
   ContainsKey accepts whitespace, while HasConfiguredEnvValue at 613–616 distinguishes it. Run mode can report an unusable endpoint as bound.
-- [ ] [Review][Patch] Subscription denial log capture can race readiness [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1139]
+- [x] [Review][Patch] Subscription denial log capture can race readiness [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1139]
   Async process callbacks append logs independently of the metadata request. The single snapshot creates a timing-dependent failure.
-- [ ] [Review][Patch] A repeated rejection can miss the polling condition [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1210]
+- [x] [Review][Patch] A repeated rejection can miss the polling condition [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1210]
   The counter only increments. Two deliveries before polling leave the predicate false for the rest of the timeout.
-- [ ] [Review][Patch] Wrong-tenant writes can be invisible in Redis [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1086]
+- [x] [Review][Patch] Wrong-tenant writes can be invisible in Redis [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:1086]
   Rewriting the same key with the same data would leave the marker unchanged. The accepted queue is independent of the write.
-- [ ] [Review][Patch] Admin policy comparison lacks field-by-field negative tests [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:749]
+- [x] [Review][Patch] Admin policy comparison lacks field-by-field negative tests [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:749]
   The equal-rule test and parser exceptions never exercise differing same-key policies. An omitted comparison could pass both.
-- [ ] [Review][Patch] A literal reference marker passes as a structured secret binding [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/DaprYamlTopologyParser.cs:57]
+- [x] [Review][Patch] A literal reference marker passes as a structured secret binding [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/DaprYamlTopologyParser.cs:57]
   There is no paired structural fixture. The isolated parser check returned identical principals for a marker-shaped scalar and a structured reference.
-- [ ] [Review][Patch] Replay assertions allow additional discrepancies [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReplayTests.cs:131]
+- [x] [Review][Patch] Replay assertions allow additional discrepancies [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/AdminActivityReplayTests.cs:131]
   ShouldContain accepts extra drift alongside a known discrepancy. This can hide new differences from the test result, though opt-in reports contain some of them.
-- [ ] [Review][Patch] Negative fixtures introduce unrelated port drift [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:288]
+- [x] [Review][Patch] Negative fixtures introduce unrelated port drift [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/RuntimeTopologyLiveDriftTests.cs:288]
   The extra port finding is deterministic but each negative already checks its intended mismatch. The incidental noise complicates diagnostics.
 
 - [x] [Review][Defer] Non-Admin ACL waivers match by route key alone [tests/Hexalith.EventStore.AppHost.Tests/TopologyDrift/TopologyDriftComparer.cs:723] — deferred: The parent comparer already waived these non-Admin rules by key. The replay narrows that behavior only for Admin. Track typed checks for the remaining catalog entries.

@@ -182,10 +182,17 @@ internal static class AppHostTopologyProjector
         string repoRoot = RepositoryProjectPaths.GetRepositoryRoot();
         string daprComponentsDir = Path.Combine(repoRoot, "src", "Hexalith.EventStore.AppHost", "DaprComponents");
         SortedDictionary<string, string> digests = new(StringComparer.Ordinal);
-        foreach (string yamlFile in Directory.GetFiles(daprComponentsDir, "*.yaml").Order(StringComparer.Ordinal))
+        string ConfiguredPath(string key, string fallback, string resource)
+            => DaprComponentPathResolver.ResolveConfiguredOrDefaultPath(daprComponentsDir, builder.Configuration[key], fallback, resource, key);
+
+        YamlMappingNode ReadSelected(string selected, string key, string fallback, string resource)
         {
-            string relPath = Path.GetRelativePath(repoRoot, yamlFile).Replace('\\', '/');
-            digests[relPath] = StrictTopologyYamlLoader.ComputeFileSha256Hex(yamlFile);
+            string configured = ConfiguredPath(key, fallback, resource);
+            byte[] content = VerifySelection(configured, selected, sourceName, resource);
+            string relative = Path.GetRelativePath(repoRoot, configured).Replace('\\', '/');
+            digests[relative] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content));
+            using StreamReader reader = new(new MemoryStream(content));
+            return StrictTopologyYamlLoader.LoadText(reader.ReadToEnd(), sourceName, resource);
         }
 
         // Read bound SDK/runtime/Aspire versions strictly from build files (never from dapr-infrastructure-inventory.yaml).
@@ -204,12 +211,21 @@ internal static class AppHostTopologyProjector
                     $"source={sourceName}, resource={daprComponent.Name}, field=LocalPath, expected=existing-isolated-yaml, observed={localPath ?? "<missing>"}");
             }
 
-            YamlMappingNode root = StrictTopologyYamlLoader.LoadFile(localPath, sourceName, daprComponent.Name);
-            ComponentTopologyEntry entry = DaprYamlTopologyParser.ParseComponent(
-                root,
-                sourceName,
-                Path.GetFileName(localPath),
-                ResolveComponentPathKey(daprComponent.Name));
+            string key = ResolveComponentPathKey(daprComponent.Name)
+                ?? throw new InvalidDataException($"source={sourceName}, resource={daprComponent.Name}, field=componentPathKey, expected=known, observed=unbound");
+            string fallback = daprComponent.Name switch
+            {
+                "tenants-statestore" => "statestore-tenants.yaml",
+                "subscriber-proof-state" => "statestore-subscriber-proof.yaml",
+                _ => daprComponent.Name + ".yaml",
+            };
+            YamlMappingNode root = ReadSelected(localPath, key, fallback, daprComponent.Name);
+            ComponentTopologyEntry entry = DaprYamlTopologyParser.ParseComponent(root, sourceName, Path.GetFileName(localPath), key);
+            if (entry.Name != daprComponent.Name)
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={daprComponent.Name}, field=component.name, expected={daprComponent.Name}, observed={entry.Name}");
+            }
+
             if (componentsByName.ContainsKey(entry.Name))
             {
                 throw new InvalidDataException(
@@ -221,6 +237,7 @@ internal static class AppHostTopologyProjector
         }
 
         // Project every ProjectResource that has a Dapr sidecar, collecting actually mounted resiliency.yaml paths.
+        int? ownerPort = null;
         List<WorkloadTopologyEntry> workloads = [];
         List<AclRuleTopologyEntry> aclRules = [];
         List<string> mountedResiliencyPaths = [];
@@ -256,86 +273,50 @@ internal static class AppHostTopologyProjector
             List<string> mountedFiles = [];
             bool mountsIsolatedEmpty = false;
 
-            if (!isPublishMode && sidecarArgs is not null && sidecarArgs.TryGetValue(appId, out string[]? cli))
+            List<string> resourceDirs = [.. options?.ResourcesPaths ?? []];
+            if (!isPublishMode)
             {
-                configPath = GetSingleOptionalFlag(cli, "--config") ?? configPath;
-                healthEnabled = cli.Contains("--enable-app-health-check", StringComparer.Ordinal);
-                healthPath = GetSingleOptionalFlag(cli, "--app-health-check-path");
-
-                // Preserve actual CLI --dapr-http-port whenever pinned in options (never mask drift away from 3501).
-                if (options?.DaprHttpPort.HasValue == true)
+                if (sidecarArgs is null || !sidecarArgs.Remove(appId, out string[]? cli))
                 {
-                    string? httpPortRaw = GetSingleOptionalFlag(cli, "--dapr-http-port");
-                    daprHttpPort = int.TryParse(httpPortRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPort)
-                        ? parsedPort
-                        : null;
-                }
-                else
-                {
-                    daprHttpPort = null;
+                    throw new InvalidDataException($"source={sourceName}, resource={appId}, field=--app-id, expected={appId}, observed=<missing>");
                 }
 
-                placementAddress = GetSingleOptionalFlag(cli, "--placement-host-address");
-                schedulerAddress = GetSingleOptionalFlag(cli, "--scheduler-host-address");
-
-                string[] resourceDirs = GetFlagValues(cli, "--resources-path");
-                if (resourceDirs.Length > 0)
+                ValidateRenderedArgs(cli, appId, configPath, healthEnabled, healthPath, placementAddress, schedulerAddress, daprHttpPort);
+                resourceDirs = [.. GetFlagValues(cli, "--resources-path")];
+                string[] expectedDirs = [.. options?.ResourcesPaths ?? [], .. sidecarAnnotation.Sidecar.Annotations
+                    .OfType<DaprComponentReferenceAnnotation>().Select(static rel => Path.GetDirectoryName(rel.Component.Options!.LocalPath!)!)];
+                if (!resourceDirs.Order(StringComparer.Ordinal).SequenceEqual(expectedDirs.Order(StringComparer.Ordinal)))
                 {
-                    bool allEmpty = true;
-                    foreach (string dir in resourceDirs)
-                    {
-                        if (!Directory.Exists(dir))
-                        {
-                            throw new InvalidDataException(
-                                $"source={sourceName}, resource={appId}, field=--resources-path, expected=existing-directory, observed={dir}");
-                        }
-
-                        string[] files = Directory.GetFiles(dir);
-                        if (files.Length > 0)
-                        {
-                            allEmpty = false;
-                            foreach (string f in files)
-                            {
-                                string fileName = Path.GetFileName(f);
-                                mountedFiles.Add(fileName);
-                                if (string.Equals(fileName, "resiliency.yaml", StringComparison.Ordinal))
-                                {
-                                    mountedResiliencyPaths.Add(f);
-                                }
-                            }
-                        }
-                    }
-
-                    mountsIsolatedEmpty = allEmpty;
+                    throw new InvalidDataException($"source={sourceName}, resource={appId}, field=--resources-path, expected={string.Join(",", expectedDirs)}, observed={string.Join(",", resourceDirs)}");
                 }
             }
-            else if (options?.ResourcesPaths is not null && options.ResourcesPaths.Count > 0)
-            {
-                bool allEmpty = true;
-                foreach (string dir in options.ResourcesPaths)
-                {
-                    if (Directory.Exists(dir))
-                    {
-                        string[] files = Directory.GetFiles(dir);
-                        if (files.Length > 0)
-                        {
-                            allEmpty = false;
-                            foreach (string f in files)
-                            {
-                                string fileName = Path.GetFileName(f);
-                                mountedFiles.Add(fileName);
-                                if (string.Equals(fileName, "resiliency.yaml", StringComparison.Ordinal))
-                                {
-                                    mountedResiliencyPaths.Add(f);
-                                }
-                            }
-                        }
-                    }
-                }
 
-                mountsIsolatedEmpty = allEmpty;
+            if (appId == "eventstore")
+            {
+                // Projects are sorted by name, so the verified gateway listener precedes Admin.
+                ownerPort = daprHttpPort;
+                ValidateProjectionTransport(env, sourceName);
             }
 
+            foreach (string dir in resourceDirs)
+            {
+                if (!Directory.Exists(dir))
+                {
+                    throw new InvalidDataException($"source={sourceName}, resource={appId}, field=--resources-path, expected=existing-directory, observed={dir}");
+                }
+
+                foreach (string file in Directory.EnumerateFileSystemEntries(dir))
+                {
+                    string fileName = Path.GetFileName(file);
+                    mountedFiles.Add(fileName);
+                    if (fileName == "resiliency.yaml")
+                    {
+                        mountedResiliencyPaths.Add(file);
+                    }
+                }
+            }
+
+            mountsIsolatedEmpty = resourceDirs.Count > 0 && mountedFiles.Count == 0;
             mountedFiles.Sort(StringComparer.Ordinal);
 
             List<string> referencedComponents = sidecarAnnotation.Sidecar.Annotations
@@ -349,10 +330,24 @@ internal static class AppHostTopologyProjector
             string? configFile = null;
             string? aclDefaultAction = null;
             string? aclTrustDomain = null;
-            if (!string.IsNullOrWhiteSpace(configPath))
+            (string Key, string File)? policy = appId switch
+            {
+                "eventstore" => ("EventStore:DaprConfigPath", "accesscontrol.yaml"),
+                "eventstore-admin" => ("AdminServer:DaprConfigPath", "accesscontrol.eventstore-admin.yaml"),
+                "tenants" => ("Tenants:DaprConfigPath", "accesscontrol.tenants.yaml"),
+                "sample" => ("Sample:DaprConfigPath", "accesscontrol.sample.yaml"),
+                _ => null,
+            };
+            string? expectedConfig = policy is { } binding ? ConfiguredPath(binding.Key, binding.File, appId) : null;
+            if (configPath != expectedConfig)
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={appId}, field=--config, expected={expectedConfig}, observed={configPath}");
+            }
+
+            if (configPath is not null && policy is { } acl)
             {
                 configFile = Path.GetFileName(configPath);
-                YamlMappingNode aclRoot = StrictTopologyYamlLoader.LoadFile(configPath, sourceName, configFile);
+                YamlMappingNode aclRoot = ReadSelected(configPath, acl.Key, acl.File, appId);
                 (configName, aclDefaultAction, aclTrustDomain, IReadOnlyList<AclRuleTopologyEntry> rules) =
                     DaprYamlTopologyParser.ParseAccessControl(aclRoot, sourceName, appId, configFile);
                 aclRules.AddRange(rules);
@@ -380,7 +375,12 @@ internal static class AppHostTopologyProjector
                 ComponentPathKeys: pathKeys,
                 PrincipalReferences: principals,
                 AdminProfile: env.TryGetValue("AdminServer__Profile", out object? profile) ? profile as string ?? "<invalid>" : null,
-                HasOwnerEndpoint: env.ContainsKey("AdminServer__EventStoreDaprHttpEndpoint")));
+                HasOwnerEndpoint: ValidateOwnerEndpoint(env, appId, ownerPort, isPublishMode)));
+        }
+
+        if (sidecarArgs?.Count > 0)
+        {
+            throw new InvalidDataException($"source={sourceName}, resource=sidecars, field=--app-id, expected=<absent>, observed={string.Join(",", sidecarArgs.Keys)}");
         }
 
         // Parse resiliency strictly from ALL mounted sidecar --resources-path files and assert parity across sidecars.
@@ -388,13 +388,13 @@ internal static class AppHostTopologyProjector
         if (mountedResiliencyPaths.Count > 0)
         {
             string primaryResiliencyPath = mountedResiliencyPaths[0];
-            YamlMappingNode primaryRoot = StrictTopologyYamlLoader.LoadFile(primaryResiliencyPath, sourceName, "resiliency.yaml");
+            YamlMappingNode primaryRoot = ReadSelected(primaryResiliencyPath, "EventStore:ResiliencyConfigPath", "resiliency.yaml", "resiliency");
             resiliencyTargets = DaprYamlTopologyParser.ParseResiliencyTargets(primaryRoot, sourceName, "resiliency.yaml");
 
             for (int i = 1; i < mountedResiliencyPaths.Count; i++)
             {
                 string additionalPath = mountedResiliencyPaths[i];
-                YamlMappingNode additionalRoot = StrictTopologyYamlLoader.LoadFile(additionalPath, sourceName, "resiliency.yaml");
+                YamlMappingNode additionalRoot = ReadSelected(additionalPath, "EventStore:ResiliencyConfigPath", "resiliency.yaml", "resiliency");
                 IReadOnlyList<ResiliencyTargetTopologyEntry> additionalTargets = DaprYamlTopologyParser.ParseResiliencyTargets(additionalRoot, sourceName, "resiliency.yaml");
                 if (!resiliencyTargets.SequenceEqual(additionalTargets))
                 {
@@ -501,11 +501,7 @@ internal static class AppHostTopologyProjector
                     : rawArgs[i]?.ToString() ?? string.Empty;
             }
 
-            int appIdIndex = Array.IndexOf(args, "--app-id");
-            if (appIdIndex >= 0 && appIdIndex + 1 < args.Length)
-            {
-                result[args[appIdIndex + 1]] = args;
-            }
+            AddRenderedArgs(result, args);
         }
 
         return result;
@@ -610,23 +606,109 @@ internal static class AppHostTopologyProjector
         return [.. principals.Order(StringComparer.Ordinal)];
     }
 
-    private static bool HasConfiguredEnvValue(IReadOnlyDictionary<string, object> env, string key)
+    /// <summary>Validates the local Admin binding without retaining or logging the endpoint.</summary>
+    internal static bool ValidateOwnerEndpoint(IReadOnlyDictionary<string, object> env, string appId, int? ownerPort, bool publish)
+    {
+        const string Key = "AdminServer:EventStoreDaprHttpEndpoint";
+        bool required = !publish && appId == "eventstore-admin";
+        object[] bindings = [.. env.Where(static pair => pair.Key.Replace("__", ":", StringComparison.Ordinal)
+            .Equals(Key, StringComparison.OrdinalIgnoreCase)).Select(static pair => pair.Value)];
+        bool present = bindings.Length > 0;
+        if (present != required || (required && (ownerPort is null || bindings is not [string value]
+            || value != $"http://localhost:{ownerPort.Value.ToString(CultureInfo.InvariantCulture)}")))
+        {
+            string expected = required ? "gateway-sidecar" : "<absent>";
+            throw new InvalidDataException($"source={(publish ? PublishModeSourceName : RunModeSourceName)}, resource={appId}, field=hasOwnerEndpoint, expected={expected}, observed={(present ? "<invalid>" : "<missing>")}");
+        }
+
+        return present;
+    }
+
+    /// <summary>Checks only the effective gateway transport override emitted by the AppHost.</summary>
+    internal static void ValidateProjectionTransport(IReadOnlyDictionary<string, object> env, string source)
+    {
+        foreach ((string key, object value) in env)
+        {
+            if (key.Replace("__", ":", StringComparison.Ordinal).Equals("EventStore:ProjectionChanges:Transport", StringComparison.OrdinalIgnoreCase)
+                && value is not "Direct")
+            {
+                throw new InvalidDataException($"source={source}, resource=eventstore, field=EventStore:ProjectionChanges:Transport, expected=Direct, observed={value as string ?? "<invalid>"}");
+            }
+        }
+    }
+
+    /// <summary>Tests binding presence without retaining any endpoint or credential value.</summary>
+    internal static bool HasConfiguredEnvValue(IReadOnlyDictionary<string, object> env, string key)
         => env.TryGetValue(key, out object? value)
             && value is not null
             && (value is not string s || !string.IsNullOrWhiteSpace(s));
 
-    private static string? GetSingleOptionalFlag(string[] args, string flag)
+    /// <summary>Validates staged bytes against the exact configured resource before parsing or hashing.</summary>
+    internal static byte[] VerifySelection(string configured, string selected, string source, string resource)
     {
-        string[] values = GetFlagValues(args, flag);
-        return values.Length == 1 ? values[0] : null;
+        byte[] content = File.ReadAllBytes(selected);
+        if (Path.GetFileName(configured) != Path.GetFileName(selected) || !content.AsSpan().SequenceEqual(File.ReadAllBytes(configured)))
+        {
+            throw new InvalidDataException($"source={source}, resource={resource}, field=selectedYaml, expected={Path.GetFileName(configured)}:{StrictTopologyYamlLoader.ComputeFileSha256Hex(configured)}, observed={Path.GetFileName(selected)}:{StrictTopologyYamlLoader.ComputeFileSha256Hex(selected)}");
+        }
+
+        return content;
+    }
+
+    /// <summary>Rejects missing, duplicate and ambiguous rendered identities.</summary>
+    internal static void AddRenderedArgs(Dictionary<string, string[]> rendered, string[] args)
+    {
+        string[] ids = GetFlagValues(args, "--app-id");
+        if (ids.Length != 1 || !rendered.TryAdd(ids[0], args))
+        {
+            throw new InvalidDataException($"source={RunModeSourceName}, resource=sidecars, field=--app-id, expected=one unique identity, observed={string.Join(",", ids)}");
+        }
+    }
+
+    /// <summary>Requires the emitted arguments to agree with every pinned option.</summary>
+    internal static void ValidateRenderedArgs(string[] args, string appId, string? config, bool health, string? healthPath,
+        string? placement, string? scheduler, int? port)
+    {
+        Require("--app-id", appId);
+        Require("--config", config);
+        Require("--app-health-check-path", healthPath);
+        Require("--placement-host-address", placement);
+        Require("--scheduler-host-address", scheduler);
+        int healthFlags = args.Count(static arg => arg == "--enable-app-health-check");
+        if (healthFlags != (health ? 1 : 0) || args.Any(static arg => arg.StartsWith("--enable-app-health-check=", StringComparison.Ordinal)))
+        {
+            throw new InvalidDataException($"source={RunModeSourceName}, resource={appId}, field=--enable-app-health-check, expected={health}, observed={healthFlags}");
+        }
+
+        string[] ports = GetFlagValues(args, "--dapr-http-port");
+        if (ports.Length != 1 || !int.TryParse(ports[0], NumberStyles.None, CultureInfo.InvariantCulture, out int actual)
+            || actual is < 1 or > 65535 || (port.HasValue && port != actual))
+        {
+            throw new InvalidDataException($"source={RunModeSourceName}, resource={appId}, field=--dapr-http-port, expected={port?.ToString(CultureInfo.InvariantCulture) ?? "dynamic"}, observed={string.Join(",", ports)}");
+        }
+
+        void Require(string flag, string? expected)
+        {
+            string[] values = GetFlagValues(args, flag);
+            if (expected is null ? values.Length != 0 : values.Length != 1 || values[0] != expected)
+            {
+                throw new InvalidDataException($"source={RunModeSourceName}, resource={appId}, field={flag}, expected={expected ?? "<absent>"}, observed={string.Join(",", values)}");
+            }
+        }
     }
 
     private static string[] GetFlagValues(string[] args, string flag)
     {
         List<string> values = [];
-        for (int i = 0; i < args.Length - 1; i++)
+        for (int i = 0; i < args.Length; i++)
         {
-            if (string.Equals(args[i], flag, StringComparison.Ordinal))
+            if (args[i].StartsWith(flag + "=", StringComparison.Ordinal)
+                || (args[i] == flag && (i + 1 == args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--", StringComparison.Ordinal))))
+            {
+                throw new InvalidDataException($"source={RunModeSourceName}, resource=sidecars, field={flag}, expected=separate non-empty value, observed=malformed");
+            }
+
+            if (args[i] == flag)
             {
                 values.Add(args[i + 1]);
             }

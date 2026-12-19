@@ -47,6 +47,7 @@ internal static class TopologyDriftEvidenceEmitter
     /// <param name="knownTenantIds">Optional known tenant IDs to scrub and verify absent.</param>
     /// <param name="knownRawPayloads">Optional known raw payloads to scrub and verify absent.</param>
     /// <param name="knownSecrets">Optional known secrets/tokens to scrub and verify absent.</param>
+    /// <param name="probeOutcomes">Measured status and end-state observations for this probe.</param>
     /// <returns>The sealed <see cref="TopologyDriftEvidenceDocument"/> and its canonical JSON string.</returns>
     public static (TopologyDriftEvidenceDocument Document, string CanonicalJson) BuildAndSanitize(
         string modelId,
@@ -59,7 +60,8 @@ internal static class TopologyDriftEvidenceEmitter
         string? gitCommitSha = null,
         IReadOnlyList<string>? knownTenantIds = null,
         IReadOnlyList<string>? knownRawPayloads = null,
-        IReadOnlyList<string>? knownSecrets = null)
+        IReadOnlyList<string>? knownSecrets = null,
+        IReadOnlyDictionary<string, string>? probeOutcomes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
         ArgumentNullException.ThrowIfNull(projections);
@@ -117,15 +119,24 @@ internal static class TopologyDriftEvidenceEmitter
             UnprovenLimits: limits,
             ContentSha256: string.Empty)
         {
+            ProbeOutcomes = probeOutcomes ?? new Dictionary<string, string>(StringComparer.Ordinal),
             NormalizedMappings = [.. projections.OrderBy(static p => p.SourceName, StringComparer.Ordinal)
                 .Select(static p => JsonSerializer.SerializeToElement(new
                 {
                     p.SourceName,
                     p.ProfileId,
                     p.Posture,
-                    Workloads = p.Workloads.Select(static w => w with { ReceivingSidecarConfigFile = null }),
+                    Workloads = p.Workloads.Select(w => w with
+                    {
+                        PrincipalReferences = [.. w.PrincipalReferences.Select(reference =>
+                            p.Components.Any(c => c.ProviderOwnedMetadata.Count != 0 && c.PrincipalRef == reference)
+                                ? "<redacted-value>" : reference)],
+                        ReceivingSidecarConfigFile = Path.GetFileName(w.ReceivingSidecarConfigFile?.Replace('\\', '/')),
+                    }),
                     Components = p.Components.Select(static c => c with
                     {
+                        PhysicalTarget = c.ProviderOwnedMetadata.Count > 0 ? "<redacted-value>" : c.PhysicalTarget,
+                        PrincipalRef = c.ProviderOwnedMetadata.Count > 0 ? "<redacted-value>" : c.PrincipalRef,
                         ProviderOwnedMetadata = c.ProviderOwnedMetadata.ToDictionary(
                             static pair => pair.Key, static _ => "<redacted-value>", StringComparer.Ordinal),
                     }),
@@ -146,6 +157,7 @@ internal static class TopologyDriftEvidenceEmitter
     /// <param name="knownTenantIds">Optional tenant identifiers to scrub and assert absent.</param>
     /// <param name="knownRawPayloads">Optional raw payloads to scrub and assert absent.</param>
     /// <param name="knownSecrets">Optional secrets to scrub and assert absent.</param>
+    /// <param name="probeOutcomes">Measured status and end-state observations for this probe.</param>
     /// <returns>The sealed document and canonical JSON text.</returns>
     public static (TopologyDriftEvidenceDocument Document, string CanonicalJson) SealSanitizedDocument(
         TopologyDriftEvidenceDocument unsanitized,

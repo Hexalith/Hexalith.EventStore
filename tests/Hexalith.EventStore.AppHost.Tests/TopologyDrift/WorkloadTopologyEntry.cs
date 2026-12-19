@@ -22,6 +22,7 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 /// <param name="PrincipalReferences">Value-free principal, workload identity, or secret reference names.</param>
 /// <param name="AdminProfile">Explicit Admin profile selection.</param>
 /// <param name="HasOwnerEndpoint">Presence of an owner endpoint binding without retaining its value.</param>
+/// <param name="ReceivingPolicySha256">Digest of the policy selected for a live sidecar, when measured.</param>
 public sealed record WorkloadTopologyEntry(
     string ResourceName,
     string AppId,
@@ -41,4 +42,5 @@ public sealed record WorkloadTopologyEntry(
     IReadOnlyList<string> ComponentPathKeys,
     IReadOnlyList<string> PrincipalReferences,
     string? AdminProfile = null,
-    bool HasOwnerEndpoint = false);
+    bool HasOwnerEndpoint = false,
+    string? ReceivingPolicySha256 = null);

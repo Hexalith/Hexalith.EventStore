@@ -160,9 +160,32 @@ internal static class PlatformDescriptorTopologyProjector
                 $"source={sourceName}, resource={appId}, field=runtime.dapr.pubsub.recoveryClass, expected=single-consistent-recoveryClass, observed={string.Join(",", eventsRecoveryClasses.Order(StringComparer.Ordinal))}");
         }
 
+        void Require(string field, string expected, string? observed)
+        {
+            if (observed != expected)
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={appId}, field={field}, expected={expected}, observed={observed ?? "<missing>"}");
+            }
+        }
+
+        foreach (string flag in new[] { "enabled", "required" })
+        {
+            Require($"identity.servers.gateway.{flag}", "true", gatewayServer.TryGetProperty(flag, out JsonElement value)
+                ? value.GetRawText() : null);
+        }
+
         foreach (JsonElement entry in module.GetProperty("runtime").GetProperty("dapr").EnumerateArray())
         {
             string key = entry.GetProperty("configurationKey").GetString()!;
+            string? capability = entry.GetProperty("capability").GetString();
+            string role = capability switch
+            {
+                "state" => "state",
+                "pubsub" => "events",
+                "configuration" => "rate-limit-configuration",
+                _ => throw new InvalidDataException($"source={sourceName}, resource={appId}, field=capability, expected=known, observed={capability}"),
+            };
+            Require($"runtime.dapr.{key}.role", role, entry.TryGetProperty("role", out JsonElement actualRole) ? actualRole.GetString() : null);
             if (!entry.TryGetProperty("servers", out JsonElement servers)
                 || servers.ValueKind != JsonValueKind.Array || servers.GetArrayLength() != 1
                 || servers[0].GetString() != "gateway")
@@ -174,6 +197,17 @@ internal static class PlatformDescriptorTopologyProjector
         string stateRecovery = stateRecoveryClasses.Single();
         string eventsRecovery = eventsRecoveryClasses.Single();
 
+        Dictionary<string, string> requiredInputs = new(StringComparer.Ordinal)
+        {
+            ["EventStore:Projections:CheckpointStateStoreName"] = "checkpointstatestorename",
+            ["EventStore:Projections:ReadModelStateStoreName"] = "readmodelstatestorename",
+            ["EventStore:DomainServices:ConfigStoreName"] = "domainservicesconfigstorename",
+            ["Authentication:DaprInternal"] = "daprinternal",
+            ["Authentication:DaprInternal:Audience"] = "daprinternalaudience",
+            ["Authentication:DaprInternal:AllowedCallers"] = "daprinternalallowedcallers",
+            ["Authentication:DaprInternal:MaximumLifetimeSeconds"] = "daprinternalmaximumlifetimeseconds",
+        };
+        HashSet<string> inputs = new(StringComparer.OrdinalIgnoreCase);
         List<string> componentPathKeys = [];
         Dictionary<string, string> secretKeys = new(StringComparer.Ordinal);
         foreach (JsonElement ext in module.GetProperty("runtime").GetProperty("extensions").EnumerateArray())
@@ -182,10 +216,20 @@ internal static class PlatformDescriptorTopologyProjector
             {
                 string key = input.GetProperty("key").GetString() ?? string.Empty;
                 string normalized = key.Replace("__", ":", StringComparison.Ordinal);
-                if (normalized.Equals("AdminServer:StateStoreName", StringComparison.OrdinalIgnoreCase)
-                    || normalized.Equals("AdminServer:EventStoreDaprHttpEndpoint", StringComparison.OrdinalIgnoreCase))
+                if (normalized.StartsWith("AdminServer:", StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidDataException($"source={sourceName}, resource={appId}, field=configurationInputs.{key}, expected=<absent>, observed=present");
+                }
+
+                if (!inputs.Add(normalized))
+                {
+                    throw new InvalidDataException($"source={sourceName}, resource={appId}, field=configurationInputs.{key}, expected=unique, observed=duplicate");
+                }
+
+                if (requiredInputs.Remove(key, out string? reference))
+                {
+                    Require($"configurationInputs.{key}.source", "configuration", input.TryGetProperty("source", out JsonElement source) ? source.GetString() : null);
+                    Require($"configurationInputs.{key}.reference", reference, input.TryGetProperty("reference", out JsonElement binding) ? binding.GetString() : null);
                 }
 
                 if (input.GetProperty("source").GetString() == "secret"
@@ -196,12 +240,23 @@ internal static class PlatformDescriptorTopologyProjector
 
                 if (key.EndsWith("Path", StringComparison.Ordinal))
                 {
+                    Require($"configurationInputs.{key}.source", "configuration", input.GetProperty("source").GetString());
+                    Require($"configurationInputs.{key}.reference", key.Split(':')[^1].ToLowerInvariant(),
+                        input.TryGetProperty("reference", out JsonElement pathRef) ? pathRef.GetString() : null);
                     componentPathKeys.Add(key);
                 }
             }
         }
 
+        if (requiredInputs.Count > 0)
+        {
+            throw new InvalidDataException($"source={sourceName}, resource={appId}, field=configurationInputs, expected={string.Join(",", requiredInputs.Keys)}, observed=<missing>");
+        }
+
         componentPathKeys.Sort(StringComparer.Ordinal);
+        Require("configurationInputs.paths",
+            "EventStore:DaprConfigPath,EventStore:OperationalStateStoreComponentPath,EventStore:PubSubComponentPath,EventStore:ResiliencyConfigPath,EventStore:StateStoreComponentPath",
+            string.Join(",", componentPathKeys));
 
         List<string> principals = [];
         foreach (JsonElement secret in module.GetProperty("integration").GetProperty("secrets").EnumerateArray())
@@ -221,8 +276,15 @@ internal static class PlatformDescriptorTopologyProjector
             throw new InvalidDataException($"source={sourceName}, resource={appId}, field=secretInputs, expected=bound, observed={string.Join(",", secretKeys.Keys)}");
         }
 
-        foreach (JsonElement identity in module.GetProperty("integration").GetProperty("identityNeeds").EnumerateArray())
+        JsonElement identities = module.GetProperty("integration").GetProperty("identityNeeds");
+        Require("identityNeeds", "gateway-workload", string.Join(",", identities.EnumerateArray().Select(static i => i.GetProperty("name").GetString())));
+        foreach (JsonElement identity in identities.EnumerateArray())
         {
+            Require("identityNeeds.audience", "domain-services", identity.TryGetProperty("audience", out JsonElement audience) ? audience.GetString() : null);
+            Require("identityNeeds.applicationPrincipal", "true", identity.TryGetProperty("applicationPrincipal", out JsonElement principal) ? principal.GetRawText() : null);
+            Require("identityNeeds.claims", "eventstore:operation", identity.TryGetProperty("claims", out JsonElement claims) && claims.ValueKind == JsonValueKind.Array
+                ? string.Join(",", claims.EnumerateArray()) : null);
+            Require("identityNeeds.roles", "invoker", string.Join(",", identity.GetProperty("roles").EnumerateArray()));
             principals.Add($"workload:{identity.GetProperty("name").GetString()}");
         }
 
@@ -236,9 +298,17 @@ internal static class PlatformDescriptorTopologyProjector
                 throw new InvalidDataException($"source={sourceName}, resource={appId}, field=interfaces.server, expected=gateway, observed={receiver}");
             }
 
+            Require("interfaces.routePrefix", "/api/v1", iface.GetProperty("routePrefix").GetString());
+            string[] callers = [.. iface.GetProperty("callers").EnumerateArray().Select(static c => c.GetString()!).Order(StringComparer.Ordinal)];
+            Require("interfaces.callers", "conversations-api,memories,tenants,tenants-api,timesheets", string.Join(",", callers));
             foreach (JsonElement rule in iface.GetProperty("invocationRules").EnumerateArray())
             {
                 string caller = rule.GetProperty("caller").GetString() ?? string.Empty;
+                if (!callers.Contains(caller, StringComparer.Ordinal) || rule.GetProperty("verbs").GetArrayLength() == 0)
+                {
+                    throw new InvalidDataException($"source={sourceName}, resource={appId}, field=invocationRules, expected=declared caller and verbs, observed={caller}");
+                }
+
                 string path = rule.GetProperty("path").GetString() ?? string.Empty;
                 foreach (JsonElement verbEl in rule.GetProperty("verbs").EnumerateArray())
                 {
@@ -262,9 +332,13 @@ internal static class PlatformDescriptorTopologyProjector
         aclRules.Sort(static (a, b) => string.CompareOrdinal(a.RuleKey, b.RuleKey));
 
         List<SubscriptionTopologyEntry> subscriptions = [];
-        foreach (JsonElement topicEl in module.GetProperty("integration").GetProperty("topics").EnumerateArray())
+        JsonElement topics = module.GetProperty("integration").GetProperty("topics");
+        Require("integration.topics", "eventstore-events", string.Join(",", topics.EnumerateArray().Select(static t => t.GetProperty("name").GetString())));
+        foreach (JsonElement topicEl in topics.EnumerateArray())
         {
             string topicName = topicEl.GetProperty("name").GetString() ?? string.Empty;
+            Require("integration.topics.role", "events", topicEl.GetProperty("role").GetString());
+            Require("integration.topics.deadLetter.strategy", "none", topicEl.GetProperty("deadLetter").GetProperty("strategy").GetString());
             if (topicEl.TryGetProperty("subscription", out JsonElement subEl) && subEl.ValueKind == JsonValueKind.Object)
             {
                 string subTopic = subEl.GetProperty("topic").GetString() ?? topicName;
@@ -323,9 +397,9 @@ internal static class PlatformDescriptorTopologyProjector
                     ? "platform-descriptor-read-only"
                     : "module-manifest-v2",
                 Provider: "hexalith-module-manifest-v2",
-                Scope: "read-only-descriptor-parity",
+                Scope: "read-only-descriptor-parse",
                 State: LaneVerificationState.Verified,
-                Reason: "Read-only manifest/descriptor parsed and compared deterministically without launching a second AppHost.",
+                Reason: "Read-only declaration parsed. Agreement requires a separate comparison.",
                 OwnerStory: "5.8"),
             new ProviderLaneStatus(
                 LaneId: "platform-hosted-runtime",

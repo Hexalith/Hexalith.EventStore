@@ -680,17 +680,24 @@ internal static class CandidateContractTopologyProjector
     private static HashSet<string> ParseChannelOnlyExactRoutes(YamlMappingNode invocation, out string actorRoutePrefix)
     {
         YamlMappingNode channelOnly = StrictTopologyYamlLoader.GetRequiredMapping(invocation, "channelOnly", CanonicalSourceName, "invocation");
-        HashSet<string> routes = new(StringComparer.Ordinal);
-        foreach (string cb in StrictTopologyYamlLoader.GetUniqueScalarList(channelOnly, "subscriptionCallbacks", CanonicalSourceName, "invocation.channelOnly"))
+        RequireFields(channelOnly, "invocation.channelOnly", "subscriptionCallbacks", "subscriptionDiscovery",
+            "frameworkConfiguration", "frameworkHealth", "actorRoutePrefix");
+        IReadOnlyList<string> callbacks = StrictTopologyYamlLoader.GetUniqueScalarList(channelOnly, "subscriptionCallbacks", CanonicalSourceName, "invocation.channelOnly");
+        if (!callbacks.Order(StringComparer.Ordinal).SequenceEqual(["/domain-events", "/projections/changed"]))
         {
-            _ = routes.Add(cb);
+            throw new InvalidDataException($"source={CanonicalSourceName}, resource=invocation.channelOnly, field=subscriptionCallbacks, expected=/domain-events,/projections/changed, observed={string.Join(",", callbacks)}");
         }
 
-        _ = routes.Add(StrictTopologyYamlLoader.GetRequiredScalar(channelOnly, "subscriptionDiscovery", CanonicalSourceName, "invocation.channelOnly"));
-        _ = routes.Add(StrictTopologyYamlLoader.GetRequiredScalar(channelOnly, "frameworkConfiguration", CanonicalSourceName, "invocation.channelOnly"));
-        _ = routes.Add(StrictTopologyYamlLoader.GetRequiredScalar(channelOnly, "frameworkHealth", CanonicalSourceName, "invocation.channelOnly"));
-        actorRoutePrefix = StrictTopologyYamlLoader.GetRequiredScalar(channelOnly, "actorRoutePrefix", CanonicalSourceName, "invocation.channelOnly");
-        return routes;
+        actorRoutePrefix = Pin("actorRoutePrefix", "/actors/");
+        return [.. callbacks, Pin("subscriptionDiscovery", "/dapr/subscribe"),
+            Pin("frameworkConfiguration", "/dapr/config"), Pin("frameworkHealth", "/healthz")];
+
+        string Pin(string field, string expected)
+        {
+            string value = StrictTopologyYamlLoader.GetRequiredScalar(channelOnly, field, CanonicalSourceName, "invocation.channelOnly");
+            return value == expected ? value : throw new InvalidDataException(
+                $"source={CanonicalSourceName}, resource=invocation.channelOnly, field={field}, expected={expected}, observed={value}");
+        }
     }
 
     private static void RequireFields(YamlMappingNode map, string resource, params string[] allowed)

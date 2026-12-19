@@ -19,4 +19,8 @@ public sealed record LiveSidecarObservation(
     IReadOnlyList<SubscriptionTopologyEntry> LoadedSubscriptions,
     bool AppHealthEndpointVerified,
     bool ResiliencyLoaded,
-    string SanitizedLogs);
+    string SanitizedLogs)
+{
+    /// <summary>Gets launch-time SHA-256 digests of selected YAML files by basename.</summary>
+    public IReadOnlyDictionary<string, string> InputDigests { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+}

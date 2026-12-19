@@ -33,6 +33,9 @@ public sealed record TopologyDriftEvidenceDocument(
     IReadOnlyList<string> UnprovenLimits,
     string ContentSha256)
 {
+    /// <summary>Gets measured sidecar and persisted outcomes, without keys, credentials or message bodies.</summary>
+    public IReadOnlyDictionary<string, string> ProbeOutcomes { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
     /// <summary>Gets the normalized, value-free mappings by evaluated source.</summary>
     public IReadOnlyList<JsonElement> NormalizedMappings { get; init; } = [];
 }

@@ -384,21 +384,33 @@ internal static partial class DaprYamlTopologyParser
         string topic = StrictTopologyYamlLoader.GetRequiredScalar(spec, "topic", sourceName, name);
         string? deadLetterTopic = StrictTopologyYamlLoader.GetOptionalScalar(spec, "deadLetterTopic");
 
-        string route = StrictTopologyYamlLoader.GetOptionalScalar(spec, "route") ?? string.Empty;
-        if (string.IsNullOrEmpty(route))
+        bool legacyRoute = spec.Children.ContainsKey("route");
+        if (legacyRoute == spec.Children.ContainsKey("routes"))
         {
-            YamlMappingNode? routes = StrictTopologyYamlLoader.GetOptionalMapping(spec, "routes");
-            if (routes is not null)
+            throw new InvalidDataException($"source={sourceName}, resource={name}, field=routes, expected=one unconditional route, observed=missing-or-ambiguous");
+        }
+
+        YamlMappingNode routes = legacyRoute ? spec : StrictTopologyYamlLoader.GetRequiredMapping(spec, "routes", sourceName, name);
+        if (!legacyRoute && routes.Children.Count != 1)
+        {
+            throw new InvalidDataException($"source={sourceName}, resource={name}, field=routes, expected=one unconditional route, observed={string.Join(",", routes.Children.Keys)}");
+        }
+
+        string route = StrictTopologyYamlLoader.GetRequiredScalar(routes, legacyRoute ? "route" : "default", sourceName, name);
+        bool rawPayload = false;
+        if (spec.Children.ContainsKey("metadata"))
+        {
+            YamlMappingNode specMeta = StrictTopologyYamlLoader.GetRequiredMapping(spec, "metadata", sourceName, name);
+            if (specMeta.Children.ContainsKey("rawPayload")
+                && !bool.TryParse(StrictTopologyYamlLoader.GetOptionalScalar(specMeta, "rawPayload"), out rawPayload))
             {
-                route = StrictTopologyYamlLoader.GetOptionalScalar(routes, "default") ?? string.Empty;
+                throw new InvalidDataException($"source={sourceName}, resource={name}, field=rawPayload, expected=boolean, observed=invalid");
             }
         }
 
-        bool rawPayload = false;
-        YamlMappingNode? specMeta = StrictTopologyYamlLoader.GetOptionalMapping(spec, "metadata");
-        if (specMeta is not null && bool.TryParse(StrictTopologyYamlLoader.GetOptionalScalar(specMeta, "rawPayload"), out bool parsedRaw))
+        if (spec.Children.ContainsKey("deadLetterTopic"))
         {
-            rawPayload = parsedRaw;
+            deadLetterTopic = StrictTopologyYamlLoader.GetRequiredScalar(spec, "deadLetterTopic", sourceName, name);
         }
 
         List<string> scopes = [.. StrictTopologyYamlLoader.GetUniqueScalarList(root, "scopes", sourceName, name)];

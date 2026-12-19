@@ -18,6 +18,13 @@ internal static partial class TopologyDriftComparer
         PlatformDescriptorTopologyProjector.PlatformSourceName,
     };
 
+    private static readonly HashSet<BoundedTopologyException> CataloguedIdentityTranslations =
+    [
+        .. ApprovedTopologyExceptionCatalog.GetAppHostRunVsCandidateExceptions(),
+        .. ApprovedTopologyExceptionCatalog.GetAppHostPublishVsCandidateExceptions(),
+        .. ApprovedTopologyExceptionCatalog.GetLegacyDeployTemplatesVsCandidateExceptions(),
+    ];
+
     private static readonly HashSet<string> AllowedAngleBracketSentinels = new(StringComparer.OrdinalIgnoreCase)
     {
         "<null>",
@@ -169,8 +176,18 @@ internal static partial class TopologyDriftComparer
         List<TopologyDriftFinding> matched = [];
         HashSet<string> usedExceptionIds = new(StringComparer.Ordinal);
 
+        // A route-key exception is only valid for the complete approved rule or subscription.
+        HashSet<string> changedGrants = rawFindings
+            .Where(static f => f.Field is not ("aclRule" or "subscription"))
+            .Select(static f => f.Resource).ToHashSet(StringComparer.Ordinal);
         foreach (TopologyDriftFinding finding in rawFindings)
         {
+            if (finding.Field is "aclRule" or "subscription" && changedGrants.Contains(finding.Resource))
+            {
+                unapproved.Add(finding);
+                continue;
+            }
+
             BoundedTopologyException? match = usableExceptions.FirstOrDefault(ex =>
                 string.Equals(ex.Source, finding.Source, StringComparison.Ordinal)
                 && string.Equals(ex.Resource, finding.Resource, StringComparison.Ordinal)
@@ -203,6 +220,11 @@ internal static partial class TopologyDriftComparer
 
     private static bool IsStructuralProductionGrantWidening(BoundedTopologyException ex)
     {
+        if (ex.Field is "callerNamespace" or "callerTrustDomain" or "receiverTrustDomain" or "aclTrustDomain")
+        {
+            return !CataloguedIdentityTranslations.Contains(ex);
+        }
+
         // Fail-closed: only explicitly enumerated local-dev/legacy-pre57 sources may carry non-production
         // deltas (and never when ClosureStory is production-permanent). All other sources (candidate,
         // production-*, apphost-publish, k8s-*, prod-*, aks-*, live-enforced, etc.) enforce non-widening.
@@ -637,6 +659,7 @@ internal static partial class TopologyDriftComparer
             CompareScalar(source, appId, "resourceName", exp!.ResourceName, obs!.ResourceName, findings);
             CompareScalar(source, appId, "receivingSidecarConfigName", exp.ReceivingSidecarConfigName, obs.ReceivingSidecarConfigName, findings);
             CompareScalar(source, appId, "receivingSidecarConfigFile", exp.ReceivingSidecarConfigFile, obs.ReceivingSidecarConfigFile, findings);
+            CompareScalar(source, appId, "receivingPolicySha256", exp.ReceivingPolicySha256, obs.ReceivingPolicySha256, findings);
             CompareScalar(source, appId, "adminProfile", exp.AdminProfile, obs.AdminProfile, findings);
             CompareScalar(source, appId, "hasOwnerEndpoint", exp.HasOwnerEndpoint.ToString(), obs.HasOwnerEndpoint.ToString(), findings);
             CompareScalar(source, appId, "aclDefaultAction", exp.AclDefaultAction, obs.AclDefaultAction, findings);
@@ -732,9 +755,17 @@ internal static partial class TopologyDriftComparer
                     exp = new(obs.ReceiverAppId, config, "allow", "public", obs.CallerAppId, "deny", "default", "public", "/**", obs.HttpVerb, "allow");
                 }
 
+                else if (source == DeployTemplateVariantProjector.PrimaryDeploySourceName
+                    && obs!.OperationPath == "/**" && obs.CallerAppId == "eventstore-admin")
+                {
+                    const string Trust = "{env:DAPR_TRUST_DOMAIN|hexalith.io}";
+                    exp = new("eventstore", "accesscontrol", "deny", Trust, "eventstore-admin", "deny",
+                        "{env:DAPR_NAMESPACE|hexalith}", Trust, "/**", obs.HttpVerb, "allow");
+                }
+
+                findings.Add(new TopologyDriftFinding(source, key, "aclRule", "<absent>", key));
                 if (exp is null || exp == obs)
                 {
-                    findings.Add(new TopologyDriftFinding(source, key, "aclRule", "<absent>", key));
                     continue;
                 }
             }
@@ -778,7 +809,13 @@ internal static partial class TopologyDriftComparer
             if (!hasExp && hasObs)
             {
                 findings.Add(new TopologyDriftFinding(source, key, "subscription", "<absent>", key));
-                continue;
+                if (source != DeployTemplateVariantProjector.PrimaryDeploySourceName
+                    || key != "pubsub:sample.counter.events:/events/idempotency-demo")
+                {
+                    continue;
+                }
+
+                exp = new("sample-counter-events", "pubsub", "sample.counter.events", "/events/idempotency-demo", null, false, ["sample"]);
             }
 
             CompareScalar(source, key, "name", exp!.Name, obs!.Name, findings);

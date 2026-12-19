@@ -10,6 +10,36 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 [Collection(AspireEnvironmentMutationCollection.Name)]
 public sealed class DeterministicTopologyDriftTests
 {
+    /// <summary>Exact publish discrepancies shared by the baseline and the separate Admin replay.</summary>
+    internal static string[] ExpectedPublishGaps =>
+        [
+            "source=apphost-publish, resource=eventstore, field=aclDefaultAction, expected=deny, observed=allow",
+            "source=apphost-publish, resource=eventstore-admin, field=adminProfile, expected=<null>, observed=Compatibility",
+            "source=apphost-publish, resource=eventstore-admin, field=aclDefaultAction, expected=deny, observed=allow",
+            "source=apphost-publish, resource=eventstore-admin-ui, field=workload, expected=<absent>, observed=eventstore-admin-ui",
+            "source=apphost-publish, resource=sample, field=workload, expected=<absent>, observed=sample",
+            "source=apphost-publish, resource=sample-api, field=workload, expected=<absent>, observed=sample-api",
+            "source=apphost-publish, resource=sample-blazor-ui, field=workload, expected=<absent>, observed=sample-blazor-ui",
+            "source=apphost-publish, resource=pubsub, field=scopes, expected=eventstore, observed=eventstore,eventstore-test-subscriber,example-subscriber,ops-monitor,works",
+            "source=apphost-publish, resource=pubsub, field=deliveryDefaultAction, expected=deny, observed=dapr-unlisted-open",
+            "source=apphost-publish, resource=pubsub, field=subscriptionScopes, expected=, observed=eventstore-test-subscriber=tenant-a.counter.events;example-subscriber=acme.inventory.events,acme.orders.events;ops-monitor=deadletter.acme.inventory.events,deadletter.acme.orders.events;sample=;works=work.events",
+            "source=apphost-publish, resource=eventstore<-eventstore-admin:DELETE:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:DELETE:/**",
+            "source=apphost-publish, resource=eventstore<-eventstore-admin:GET:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:GET:/**",
+            "source=apphost-publish, resource=eventstore<-eventstore-admin:POST:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:POST:/**",
+            "source=apphost-publish, resource=eventstore<-eventstore-admin:PUT:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:PUT:/**",
+            "source=apphost-publish, resource=eventstore<-sample-api:POST:/api/v1/commands, field=aclRule, expected=<absent>, observed=eventstore<-sample-api:POST:/api/v1/commands",
+            "source=apphost-publish, resource=eventstore<-sample-api:POST:/api/v1/queries, field=aclRule, expected=<absent>, observed=eventstore<-sample-api:POST:/api/v1/queries",
+            "source=apphost-publish, resource=eventstore<-sample-blazor-ui:GET:/**, field=aclRule, expected=<absent>, observed=eventstore<-sample-blazor-ui:GET:/**",
+            "source=apphost-publish, resource=eventstore<-sample-blazor-ui:POST:/**, field=aclRule, expected=<absent>, observed=eventstore<-sample-blazor-ui:POST:/**",
+            "source=apphost-publish, resource=eventstore<-tenants-api:POST:/api/v1/commands, field=receiverDefaultAction, expected=deny, observed=allow",
+            "source=apphost-publish, resource=eventstore<-tenants-api:POST:/api/v1/queries, field=receiverDefaultAction, expected=deny, observed=allow",
+            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:DELETE:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:DELETE:/**",
+            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:GET:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:GET:/**",
+            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:POST:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:POST:/**",
+            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:PUT:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:PUT:/**",
+            "source=apphost-publish, resource=sample<-eventstore:POST:/**, field=aclRule, expected=<absent>, observed=sample<-eventstore:POST:/**",
+        ];
+
     /// <summary>
     /// Verifies that the live AppHost run-mode topology matches the closed Story 5.16/5.17 candidate
     /// contract across every typed field, with all local-dev deltas bound to explicit non-widening exceptions
@@ -111,40 +141,11 @@ public sealed class DeterministicTopologyDriftTests
         // pre-5.7 dev grant-widening deltas in frozen `src/Hexalith.EventStore.AppHost/DaprComponents/` and `Program.cs`
         // (allow-by-default ACLs, dev pubsub scopes, dev wildcard ACL rules, and dev sample/UI workloads) cannot be
         // exempted as production exceptions and must remain explicitly reported as unapproved until Story 5.7 closes them.
-        string[] expectedPre57GrantWideningFindings =
-        [
-            "source=apphost-publish, resource=eventstore, field=aclDefaultAction, expected=deny, observed=allow",
-            "source=apphost-publish, resource=eventstore-admin, field=adminProfile, expected=<null>, observed=Compatibility",
-            "source=apphost-publish, resource=eventstore-admin, field=aclDefaultAction, expected=deny, observed=allow",
-            "source=apphost-publish, resource=eventstore-admin-ui, field=workload, expected=<absent>, observed=eventstore-admin-ui",
-            "source=apphost-publish, resource=sample, field=workload, expected=<absent>, observed=sample",
-            "source=apphost-publish, resource=sample-api, field=workload, expected=<absent>, observed=sample-api",
-            "source=apphost-publish, resource=sample-blazor-ui, field=workload, expected=<absent>, observed=sample-blazor-ui",
-            "source=apphost-publish, resource=pubsub, field=scopes, expected=eventstore, observed=eventstore,eventstore-test-subscriber,example-subscriber,ops-monitor,works",
-            "source=apphost-publish, resource=pubsub, field=deliveryDefaultAction, expected=deny, observed=dapr-unlisted-open",
-            "source=apphost-publish, resource=pubsub, field=subscriptionScopes, expected=, observed=eventstore-test-subscriber=tenant-a.counter.events;example-subscriber=acme.inventory.events,acme.orders.events;ops-monitor=deadletter.acme.inventory.events,deadletter.acme.orders.events;sample=;works=work.events",
-            "source=apphost-publish, resource=eventstore<-eventstore-admin:DELETE:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:DELETE:/**",
-            "source=apphost-publish, resource=eventstore<-eventstore-admin:GET:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:GET:/**",
-            "source=apphost-publish, resource=eventstore<-eventstore-admin:POST:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:POST:/**",
-            "source=apphost-publish, resource=eventstore<-eventstore-admin:PUT:/**, field=aclRule, expected=<absent>, observed=eventstore<-eventstore-admin:PUT:/**",
-            "source=apphost-publish, resource=eventstore<-sample-api:POST:/api/v1/commands, field=aclRule, expected=<absent>, observed=eventstore<-sample-api:POST:/api/v1/commands",
-            "source=apphost-publish, resource=eventstore<-sample-api:POST:/api/v1/queries, field=aclRule, expected=<absent>, observed=eventstore<-sample-api:POST:/api/v1/queries",
-            "source=apphost-publish, resource=eventstore<-sample-blazor-ui:GET:/**, field=aclRule, expected=<absent>, observed=eventstore<-sample-blazor-ui:GET:/**",
-            "source=apphost-publish, resource=eventstore<-sample-blazor-ui:POST:/**, field=aclRule, expected=<absent>, observed=eventstore<-sample-blazor-ui:POST:/**",
-            "source=apphost-publish, resource=eventstore<-tenants-api:POST:/api/v1/commands, field=receiverDefaultAction, expected=deny, observed=allow",
-            "source=apphost-publish, resource=eventstore<-tenants-api:POST:/api/v1/queries, field=receiverDefaultAction, expected=deny, observed=allow",
-            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:DELETE:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:DELETE:/**",
-            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:GET:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:GET:/**",
-            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:POST:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:POST:/**",
-            "source=apphost-publish, resource=eventstore-admin<-eventstore-admin-ui:PUT:/**, field=aclRule, expected=<absent>, observed=eventstore-admin<-eventstore-admin-ui:PUT:/**",
-            "source=apphost-publish, resource=sample<-eventstore:POST:/**, field=aclRule, expected=<absent>, observed=sample<-eventstore:POST:/**",
-        ];
-
         string[] observedUnapproved = result.UnapprovedFindings
             .Select(static f => f.ToDiagnosticString())
             .Order(StringComparer.Ordinal)
             .ToArray();
-        observedUnapproved.ShouldBe(expectedPre57GrantWideningFindings.Order(StringComparer.Ordinal).ToArray());
+        observedUnapproved.ShouldBe(ExpectedPublishGaps.Order(StringComparer.Ordinal).ToArray());
 
         foreach (string appId in new[] { "eventstore-admin-ui", "sample", "sample-api", "sample-blazor-ui" })
         {

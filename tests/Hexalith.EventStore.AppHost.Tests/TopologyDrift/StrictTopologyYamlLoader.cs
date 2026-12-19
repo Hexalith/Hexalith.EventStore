@@ -243,6 +243,12 @@ internal static class StrictTopologyYamlLoader
             }
 
             string? value = GetOptionalScalar(entryMap, "value");
+            if (value?.StartsWith("secretKeyRef:", StringComparison.Ordinal) == true
+                || (entryMap.Children.ContainsKey("value") && entryMap.Children.ContainsKey("secretKeyRef")))
+            {
+                throw new InvalidDataException($"source={sourceName}, resource={resourceName}, field=spec.metadata.{name}, expected=structured-secretKeyRef, observed=<redacted>");
+            }
+
             if (value is null)
             {
                 YamlMappingNode? secretKeyRef = GetOptionalMapping(entryMap, "secretKeyRef");

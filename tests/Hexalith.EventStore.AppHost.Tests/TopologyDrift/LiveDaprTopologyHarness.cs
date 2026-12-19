@@ -275,6 +275,8 @@ internal static class LiveDaprTopologyHarness
 
         ValidateLaunch(startInfo.ArgumentList.ToArray(), appId, httpPort, resourcesPaths, configPath, appPort, enableAppHealthCheck, appHealthCheckPath);
 
+        // Capture the exact resources selected by the emitted arguments before starting daprd.
+        IReadOnlyDictionary<string, string> inputDigests = CaptureInputDigests(startInfo.ArgumentList.ToArray());
         StringBuilder logBuilder = new();
         object logLock = new();
         Process process = new() { StartInfo = startInfo };
@@ -308,7 +310,7 @@ internal static class LiveDaprTopologyHarness
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
-        LiveDaprSidecarHandle handle = new(appId, httpPort, startInfo.ArgumentList.ToArray(), daprApiToken, process, logBuilder, logLock);
+        LiveDaprSidecarHandle handle = new(appId, httpPort, startInfo.ArgumentList.ToArray(), daprApiToken, process, logBuilder, logLock, inputDigests);
         try
         {
             using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(2) };
@@ -439,7 +441,9 @@ internal static class LiveDaprTopologyHarness
             MountsIsolatedEmptyResourcesDirectory: components.Count == 0 && !observation.ResiliencyLoaded,
             ReaderAndStoreBindings: new Dictionary<string, string>(StringComparer.Ordinal),
             ComponentPathKeys: [],
-            PrincipalReferences: []);
+            PrincipalReferences: [],
+            ReceivingPolicySha256: configFile is null ? null : observation.InputDigests.GetValueOrDefault(configFile)
+                ?? StrictTopologyYamlLoader.ComputeFileSha256Hex(configArg!));
 
         return new TopologyProjection(
             SourceName: sourceName,
@@ -464,7 +468,7 @@ internal static class LiveDaprTopologyHarness
                     Provider: "state.redis+pubsub.redis",
                     Scope: "local-live-runtime",
                     State: LaneVerificationState.Verified,
-                    Reason: "Live local daprd metadata, components, subscriptions, health, and resiliency verified.",
+                    Reason: "Captured local daprd metadata. Health and resiliency observations are per sidecar.",
                     OwnerStory: "5.8"),
             ],
             SourceFileDigests: new Dictionary<string, string>(StringComparer.Ordinal));
@@ -501,6 +505,30 @@ internal static class LiveDaprTopologyHarness
             """.Replace("{NS}", namespaceName, StringComparison.Ordinal);
         File.WriteAllText(path, yaml, Encoding.UTF8);
         return path;
+    }
+
+    /// <summary>Captures the receiving policy and every mounted YAML file by safe file identity.</summary>
+    internal static IReadOnlyDictionary<string, string> CaptureInputDigests(IReadOnlyList<string> args)
+    {
+        SortedDictionary<string, string> digests = new(StringComparer.Ordinal);
+        for (int i = 0; i + 1 < args.Count; i++)
+        {
+            if (args[i] == "--config")
+            {
+                Add(args[i + 1]);
+            }
+            else if (args[i] == "--resources-path")
+            {
+                foreach (string file in Directory.EnumerateFiles(args[i + 1], "*.yaml"))
+                {
+                    Add(file);
+                }
+            }
+        }
+
+        return digests;
+
+        void Add(string path) => digests.Add(Path.GetFileName(path), StrictTopologyYamlLoader.ComputeFileSha256Hex(path));
     }
 
     /// <summary>Checks the full argument values independently against the requested launch.</summary>
