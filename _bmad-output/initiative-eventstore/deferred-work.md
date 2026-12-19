@@ -7390,3 +7390,13 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - Missing stream activity tracking on idempotency unknown-outcome reconciliation (`src/Hexalith.EventStore.Server/Pipeline/SubmitCommandHandler.cs:336-383`): pre-existing gap in `reconcileUnknownOutcome` where recovered `ExactTerminalDuplicate` / `RetryableRecoverable` commits return via `CreateReplayResultAsync` without calling `streamActivityTracker` (or `activityTracker`). Adding advisory tracking here requires reading `CommandStatusRecord` on non-receipt-only reconciliations within the fence/latency budget; streams currently self-heal on their next mutation via the durable absolute watermark.
 - Admin UI partial-filter `Observed Events` mismatch and unaligned `Total Events` labels (`src/Hexalith.EventStore.Admin.UI/Pages/Storage.razor:67-70`, `src/Hexalith.EventStore.Admin.UI/Pages/Health.razor:87-90`, `src/Hexalith.EventStore.Admin.UI/Pages/Index.razor:35`): pre-existing UI display inconsistencies where `Storage.razor` renders global `_overview.TotalEventCount` under a partial tenant filter alongside filtered `Observed Tenants`/`Observed Streams`, and `Health.razor`/`Index.razor` still label the bounded 1,000-stream `VerifiedRecent` sum as `"Total Events"` / `"Total events in the system"`.
 - `DaprStreamQueryService.ReadRecentActivityAsync` concrete-type downcasting (`src/Hexalith.EventStore.Admin.Server/Services/DaprStreamQueryService.cs:161-165`): deferred to Story 5.18 — no decorators wrap `IStreamQueryService` today, and Story 5.18 replaces direct Admin state reads with EventStore owner queries carrying explicit source availability.
+
+## Deferred from: code review of story-runtime-topology-drift-tests-plan (2026-12-19)
+
+- Check the complete ACL policy for non-Admin waivers. A changed caller trust domain still matches by route key.
+- Require a sequence for store bindings. A mapping containing an Admin binding currently reads as an empty list.
+- Validate the fields on default state-store resiliency targets. Extra directions disappear during projection.
+- Reject malformed component and subscription inventories. Non-array metadata currently looks empty.
+- Preserve caller identities when a deny policy has no operations. The comparison currently drops those callers.
+- Verify physical targets, principals and key prefixes independently. The live comparison currently substitutes the same values on both sides.
+- Link retained evidence to the command and individual test outcomes so reviewers can identify what ran.
