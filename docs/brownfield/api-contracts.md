@@ -184,6 +184,29 @@ body classifications: every bound body has an enforced limit. Future actions mus
 > gateway's `EventStore:OpenApi:Enabled` behavior.
 > See `docs/reference/admin-stream-export.md` and `docs/operations/admin-debugging-json-large-stream-hardening.md`.
 
+### Deferred Admin operations (`501 Not Implemented`)
+
+The closed deferred-capability matrix in `Hexalith.EventStore.Admin.Abstractions.Deferred.DeferredCapabilityCatalog`
+governs retained deferred Admin routes across Server, UI, CLI, MCP, and tests:
+
+- **Unconditionally deferred (`501 Not Implemented`):**
+  `POST /api/v1/admin/backups/{tenantId}`, `POST /api/v1/admin/backups/{backupId}/validate`,
+  `POST /api/v1/admin/backups/{backupId}/restore`, `POST /api/v1/admin/backups/import-stream`,
+  and `POST /api/v1/admin/storage/{tenantId}/compact`.
+- **Conditionally deferred (`501 Not Implemented`):**
+  `GET /api/v1/admin/health/dapr/history` when `AdminServer:HealthHistoryEnabled` is `false`
+  (`reasonCode: "health-history-disabled"`).
+- **Precedence:** authentication (`401`), policy/canonical tenant authorization (`403`),
+  body-size enforcement (`413` on `import-stream` > 10 MiB), and bounded parameter validation (`400`)
+  always run before `501` capability disclosure with zero downstream EventStore, DAPR, broker,
+  audit, or job side effects.
+- **Wire contract:** `application/problem+json` with `type: "https://hexalith.io/problems/not-implemented"`,
+  `title: "Not Implemented"`, `status: 501`, `detail: "Unavailable in this release."`, ULID `correlationId`,
+  `reasonCode`, `capabilityId`, `trackingArtifact`, and `trackingStory`.
+- **Preserved implemented/distinct seams:** `GET /api/v1/admin/backups`, `POST /api/v1/admin/backups/export-stream`,
+  Story 22.7c `POST /api/v1/admin/backups/admissions` (`503`/`DeferredValidation`) and crypto-shredding
+  workflows, and snapshot endpoints remain active.
+
 ## RFC 9457 Problem Types (selected)
 
 `validation-error` (400), `authentication-required`/`token-expired` (401), `forbidden` (403),

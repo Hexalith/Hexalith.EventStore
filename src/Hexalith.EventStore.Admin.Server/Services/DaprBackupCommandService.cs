@@ -9,6 +9,7 @@ using System.Text.Json.Serialization;
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
@@ -77,17 +78,13 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
         string? description,
         bool includeSnapshots,
         CancellationToken ct = default)
-        => await Task.FromResult(CreateDeferredResult(
-            "deferred-backup-trigger",
-            "Backup creation is deferred. EventStore does not yet have an approved backup engine and manifest model.")).ConfigureAwait(false);
+        => await Task.FromResult(CreateDeferredResult()).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public async Task<AdminOperationResult> ValidateBackupAsync(
         string backupId,
         CancellationToken ct = default)
-        => await Task.FromResult(CreateDeferredResult(
-            "deferred-backup-validate",
-            "Backup validation is deferred. EventStore does not yet have an approved backup manifest and validation model.")).ConfigureAwait(false);
+        => await Task.FromResult(CreateDeferredResult()).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public async Task<AdminOperationResult> TriggerRestoreAsync(
@@ -95,9 +92,7 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
         DateTimeOffset? pointInTime,
         bool dryRun,
         CancellationToken ct = default)
-        => await Task.FromResult(CreateDeferredResult(
-            "deferred-backup-restore",
-            "Restore is deferred. EventStore needs an approved safe restore namespace, idempotency rule, tenant isolation rule, and audit model before this operation can run.")).ConfigureAwait(false);
+        => await Task.FromResult(CreateDeferredResult()).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public async Task<StreamExportResult> ExportStreamAsync(
@@ -224,9 +219,7 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
         string tenantId,
         string content,
         CancellationToken ct = default)
-        => await Task.FromResult(CreateDeferredResult(
-            "deferred-backup-import-stream",
-            "Stream import is deferred. EventStore needs approved payload validation, idempotency, target namespace, and audit rules before this operation can run.")).ConfigureAwait(false);
+        => await Task.FromResult(CreateDeferredResult()).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public async Task<RestoredBackupAdmissionResult> AdmitRestoredBackupAsync(
@@ -440,8 +433,12 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
         return Convert.ToHexString(hash, 0, 13).ToLowerInvariant();
     }
 
-    private static AdminOperationResult CreateDeferredResult(string operationId, string message)
-        => new(false, operationId, message, "Deferred");
+    private static AdminOperationResult CreateDeferredResult()
+        => new(
+            false,
+            ErrorNoOperation,
+            AdminDeferredOperationProblem.UnavailableDetail,
+            AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
 
     private StreamExportResult CreateExportFailure(
         StreamExportRequest request,

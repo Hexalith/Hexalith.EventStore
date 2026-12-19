@@ -1,8 +1,21 @@
 @page "/settings"
 
+@using Hexalith.EventStore.Admin.Abstractions.Deferred
+@using Hexalith.EventStore.Admin.UI.Components.Shared
+
+@inject IStringLocalizer<AdminResources> Text
+
 <PageTitle>Settings - Hexalith EventStore</PageTitle>
 
-<h1 style="font-size: 24px; margin: 0 0 16px;">Settings</h1>
+<h1 style="margin: 0 0 16px;">Settings</h1>
 
-<EmptyState Title="Configure admin dashboard preferences."
-            Description="Dashboard settings and configuration options will be available here." />
+<DeferredOperationBanner Title="@Text["DeferredSettingsBannerTitle"]"
+                         CapabilityId="@_settingsEntry.CapabilityId"
+                         TrackingArtifact="@_settingsEntry.TrackingArtifact"
+                         TrackingStory="@_settingsEntry.TrackingStory"
+                         Summary="@_settingsEntry.Summary" />
+
+@code {
+    private static readonly DeferredCapabilityEntry _settingsEntry =
+        DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.DashboardSettings);
+}

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Cli.Client;
@@ -103,8 +104,7 @@ public class BackupExportImportCommandTests : IDisposable {
     }
 
     [Fact]
-    public async Task BackupImportStreamCommand_Success_ReturnsOperationResult() {
-        // Arrange
+    public async Task BackupImportStreamCommand_SpoofedSuccess_ReturnsErrorAndUnavailableMessage() {
         AdminOperationResult result = new(true, "op-1", "Imported", null);
         (AdminApiClient client, MockHttpMessageHandler handler) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
@@ -113,37 +113,46 @@ public class BackupExportImportCommandTests : IDisposable {
         _tempFiles.Add(tempFile);
         await File.WriteAllTextAsync(tempFile, "[{\"type\":\"OrderCreated\"}]");
 
-        // Act
         int exitCode;
         using (client) {
             exitCode = await BackupImportStreamCommand.ExecuteAsync(client, options, "acme", tempFile, CancellationToken.None);
         }
 
-        // Assert
-        exitCode.ShouldBe(ExitCodes.Success);
+        exitCode.ShouldBe(ExitCodes.Error);
         _ = handler.LastRequest.ShouldNotBeNull();
     }
 
     [Fact]
+    public async Task BackupImportStreamCommand_501_ReturnsError() {
+        MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+        GlobalOptions options = CreateOptions("table");
+
+        string tempFile = Path.GetTempFileName();
+        _tempFiles.Add(tempFile);
+        await File.WriteAllTextAsync(tempFile, "[{\"type\":\"OrderCreated\"}]");
+
+        using AdminApiClient client = new(options, handler);
+        int exitCode = await BackupImportStreamCommand.ExecuteAsync(client, options, "acme", tempFile, CancellationToken.None);
+
+        exitCode.ShouldBe(ExitCodes.Error);
+    }
+
+    [Fact]
     public async Task BackupImportStreamCommand_FileNotFound_ReturnsError() {
-        // Arrange
         AdminOperationResult result = new(true, "op-1", "OK", null);
         (AdminApiClient client, _) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
 
-        // Act
         int exitCode;
         using (client) {
             exitCode = await BackupImportStreamCommand.ExecuteAsync(client, options, "acme", "/nonexistent/file.json", CancellationToken.None);
         }
 
-        // Assert
         exitCode.ShouldBe(ExitCodes.Error);
     }
 
     [Fact]
     public async Task BackupImportStreamCommand_PassesTenantIdInQueryString() {
-        // Arrange
         AdminOperationResult result = new(true, "op-1", "Imported", null);
         (AdminApiClient client, MockHttpMessageHandler handler) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
@@ -152,12 +161,11 @@ public class BackupExportImportCommandTests : IDisposable {
         _tempFiles.Add(tempFile);
         await File.WriteAllTextAsync(tempFile, "[]");
 
-        // Act
         using (client) {
-            _ = await BackupImportStreamCommand.ExecuteAsync(client, options, "acme-corp", tempFile, CancellationToken.None);
+            int exitCode = await BackupImportStreamCommand.ExecuteAsync(client, options, "acme-corp", tempFile, CancellationToken.None);
+            exitCode.ShouldBe(ExitCodes.Error);
         }
 
-        // Assert
         _ = handler.LastRequest.ShouldNotBeNull();
         string requestUri = handler.LastRequest.RequestUri!.AbsoluteUri;
         requestUri.ShouldContain("tenantId=acme-corp");

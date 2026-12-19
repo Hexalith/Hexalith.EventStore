@@ -1,7 +1,9 @@
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
+using Hexalith.EventStore.Contracts.Identity;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -132,32 +134,40 @@ public class AdminStorageController(
     }
 
     /// <summary>
-    /// Triggers compaction for a tenant, optionally scoped to a specific domain.
+    /// Deferred storage compaction endpoint. Always returns typed HTTP 501 Not Implemented after
+    /// authentication, canonical tenant authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{tenantId}/compact")]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
     [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(AdminOperationResult), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> TriggerCompaction(
         string tenantId,
         [FromQuery] string? domain,
         CancellationToken ct = default) {
-        try {
-            AdminOperationResult result = await storageCommandService
-                .TriggerCompactionAsync(tenantId, domain, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+        _ = ct;
+        await Task.CompletedTask.ConfigureAwait(false);
+        if (!TenantCanonicalizer.TryCanonicalize(tenantId, out _)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Compaction Request",
+                "Tenant identifier must be a valid canonical tenant identifier.");
         }
-        catch (Exception ex) when (IsServiceUnavailable(ex)) {
-            return ServiceUnavailable(nameof(TriggerCompaction), ex);
+
+        if (!AdminDeferredOperationResult.IsValidOptionalDomain(domain)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Compaction Request",
+                "Domain identifier must be 1 to 128 ASCII letters, digits, dots, hyphens, or underscores.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) {
-            return UnexpectedError(nameof(TriggerCompaction), ex);
-        }
+
+        return AdminDeferredOperationResult.Create(
+            HttpContext,
+            DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.CompactionTrigger));
     }
 
     /// <summary>
@@ -270,27 +280,6 @@ public class AdminStorageController(
         };
     }
 
-    private IActionResult MapAsyncOperationResult(AdminOperationResult? result) {
-        if (result is null) {
-            return CreateProblemResult(StatusCodes.Status500InternalServerError, "Internal Server Error", "No result returned from the service.");
-        }
-
-        if (result.Success) {
-            return Accepted(result);
-        }
-
-        if (IsTypedBusinessOutcome(result.ErrorCode)) {
-            return Ok(result);
-        }
-
-        return result.ErrorCode switch {
-            "NotFound" => CreateProblemResult(StatusCodes.Status404NotFound, "Not Found", result.Message),
-            "Unauthorized" => CreateProblemResult(StatusCodes.Status403Forbidden, "Forbidden", result.Message),
-            "InvalidOperation" => CreateProblemResult(StatusCodes.Status422UnprocessableEntity, "Invalid Operation", result.Message),
-            _ => CreateProblemResult(StatusCodes.Status500InternalServerError, "Internal Server Error", result.Message),
-        };
-    }
-
     private static bool IsServiceUnavailable(Exception ex)
         => ex is HttpRequestException or TimeoutException
             || (ex is Grpc.Core.RpcException rpc && rpc.StatusCode is
@@ -300,8 +289,7 @@ public class AdminStorageController(
                 Grpc.Core.StatusCode.ResourceExhausted);
 
     private static bool IsTypedBusinessOutcome(string? errorCode)
-        => errorCode is "Deferred"
-            or "Blocked"
+        => errorCode is "Blocked"
             or "RejectedValidation"
             or "RejectedUnauthorized"
             or "NotFound"
@@ -326,8 +314,7 @@ public class AdminStorageController(
     }
 
     private ObjectResult CreateProblemResult(int statusCode, string title, string? detail = null) {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString()
-            ?? Guid.NewGuid().ToString();
+        string correlationId = AdminAuthorizationDenial.EnsureCorrelationId(HttpContext);
         return new ObjectResult(new ProblemDetails {
             Status = statusCode,
             Title = title,

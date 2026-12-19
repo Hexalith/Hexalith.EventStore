@@ -80,6 +80,7 @@ public class StoragePageTests : AdminUITestContext {
         cut.Markup.ShouldContain("tenant-beta");
         string formatted = 100000L.ToString("N0");
         cut.Markup.ShouldContain(formatted);
+        cut.Markup.ShouldNotContain("Run Compaction");
     }
 
     [Fact]

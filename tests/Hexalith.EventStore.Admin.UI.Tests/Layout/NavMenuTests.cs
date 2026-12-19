@@ -76,6 +76,7 @@ public class NavMenuTests : AdminUITestContext {
             markup.ShouldContain("Snapshots");
             markup.ShouldContain("Backups");
             markup.ShouldContain("Compaction");
+            markup.ShouldContain("Deferred &amp; Backlog");
             markup.ShouldContain("Consistency");
 
             // Admin

@@ -1,0 +1,65 @@
+@namespace Hexalith.EventStore.Admin.UI.Components.Shared
+
+@inject IStringLocalizer<AdminResources> Text
+
+<div class="deferred-operation-banner"
+     data-testid="deferred-operation-banner"
+     data-deferred-capability="@CapabilityId"
+     style="margin-bottom: 16px;">
+    <FluentMessageBar Title="@Title"
+                      Intent="MessageBarIntent.Info"
+                      AllowDismiss="false">
+        <FluentStack Orientation="Orientation.Vertical" VerticalGap="4">
+            <FluentText>@Text["DeferredUnavailableMessage"]</FluentText>
+            @if (!string.IsNullOrWhiteSpace(Summary))
+            {
+                <FluentText>@Summary</FluentText>
+            }
+            @if (!string.IsNullOrWhiteSpace(TrackingArtifact) || !string.IsNullOrWhiteSpace(TrackingStory) || ShowCatalogLink)
+            {
+                <FluentStack Orientation="Orientation.Horizontal" HorizontalGap="12" Wrap="true">
+                    @if (!string.IsNullOrWhiteSpace(TrackingArtifact))
+                    {
+                        <FluentText>@($"{Text["DeferredTrackingLabel"]}: {TrackingArtifact}")</FluentText>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(TrackingStory))
+                    {
+                        <FluentText>@($"{Text["DeferredStoryLabel"]}: {TrackingStory}")</FluentText>
+                    }
+                    @if (ShowCatalogLink)
+                    {
+                        <FluentLink Href="/deferred" Appearance="LinkAppearance.Default">
+                            @Text["DeferredViewCatalogLink"]
+                        </FluentLink>
+                    }
+                </FluentStack>
+            }
+        </FluentStack>
+    </FluentMessageBar>
+</div>
+
+@code {
+    /// <summary>Gets or sets the banner title naming the deferred capability.</summary>
+    [Parameter]
+    public string Title { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the optional catalog capability identifier.</summary>
+    [Parameter]
+    public string? CapabilityId { get; set; }
+
+    /// <summary>Gets or sets the optional approved tracking artifact identifier.</summary>
+    [Parameter]
+    public string? TrackingArtifact { get; set; }
+
+    /// <summary>Gets or sets the optional owning tracking story identifier.</summary>
+    [Parameter]
+    public string? TrackingStory { get; set; }
+
+    /// <summary>Gets or sets optional read-only tracking context copy.</summary>
+    [Parameter]
+    public string? Summary { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether to render a link to the Deferred &amp; Backlog catalog.</summary>
+    [Parameter]
+    public bool ShowCatalogLink { get; set; } = true;
+}

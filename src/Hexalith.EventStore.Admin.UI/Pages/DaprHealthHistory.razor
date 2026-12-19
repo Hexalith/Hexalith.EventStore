@@ -1,15 +1,20 @@
 @page "/dapr/health-history"
 
+@using System.Text.Json
+
+@using Hexalith.EventStore.Admin.Abstractions.Deferred
 @using Hexalith.EventStore.Admin.Abstractions.Models.Dapr
 @using Hexalith.EventStore.Admin.Abstractions.Models.Health
 @using Hexalith.EventStore.Admin.UI.Components.Shared
 @using Hexalith.EventStore.Admin.UI.Services
+@using Hexalith.EventStore.Admin.UI.Services.Exceptions
 
 @implements IDisposable
 
 @inject AdminHealthHistoryApiClient HistoryClient
 @inject NavigationManager NavigationManager
 @inject IJSRuntime JSRuntime
+@inject IStringLocalizer<AdminResources> Text
 
 <PageTitle>DAPR Health History - Hexalith EventStore</PageTitle>
 
@@ -110,11 +115,14 @@
     }
 </FluentGrid>
 
-@* Empty states *@
-@if (!_isLoading && _timeline is null && _errorMessage is null)
+@* Disabled / deferred health history notice *@
+@if (!_isLoading && _isHealthHistoryUnavailable)
 {
-    <EmptyState Title="Health history collection is disabled"
-                Description="Set 'AdminServer:HealthHistoryEnabled' to 'true' in appsettings to enable background health snapshot collection." />
+    <DeferredOperationBanner Title="@Text["DeferredHealthHistoryBannerTitle"]"
+                             CapabilityId="@(_deferredProblem?.CapabilityId ?? _healthHistoryEntry.CapabilityId)"
+                             TrackingArtifact="@(_deferredProblem?.TrackingArtifact ?? _healthHistoryEntry.TrackingArtifact)"
+                             TrackingStory="@(_deferredProblem?.TrackingStory ?? _healthHistoryEntry.TrackingStory)"
+                             Summary="@Text["DeferredHealthHistoryBannerSummary"]" />
 }
 @if (!_isLoading && _timeline is not null && !_timeline.HasData && _timeline.HistoryStatus == SystemHealthMetricStatus.Available)
 {
@@ -326,10 +334,15 @@
         ["7d"] = "7 Days",
     };
 
+    private static readonly DeferredCapabilityEntry _healthHistoryEntry =
+        DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.HealthHistory);
+
     private string _selectedRange = "24h";
     private DaprComponentHealthTimeline? _timeline;
     private string? _selectedComponent;
     private bool _isLoading = true;
+    private bool _isHealthHistoryUnavailable;
+    private AdminApiProblemException? _deferredProblem;
     private string? _errorMessage;
     private string? _transitionSearch = string.Empty;
     private (string Component, TimeSlot Slot)? _cellFilter;
@@ -363,6 +376,8 @@
     {
         _isLoading = true;
         _errorMessage = null;
+        _isHealthHistoryUnavailable = false;
+        _deferredProblem = null;
         StateHasChanged();
 
         try
@@ -370,7 +385,15 @@
             (DateTimeOffset from, DateTimeOffset to) = GetTimeRange(_selectedRange);
             _timeline = await HistoryClient.GetHealthHistoryAsync(from, to, component: _selectedComponent, ct: default);
 
-            if (_timeline?.HasData == true)
+            if (_timeline is null)
+            {
+                _errorMessage = "Health history response could not be read.";
+                _componentNames = [];
+                _timeSlots = [];
+                _transitions = [];
+                _filteredTransitions = [];
+            }
+            else if (_timeline.HasData)
             {
                 _componentNames = _timeline.Entries
                     .Select(e => e.ComponentName)
@@ -393,6 +416,50 @@
                 _transitions = [];
                 _filteredTransitions = [];
             }
+        }
+        catch (AdminApiProblemException ex) when (ex.IsNotImplemented)
+        {
+            _isHealthHistoryUnavailable = true;
+            _deferredProblem = ex;
+            _timeline = null;
+            _componentNames = [];
+            _timeSlots = [];
+            _transitions = [];
+            _filteredTransitions = [];
+        }
+        catch (AdminApiProblemException ex)
+        {
+            _errorMessage = ex.Detail ?? ex.Message;
+            _timeline = null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _errorMessage = "Authentication required. Please sign in again.";
+            _timeline = null;
+        }
+        catch (ForbiddenAccessException)
+        {
+            _errorMessage = "Access denied. Insufficient permissions to view health history.";
+            _timeline = null;
+        }
+        catch (TimeoutException)
+        {
+            _errorMessage = "Health history request timed out. Live health and DAPR inventory remain authoritative.";
+            _timeline = null;
+        }
+        catch (JsonException)
+        {
+            _errorMessage = "Health history response could not be read.";
+            _timeline = null;
+        }
+        catch (ServiceUnavailableException)
+        {
+            _errorMessage = "The admin backend service is temporarily unavailable.";
+            _timeline = null;
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
         catch (Exception ex)
         {

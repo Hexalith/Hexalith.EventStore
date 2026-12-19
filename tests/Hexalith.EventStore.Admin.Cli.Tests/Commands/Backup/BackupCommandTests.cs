@@ -55,7 +55,9 @@ public class BackupCommandTests {
             int exitCode = await root.Parse(["backup", subcommand]).InvokeAsync(null, cancellationToken);
 
             exitCode.ShouldBe(ExitCodes.Error);
-            stderr.ToString().ShouldContain("unavailable", Case.Insensitive);
+            stderr.ToString().ShouldContain("Unavailable in this release.");
+            stderr.ToString().ShouldContain("NFR15");
+            stderr.ToString().ShouldContain("7.22");
             stderr.ToString().ShouldNotContain("success", Case.Insensitive);
             stderr.ToString().ShouldNotContain("completed", Case.Insensitive);
         }

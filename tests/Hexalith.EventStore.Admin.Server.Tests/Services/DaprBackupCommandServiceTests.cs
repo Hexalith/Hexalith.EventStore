@@ -1,5 +1,6 @@
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Server.Configuration;
@@ -53,9 +54,9 @@ public class DaprBackupCommandServiceTests {
         AdminOperationResult result = await service.TriggerBackupAsync("tenant-a", "nightly", true);
 
         result.Success.ShouldBeFalse();
-        result.OperationId.ShouldBe("deferred-backup-trigger");
-        result.ErrorCode.ShouldBe("Deferred");
-        result.Message!.ShouldContain("Backup creation is deferred");
+        result.OperationId.ShouldBe("error-no-operation");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 
@@ -66,9 +67,9 @@ public class DaprBackupCommandServiceTests {
         AdminOperationResult result = await service.ValidateBackupAsync("backup-123");
 
         result.Success.ShouldBeFalse();
-        result.OperationId.ShouldBe("deferred-backup-validate");
-        result.ErrorCode.ShouldBe("Deferred");
-        result.Message!.ShouldContain("Backup validation is deferred");
+        result.OperationId.ShouldBe("error-no-operation");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 
@@ -79,9 +80,9 @@ public class DaprBackupCommandServiceTests {
         AdminOperationResult result = await service.TriggerRestoreAsync("backup-123", null, dryRun: true);
 
         result.Success.ShouldBeFalse();
-        result.OperationId.ShouldBe("deferred-backup-restore");
-        result.ErrorCode.ShouldBe("Deferred");
-        result.Message!.ShouldContain("Restore is deferred");
+        result.OperationId.ShouldBe("error-no-operation");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 
@@ -374,9 +375,9 @@ public class DaprBackupCommandServiceTests {
         AdminOperationResult result = await service.ImportStreamAsync("tenant-a", """{"Events":[]}""");
 
         result.Success.ShouldBeFalse();
-        result.OperationId.ShouldBe("deferred-backup-import-stream");
-        result.ErrorCode.ShouldBe("Deferred");
-        result.Message!.ShouldContain("Stream import is deferred");
+        result.OperationId.ShouldBe("error-no-operation");
+        result.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+        result.Message.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         handler.RequestCount.ShouldBe(0);
     }
 

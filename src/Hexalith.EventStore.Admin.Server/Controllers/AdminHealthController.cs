@@ -1,12 +1,15 @@
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Dapr;
 using Hexalith.EventStore.Admin.Abstractions.Models.Health;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
+using Hexalith.EventStore.Admin.Server.Configuration;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.Admin.Server.Controllers;
 
@@ -22,7 +25,9 @@ namespace Hexalith.EventStore.Admin.Server.Controllers;
 [Tags("Admin - Health")]
 public class AdminHealthController(
     IHealthQueryService healthQueryService,
-    ILogger<AdminHealthController> logger) : ControllerBase {
+    ILogger<AdminHealthController> logger,
+    IOptions<AdminServerOptions>? options = null) : ControllerBase {
+    private readonly AdminServerOptions _options = options?.Value ?? new AdminServerOptions();
     /// <summary>
     /// Gets the overall system health report.
     /// </summary>
@@ -71,13 +76,15 @@ public class AdminHealthController(
     }
 
     /// <summary>
-    /// Gets DAPR component health history for a time range.
+    /// Gets DAPR component health history for a time range, or returns typed HTTP 501 when
+    /// health history collection is disabled.
     /// </summary>
     [HttpGet("dapr/history")]
     [ProducesResponseType(typeof(DaprComponentHealthTimeline), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status501NotImplemented)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetComponentHealthHistoryAsync(
         [FromQuery] DateTimeOffset? from = null,
@@ -88,19 +95,30 @@ public class AdminHealthController(
         DateTimeOffset effectiveTo = to ?? DateTimeOffset.UtcNow;
 
         if (effectiveFrom > effectiveTo) {
-            return BadRequest(new ProblemDetails {
-                Title = "Invalid time range",
-                Detail = "'from' must be earlier than 'to'.",
-                Status = StatusCodes.Status400BadRequest,
-            });
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid time range",
+                "'from' must be earlier than 'to'.");
         }
 
         if ((effectiveTo - effectiveFrom).TotalDays > 7) {
-            return BadRequest(new ProblemDetails {
-                Title = "Time range too large",
-                Detail = "Maximum queryable range is 7 days.",
-                Status = StatusCodes.Status400BadRequest,
-            });
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Time range too large",
+                "Maximum queryable range is 7 days.");
+        }
+
+        if (!AdminDeferredOperationResult.IsValidOptionalComponentName(component)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid component filter",
+                "Component filter must be 1 to 128 ASCII letters, digits, dots, hyphens, or underscores.");
+        }
+
+        if (!_options.HealthHistoryEnabled) {
+            return AdminDeferredOperationResult.Create(
+                HttpContext,
+                DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.HealthHistory));
         }
 
         try {
@@ -142,8 +160,7 @@ public class AdminHealthController(
     }
 
     private ObjectResult CreateProblemResult(int statusCode, string title, string? detail = null) {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString()
-            ?? Guid.NewGuid().ToString();
+        string correlationId = AdminAuthorizationDenial.EnsureCorrelationId(HttpContext);
         return new ObjectResult(new ProblemDetails {
             Status = statusCode,
             Title = title,

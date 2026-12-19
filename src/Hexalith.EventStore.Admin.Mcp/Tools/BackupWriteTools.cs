@@ -1,6 +1,7 @@
 
 using System.ComponentModel;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 
 using ModelContextProtocol.Server;
@@ -52,6 +53,13 @@ internal static class BackupWriteTools {
             AdminOperationResult? result = await adminApiClient
                 .TriggerBackupAsync(tenantId, description, includeSnapshots, cancellationToken)
                 .ConfigureAwait(false);
+            if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupCreate)) {
+                DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupCreate);
+                return ToolHelper.SerializeError(
+                    "unavailable",
+                    AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
+            }
+
             return result is null
                 ? ToolHelper.SerializeError("server-error", "No result returned from the server.")
                 : ToolHelper.SerializeResult(result);

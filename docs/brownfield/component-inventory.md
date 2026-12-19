@@ -6,20 +6,20 @@
 
 ## Admin Blazor UI (`src/Hexalith.EventStore.Admin.UI`) — FluentUI
 
-### Pages (22) — grouped
+### Pages (23) — grouped
 
 - **Streams & events:** `Streams`, `Events`, `StreamDetail` (timeline, state-at-sequence, diff, causation, correlation)
-- **Projections & ops:** `Projections` (status badges, pause/resume/reset), `Snapshots`, `Compaction`, `DeadLetters`
-- **Backup & restore:** `Backups` (trigger, restore, export/import)
+- **Projections & ops:** `Projections` (status badges, pause/resume/reset), `Snapshots`, `Compaction` (read-only history; trigger deferred), `DeadLetters`
+- **Backup & deferred:** `Backups` (read-only history, bounded stream export; create/validate/restore/import deferred), `Deferred` (`/deferred` read-only Deferred & Backlog catalog + legacy deep-link routes)
 - **Diagnostics:** `Consistency` (anomalies + severity), `Commands`, `Health`
 - **DAPR infra:** `DaprActors`, `DaprComponents`, `DaprPubSub`, `DaprResiliency`, `DaprHealthHistory`, `Services`
-- **Admin:** `Tenants` (CRUD + roles), `TypeCatalog`, `Index`, `Settings`
+- **Admin:** `Tenants` (CRUD + roles), `TypeCatalog`, `Index`, `Settings` (read-only deferred notice)
 
-### Reusable components (15)
+### Reusable components (16)
 
 `StreamTimelineGrid`, `EventDetailPanel`, `StateDiffViewer`, `BlameViewer`, `BisectTool`,
 `CorrelationTraceMap`, `ProjectionStatusBadge`, `TimelineFilterBar`, `StreamFilterBar`, `ActivityChart`,
-`SkeletonCard`, `StatCard`, `EmptyState`, `IssueBanner`, `ConfirmationFacts`.
+`SkeletonCard`, `StatCard`, `EmptyState`, `IssueBanner`, `ConfirmationFacts`, `DeferredOperationBanner`.
 
 ### API clients & services
 

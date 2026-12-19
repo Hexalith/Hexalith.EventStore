@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
@@ -58,9 +59,7 @@ public sealed class DaprStorageCommandService : IStorageCommandService {
         string tenantId,
         string? domain,
         CancellationToken ct = default)
-        => await Task.FromResult(CreateDeferredResult(
-            "deferred-compaction",
-            "Compaction is deferred. EventStore write-once event keys require an approved non-destructive compaction model before this operation can run.")).ConfigureAwait(false);
+        => await Task.FromResult(CreateDeferredResult()).ConfigureAwait(false);
 
     /// <inheritdoc/>
     public async Task<AdminOperationResult> CreateSnapshotAsync(
@@ -98,8 +97,12 @@ public sealed class DaprStorageCommandService : IStorageCommandService {
             new SnapshotPolicyDeleteRequest(tenantId, domain, aggregateType),
             ct).ConfigureAwait(false);
 
-    private static AdminOperationResult CreateDeferredResult(string operationId, string message)
-        => new(false, operationId, message, "Deferred");
+    private static AdminOperationResult CreateDeferredResult()
+        => new(
+            false,
+            ErrorNoOperation,
+            AdminDeferredOperationProblem.UnavailableDetail,
+            AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
 
     private async Task<AdminOperationResult> InvokeEventStorePostAsync<TRequest>(
         string endpoint,

@@ -170,4 +170,16 @@ public class CommandPaletteTests : AdminUITestContext {
 
         navigationManager.Uri.ShouldEndWith("/commands");
     }
+
+    [Fact]
+    public void CommandPaletteCatalog_ExcludesHiddenDeferredCommandsAndIncludesDeferredCatalog() {
+        IReadOnlyList<Hexalith.EventStore.Admin.UI.Components.CommandPaletteItem> items =
+            Hexalith.EventStore.Admin.UI.Components.CommandPaletteCatalog.AllItems;
+
+        items.Select(i => i.Label).ShouldContain("Deferred & Backlog");
+        items.Select(i => i.Label).ShouldContain("Export Stream");
+        items.Select(i => i.Label).ShouldNotContain("Backup & Restore");
+        items.Select(i => i.Label).ShouldNotContain("Import Stream");
+        items.Select(i => i.Label).ShouldNotContain("Compaction Manager");
+    }
 }

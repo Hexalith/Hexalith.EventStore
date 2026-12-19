@@ -1,6 +1,8 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Cli.Client;
 using Hexalith.EventStore.Admin.Cli.Commands.Backup;
@@ -9,6 +11,7 @@ using Hexalith.EventStore.Testing.Http;
 
 namespace Hexalith.EventStore.Admin.Cli.Tests.Commands.Backup;
 
+[Collection("ConsoleTests")]
 public class BackupValidateCommandTests {
     private static GlobalOptions CreateOptions(string format = "table")
         => new("http://localhost:5002", null, format, null);
@@ -18,40 +21,62 @@ public class BackupValidateCommandTests {
         HttpStatusCode statusCode = HttpStatusCode.Accepted) {
         string json = JsonSerializer.Serialize(responseBody, JsonDefaults.Options);
         MockHttpMessageHandler handler = new(new HttpResponseMessage(statusCode) {
-            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
         });
         GlobalOptions options = CreateOptions();
         return (new AdminApiClient(options, handler), handler);
     }
 
     [Fact]
-    public async Task BackupValidateCommand_Success_ReturnsOperationResult() {
-        // Arrange
+    public async Task BackupValidateCommand_501_WritesCanonicalMessageAndReturnsError() {
+        MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+        GlobalOptions options = CreateOptions("table");
+        StringWriter stderr = new();
+        Console.SetError(stderr);
+
+        try {
+            using AdminApiClient client = new(options, handler);
+            int exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-abc123", CancellationToken.None);
+
+            exitCode.ShouldBe(ExitCodes.Error);
+            stderr.ToString().ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
+        }
+        finally {
+            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+        }
+    }
+
+    [Fact]
+    public async Task BackupValidateCommand_SpoofedSuccess_ReturnsError() {
         AdminOperationResult result = new(true, "op-1", "Validation started", null);
         (AdminApiClient client, _) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
+        StringWriter stderr = new();
+        Console.SetError(stderr);
 
-        // Act
-        int exitCode;
-        using (client) {
-            exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-abc123", CancellationToken.None);
+        try {
+            int exitCode;
+            using (client) {
+                exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-abc123", CancellationToken.None);
+            }
+
+            exitCode.ShouldBe(ExitCodes.Error);
+            stderr.ToString().ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
+            stderr.ToString().ShouldNotContain("Backup validation started.");
         }
-
-        // Assert
-        exitCode.ShouldBe(ExitCodes.Success);
+        finally {
+            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+        }
     }
 
     [Fact]
     public async Task BackupValidateCommand_404_ReturnsError() {
-        // Arrange
         MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.NotFound));
         GlobalOptions options = CreateOptions("table");
         using AdminApiClient client = new(options, handler);
 
-        // Act
         int exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-notfound", CancellationToken.None);
 
-        // Assert
         exitCode.ShouldBe(ExitCodes.Error);
     }
 }

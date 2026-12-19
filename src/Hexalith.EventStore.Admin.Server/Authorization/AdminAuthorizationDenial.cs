@@ -22,9 +22,10 @@ internal static class AdminAuthorizationDenial
         };
     }
 
-    /// <summary>Creates a policy denial with a safe response correlation identifier.</summary>
-    internal static ProblemDetails Create(HttpContext context, int status)
+    /// <summary>Ensures a valid diagnostic correlation identifier (or new ULID) is bound to the response.</summary>
+    internal static string EnsureCorrelationId(HttpContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
         if (context.Items["CorrelationId"] is not string correlation || !CorrelationIdGrammar.IsValid(correlation))
         {
             correlation = UniqueIdHelper.GenerateSortableUniqueStringId();
@@ -32,6 +33,13 @@ internal static class AdminAuthorizationDenial
         }
 
         context.Response.Headers[CorrelationHeader] = correlation;
+        return correlation;
+    }
+
+    /// <summary>Creates a policy denial with a safe response correlation identifier.</summary>
+    internal static ProblemDetails Create(HttpContext context, int status)
+    {
+        string correlation = EnsureCorrelationId(context);
         bool challenge = status == StatusCodes.Status401Unauthorized;
         return new ProblemDetails
         {

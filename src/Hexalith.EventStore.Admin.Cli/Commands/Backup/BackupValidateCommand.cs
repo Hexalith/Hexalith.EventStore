@@ -1,5 +1,6 @@
 using System.CommandLine;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Cli.Client;
 using Hexalith.EventStore.Admin.Cli.Formatting;
@@ -54,6 +55,12 @@ public static class BackupValidateCommand {
             AdminOperationResult result = await client
                 .PostAsync<AdminOperationResult>(path, cancellationToken)
                 .ConfigureAwait(false);
+
+            if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupValidate)) {
+                DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupValidate);
+                Console.Error.WriteLine(AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
+                return ExitCodes.Error;
+            }
 
             Console.Error.WriteLine($"Backup validation started. Operation ID: {result.OperationId}");
 
