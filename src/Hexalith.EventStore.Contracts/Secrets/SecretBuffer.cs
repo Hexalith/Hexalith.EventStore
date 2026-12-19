@@ -8,6 +8,7 @@ namespace Hexalith.EventStore.Contracts.Secrets;
 /// </summary>
 public sealed class SecretBuffer : IDisposable
 {
+    private readonly Lock _sync = new();
     private byte[]? _bytes;
 
     /// <summary>
@@ -41,7 +42,16 @@ public sealed class SecretBuffer : IDisposable
     /// <summary>
     /// Gets a value indicating whether this buffer has been disposed and zeroed.
     /// </summary>
-    public bool IsDisposed => _bytes is null;
+    public bool IsDisposed
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _bytes is null;
+            }
+        }
+    }
 
     /// <summary>
     /// Gets the byte length of the sensitive buffer.
@@ -50,8 +60,11 @@ public sealed class SecretBuffer : IDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(_bytes is null, this);
-            return _bytes.Length;
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_bytes is null, this);
+                return _bytes.Length;
+            }
         }
     }
 
@@ -61,8 +74,12 @@ public sealed class SecretBuffer : IDisposable
     /// <returns>A read-only span over the underlying buffer.</returns>
     public ReadOnlySpan<byte> AsSpan()
     {
-        ObjectDisposedException.ThrowIf(_bytes is null, this);
-        return _bytes;
+        lock (_sync)
+        {
+            byte[]? bytes = _bytes;
+            ObjectDisposedException.ThrowIf(bytes is null, this);
+            return bytes;
+        }
     }
 
     /// <summary>
@@ -71,8 +88,11 @@ public sealed class SecretBuffer : IDisposable
     /// <returns>A fresh byte array copy.</returns>
     public byte[] CopyBytes()
     {
-        ObjectDisposedException.ThrowIf(_bytes is null, this);
-        return _bytes.ToArray();
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_bytes is null, this);
+            return _bytes.ToArray();
+        }
     }
 
     /// <summary>
@@ -81,8 +101,11 @@ public sealed class SecretBuffer : IDisposable
     /// <returns>The decoded UTF-8 string.</returns>
     public string DecodeUtf8()
     {
-        ObjectDisposedException.ThrowIf(_bytes is null, this);
-        return Encoding.UTF8.GetString(_bytes);
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_bytes is null, this);
+            return Encoding.UTF8.GetString(_bytes);
+        }
     }
 
     /// <summary>
@@ -91,16 +114,25 @@ public sealed class SecretBuffer : IDisposable
     /// <returns>A new <see cref="SecretBuffer"/> containing a copy of the bytes.</returns>
     public SecretBuffer Clone()
     {
-        ObjectDisposedException.ThrowIf(_bytes is null, this);
-        return new SecretBuffer(_bytes);
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_bytes is null, this);
+            return new SecretBuffer(_bytes);
+        }
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
-        byte[]? buffer = Interlocked.Exchange(ref _bytes, null);
-        if (buffer is not null)
+        lock (_sync)
         {
+            byte[]? buffer = _bytes;
+            if (buffer is null)
+            {
+                return;
+            }
+
+            _bytes = null;
             CryptographicOperations.ZeroMemory(buffer);
         }
     }

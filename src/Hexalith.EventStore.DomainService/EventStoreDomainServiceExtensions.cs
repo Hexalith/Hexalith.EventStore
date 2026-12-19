@@ -9,11 +9,13 @@ using Hexalith.EventStore.Client.Discovery;
 using Hexalith.EventStore.Client.Handlers;
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Client.Registration;
+using Hexalith.EventStore.Client.Secrets;
 using Hexalith.EventStore.Client.Subscriptions;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Projections;
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Contracts.Replay;
+using Hexalith.EventStore.Contracts.Secrets;
 using Hexalith.EventStore.ServiceDefaults;
 
 using Hexalith.EventStore.Contracts.Results;
@@ -26,6 +28,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -942,6 +945,18 @@ public static class EventStoreDomainServiceExtensions {
         if (!builder.Services.Any(static service => service.ServiceType == typeof(Dapr.Client.DaprClient))) {
             builder.Services.AddDaprClient();
         }
+
+        // EventStore-owned DAPR OpenBao secret provider and readiness check for domain-service OIDC/runtime secrets (AD-24).
+        _ = builder.Services.AddEventStoreDaprSecrets();
+        _ = builder.Services.AddHealthChecks().Add(new HealthCheckRegistration(
+            DomainServiceDaprSecretStoreHealthCheck.HealthCheckName,
+            static sp => new DomainServiceDaprSecretStoreHealthCheck(
+                sp.GetService<IApplicationSecretProvider>(),
+                sp.GetService<IOptions<DaprOpenBaoSecretProviderOptions>>(),
+                sp.GetService<IOptionsMonitor<WorkloadAssertionIssuerOptions>>()),
+            failureStatus: HealthStatus.Unhealthy,
+            tags: ["ready"],
+            timeout: TimeSpan.FromSeconds(3)));
 
         _ = builder.Services.AddOptions<EventStoreDomainEventsOptions>()
             .Bind(builder.Configuration.GetSection("EventStore:SubscriberDelivery"));

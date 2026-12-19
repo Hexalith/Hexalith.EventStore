@@ -2,12 +2,15 @@ using Dapr.Client;
 
 using Hexalith.EventStore.Client.Registration;
 using Hexalith.EventStore.Client.Secrets;
+using Hexalith.EventStore.Contracts.Secrets;
 using Hexalith.EventStore.Admin.UI.Services;
 using Hexalith.EventStore.SignalR;
 using Hexalith.EventStore.ServiceDefaults;
 
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using Microsoft.FluentUI.AspNetCore.Components;
 
 namespace Hexalith.EventStore.Admin.UI;
@@ -46,11 +49,20 @@ public static class AdminUIServiceExtensions {
 
         // Admin API authentication for protected Admin.Server endpoints
         AdminApiAccessTokenProvider.AddHttpClient(builder.Services);
-        if (!string.IsNullOrWhiteSpace(builder.Configuration["EventStore:Authentication:ClientSecretStoreName"])
-            || !string.IsNullOrWhiteSpace(builder.Configuration["EventStore:Authentication:ClientSecretName"])) {
+        if (AdminApiAccessTokenProvider.IsDaprClientSecretConfigured(builder.Configuration)) {
             builder.Services.TryAddSingleton(static _ => new DaprClientBuilder().Build());
             _ = builder.Services.AddEventStoreDaprSecrets();
         }
+
+        _ = builder.Services.AddHealthChecks().Add(new HealthCheckRegistration(
+            AdminUiDaprSecretStoreHealthCheck.HealthCheckName,
+            static sp => new AdminUiDaprSecretStoreHealthCheck(
+                sp.GetRequiredService<IConfiguration>(),
+                sp.GetService<IApplicationSecretProvider>(),
+                sp.GetService<IOptions<DaprOpenBaoSecretProviderOptions>>()),
+            failureStatus: HealthStatus.Unhealthy,
+            tags: ["ready"],
+            timeout: TimeSpan.FromSeconds(3)));
 
         _ = builder.Services.AddScoped<AdminApiAccessTokenProvider>();
         _ = builder.Services.AddTransient<AdminApiAuthorizationHandler>();

@@ -1,0 +1,25 @@
+# DAPR Access Control Configuration for the Admin.UI sidecar -- Production (D4, FR34, NFR15, AD-24)
+# =================================================================================================
+# This Configuration CRD is bound ONLY to the eventstore-admin-ui sidecar and therefore governs
+# which CALLERS may invoke Admin.UI through DAPR service invocation and which OpenBao secrets
+# the Admin.UI sidecar may retrieve.
+#
+# In the production topology no peer workload should invoke eventstore-admin-ui through DAPR.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: accesscontrol-eventstore-admin-ui
+spec:
+  secrets:
+    scopes:
+      - storeName: openbao
+        defaultAccess: deny
+        allowedSecrets:
+          - eventstore-admin-ui/oidc-client
+      - storeName: kubernetes
+        defaultAccess: deny
+        allowedSecrets: []
+  accessControl:
+    defaultAction: deny  # Deny-by-default in production with mTLS identity
+    trustDomain: "{env:DAPR_TRUST_DOMAIN|hexalith.io}"
+    policies: []

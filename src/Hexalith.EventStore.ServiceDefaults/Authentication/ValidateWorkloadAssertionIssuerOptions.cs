@@ -33,9 +33,18 @@ public sealed class ValidateWorkloadAssertionIssuerOptions(
                 $"{WorkloadAssertionIssuerOptions.SectionName}:ClientId and {WorkloadAssertionIssuerOptions.SectionName}:ClientSecret (or DAPR OpenBao secret coordinates ClientSecretStoreName/ClientSecretName) must be configured when {EventStoreWorkloadAuthenticationDefaults.JwtContractSection}:Authority is set; without them every outbound internal call is denied.");
         }
 
-        if (options.HasDaprSecretCredentials())
+        bool hasAnyDaprSecretSetting = !string.IsNullOrWhiteSpace(options.ClientSecretStoreName)
+            || !string.IsNullOrWhiteSpace(options.ClientSecretName)
+            || !string.IsNullOrWhiteSpace(options.ClientSecretGeneration);
+
+        if (hasAnyDaprSecretSetting)
         {
-            if (!string.Equals(options.ClientSecretStoreName, "openbao", StringComparison.Ordinal))
+            if (!options.HasDaprSecretCredentials())
+            {
+                failures.Add(
+                    $"{WorkloadAssertionIssuerOptions.SectionName}:ClientSecretStoreName and {WorkloadAssertionIssuerOptions.SectionName}:ClientSecretName must both be configured when DAPR secret retrieval is enabled.");
+            }
+            else if (!string.Equals(options.ClientSecretStoreName, "openbao", StringComparison.Ordinal))
             {
                 failures.Add(
                     $"{WorkloadAssertionIssuerOptions.SectionName}:ClientSecretStoreName must be 'openbao'.");

@@ -96,8 +96,18 @@ public sealed class AdminApiAccessTokenProvider {
         string clientId;
         string? resolvedClientSecret = null;
 
-        bool daprClientSecretConfigured = IsDaprClientSecretConfigured();
-        if (grantType == ClientCredentialsGrantType && daprClientSecretConfigured) {
+        bool daprClientSecretConfigured = IsDaprClientSecretConfigured(_configuration);
+        if (daprClientSecretConfigured) {
+            if (grantType != ClientCredentialsGrantType) {
+                throw new InvalidOperationException(
+                    "DAPR secret-backed Admin.UI authentication is only supported with GrantType='client_credentials'.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(_configuration["EventStore:Authentication:ClientSecret"])) {
+                throw new InvalidOperationException(
+                    "Inline EventStore:Authentication:ClientSecret is forbidden when DAPR OpenBao secret coordinates are configured.");
+            }
+
             (clientId, resolvedClientSecret) = await ResolveDaprClientCredentialsAsync(cancellationToken).ConfigureAwait(false);
         }
         else {
@@ -221,24 +231,19 @@ public sealed class AdminApiAccessTokenProvider {
         }
     }
 
-    private bool IsDaprClientSecretConfigured()
-        => !string.IsNullOrWhiteSpace(_configuration["EventStore:Authentication:ClientSecretStoreName"])
-            || !string.IsNullOrWhiteSpace(_configuration["EventStore:Authentication:ClientSecretName"]);
+    internal static bool IsDaprClientSecretConfigured(IConfiguration configuration)
+        => !string.IsNullOrWhiteSpace(configuration["EventStore:Authentication:ClientSecretStoreName"])
+            || !string.IsNullOrWhiteSpace(configuration["EventStore:Authentication:ClientSecretName"])
+            || !string.IsNullOrWhiteSpace(configuration["EventStore:Authentication:ClientSecretGeneration"]);
 
-    private async Task<(string ClientId, string ClientSecret)> ResolveDaprClientCredentialsAsync(
-        CancellationToken cancellationToken) {
-        if (_secretProvider is null) {
-            throw new InvalidOperationException(
-                "DAPR secret-backed Admin.UI authentication requires an IApplicationSecretProvider registration.");
-        }
+    internal static SecretMapDescriptor BuildDaprClientSecretDescriptor(IConfiguration configuration) {
+        string storeName = configuration["EventStore:Authentication:ClientSecretStoreName"]?.Trim() ?? string.Empty;
+        string logicalName = configuration["EventStore:Authentication:ClientSecretName"]?.Trim() ?? string.Empty;
+        string? expectedGeneration = configuration["EventStore:Authentication:ClientSecretGeneration"];
+        int cacheMaxAgeSeconds = configuration.GetValue("EventStore:Authentication:ClientSecretCacheMaxAgeSeconds", 300);
+        int rotationOverlapSeconds = configuration.GetValue("EventStore:Authentication:ClientSecretRotationOverlapSeconds", 1800);
 
-        string storeName = RequireTextConfiguration("ClientSecretStoreName");
-        string logicalName = RequireTextConfiguration("ClientSecretName");
-        string? expectedGeneration = _configuration["EventStore:Authentication:ClientSecretGeneration"];
-        int cacheMaxAgeSeconds = _configuration.GetValue("EventStore:Authentication:ClientSecretCacheMaxAgeSeconds", 300);
-        int rotationOverlapSeconds = _configuration.GetValue("EventStore:Authentication:ClientSecretRotationOverlapSeconds", 1800);
-
-        var descriptor = new SecretMapDescriptor(
+        return new SecretMapDescriptor(
             StoreName: storeName,
             LogicalName: logicalName,
             ExpectedKeys:
@@ -251,6 +256,18 @@ public sealed class AdminApiAccessTokenProvider {
             RotationOverlap: TimeSpan.FromSeconds(rotationOverlapSeconds),
             ExpectedGeneration: string.IsNullOrWhiteSpace(expectedGeneration) ? null : expectedGeneration.Trim(),
             AllowExactDeclaredKeysOnly: true);
+    }
+
+    private async Task<(string ClientId, string ClientSecret)> ResolveDaprClientCredentialsAsync(
+        CancellationToken cancellationToken) {
+        if (_secretProvider is null) {
+            throw new InvalidOperationException(
+                "DAPR secret-backed Admin.UI authentication requires an IApplicationSecretProvider registration.");
+        }
+
+        _ = RequireTextConfiguration("ClientSecretStoreName");
+        _ = RequireTextConfiguration("ClientSecretName");
+        SecretMapDescriptor descriptor = BuildDaprClientSecretDescriptor(_configuration);
 
         using SecretRetrievalResult result = await _secretProvider
             .GetSecretAsync(descriptor, cancellationToken)

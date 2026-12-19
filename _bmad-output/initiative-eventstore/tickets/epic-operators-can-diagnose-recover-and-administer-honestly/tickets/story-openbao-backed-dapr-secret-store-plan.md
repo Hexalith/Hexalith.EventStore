@@ -3,14 +3,15 @@ title: 'OpenBao-Backed DAPR Secret Store'
 type: feature
 ticket: '6'
 created: '2026-12-19'
-status: in-progress
+status: built
 baseline_revision: '8a6abcbe5c71705fcf1d33b445688bed970c18f1'
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran:
+  - quick
 review_loop_iteration: 0
 context:
   - _bmad-output/initiative-eventstore/architecture-eventstore/architecture-eventstore.md
@@ -92,13 +93,34 @@ context:
 
 ## Implementation Notes
 
-- Initial batch of Story 7.6 production manifests, contracts, secret provider, consumer wiring, Aspire composition, and golden fixtures was committed externally in `36e919eae` (during session); remaining provider fixes, full unit/deployment/topology/Admin.UI/live-OpenBao 2.7.3 sidecar tests, and documentation updates completed and verified in this commit.
+- Initial batch of Story 7.6 production manifests, contracts, secret provider, consumer wiring, Aspire composition, and golden fixtures was committed in `36e919eae` through `5e34ae349`; review pass (`quick` lens) verified and patched 8 findings (missing `eventstore-admin-ui` and `tenants` `accesscontrol*.yaml` secret scopes + `ValidateSecretScopes` enforcement, `DomainService` `AddEventStoreDaprSecrets()` + `dapr-secretstore` readiness health checks in `DomainService` and `Admin.UI`, `SecretBuffer`/`DaprOpenBaoSecretProvider` concurrency race and descriptor-fingerprint/`StoreName` enforcement, partial DAPR coordinate & dual-secret fail-closed validation, AppHost `using` cleanup, `SecretsProtectionTests` `allowedSecrets` regex tightening, and deployment/reference doc alignment).
 - Local Aspire OpenBao container uses resource name `openbao-server` (keeping DAPR component name `openbao`) pinned to `quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9`.
-- Verification: `OpenBaoDaprSecretStoreLiveTests` (1/1 passed, real OpenBao 2.7.3 + `daprd` 1.19.3), `Server.Tests` Story 7.6 classes (143/143 passed), `test_dapr_phase_b_rehearsal.py` (10/10 passed), `markdownlint-cli2` on all 11 touched docs (0 issues), Release solution build (`-p:UseHexalithProjectReferences=false`, 0 warnings / 0 errors).
+- Verification (post-review patches, Release `-p:UseHexalithProjectReferences=false`):
+  - `dotnet build Hexalith.EventStore.slnx --configuration Release -p:UseHexalithProjectReferences=false -nodeReuse:false` — 0 warnings, 0 errors.
+  - `dotnet test --project tests/Hexalith.EventStore.Contracts.Tests/Hexalith.EventStore.Contracts.Tests.csproj --configuration Release --no-build --no-restore -p:UseHexalithProjectReferences=false` — 1890 passed, 0 failed, 2 skipped (env-gated package contract tests).
+  - `dotnet test --project tests/Hexalith.EventStore.Admin.UI.Tests/Hexalith.EventStore.Admin.UI.Tests.csproj --configuration Release --no-build --no-restore -p:UseHexalithProjectReferences=false` — 1163 passed, 0 failed, 0 skipped.
+  - `dotnet test --project tests/Hexalith.EventStore.DomainService.Tests/Hexalith.EventStore.DomainService.Tests.csproj --configuration Release --no-build --no-restore -p:UseHexalithProjectReferences=false` — 2064 passed, 0 failed, 9 skipped.
+  - `dotnet test --project tests/Hexalith.EventStore.AppHost.Tests/Hexalith.EventStore.AppHost.Tests.csproj --configuration Release --no-build --no-restore -p:UseHexalithProjectReferences=false` — 757 passed, 0 failed, 0 skipped.
+  - `dotnet test --project tests/Hexalith.EventStore.Server.Tests/Hexalith.EventStore.Server.Tests.csproj --configuration Release --no-build --no-restore -p:UseHexalithProjectReferences=false` — 10123 passed, 0 failed, 26 skipped.
+  - `dotnet tests/Hexalith.EventStore.Server.LiveSidecar.Tests/bin/Release/net11.0/Hexalith.EventStore.Server.LiveSidecar.Tests.dll -class Hexalith.EventStore.Server.LiveSidecar.Tests.Secrets.OpenBaoDaprSecretStoreLiveTests` — 1 passed, 0 failed (real pinned OpenBao 2.7.3 + `daprd` 1.19.3).
+  - `python3 -m unittest tools/tests/test_dapr_phase_b_rehearsal.py` — 10 passed, 0 failed.
+  - `npx markdownlint-cli2` on all 11 touched docs (0 issues) + `bash scripts/check-doc-versions.sh` (passed; full `validate-docs.sh` fails only on pre-existing untouched docs and lychee v0.24.2 `lychee.toml` key mismatch).
 
 ## Plan Change Log
 
 ## Review Triage Log
+
+| # | Lens | Finding | Verdict | Route | Evidence |
+|---|------|---------|---------|-------|----------|
+| 1 | `quick` | Missing DAPR secret-scope `Configuration` manifests for `eventstore-admin-ui` & `tenants` and incomplete `ValidateSecretScopes` enforcement | `high` | `patch` | Verified: `deploy/dapr/` lacked `accesscontrol.eventstore-admin-ui.yaml` and `accesscontrol.tenants.yaml`; `ValidateSecretScopes` iterated `secretScopes.GroupBy(AppId)` without checking all `contractConsumers` or duplicate store scopes. |
+| 2 | `quick` | `IApplicationSecretProvider` not registered in `DomainService` (breaking OpenBao OIDC workload credential retrieval for `sample`/`tenants`) | `high` | `patch` | Verified: `EventStoreDomainServiceExtensions` registers `DaprClient` and `AddEventStoreWorkloadAssertionIssuer()` but omitted `AddEventStoreDaprSecrets()`, causing runtime `"secret-provider-unavailable"` failures. (`Admin.Server.Host` has no OIDC workload secret in `openbao-secret-contract.yaml`.) |
+| 3 | `quick` | `Admin.UI` and `DomainService` register no `dapr-secretstore` readiness health check | `high` | `patch` | Verified: `"dapr-secretstore"` (`Unhealthy`, `tags: ["ready"]`) was registered only in `Hexalith.EventStore`; `Admin.UI` and `DomainService` hosts consuming OpenBao runtime secrets lacked readiness gating. |
+| 4 | `quick` | Concurrent in-place `ZeroMemory` and double-read data race in `SecretBuffer` and `DaprOpenBaoSecretProvider` | `high` | `patch` | Verified: `SecretBuffer.Clone()` read `_bytes` twice unsynchronized while `Dispose()` zeroed in place; `DaprOpenBaoSecretProvider` fast-path read and eviction/disposal raced outside synchronization. |
+| 5 | `quick` | `DaprOpenBaoSecretProvider` cache keyed only by `LogicalName` ignores descriptor changes; `Options.StoreName` unused | `medium` | `patch` | Verified: `TryGetValidCachedClone` and `ValidateReadinessAsync` ignored changes to `ExpectedKeys`, `AllowExactDeclaredKeysOnly`, or shorter `CacheMaxAge`; `DaprOpenBaoSecretProviderOptions.StoreName` was never checked. |
+| 6 | `quick` | Partial DAPR secret coordinates bypass `ValidateWorkloadAssertionIssuerOptions`; `AdminApiAccessTokenProvider` silently ignores dual inline `ClientSecret` or non-`client_credentials` grant | `medium` | `patch` | Verified: `ValidateWorkloadAssertionIssuerOptions` gated checks on `HasDaprSecretCredentials()`, skipping partial coordinates; `AdminApiAccessTokenProvider` did not fail closed on inline `ClientSecret` or mismatched grant when DAPR coordinates were set. |
+| 7 | `quick` | `DaprSecretIdempotencyDigestKeyProvider` sets `AllowExactDeclaredKeysOnly: false` | `false` | rejected | Refuted: intentional to preserve pre-existing staged key-ring rotation contract (`IdempotencyDigestKeyRingTests.DaprSecretProvider_ValidGeneration_ResolvesOnlyActiveAndReaders`, commit `8fe161c08`) where maps retain a `"retired"` key during overlap; `DaprOpenBaoSecretProvider` defaults to `AllowExactDeclaredKeysOnly: true` for OIDC/general maps. |
+| 8 | `quick` | Local AppHost leaks temp OpenBao dev root token file if startup or `RunAsync` throws | `medium` | `patch` | Verified: `src/Hexalith.EventStore.AppHost/Program.cs` called `openBao?.Dispose()` and `daprResources.Dispose()` only after `RunAsync()` without `using` declarations. |
+| 9 | `quick` | Deployment and reference guides retain contradictory `secretstores.kubernetes` / `{env:...}` credential guidance | `high` | `patch` | Verified: `docs/guides/deployment-kubernetes.md` (L479–580, 711, 1042), `deploy/README.md` (L60–116, 188–193), `docs/guides/dapr-component-reference.md` (L186, 356, 506–515, 665, 691), and `docs/guides/security-model.md` (L532–534) retained legacy K8s Secrets / `{env:...}` credential examples contradicting AD-24. |
 
 ## Design Notes
 

@@ -146,6 +146,8 @@ public sealed class OpenBaoSecretContractValidatorTests
     [InlineData("missing-auth-secret-store", "missing-openbao-auth-secret-store")]
     [InlineData("k8s-allow-default", "default-deny-required")]
     [InlineData("scope-extra-secret", "secret-scope-drift")]
+    [InlineData("missing-app-scope", "missing-app-secret-scope")]
+    [InlineData("duplicate-openbao-scope", "duplicate-secret-scope")]
     [InlineData("policy-wildcard", "wildcard-policy-forbidden")]
     [InlineData("policy-write-cap", "non-read-only-policy")]
     public void ValidateDeployment_RejectsManifestAndPolicyViolations(string scenario, string expectedCode)
@@ -228,6 +230,12 @@ public sealed class OpenBaoSecretContractValidatorTests
                 };
                 break;
             }
+            case "missing-app-scope":
+                _ = scopes.RemoveAll(static s => s.AppId == "tenants");
+                break;
+            case "duplicate-openbao-scope":
+                scopes.Add(new("accesscontrol.tenants.yaml", "tenants", "openbao", "allow", []));
+                break;
             case "policy-wildcard":
                 policies[1] = policies[1] with
                 {

@@ -58,26 +58,25 @@ Do not use this table to claim exactly-once delivery or subscriber processing su
 
 ## Per-Backend Configuration
 
+All production component credentials are resolved from OpenBao via `auth.secretStore: openbao` and `secretKeyRef` per `deploy/dapr/openbao-secret-contract.yaml`. Only non-secret deployment overlay variables (endpoints, database/collection names, trust domain, and scoping app IDs) use `{env:VAR}` placeholders.
+
 ### PostgreSQL State Store
 
 **Config file:** `statestore-postgresql.yaml`
 
-**Environment variables:**
-
-| Variable                     | Description                  | Example                                                                                                               |
-| ---------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `POSTGRES_CONNECTION_STRING` | PostgreSQL pgx/libpq connection string | `host=mydb.postgres.database.azure.com port=5432 user=dapr password=<secret> dbname=eventstore sslmode=require` |
+**OpenBao secret binding (`secretKeyRef`):** `eventstore/statestore-postgresql` key `connectionString` (no credential environment variable).
 
 ### Cosmos DB State Store
 
 **Config file:** `statestore-cosmosdb.yaml`
 
-**Environment variables:**
+**OpenBao secret binding (`secretKeyRef`):** `eventstore/statestore-cosmosdb` key `masterKey`.
+
+**Non-secret overlay environment variables:**
 
 | Variable              | Description               | Example                                      |
 | --------------------- | ------------------------- | -------------------------------------------- |
 | `COSMOSDB_URL`        | Account endpoint URL      | `https://myaccount.documents.azure.com:443/` |
-| `COSMOSDB_KEY`        | Primary or secondary key  | (from Azure Portal or Key Vault)             |
 | `COSMOSDB_DATABASE`   | Database name             | `eventstore`                                 |
 | `COSMOSDB_COLLECTION` | Container/collection name | `actorstate`                                 |
 
@@ -85,32 +84,25 @@ Do not use this table to claim exactly-once delivery or subscriber processing su
 
 **Config file:** `pubsub-rabbitmq.yaml`
 
-**Environment variables:**
-
-| Variable                     | Description            | Example                                       |
-| ---------------------------- | ---------------------- | --------------------------------------------- |
-| `RABBITMQ_CONNECTION_STRING` | AMQP connection string | `amqp://<username>:<password>@rabbitmq.example.com:5672/` |
+**OpenBao secret binding (`secretKeyRef`):** `eventstore/pubsub-rabbitmq` key `connectionString` (no credential environment variable).
 
 ### Kafka Pub/Sub
 
 **Config file:** `pubsub-kafka.yaml`
 
-**Environment variables:**
+**OpenBao secret binding (`secretKeyRef`):** `eventstore/pubsub-kafka` keys `saslUsername` and `saslPassword` (`authType` is fixed to `"password"`).
 
-| Variable          | Description                      | Example                               |
-| ----------------- | -------------------------------- | ------------------------------------- |
-| `KAFKA_BROKERS`   | Comma-separated broker addresses | `broker1:9092,broker2:9092`           |
-| `KAFKA_AUTH_TYPE` | Authentication type              | `none`, `password`, `mtls`, or `oidc` |
+**Non-secret overlay environment variables:**
+
+| Variable        | Description                      | Example                     |
+| --------------- | -------------------------------- | --------------------------- |
+| `KAFKA_BROKERS` | Comma-separated broker addresses | `broker1:9092,broker2:9092` |
 
 ### Azure Service Bus Pub/Sub
 
 **Config file:** `pubsub-servicebus.yaml`
 
-**Environment variables:**
-
-| Variable                       | Description                   | Example                                                                                            |
-| ------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| `SERVICEBUS_CONNECTION_STRING` | Service Bus connection string | `Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=dapr;SharedAccessKey=<key>` |
+**OpenBao secret binding (`secretKeyRef`):** `eventstore/pubsub-servicebus` key `connectionString` (no credential environment variable).
 
 **Note:** Azure Service Bus does not auto-create topics. Pre-create topics matching the `{tenant}.{domain}.events` pattern before deployment.
 
@@ -168,6 +160,8 @@ Production operational and application secrets are resolved through the canonica
     kubectl apply -f resiliency.yaml
     kubectl apply -f accesscontrol.yaml
     kubectl apply -f accesscontrol.eventstore-admin.yaml
+    kubectl apply -f accesscontrol.eventstore-admin-ui.yaml
+    kubectl apply -f accesscontrol.tenants.yaml
     kubectl apply -f accesscontrol.sample.yaml
     ```
 
@@ -184,11 +178,13 @@ Production operational and application secrets are resolved through the canonica
 
     Use `dapr.io/config: "accesscontrol-eventstore-admin"` for the `eventstore-admin` workload and `dapr.io/config: "accesscontrol-sample"` for the `sample` workload.
 
-### Azure Container Apps (Aspire Publisher)
+### Azure Container Apps (Aspire Publisher — Nonconforming for AD-24)
+
+> **AD-24 Nonconformance:** Azure Container Apps managed DAPR does not support DAPR `Configuration` CRDs (`defaultAccess: deny` secret scopes) or the AD-24 OpenBao secret-store contract. The steps below are Azure-specific and **do not** satisfy AD-24 production secret custody.
 
 1. Publish the Aspire app for Azure Container Apps and generate deployment artifacts.
-2. Create/update Container Apps secrets for all required component values (for example: `POSTGRES_CONNECTION_STRING`, `SERVICEBUS_CONNECTION_STRING`, `DAPR_TRUST_DOMAIN`, `DAPR_NAMESPACE`, `SUBSCRIBER_APP_ID`, `OPS_MONITOR_APP_ID`).
-3. Apply DAPR production components (`statestore-*`, `pubsub-*`, `resiliency.yaml`) to the target environment, ensuring placeholders resolve from environment/secrets.
+2. Bind Azure-managed secrets (Key Vault / Managed Identity) and overlay variables (`DAPR_TRUST_DOMAIN`, `DAPR_NAMESPACE`, `SUBSCRIBER_APP_ID`, `OPS_MONITOR_APP_ID`) in the ACA environment.
+3. Apply Azure-adapted DAPR components (`statestore-*`, `pubsub-*`, `resiliency.yaml`) to the target environment.
 4. Do **not** apply `accesscontrol*.yaml` in Azure Container Apps — ACA does not support DAPR `Configuration` CRDs. Use component scoping plus ACA networking isolation instead.
 5. Pre-create Azure Service Bus topics/subscriptions used by your tenant/domain topology before traffic cutover.
 6. Verify component load and sidecar health through Container Apps logs and DAPR health endpoint checks before promoting traffic.

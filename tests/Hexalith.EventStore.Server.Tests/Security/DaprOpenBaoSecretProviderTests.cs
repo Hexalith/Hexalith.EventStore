@@ -472,6 +472,115 @@ public sealed class DaprOpenBaoSecretProviderTests
         }
     }
 
+    [Fact]
+    public async Task GetSecretAsync_ConcurrentReadsAndInvalidations_NeverReturnEmptyOrZeroedBytes()
+    {
+        string expectedSecret = $"race-check-{Guid.NewGuid():N}";
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        _ = daprClient.GetSecretAsync("openbao", "eventstore/oidc-workload-client", null, Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["generation"] = "gen-1",
+                ["clientId"] = "eventstore-prod",
+                ["clientSecret"] = expectedSecret,
+            }));
+
+        using var provider = new DaprOpenBaoSecretProvider(daprClient);
+        SecretMapDescriptor descriptor = CreateOidcDescriptor("eventstore/oidc-workload-client", TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15));
+
+        Task[] readers = Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+        {
+            for (int i = 0; i < 40; i++)
+            {
+                using SecretRetrievalResult result = await provider.GetSecretAsync(descriptor).ConfigureAwait(false);
+                result.TryGetSensitiveUtf8("clientSecret", out string secret).ShouldBeTrue();
+                secret.ShouldBe(expectedSecret);
+            }
+        })).ToArray();
+
+        Task invalidator = Task.Run(() =>
+        {
+            for (int i = 0; i < 80; i++)
+            {
+                provider.Invalidate("eventstore/oidc-workload-client");
+            }
+        });
+
+        await Task.WhenAll([.. readers, invalidator]);
+    }
+
+    [Fact]
+    public async Task GetSecretAsync_DescriptorChangesOrShorterMaxAge_DoesNotServeStaleIncompatibleEntry()
+    {
+        var clock = new ControllableTimeProvider(new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero));
+        string runtimeSecret = $"desc-{Guid.NewGuid():N}";
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        _ = daprClient.GetSecretAsync("openbao", "eventstore/oidc-workload-client", null, Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["generation"] = "gen-1",
+                ["clientId"] = "eventstore-prod",
+                ["clientSecret"] = runtimeSecret,
+                ["extraKey"] = "present",
+            }));
+
+        using var provider = new DaprOpenBaoSecretProvider(daprClient, timeProvider: clock);
+        SecretMapDescriptor looseDescriptor = CreateOidcDescriptor("eventstore/oidc-workload-client", TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(30))
+            with { AllowExactDeclaredKeysOnly = false };
+        SecretMapDescriptor strictDescriptor = CreateOidcDescriptor("eventstore/oidc-workload-client", TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(30))
+            with { AllowExactDeclaredKeysOnly = true };
+
+        using (SecretRetrievalResult loose = await provider.GetSecretAsync(looseDescriptor))
+        {
+            loose.Generation.ShouldBe("gen-1");
+        }
+
+        // Switching to strict exact-keys descriptor must not reuse the loose cached entry.
+        SecretRetrievalException ex = await Should.ThrowAsync<SecretRetrievalException>(
+            async () => await provider.GetSecretAsync(strictDescriptor));
+        ex.FailureCategory.ShouldBe("unexpected-key");
+
+        // Configured non-openbao store name on provider options fails closed.
+        using var badStoreProvider = new DaprOpenBaoSecretProvider(
+            daprClient,
+            Options.Create(new DaprOpenBaoSecretProviderOptions { StoreName = "kubernetes" }),
+            clock);
+        SecretRetrievalException badStoreEx = await Should.ThrowAsync<SecretRetrievalException>(
+            async () => await badStoreProvider.GetSecretAsync(looseDescriptor));
+        badStoreEx.FailureCategory.ShouldBe("invalid-store-name");
+    }
+
+    [Fact]
+    public void ValidateWorkloadAssertionIssuerOptions_PartialDaprSecretCoordinates_FailsValidation()
+    {
+        IHostEnvironment env = Substitute.For<IHostEnvironment>();
+        _ = env.EnvironmentName.Returns(Environments.Production);
+        IOptionsMonitor<JwtBearerAuthenticationOptions> contractOptions = Substitute.For<IOptionsMonitor<JwtBearerAuthenticationOptions>>();
+        _ = contractOptions.Get(EventStoreWorkloadAuthenticationDefaults.JwtContractOptionsName).Returns(new JwtBearerAuthenticationOptions
+        {
+            Authority = "https://idp.example.test",
+            Issuer = "https://idp.example.test",
+            Audience = "eventstore",
+            AllowedAlgorithms = ["RS256"],
+            RequireHttpsMetadata = true,
+        });
+
+        var validator = new ValidateWorkloadAssertionIssuerOptions(contractOptions, env);
+        var partialStoreOnly = new WorkloadAssertionIssuerOptions
+        {
+            Workload = "sample",
+            ClientId = "sample-client",
+            ClientSecret = $"inline-{Guid.NewGuid():N}",
+            ClientSecretStoreName = "kubernetes",
+        };
+
+        ValidateOptionsResult result = validator.Validate(null, partialStoreOnly);
+        result.Failed.ShouldBeTrue();
+        result.FailureMessage.ShouldNotBeNull();
+        result.FailureMessage.ShouldContain("ClientSecretStoreName");
+        result.FailureMessage.ShouldContain("inline");
+    }
+
     private static SecretMapDescriptor CreateOidcDescriptor(string logicalName, TimeSpan maxAge, TimeSpan overlap)
         => new(
             "openbao",
