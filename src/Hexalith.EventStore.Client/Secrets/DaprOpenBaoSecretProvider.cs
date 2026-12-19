@@ -478,7 +478,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         SecretMapKeySpec spec,
         string rawValue,
         Dictionary<string, SecretBuffer> sensitive,
-        Dictionary<string, string> nonSecret)
+        Dictionary<string, string> publicMetadata)
     {
         if (string.IsNullOrWhiteSpace(rawValue))
         {
@@ -555,7 +555,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                 }
                 else
                 {
-                    nonSecret[spec.Name] = rawValue;
+                    publicMetadata[spec.Name] = rawValue;
                 }
 
                 break;
@@ -569,7 +569,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                         $"Secret map '{logicalName}' key '{spec.Name}' is not a valid generation identifier.");
                 }
 
-                nonSecret[spec.Name] = rawValue;
+                publicMetadata[spec.Name] = rawValue;
                 break;
 
             case SecretValueShape.NonSecretText:
@@ -579,7 +579,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                 }
                 else
                 {
-                    nonSecret[spec.Name] = rawValue;
+                    publicMetadata[spec.Name] = rawValue;
                 }
 
                 break;
@@ -592,7 +592,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                 }
                 else
                 {
-                    nonSecret[spec.Name] = rawValue;
+                    publicMetadata[spec.Name] = rawValue;
                 }
 
                 break;

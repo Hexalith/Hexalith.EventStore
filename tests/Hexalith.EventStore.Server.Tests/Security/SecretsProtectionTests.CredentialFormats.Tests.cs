@@ -28,6 +28,20 @@ public sealed partial class SecretsProtectionTests
             .ShouldBe([path + ":4"]);
     }
 
+    /// <summary>DAPR Configuration allowedSecrets entries are names; credential-shaped values stay visible.</summary>
+    [Fact]
+    public void CredentialFormats_DaprAllowedSecretNamesAreNotCredentialValues()
+    {
+        const string path = "deploy/dapr/accesscontrol.yaml";
+        string owner = "allowed" + "Secrets";
+        string header = "apiVersion: dapr.io/v1alpha1\nkind: Configuration\nspec:\n  secrets:\n    scopes:\n      - storeName: openbao\n        " + owner + ":\n";
+        FindViolations(path, header + "          - eventstore/statestore-postgresql\n          - shared/actor-context-verification-keys\n")
+            .ShouldBeEmpty();
+        FindViolations(path, header + "          - " + RandomSecret() + "\n").ShouldBe([path + ":8"]);
+        FindViolations("config/values.yaml", owner + ":\n  - " + RandomSecret() + "\n")
+            .ShouldBe(["config/values.yaml:2"]);
+    }
+
     /// <summary>Plain and block YAML scalars keep all text beyond runtime placeholders.</summary>
     [Fact]
     public void CredentialFormats_YamlScalarsInspectCompleteValues()

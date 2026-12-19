@@ -161,13 +161,6 @@ public sealed partial class SecretsProtectionTests
         foreach (Match assignment in SecretAssignmentStartPattern().Matches(content))
         {
             Group name = assignment.Groups["name"];
-            if (string.Equals(name.Value, "allowedSecrets", StringComparison.Ordinal)
-                && content.Contains("apiVersion: dapr.io/", StringComparison.Ordinal)
-                && content.Contains("kind: Configuration", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
             if (!IsCredentialName(name.Value) || !HasStructuralColonPrefix(content, name.Index)) continue;
             int colon = name.Index + name.Length;
             while (colon < content.Length && content[colon] is '"' or '\'' or ' ' or '\t' or ']') colon++;
@@ -197,7 +190,9 @@ public sealed partial class SecretsProtectionTests
             int scalarLine = content.LastIndexOf('\n', Math.Max(0, start - 1)) + 1;
             if (scalarLine > ownerStart && start - scalarLine <= ownerIndent && !sequence) continue;
             foreach ((int index, string scalar, bool bare) in ReadYamlNode(content, start, ownerIndent, 0))
-                if (!GitHubExpressionPattern().IsMatch(scalar) && IsUsableLiteral(effective, name.Value, scalar, bare)) yield return index;
+                if (!GitHubExpressionPattern().IsMatch(scalar)
+                    && !IsDaprAllowedSecretName(effective, content, name.Value, scalar)
+                    && IsUsableLiteral(effective, name.Value, scalar, bare)) yield return index;
         }
     }
 
@@ -468,6 +463,26 @@ public sealed partial class SecretsProtectionTests
         return quote == '\0';
     }
 
+    /// <summary>
+    /// DAPR Configuration <c>allowedSecrets</c> entries are secret names, not credential values.
+    /// </summary>
+    private static bool IsDaprAllowedSecretName(string path, string content, string ownerName, string scalar)
+    {
+        if (!string.Equals(ownerName, "allowedSecrets", StringComparison.Ordinal)
+            || Path.GetExtension(path).ToLowerInvariant() is not (".yml" or ".yaml")
+            || !content.Contains("apiVersion: dapr.io/", StringComparison.Ordinal)
+            || !content.Contains("kind: Configuration", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string candidate = scalar.Trim().Trim('"', '\'');
+        return DaprAllowedSecretNamePattern().IsMatch(candidate);
+    }
+
     [GeneratedRegex(@"(?<![A-Za-z0-9_-])--(?<name>[A-Za-z][A-Za-z0-9_-]*)(?:[\t ]|\\\r?\n)+", RegexOptions.CultureInvariant)]
     private static partial Regex ShellSecretOptionPattern();
+
+    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex DaprAllowedSecretNamePattern();
 }
