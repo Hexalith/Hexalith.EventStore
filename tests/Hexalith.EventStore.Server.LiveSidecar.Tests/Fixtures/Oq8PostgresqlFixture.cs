@@ -685,17 +685,53 @@ public sealed class Oq8PostgresqlFixture : IAsyncLifetime
 
     private void CreateProductionProfileResources()
     {
-        string trackedStateStore = File.ReadAllText(
-            Path.Combine(_repositoryRoot, "deploy", "dapr", "statestore-postgresql.yaml"));
-        const string ConnectionPlaceholder = "{env:POSTGRES_CONNECTION_STRING}";
-        if (!trackedStateStore.Contains(ConnectionPlaceholder, StringComparison.Ordinal))
+        string trackedStateStorePath = Path.Combine(_repositoryRoot, "deploy", "dapr", "statestore-postgresql.yaml");
+        string trackedStateStore = File.ReadAllText(trackedStateStorePath);
+        const string SecretStoreReference = "secretStore: openbao";
+        const string SecretNameReference = "name: eventstore/statestore-postgresql";
+        const string SecretKeyReference = "key: connectionString";
+        if (!trackedStateStore.Contains(SecretStoreReference, StringComparison.Ordinal)
+            || !trackedStateStore.Contains(SecretNameReference, StringComparison.Ordinal)
+            || !trackedStateStore.Contains(SecretKeyReference, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("The tracked PostgreSQL component no longer exposes its connection placeholder.");
+            throw new InvalidOperationException("The tracked PostgreSQL component no longer exposes its OpenBao secretKeyRef binding.");
         }
 
+        string secretsFile = Path.Combine(_runtimeDirectory, "openbao-secrets.json");
+        RegisterSensitive(secretsFile);
         File.WriteAllText(
-            Path.Combine(_componentsDirectory, "statestore-postgresql.yaml"),
-            trackedStateStore.Replace(ConnectionPlaceholder, _postgresConnectionString, StringComparison.Ordinal));
+            secretsFile,
+            JsonSerializer.Serialize(new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal)
+            {
+                ["eventstore/statestore-postgresql"] = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["connectionString"] = _postgresConnectionString,
+                },
+            }));
+        File.WriteAllText(
+            Path.Combine(_componentsDirectory, "secretstore-openbao.yaml"),
+            $$"""
+            apiVersion: dapr.io/v1alpha1
+            kind: Component
+            metadata:
+              name: openbao
+            spec:
+              type: secretstores.local.file
+              version: v1
+              metadata:
+                - name: secretsFile
+                  value: "{{secretsFile.Replace("\\", "\\\\", StringComparison.Ordinal)}}"
+                - name: nestedSeparator
+                  value: ":"
+                - name: multiValued
+                  value: "true"
+            scopes:
+              - eventstore
+              - eventstore-admin
+            """);
+        File.Copy(
+            trackedStateStorePath,
+            Path.Combine(_componentsDirectory, "statestore-postgresql.yaml"));
         File.Copy(
             Path.Combine(_repositoryRoot, "deploy", "dapr", "resiliency.yaml"),
             Path.Combine(_componentsDirectory, "resiliency.yaml"));
