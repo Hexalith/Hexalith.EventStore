@@ -26,6 +26,8 @@ public class ProductionDaprComponentValidationTests {
     public void AllProductionComponentFiles_ExistInDeployDaprDirectory() {
         string[] expectedFiles =
         [
+            "openbao-secret-contract.yaml",
+            "secretstore-openbao.yaml",
             "statestore-postgresql.yaml",
             "statestore-cosmosdb.yaml",
             "pubsub-rabbitmq.yaml",

@@ -11,4 +11,4 @@ for the full step-by-step deployment guide.
 |------|---------|
 | `namespace.yaml` | Target namespace definition |
 | `dapr-annotations-example.yaml` | DAPR annotation and K8s probe reference snippet |
-| `secrets-template.yaml` | Secret structure template + DAPR secret store component |
+| `secrets-template.yaml` | Bootstrap-only Kubernetes Secret exception template (`openbao-bootstrap-token`, `APP_API_TOKEN`, `DAPR_API_TOKEN`); operational and application secrets live in OpenBao (`deploy/dapr/secretstore-openbao.yaml`) |

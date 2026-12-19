@@ -50,22 +50,25 @@ public class HealthCheckRegistrationTests {
     public void AddEventStoreDaprHealthChecks_RegistersAllDaprChecks() {
         HealthCheckServiceOptions options = GetHealthCheckOptions();
 
-        // 5 DAPR checks (sidecar, actor-placement, statestore, pubsub, configstore) + 1 "self" = 6 total.
+        // 6 DAPR checks (sidecar, actor-placement, statestore, pubsub, configstore, secretstore) + 1 "self" = 7 total.
         // dapr-actor-placement was added in commit 2c37ae2c (actor placement readiness probe).
-        options.Registrations.Count.ShouldBe(6);
+        // dapr-secretstore was added in Story 7.6 (OpenBao-backed DAPR secret store readiness).
+        options.Registrations.Count.ShouldBe(7);
         options.Registrations.ShouldContain(r => r.Name == "dapr-sidecar");
         options.Registrations.ShouldContain(r => r.Name == "dapr-actor-placement");
         options.Registrations.ShouldContain(r => r.Name == "dapr-statestore");
         options.Registrations.ShouldContain(r => r.Name == "dapr-pubsub");
         options.Registrations.ShouldContain(r => r.Name == "dapr-configstore");
+        options.Registrations.ShouldContain(r => r.Name == "dapr-secretstore");
     }
 
     [Fact]
-    public void AddEventStoreDaprHealthChecks_SidecarAndStateStoreAreUnhealthy() {
+    public void AddEventStoreDaprHealthChecks_SidecarStateStoreAndSecretStoreAreUnhealthy() {
         HealthCheckServiceOptions options = GetHealthCheckOptions();
 
         options.Registrations.First(r => r.Name == "dapr-sidecar").FailureStatus.ShouldBe(HealthStatus.Unhealthy);
         options.Registrations.First(r => r.Name == "dapr-statestore").FailureStatus.ShouldBe(HealthStatus.Unhealthy);
+        options.Registrations.First(r => r.Name == "dapr-secretstore").FailureStatus.ShouldBe(HealthStatus.Unhealthy);
     }
 
     [Fact]
@@ -81,7 +84,7 @@ public class HealthCheckRegistrationTests {
         HealthCheckServiceOptions options = GetHealthCheckOptions();
 
         IEnumerable<HealthCheckRegistration> daprChecks = options.Registrations.Where(r => r.Name.StartsWith("dapr-"));
-        daprChecks.Count().ShouldBe(5);
+        daprChecks.Count().ShouldBe(6);
         foreach (HealthCheckRegistration? check in daprChecks) {
             check.Tags.ShouldContain("ready");
         }

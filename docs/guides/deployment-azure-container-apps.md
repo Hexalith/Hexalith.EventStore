@@ -4,6 +4,8 @@
 
 Deploy the Hexalith.EventStore sample application to Azure Container Apps with Azure-managed DAPR sidecars, Bicep infrastructure-as-code, and managed identity for secrets. This guide uses the .NET Aspire ACA publisher to generate Bicep modules, then adds DAPR configuration and Azure-native authentication for a production-ready cloud deployment. It is intended for operators and developers who have completed the [Docker Compose Deployment Guide](deployment-docker-compose.md) and [Kubernetes Deployment Guide](deployment-kubernetes.md) and want to run the system in Azure's serverless container platform.
 
+> **AD-24 Nonconformance Warning:** Azure Container Apps managed DAPR is **nonconforming** for Hexalith.EventStore AD-24 production secret custody until a separately approved architecture profile proves OpenBao (`secretstores.hashicorp.vault/v1`) component support and equivalent per-app `defaultAccess: deny` secret-scope enforcement. Azure Key Vault and managed identity guidance in this guide is Azure-specific and **cannot** silently satisfy AD-24. For the conforming AD-24 production path, see the [Kubernetes Deployment Guide](deployment-kubernetes.md) and `deploy/dapr/openbao-secret-contract.yaml`.
+>
 > **Prerequisites:** [Prerequisites](../getting-started/prerequisites.md) — .NET 11 SDK, Aspire CLI, plus Azure-specific tools listed below
 
 ## What You Already Know
@@ -22,7 +24,7 @@ If you followed the [Docker Compose Deployment Guide](deployment-docker-compose.
 |---------|---------------------------|---------------------|
 | DAPR sidecar | Manual containers / Operator-injected | **Azure-managed** — enable per app, no operator install |
 | Component config | File-mounted YAML / K8s CRDs | **Environment-level ACA resources** (simplified schema) |
-| Secret management | `.env` files / K8s Secrets | **Managed identity + Azure Key Vault** (no connection strings needed for Azure services) |
+| Secret management | `.env` files / OpenBao (`openbao` component, AD-24) | **Managed identity + Azure Key Vault (nonconforming for AD-24)** |
 | Networking | Docker network / K8s Service DNS | **Container Apps Environment internal DNS** |
 | Authentication | Keycloak / External OIDC | **Entra ID (Azure AD)** — native Azure integration |
 | Scaling | Manual / HPA+KEDA | **Built-in scaling rules** + KEDA (scale-to-zero for non-actor apps) |
@@ -349,7 +351,7 @@ scopes:
 EOF
 ```
 
-> **Managed identity (recommended):** The `azureClientId` metadata field authenticates to Cosmos DB using managed identity — no connection strings or keys needed. For system-assigned identity, omit `azureClientId` entirely. See [Managed Identity for Secrets](#managed-identity-for-secrets-recommended) for setup.
+> **Managed identity (recommended):** The `azureClientId` metadata field authenticates to Cosmos DB using managed identity — no connection strings or keys needed. For system-assigned identity, omit `azureClientId` entirely. See [Managed Identity for Secrets (ACA-Specific — Nonconforming for AD-24)](#managed-identity-for-secrets-aca-specific--nonconforming-for-ad-24) for setup.
 
 ### Pub/Sub: Azure Service Bus (Tier 1 — Recommended)
 
@@ -374,7 +376,7 @@ EOF
 ```
 
 > **Note:** The component declares no dead-letter route for subscribers. A failed delivery stays on the live subscription until the subscriber's application attempt and age limits apply, followed by Operations capture.
-
+>
 > **Note:** Azure Service Bus does not auto-create topics. Pre-create topics matching the `{tenant}.{domain}.events` pattern before sending commands.
 
 ### Resiliency
@@ -409,9 +411,9 @@ All DAPR components include `scopes: ['eventstore']` to restrict access. Only th
 
 This provides equivalent or better security posture with zero configuration overhead.
 
-### Managed Identity for Secrets (Recommended)
+### Managed Identity for Secrets (ACA-Specific — Nonconforming for AD-24)
 
-Azure Container Apps supports managed identity natively. For Azure-native backends (Cosmos DB, Service Bus, Key Vault), use managed identity instead of connection strings — this is more secure than the Kubernetes `secretKeyRef` approach.
+Azure Container Apps supports managed identity natively for Azure-native backends (Cosmos DB, Service Bus, Key Vault). Note that ACA managed DAPR and Azure Key Vault do **not** satisfy AD-24's OpenBao secret-store contract (`deploy/dapr/openbao-secret-contract.yaml`) or default-deny OpenBao secret scopes; production AD-24 conformance requires self-managed Kubernetes with OpenBao.
 
 ## Configure SignalR Redis Backplane Isolation
 

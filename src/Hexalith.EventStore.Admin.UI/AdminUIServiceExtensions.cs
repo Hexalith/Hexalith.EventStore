@@ -1,3 +1,5 @@
+using Dapr.Client;
+
 using Hexalith.EventStore.Client.Registration;
 using Hexalith.EventStore.Client.Secrets;
 using Hexalith.EventStore.Admin.UI.Services;
@@ -5,6 +7,7 @@ using Hexalith.EventStore.SignalR;
 using Hexalith.EventStore.ServiceDefaults;
 
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.FluentUI.AspNetCore.Components;
 
 namespace Hexalith.EventStore.Admin.UI;
@@ -45,6 +48,7 @@ public static class AdminUIServiceExtensions {
         AdminApiAccessTokenProvider.AddHttpClient(builder.Services);
         if (!string.IsNullOrWhiteSpace(builder.Configuration["EventStore:Authentication:ClientSecretStoreName"])
             || !string.IsNullOrWhiteSpace(builder.Configuration["EventStore:Authentication:ClientSecretName"])) {
+            builder.Services.TryAddSingleton(static _ => new DaprClientBuilder().Build());
             _ = builder.Services.AddEventStoreDaprSecrets();
         }
 

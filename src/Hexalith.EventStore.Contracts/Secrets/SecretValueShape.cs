@@ -8,35 +8,35 @@ public enum SecretValueShape
     /// <summary>
     /// Non-empty opaque secret string (for example an OIDC client secret or password).
     /// </summary>
-    OpaqueSecret = 0,
+    OpaqueSecret,
 
     /// <summary>
     /// Non-empty provider connection string consumed by a DAPR component via <c>secretKeyRef</c>.
     /// </summary>
-    ConnectionString = 1,
+    ConnectionString,
 
     /// <summary>
     /// Base64-encoded cryptographic key with at least 32 decoded bytes.
     /// </summary>
-    Base64Key32Bytes = 2,
+    Base64Key32Bytes,
 
     /// <summary>
     /// PEM-encoded asymmetric private signing key.
     /// </summary>
-    PemPrivateKey = 3,
+    PemPrivateKey,
 
     /// <summary>
     /// PEM-encoded asymmetric public verification key containing no private material.
     /// </summary>
-    PemPublicKey = 4,
+    PemPublicKey,
 
     /// <summary>
     /// Non-secret non-empty textual identifier (for example <c>clientId</c> or <c>keyId</c>).
     /// </summary>
-    NonSecretText = 5,
+    NonSecretText,
 
     /// <summary>
     /// Required non-secret rotation generation identifier (for example <c>gen-1</c>).
     /// </summary>
-    GenerationMarker = 6,
+    GenerationMarker,
 }

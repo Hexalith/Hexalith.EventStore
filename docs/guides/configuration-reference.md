@@ -350,12 +350,14 @@ Configuration section: `EventStore:IdempotencyAdmission`
 | `ActiveDigestKeyVersion` | string | `""` | Sole writer key version for new protected aliases. Required when enabled. |
 | `ReaderDigestKeyVersions` | string[] | `[]` | Ordered retained versions used to discover and promote existing authority before creating active-version state. Must be named, distinct, and exclude the active version. |
 | `DigestKeySource` | enum | `Configuration` | `DaprSecret` for deployed environments; `Configuration` is for local development and tests only. |
-| `DigestKeySecretStoreName` | string | `""` | DAPR secret-store component used by `DaprSecret`. |
-| `DigestKeySecretName` | string | `""` | Secret map containing `generation` plus one Base64 value per configured version. |
+| `DigestKeySecretStoreName` | string | `""` | Canonical DAPR secret-store component name (`openbao`) used by `DaprSecret`. |
+| `DigestKeySecretName` | string | `""` | Store-relative logical secret map (for example `eventstore/idempotency-digest-keys`) containing `generation` plus one Base64 value per configured version. |
 | `DigestKeySecretGeneration` | string | `""` | Required non-secret generation marker; a mismatch fails closed without exposing secret data. |
+| `DigestKeyCacheMaxAgeSeconds` | int | `300` | Bounded in-memory cache lifetime in seconds (must be positive and strictly shorter than `DigestKeyRotationOverlapSeconds`). |
+| `DigestKeyRotationOverlapSeconds` | int | `900` | Planned digest-key rotation overlap window in seconds. |
 | `DigestKeys:{version}` | string | — | Base64 key material for the local `Configuration` source. Exactly one key of at least 32 decoded bytes is required per active/reader version. Forbidden with `DaprSecret`. |
 
-Production example (key values live in the DAPR secret store, not JSON):
+Production example (key values live in the OpenBao DAPR secret store, not JSON):
 
 ```json
 {
@@ -366,9 +368,11 @@ Production example (key values live in the DAPR secret store, not JSON):
       "ActiveDigestKeyVersion": "2026-07",
       "ReaderDigestKeyVersions": [ "2026-01" ],
       "DigestKeySource": "DaprSecret",
-      "DigestKeySecretStoreName": "secretstore",
-      "DigestKeySecretName": "eventstore-idempotency-ring",
-      "DigestKeySecretGeneration": "generation-12"
+      "DigestKeySecretStoreName": "openbao",
+      "DigestKeySecretName": "eventstore/idempotency-digest-keys",
+      "DigestKeySecretGeneration": "generation-12",
+      "DigestKeyCacheMaxAgeSeconds": 300,
+      "DigestKeyRotationOverlapSeconds": 900
     }
   }
 }
@@ -660,7 +664,12 @@ Configuration section: `Authentication:WorkloadIssuer` (EventStore gateway, and 
 |---------|------|---------|-------------|
 | `Workload` | string | `"eventstore"` on EventStore; `EventStore:DomainService:AppId` on a domain service | Workload identity (`azp`) placed in symmetric-mode assertions. On a symmetric-mode reminder host, it must equal `EventStore:Reminders:Workload`; in authority mode, `EventStore:Reminders:Workload` must equal the client token's `azp` |
 | `ClientId` | string | (none) | Confidential, service-account-only OIDC client used with the client-credentials grant in authority mode. Its `azp` must be the workload identity the receivers allow-list. Required on EventStore in authority mode: EventStore fails startup without it |
-| `ClientSecret` | string | (none) | Client secret. Supply it from a secret store or environment variable; never commit it. Required with `ClientId` |
+| `ClientSecret` | string | (none) | Client secret for Development/Aspire configuration channels; forbidden inline when `ClientSecretStoreName` is set |
+| `ClientSecretStoreName` | string | (none) | Canonical DAPR secret-store component name (`openbao`) for production OIDC workload credentials (AD-24/AD-36) |
+| `ClientSecretName` | string | (none) | Store-relative logical secret name (for example `eventstore/oidc-workload-client`) containing `generation`, `clientId`, and `clientSecret` |
+| `ClientSecretGeneration` | string | (none) | Optional pinned non-secret generation marker validated on retrieval |
+| `ClientSecretCacheMaxAgeSeconds` | int | `300` | Bounded in-memory cache lifetime in seconds (must be strictly shorter than `ClientSecretRotationOverlapSeconds`) |
+| `ClientSecretRotationOverlapSeconds` | int | `1800` | Planned OIDC client credential overlap window in seconds |
 | `TokenEndpoint` | string | (discovered) | Explicit token endpoint; otherwise discovered from `Authentication:JwtBearer:Authority`. Must be HTTPS outside `Development`. A discovered endpoint is reused only after it passes the same check |
 | `AudienceScopePrefix` | string | `"eventstore-audience."` | Prefix of the scope that grants one receiving audience; the audience follows it |
 | `OperationScopePrefix` | string | `"eventstore-operation."` | Prefix of the scope that grants one operation; the operation follows it with each `:` replaced by `.` |

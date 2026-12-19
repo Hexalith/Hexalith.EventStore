@@ -30,11 +30,11 @@ public sealed class ProviderVariantParityTests
 
         // Verify exact declared provider-owned metadata keys and zero literal secrets.
         postgres.ProviderOwnedMetadata.Keys.Order(StringComparer.Ordinal).ShouldBe(["connectionString"]);
-        postgres.ProviderOwnedMetadata["connectionString"].ShouldBe("{env:POSTGRES_CONNECTION_STRING}");
+        postgres.ProviderOwnedMetadata["connectionString"].ShouldBe("secretKeyRef:eventstore/statestore-postgresql/connectionString");
 
         cosmos.ProviderOwnedMetadata.Keys.Order(StringComparer.Ordinal).ShouldBe(["collection", "database", "masterKey", "url"]);
         cosmos.ProviderOwnedMetadata["url"].ShouldBe("{env:COSMOSDB_URL}");
-        cosmos.ProviderOwnedMetadata["masterKey"].ShouldBe("{env:COSMOSDB_KEY}");
+        cosmos.ProviderOwnedMetadata["masterKey"].ShouldBe("secretKeyRef:eventstore/statestore-cosmosdb/masterKey");
         cosmos.ProviderOwnedMetadata["database"].ShouldBe("{env:COSMOSDB_DATABASE}");
         cosmos.ProviderOwnedMetadata["collection"].ShouldBe("{env:COSMOSDB_COLLECTION}");
     }
@@ -67,9 +67,13 @@ public sealed class ProviderVariantParityTests
         sbFindings.ShouldBeEmpty(string.Join(Environment.NewLine, sbFindings.Select(static f => f.ToDiagnosticString())));
 
         // Verify explicit provider-owned metadata and absence of message-dropping settings.
-        kafka.ProviderOwnedMetadata.Keys.Order(StringComparer.Ordinal).ShouldBe(["authType", "brokers"]);
+        kafka.ProviderOwnedMetadata.Keys.Order(StringComparer.Ordinal).ShouldBe(["authType", "brokers", "saslPassword", "saslUsername"]);
+        kafka.ProviderOwnedMetadata["saslUsername"].ShouldBe("secretKeyRef:eventstore/pubsub-kafka/saslUsername");
+        kafka.ProviderOwnedMetadata["saslPassword"].ShouldBe("secretKeyRef:eventstore/pubsub-kafka/saslPassword");
         rabbitmq.ProviderOwnedMetadata.Keys.Order(StringComparer.Ordinal).ShouldBe(["connectionString", "deletedWhenUnused", "durable"]);
+        rabbitmq.ProviderOwnedMetadata["connectionString"].ShouldBe("secretKeyRef:eventstore/pubsub-rabbitmq/connectionString");
         serviceBus.ProviderOwnedMetadata.Keys.Order(StringComparer.Ordinal).ShouldBe(["connectionString"]);
+        serviceBus.ProviderOwnedMetadata["connectionString"].ShouldBe("secretKeyRef:eventstore/pubsub-servicebus/connectionString");
 
         foreach (ComponentTopologyEntry variant in variants)
         {

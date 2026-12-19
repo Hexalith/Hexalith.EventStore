@@ -39,6 +39,8 @@ internal static class DeployTemplateVariantProjector
             {
                 "brokers",
                 "authType",
+                "saslUsername",
+                "saslPassword",
             },
             ["pubsub.rabbitmq"] = new HashSet<string>(StringComparer.Ordinal)
             {

@@ -547,34 +547,33 @@ services:
 
 See the [Docker Compose Deployment Guide](deployment-docker-compose.md) for the complete `.env` template.
 
-#### Kubernetes
+#### Kubernetes (AD-24 Conforming Production Secret Store: OpenBao)
 
-Use `kubectl create secret` to create Kubernetes secrets, then reference them in DAPR component YAML using `secretKeyRef`:
+Production Kubernetes deployments resolve operational and application secrets through the canonical singleton DAPR `openbao` component (`secretstores.hashicorp.vault/v1`, `vaultValueType: map`, `vaultKVUsePrefix: true`), governed by `deploy/dapr/openbao-secret-contract.yaml`, `deploy/dapr/secretstore-openbao.yaml`, per-app default-deny secret scopes (`defaultAccess: deny` for both `openbao` and `kubernetes`), and least-privilege OpenBao HCL policies under `deploy/dapr/openbao/policies/`.
+
+Dependent DAPR components use `auth.secretStore: openbao` and `secretKeyRef`:
 
 ```yaml
-# DAPR component referencing a Kubernetes secret
+# DAPR component referencing OpenBao via secretKeyRef (AD-24)
+auth:
+    secretStore: openbao
 spec:
     metadata:
         - name: connectionString
           secretKeyRef:
-              name: redis-secret
-              key: connection-string
+              name: eventstore/statestore-postgresql
+              key: connectionString
 ```
 
-DAPR supports `{env:VAR_NAME}` substitution in component YAML for environment-variable-based secrets. See the [Kubernetes Deployment Guide](deployment-kubernetes.md) for secret management details.
+Application code retrieves runtime secrets solely through injected `DaprClient.GetSecretAsync("openbao", logicalName, ...)` (via `IApplicationSecretProvider` / `DaprOpenBaoSecretProvider`) with bounded in-memory caching (`maxAge < overlap`), buffer zeroization, generation validation, and `"dapr-secretstore"` readiness gating.
 
-#### Azure Container Apps
+**Bootstrap-only Kubernetes Secret exception:** Non-development profiles prefer projected token files via `vaultTokenMountPath` (with `skipVerify: "false"` over HTTPS). Kubernetes Secrets may hold only explicitly documented bootstrap credentials (`openbao-bootstrap-token`, `DAPR_API_TOKEN`, `APP_API_TOKEN`) when no projected workload-identity mount is available, plus operator-owned versioned KEKs under the separately approved FR37 `crypto.dapr.kubernetes.secrets/v1` profile. Kubernetes Secrets are never a general application or operational secret store. Rotating the OpenBao bootstrap token requires a controlled DAPR sidecar rollout/restart (`secretstores.hashicorp.vault/v1` does not automatically reload rotated Vault tokens). See the [Kubernetes Deployment Guide](deployment-kubernetes.md) for details.
 
-Use **Managed Identity** (recommended) to eliminate connection strings entirely — Azure services authenticate via identity without shared secrets. For non-Azure services, store secrets in **Azure Key Vault** and reference them as ACA secrets:
+#### Azure Container Apps (Nonconforming for AD-24)
 
-```bash
-az containerapp secret set \
-  --name eventstore \
-  --resource-group hexalith-rg \
-  --secrets "redis-password=keyvaultref:<key-vault-uri>/secrets/redis-password,identityref:<managed-identity-id>"
-```
+> **AD-24 Nonconformance Notice:** Azure Container Apps managed DAPR and Azure Key Vault / Managed Identity guidance do **not** satisfy AD-24's OpenBao production secret-store contract until a separately approved architecture profile proves OpenBao component support and equivalent default-deny per-app secret-scope enforcement. Do not treat Azure Key Vault references as an AD-24 substitute.
 
-See the [Azure Container Apps Deployment Guide](deployment-azure-container-apps.md) for managed identity and Key Vault configuration.
+For non-AD-24 Azure Container Apps experimentation, Azure services authenticate via managed identity or Azure Key Vault references (`keyvaultref:`). See the [Azure Container Apps Deployment Guide](deployment-azure-container-apps.md) for ACA-specific details.
 
 ### Critical Secrets Checklist
 
@@ -597,7 +596,7 @@ Verify every item before deploying to production:
 | HTTPS metadata required        | `RequireHttpsMetadata: true`                                | Only `false` for local Keycloak                            |
 | DAPR access control applied    | `accesscontrol.yaml` deployed with `defaultAction: deny`    | K8s only; ACA uses component scoping                       |
 | SPIFFE trust domain configured | `trustDomain` matches deployment environment                | Mismatched domains block all sidecar communication         |
-| Secrets injected securely      | All secrets via env vars, K8s secrets, or Key Vault         | No hardcoded values in config files or source              |
+| Secrets injected securely      | OpenBao (`openbao` component) + `secretKeyRef`; K8s Secrets bootstrap-only | Default-deny `openbao` and `kubernetes` secret scopes; no inline secrets |
 | TLS 1.2+ enforced              | HTTPS on all external endpoints                             | Required by NFR9                                           |
 | Rate limiting configured       | `PermitLimit` tuned per tenant load expectations            | Default: 100 requests/60 seconds                           |
 | Payload redaction verified     | No event payloads in structured logs                        | Required by NFR12/SEC-5                                    |

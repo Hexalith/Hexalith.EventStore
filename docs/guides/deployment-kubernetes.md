@@ -2,7 +2,7 @@
 
 # Kubernetes Deployment Guide
 
-Deploy the Hexalith.EventStore sample application to a Kubernetes cluster with DAPR operator-managed sidecars and Helm chart manifests. This guide uses the .NET Aspire Kubernetes publisher to generate Helm charts, then adds DAPR annotations, CRD-based components, and Kubernetes Secrets for a production-ready deployment. It is intended for operators and developers who have completed the [Docker Compose Deployment Guide](deployment-docker-compose.md) and want to run the system in a Kubernetes environment.
+Deploy the Hexalith.EventStore sample application to a Kubernetes cluster with DAPR operator-managed sidecars and Helm chart manifests. This guide uses the .NET Aspire Kubernetes publisher to generate Helm charts, then adds DAPR annotations, CRD-based components, the OpenBao-backed DAPR secret store (`deploy/dapr/secretstore-openbao.yaml`), and bootstrap-only Kubernetes Secrets for a conforming AD-24 deployment. It is intended for operators and developers who have completed the [Docker Compose Deployment Guide](deployment-docker-compose.md) and want to run the system in a Kubernetes environment.
 
 > **Prerequisites:** [Prerequisites](../getting-started/prerequisites.md) — .NET 11 SDK, DAPR CLI, Aspire CLI, plus Kubernetes-specific tools listed below
 
@@ -22,7 +22,7 @@ If you followed the [Docker Compose Deployment Guide](deployment-docker-compose.
 | ----------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | DAPR sidecar injection  | Manual container definitions in `docker-compose.yaml` | Automatic via `dapr.io/enabled: "true"` annotation — the DAPR operator injects the sidecar container     |
 | Component configuration | File-mounted YAML volumes                             | Kubernetes CRDs (`kubectl apply -f`) — the DAPR operator watches for Component resources                 |
-| Secret management       | `.env` file (excluded from source control)            | Kubernetes Secrets with DAPR `secretKeyRef` syntax                                                       |
+| Secret management       | `.env` file (excluded from source control)            | OpenBao via DAPR `openbao` component (`secretKeyRef` + default-deny scopes); K8s Secrets bootstrap-only |
 | Networking              | Docker Compose network (`service:` DNS)               | Kubernetes Service DNS (`<service>.<namespace>.svc.cluster.local`)                                       |
 | Authentication          | Keycloak container (local OIDC)                       | External OIDC provider (required — K8s publisher does not support bind mounts for Keycloak realm import) |
 | Scaling                 | Manual `replicas:` in compose                         | Horizontal Pod Autoscaler (HPA) / KEDA                                                                   |
@@ -366,6 +366,8 @@ spec:
                           port: 8080
 ```
 
+> **AD-24 Secret Custody & Bootstrap Token Rotation:** Production operational and application secrets are stored in OpenBao (`>= 2.7.2` or `2.6.x >= 2.6.5`) and resolved through the singleton DAPR component `openbao` (`deploy/dapr/secretstore-openbao.yaml`, `secretstores.hashicorp.vault/v1`, `vaultValueType: map`, `vaultKVUsePrefix: true`, HTTPS with `skipVerify: "false"`, `vaultTokenMountPath`). Dependent components use `auth.secretStore: openbao` and `secretKeyRef`, and every per-app DAPR `Configuration` enforces `defaultAccess: deny` for both `openbao` and `kubernetes` secret stores. Kubernetes Secrets are limited to documented bootstrap inputs (`openbao-bootstrap-token`, `APP_API_TOKEN`, `DAPR_API_TOKEN`) when no projected workload-identity mount is available, plus operator-owned FR37 payload KEKs (`crypto.dapr.kubernetes.secrets/v1`). Because `secretstores.hashicorp.vault/v1` does **not** automatically reload rotated Vault tokens, rotating the OpenBao bootstrap token requires a controlled DAPR sidecar rollout/restart while keeping readiness false until component initialization and declared secret validation succeed, followed by revoking the prior token.
+>
 > **Breaking upgrade step: internal app-channel token.** Outside `Development`, EventStore no longer admits an internal Dapr caller from the `dapr-caller-app-id` header alone. A caller listed in `Authentication:DaprInternal:AllowedCallers` must also present a `dapr-api-token` header that matches the gateway's `APP_API_TOKEN` secret. While callers are allow-listed and `APP_API_TOKEN` is missing, the `dapr-app-channel-token` readiness check (tag `ready`) reports Unhealthy. Before you upgrade Staging or Production, create the `app-api-token` Kubernetes Secret with a random `token` value. Add the `dapr.io/app-token-secret` annotation and the `APP_API_TOKEN` environment variable shown above. Until both are deployed, existing internal callers receive `401 Unauthorized`. The token authenticates only the sidecar-to-app channel; mTLS and deny-by-default access control remain required. See `samples/deploy/kubernetes/dapr-annotations-example.yaml` and `samples/deploy/kubernetes/secrets-template.yaml`.
 
 ### sample Deployment

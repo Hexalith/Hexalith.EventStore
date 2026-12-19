@@ -623,6 +623,6 @@ public static partial class OpenBaoSecretContractValidator
     [GeneratedRegex(@"\A[0-9]+\.[0-9]+\.[0-9]+\z", RegexOptions.CultureInvariant)]
     private static partial Regex ThreePartVersionRegex();
 
-    [GeneratedRegex(@"(?:\bhv[sbr]\.[A-Za-z0-9_-]{10,}\b|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|-----BEGIN\s+(?:[A-Z0-9 ]+\s+)?PRIVATE KEY-----|AccountKey=[A-Za-z0-9+/=]{16,}|SharedAccessKey=[A-Za-z0-9+/=]{16,}|(?:postgres(?:ql)?|amqps?|rediss?)://[^/\s:@]+:[^/\s@]+@)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:\bhv[sbr]\.[A-Za-z0-9_-]{10,}\b|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|-----BEGIN\s+(?:[A-Z0-9 ]+\s+)?PRIVATE KEY-----|(?:Account|SharedAccess)Key\s*=[A-Za-z0-9+/=]{16,}|(?:postgres(?:ql)?|amqps?|rediss?)://[^/\s:@]+:[^/\s@]+@)", RegexOptions.CultureInvariant)]
     private static partial Regex SecretLikeLiteralRegex();
 }

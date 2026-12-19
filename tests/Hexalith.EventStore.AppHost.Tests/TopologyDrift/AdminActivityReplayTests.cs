@@ -339,16 +339,17 @@ public sealed class AdminActivityReplayTests
         ComponentTopologyEntry broker = primary.Components.Single(static c => c.Name == "pubsub");
         if (storeType == "state.azure.cosmosdb")
         {
+            const string cosmosMasterKeyRef = "secretKeyRef:eventstore/statestore-cosmosdb/masterKey";
             store = store with
             {
                 Type = storeType,
                 SourceFileName = "statestore-cosmosdb.yaml",
                 PhysicalTarget = "{env:COSMOSDB_URL}/{env:COSMOSDB_DATABASE}/{env:COSMOSDB_COLLECTION}",
-                PrincipalRef = "{env:COSMOSDB_KEY}",
+                PrincipalRef = cosmosMasterKeyRef,
                 ProviderOwnedMetadata = new Dictionary<string, string>
                 {
                     ["url"] = "{env:COSMOSDB_URL}", ["database"] = "{env:COSMOSDB_DATABASE}",
-                    ["collection"] = "{env:COSMOSDB_COLLECTION}", ["masterKey"] = "{env:COSMOSDB_KEY}",
+                    ["collection"] = "{env:COSMOSDB_COLLECTION}", ["masterKey"] = cosmosMasterKeyRef,
                 },
             };
         }
@@ -356,7 +357,9 @@ public sealed class AdminActivityReplayTests
         if (brokerType != "pubsub.kafka")
         {
             bool rabbit = brokerType == "pubsub.rabbitmq";
-            string connection = rabbit ? "{env:RABBITMQ_CONNECTION_STRING}" : "{env:SERVICEBUS_CONNECTION_STRING}";
+            string connection = rabbit
+                ? "secretKeyRef:eventstore/pubsub-rabbitmq/connectionString"
+                : "secretKeyRef:eventstore/pubsub-servicebus/connectionString";
             Dictionary<string, string> metadata = new() { ["connectionString"] = connection };
             if (rabbit)
             {

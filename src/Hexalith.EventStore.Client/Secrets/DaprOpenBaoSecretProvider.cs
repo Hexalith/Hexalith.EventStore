@@ -19,7 +19,7 @@ namespace Hexalith.EventStore.Client.Secrets;
 /// </summary>
 public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvider, IDisposable
 {
-    private readonly DaprClient _daprClient;
+    private readonly Func<DaprClient?> _daprClientResolver;
     private readonly DaprOpenBaoSecretProviderOptions _options;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<DaprOpenBaoSecretProvider> _logger;
@@ -40,8 +40,22 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         IOptions<DaprOpenBaoSecretProviderOptions>? options = null,
         TimeProvider? timeProvider = null,
         ILogger<DaprOpenBaoSecretProvider>? logger = null)
+        : this(
+            () => daprClient ?? throw new ArgumentNullException(nameof(daprClient)),
+            options,
+            timeProvider,
+            logger)
     {
-        _daprClient = daprClient ?? throw new ArgumentNullException(nameof(daprClient));
+        ArgumentNullException.ThrowIfNull(daprClient);
+    }
+
+    internal DaprOpenBaoSecretProvider(
+        Func<DaprClient?> daprClientResolver,
+        IOptions<DaprOpenBaoSecretProviderOptions>? options = null,
+        TimeProvider? timeProvider = null,
+        ILogger<DaprOpenBaoSecretProvider>? logger = null)
+    {
+        _daprClientResolver = daprClientResolver ?? throw new ArgumentNullException(nameof(daprClientResolver));
         _options = options?.Value ?? new DaprOpenBaoSecretProviderOptions();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<DaprOpenBaoSecretProvider>.Instance;
@@ -77,11 +91,21 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
             // can never remain in memory or be served on a failed refresh.
             EvictIfExpired(descriptor.LogicalName, now);
 
+            DaprClient? daprClient = _daprClientResolver();
+            if (daprClient is null)
+            {
+                RecordFailure(descriptor.LogicalName, "store-unavailable", now);
+                throw new SecretRetrievalException(
+                    descriptor.LogicalName,
+                    "store-unavailable",
+                    $"Secret '{descriptor.LogicalName}' cannot be resolved because no DAPR client is registered.");
+            }
+
             Dictionary<string, string> rawMap;
             try
             {
                 // Call ONLY GetSecretAsync with no version_id metadata (serving-path pinning forbidden).
-                rawMap = await _daprClient.GetSecretAsync(
+                rawMap = await daprClient.GetSecretAsync(
                     descriptor.StoreName,
                     descriptor.LogicalName,
                     metadata: null,
@@ -400,7 +424,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
         }
 
         var sensitive = new Dictionary<string, SecretBuffer>(StringComparer.Ordinal);
-        var nonSecret = new Dictionary<string, string>(StringComparer.Ordinal)
+        var publicMetadata = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [SecretMapDescriptor.GenerationKeyName] = generation,
         };
@@ -427,7 +451,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                     continue;
                 }
 
-                ValidateKeyShape(descriptor.LogicalName, spec, rawValue, sensitive, nonSecret);
+                ValidateKeyShape(descriptor.LogicalName, spec, rawValue, sensitive, publicMetadata);
             }
 
             return new SecretRetrievalResult(
@@ -436,7 +460,7 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
                 now,
                 now.Add(descriptor.CacheMaxAge),
                 sensitive,
-                nonSecret);
+                publicMetadata);
         }
         catch
         {
@@ -646,14 +670,18 @@ public sealed partial class DaprOpenBaoSecretProvider : IApplicationSecretProvid
 
     private static string ClassifyDaprFailure(Exception exception)
     {
-        string message = exception.Message;
-        if (message.Contains("PermissionDenied", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("access denied", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("forbidden", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("not allowed", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("403", StringComparison.OrdinalIgnoreCase))
+        for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            return "access-denied";
+            string message = current.Message;
+            if (message.Contains("PermissionDenied", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("access denied", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("forbidden", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("not allowed", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("access is denied", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("403", StringComparison.OrdinalIgnoreCase))
+            {
+                return "access-denied";
+            }
         }
 
         return "store-unavailable";

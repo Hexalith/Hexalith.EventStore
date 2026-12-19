@@ -115,15 +115,17 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
     name: statestore
+auth:
+    secretStore: openbao
 spec:
     type: state.postgresql
     version: v1
     metadata:
         - name: connectionString
-          # PostgreSQL connection string.
-          # Format: host=<host>;port=5432;username=<user>;password=<pass>;database=<db>;sslmode=require
-          # NEVER hardcode secrets -- provide via environment variable (NFR14).
-          value: "{env:POSTGRES_CONNECTION_STRING}"
+          # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+          secretKeyRef:
+              name: eventstore/statestore-postgresql
+              key: connectionString
         - name: actorStateStore
           # REQUIRED: Enables this state store for DAPR Actors building block.
           value: "true"
@@ -143,6 +145,8 @@ apiVersion: dapr.io/v1alpha1
 kind: Component
 metadata:
     name: statestore
+auth:
+    secretStore: openbao
 spec:
     type: state.azure.cosmosdb
     version: v1
@@ -152,9 +156,10 @@ spec:
           # Format: https://<account-name>.documents.azure.com:443/
           value: "{env:COSMOSDB_URL}"
         - name: masterKey
-          # Cosmos DB primary or secondary key.
-          # NEVER hardcode -- use Azure Key Vault in production (NFR14).
-          value: "{env:COSMOSDB_KEY}"
+          # Resolved from OpenBao via DAPR secretKeyRef (AD-24, NFR4, NFR17).
+          secretKeyRef:
+              name: eventstore/statestore-cosmosdb
+              key: masterKey
         - name: database
           # Cosmos DB database name for actor state storage.
           value: "{env:COSMOSDB_DATABASE}"
@@ -974,30 +979,29 @@ Switching backends requires zero code changes — only YAML configuration and en
 
 See `deploy/README.md` in the repository for per-backend environment variable details.
 
+## OpenBao Secret Store Reference (AD-24)
+
+Production component credentials and runtime application secrets are resolved exclusively through the singleton `openbao` DAPR component (`deploy/dapr/secretstore-openbao.yaml`, `secretstores.hashicorp.vault/v1`, `vaultValueType: map`, `vaultKVUsePrefix: true`) governed by `deploy/dapr/openbao-secret-contract.yaml`. Dependent production components (`statestore-*.yaml`, `pubsub-*.yaml`) declare `auth.secretStore: openbao` and `secretKeyRef` instead of `{env:...}` credential placeholders. Non-secret endpoint and scoping parameters remain overlay variables below.
+
 ## Environment Variable Reference
 
-All backends use `{env:VAR_NAME}` substitution in DAPR component YAML. Set these environment variables before deploying.
+Non-secret deployment overlay variables (for example endpoints, non-secret names, and scoping parameters) use `{env:VAR_NAME}` substitution in templates. Production credentials (`connectionString`, `masterKey`, `saslUsername`, `saslPassword`) are resolved from OpenBao via `secretKeyRef` (never `{env:...}` placeholders).
 
 ### State Store Variables
 
 | Variable                     | Backend         | Example Value                                                                             |
 | ---------------------------- | --------------- | ----------------------------------------------------------------------------------------- |
-| `REDIS_HOST`                 | Redis           | `127.0.0.1:6379` for local Aspire; `redis:6379` inside Docker Compose                    |
-| `REDIS_PASSWORD`             | Redis           | (empty for local dev)                                                                     |
-| `POSTGRES_CONNECTION_STRING` | PostgreSQL      | `host=mydb;port=5432;username=dapr;password=<secret>;database=eventstore;sslmode=require` |
+| `REDIS_HOST`                 | Redis (dev)     | `127.0.0.1:6379` for local Aspire; `redis:6379` inside Docker Compose                    |
+| `REDIS_PASSWORD`             | Redis (dev)     | (empty for local dev)                                                                     |
 | `COSMOSDB_URL`               | Azure Cosmos DB | `https://myaccount.documents.azure.com:443/`                                              |
-| `COSMOSDB_KEY`               | Azure Cosmos DB | (from Azure Portal or Key Vault)                                                          |
 | `COSMOSDB_DATABASE`          | Azure Cosmos DB | `eventstore`                                                                              |
 | `COSMOSDB_COLLECTION`        | Azure Cosmos DB | `actorstate`                                                                              |
 
 ### Pub/Sub Variables
 
-| Variable                       | Backend           | Example Value                                                                                      |
-| ------------------------------ | ----------------- | -------------------------------------------------------------------------------------------------- |
-| `RABBITMQ_CONNECTION_STRING`   | RabbitMQ          | `amqp://<username>:<password>@rabbitmq:5672/`                                                      |
-| `KAFKA_BROKERS`                | Kafka             | `broker1:9092,broker2:9092`                                                                        |
-| `KAFKA_AUTH_TYPE`              | Kafka             | `none`, `password`, `mtls`, or `oidc`                                                              |
-| `SERVICEBUS_CONNECTION_STRING` | Azure Service Bus | `Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=dapr;SharedAccessKey=<key>` |
+| Variable        | Backend | Example Value                    |
+| --------------- | ------- | -------------------------------- |
+| `KAFKA_BROKERS` | Kafka   | `broker1:9092,broker2:9092`      |
 
 ### Scoping and Security Variables
 

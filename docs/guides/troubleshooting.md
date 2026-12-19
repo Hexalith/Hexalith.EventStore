@@ -800,7 +800,24 @@ Azure.Identity.CredentialUnavailableException: ManagedIdentityCredential authent
         --scope /subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.DocumentDB/databaseAccounts/<account>
     ```
 
-### Key Vault Access Issues
+### OpenBao Secret Store and Bootstrap Token Rotation Issues
+
+**Symptom:** The `dapr-secretstore` readiness check reports `Unhealthy` (`store-unavailable`, `access-denied`, `generation-mismatch`, or `expired`), or `daprd` fails to initialize dependent components referencing `auth.secretStore: openbao`.
+
+**Probable Causes:**
+
+1. The OpenBao server version is below the advisory-patched floor (`>= 2.7.2` or `2.6.x >= 2.6.5`), or TLS verification (`skipVerify: "false"`) failed due to a missing/untrusted CA bundle.
+2. The per-app DAPR `Configuration` (`spec.secrets.scopes`) or OpenBao HCL policy (`deploy/dapr/openbao/policies/<app-id>.hcl`) does not grant exact read access to the logical secret name (both `openbao` and `kubernetes` stores enforce `defaultAccess: deny`).
+3. The OpenBao bootstrap token mounted at `vaultTokenMountPath` expired or was revoked.
+
+**Resolution:**
+
+1. Confirm the `openbao` component is loaded and scoped to the consuming app ID (`deploy/dapr/secretstore-openbao.yaml`).
+2. Verify the secret map exists under `secret/data/dapr/<logicalName>` with the exact declared keys and non-secret `generation` marker matching `deploy/dapr/openbao-secret-contract.yaml`.
+3. To rotate the OpenBao bootstrap token, perform a **controlled DAPR sidecar rollout/restart** with the replacement token mounted at `vaultTokenMountPath` (`secretstores.hashicorp.vault/v1` does not automatically reload rotated Vault tokens). Keep readiness false until component initialization and `dapr-secretstore` validation pass, then revoke the prior token.
+4. Never bypass OpenBao by copying operational/application secrets into Kubernetes Secrets or falling back to plaintext configuration.
+
+### Key Vault Access Issues (ACA-Specific — Nonconforming for AD-24)
 
 **Symptom:** Secrets fail to load at startup, or you see 403 Forbidden errors when accessing Key Vault:
 

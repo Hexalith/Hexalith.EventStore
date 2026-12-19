@@ -51,7 +51,7 @@ Across all three environments, the following remain identical:
 |--------|---------------|-----------|---------------------|
 | DAPR sidecar management | Manual container definitions | Operator-injected via annotations | Azure-managed (enable per app) |
 | Component config format | File-mounted YAML | Kubernetes CRDs | ACA environment-level resources |
-| Secret management | `.env` file | K8s Secrets + `secretKeyRef` | Managed identity + Key Vault |
+| Secret management | `.env` file | OpenBao (`openbao` component + `secretKeyRef`); K8s Secrets bootstrap-only | Managed identity + Key Vault (nonconforming for AD-24) |
 | Networking | Docker network | K8s Service DNS | Container Apps Environment DNS |
 | Authentication | Keycloak (local) | External OIDC provider | Entra ID (native) |
 | Scaling | Manual replicas | HPA + KEDA | Built-in scaling rules + KEDA |
@@ -69,7 +69,7 @@ A comprehensive comparison for choosing and planning your deployment target (FR5
 |----------|---------------|-----------|---------------------|
 | **DAPR Runtime Setup** | `dapr init` (Docker runtime) | `dapr init -k` (operator install) | None — Azure manages DAPR |
 | **Component Configuration** | File-mounted YAML volumes | Kubernetes CRDs (`kubectl apply`) | Environment-level ACA resources (simplified schema) |
-| **Secret Management** | `.env` file (excluded from source control) | K8s Secrets with DAPR `secretKeyRef` | Managed identity + Azure Key Vault |
+| **Secret Management** | `.env` file (excluded from source control) | OpenBao (`openbao` component + `secretKeyRef`); K8s Secrets bootstrap-only (AD-24) | Managed identity + Azure Key Vault (nonconforming for AD-24) |
 | **Networking Model** | Docker Compose network (`service:` DNS) | K8s Service DNS (`<svc>.<ns>.svc.cluster.local`) | Container Apps Environment internal DNS |
 | **Authentication Provider** | Keycloak container (local OIDC) | External OIDC (Entra ID, Okta, Auth0) | Entra ID (recommended, native Azure) |
 | **Scaling Strategy** | Manual `replicas:` | HPA / KEDA autoscaling | Built-in scaling rules + KEDA (scale-to-zero) |
@@ -105,7 +105,7 @@ spec:
     - eventstore
 ```
 
-**Kubernetes** — CRD with PostgreSQL and K8s Secrets:
+**Kubernetes** — CRD with PostgreSQL and OpenBao `secretKeyRef` (`auth.secretStore: openbao`):
 
 ```yaml
 apiVersion: dapr.io/v1alpha1
@@ -113,14 +113,16 @@ kind: Component
 metadata:
   name: statestore
   namespace: hexalith
+auth:
+  secretStore: openbao
 spec:
   type: state.postgresql
   version: v1
   metadata:
     - name: connectionString
       secretKeyRef:
-        name: postgres-credentials
-        key: connection-string
+        name: eventstore/statestore-postgresql
+        key: connectionString
   scopes:
     - eventstore
 ```
@@ -179,7 +181,7 @@ Learn the foundational topology: Command API Gateway, domain service, DAPR sidec
 
 **What you already know:** Aspire publishing, DAPR building blocks, health endpoints, backend swap, domain service isolation.
 
-**What's new:** DAPR operator with annotation-based sidecar injection, Kubernetes CRDs for component configuration, K8s Secrets with `secretKeyRef`, external OIDC authentication (replacing local Keycloak), Kubernetes probes (liveness/readiness/startup), Ingress exposure, and SPIFFE-based mTLS via DAPR Sentry.
+**What's new:** DAPR operator with annotation-based sidecar injection, Kubernetes CRDs for component configuration, OpenBao-backed DAPR secret store (`openbao` + `secretKeyRef` + default-deny scopes, with K8s Secrets restricted to documented bootstrap inputs), external OIDC authentication (replacing local Keycloak), Kubernetes probes (liveness/readiness/startup), Ingress exposure, and SPIFFE-based mTLS via DAPR Sentry.
 
 ### Step 3: Graduate to Azure Container Apps
 

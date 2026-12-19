@@ -524,7 +524,7 @@ internal static partial class DaprYamlTopologyParser
     [GeneratedRegex(@"(?:password|passwd|connectionString|masterKey|accountKey|sharedAccessKey|apiKey|secret|token|privateKey|accessKey|saslUsername|redisUsername)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CredentialKey();
 
-    [GeneratedRegex(@"\A(?:\{env:[A-Za-z_][A-Za-z0-9_]*\}|secretKeyRef:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]*)\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A(?:\{env:[A-Za-z_][A-Za-z0-9_]*\}|secretKeyRef:[A-Za-z0-9_./-]+/[A-Za-z0-9_.-]*)\z", RegexOptions.CultureInvariant)]
     private static partial Regex ValueFreeReference();
 
     private static (string PhysicalTarget, string PrincipalRef) ExtractPhysicalTargetAndPrincipal(
@@ -551,7 +551,9 @@ internal static partial class DaprYamlTopologyParser
                 meta.GetValueOrDefault("masterKey", "<missing>")),
             "pubsub.kafka" => (
                 meta.GetValueOrDefault("brokers", "<missing>"),
-                meta.GetValueOrDefault("authType", "<missing>")),
+                meta.TryGetValue("saslPassword", out string? saslRef) && saslRef.StartsWith("secretKeyRef:", StringComparison.Ordinal)
+                    ? saslRef
+                    : meta.GetValueOrDefault("authType", "<missing>")),
             "pubsub.rabbitmq" => (
                 meta.GetValueOrDefault("connectionString", "<missing>"),
                 meta.GetValueOrDefault("connectionString", "<missing>")),

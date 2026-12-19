@@ -131,20 +131,20 @@ Set these before applying production templates to avoid unresolved/literal place
 | ----------------- | ------------------------------------------------- | --------------------------------------------------------- |
 | Access Control    | `defaultAction: allow` (no mTLS)                  | `defaultAction: deny` + mTLS (SPIFFE trust domain)        |
 | Component Scoping | Explicit scopes (e.g., `eventstore`)              | Explicit `scopes: ["eventstore"]` on every component      |
-| Secrets           | `appsettings.json` / env vars                     | K8s Secrets / Azure Key Vault                             |
+| Secrets           | Local Aspire dev OpenBao (non-production) / user-secrets | OpenBao (`openbao` component + `secretKeyRef` + default-deny scopes); K8s Secrets bootstrap-only (AD-24) |
 | TLS               | None (local loopback)                             | mTLS via DAPR sidecar (NFR9)                              |
 | Internal app channel | Development-only header admission              | Per-gateway `APP_API_TOKEN` secret and `dapr-api-token` check |
 | Resiliency        | Constant retry (3 retries, 1s), shorter intervals | Exponential retry (10 retries, 15s max), longer intervals |
 
 ## Secret Management
 
-**Never store secrets in configuration files committed to source control (NFR14).**
+**Never store secrets in configuration files committed to source control (NFR4, AD-24).**
 
-Recommended approaches by platform:
+Production operational and application secrets are resolved through the canonical singleton DAPR `openbao` component (`deploy/dapr/secretstore-openbao.yaml`, `secretstores.hashicorp.vault/v1`, `vaultValueType: map`, `vaultKVUsePrefix: true`, OpenBao server floor `>= 2.7.2` or `2.6.x >= 2.6.5`), governed by `deploy/dapr/openbao-secret-contract.yaml`, per-app `defaultAccess: deny` secret scopes (`openbao` and `kubernetes`), and least-privilege OpenBao HCL policies under `deploy/dapr/openbao/policies/`.
 
-- **Kubernetes:** Use DAPR's secret store component with Kubernetes Secrets or Azure Key Vault
-- **Azure Container Apps:** Use managed identity with Azure Key Vault references
-- **Docker Compose:** Use `.env` files (excluded from source control) with environment variable substitution
+- **Kubernetes (AD-24 conforming):** Deploy `deploy/dapr/secretstore-openbao.yaml` over HTTPS (`skipVerify: "false"`) preferring a projected token file at `vaultTokenMountPath`. Dependent components (`statestore-*.yaml`, `pubsub-*.yaml`) use `auth.secretStore: openbao` and `secretKeyRef`. Kubernetes Secrets are limited to the documented bootstrap exception (`openbao-bootstrap-token`, `APP_API_TOKEN`, `DAPR_API_TOKEN`) when no projected workload-identity mount exists, plus operator-owned versioned FR37 payload KEKs (`crypto.dapr.kubernetes.secrets/v1`). Rotating the OpenBao bootstrap token requires a controlled DAPR sidecar rollout/restart (`secretstores.hashicorp.vault/v1` does not support automatic Vault-token reload); keep readiness false until initialization and `dapr-secretstore` validation pass before revoking the prior token.
+- **Azure Container Apps (nonconforming for AD-24):** ACA managed DAPR and Azure Key Vault / Managed Identity guidance do **not** satisfy AD-24 until a separately approved profile proves OpenBao component support and equivalent default-deny secret-scope enforcement.
+- **Docker Compose / Local Aspire (non-production):** Use Aspire secret parameters, protected temporary token files, or excluded `.env` files labeled non-production.
 
 **Production deployment recommendation:** Use GitOps (Argo CD, Flux) or Sealed Secrets to manage DAPR component YAMLs in production. Manual `kubectl apply` of component files is acceptable for staging, but production environments should track component configuration as versioned, reviewed infrastructure-as-code. DAPR component YAMLs contain infrastructure routing — unauthorized modification redirects all events.
 
@@ -159,23 +159,19 @@ Recommended approaches by platform:
 
 ### Kubernetes
 
-1. Apply chosen component configs as DAPR component resources:
+1. Apply chosen component configs as DAPR component resources (including the singleton `secretstore-openbao.yaml`):
 
     ```bash
+    kubectl apply -f secretstore-openbao.yaml
     kubectl apply -f statestore-postgresql.yaml
-    kubectl apply -f pubsub-rabbitmq.yaml
+    kubectl apply -f pubsub-kafka.yaml
     kubectl apply -f resiliency.yaml
     kubectl apply -f accesscontrol.yaml
     kubectl apply -f accesscontrol.eventstore-admin.yaml
     kubectl apply -f accesscontrol.sample.yaml
     ```
 
-2. Create Kubernetes Secrets for connection strings referenced by environment variables
-   and a distinct random EventStore app-channel token. Mount its `token` key into the
-   EventStore application container as `APP_API_TOKEN`; configure the receiving
-   sidecar with `dapr.io/app-token-secret: "app-api-token"`. Keep the application
-   port private to the sidecar. A configured token is required for internal
-   authentication outside Development and does not replace sidecar mTLS or ACLs.
+2. Seed operational and application secrets in OpenBao under `secret/data/dapr/*` per `deploy/dapr/openbao-secret-contract.yaml`, apply the per-app HCL policies under `deploy/dapr/openbao/policies/`, and provision only bootstrap inputs (`vaultTokenMountPath` projected token or documented bootstrap Kubernetes Secret `openbao-bootstrap-token`, plus per-app `APP_API_TOKEN` and `DAPR_API_TOKEN`). Mount `APP_API_TOKEN` into the EventStore application container and configure `dapr.io/app-token-secret: "app-api-token"`. Keep the application port private to the sidecar. A configured token is required for internal authentication outside Development and does not replace sidecar mTLS or ACLs.
 3. Configure DAPR annotations on your application pods with the config that matches each receiving sidecar:
 
     ```yaml

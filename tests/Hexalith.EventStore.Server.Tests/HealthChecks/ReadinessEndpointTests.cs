@@ -27,19 +27,20 @@ public class ReadinessEndpointTests {
 
     [Fact]
     public void ReadyTagPredicate_MatchesDaprChecks() {
-        // Verify that a "ready" tag predicate matches exactly the 5 DAPR checks
-        // (dapr-actor-placement added in commit 2c37ae2c).
+        // Verify that a "ready" tag predicate matches exactly the 6 DAPR checks
+        // (dapr-actor-placement added in 2c37ae2c; dapr-secretstore added in Story 7.6).
         HealthCheckServiceOptions options = GetHealthCheckOptions();
         static bool predicate(HealthCheckRegistration r) => r.Tags.Contains("ready");
 
         var readyChecks = options.Registrations.Where(predicate).ToList();
 
-        readyChecks.Count.ShouldBe(5);
+        readyChecks.Count.ShouldBe(6);
         readyChecks.ShouldContain(r => r.Name == "dapr-sidecar");
         readyChecks.ShouldContain(r => r.Name == "dapr-actor-placement");
         readyChecks.ShouldContain(r => r.Name == "dapr-statestore");
         readyChecks.ShouldContain(r => r.Name == "dapr-pubsub");
         readyChecks.ShouldContain(r => r.Name == "dapr-configstore");
+        readyChecks.ShouldContain(r => r.Name == "dapr-secretstore");
     }
 
     [Fact]
@@ -112,6 +113,15 @@ public class ReadinessEndpointTests {
     }
 
     [Fact]
+    public void SecretStoreDown_ResultsInUnhealthyStatus() {
+        // Secret store (OpenBao) has failureStatus: Unhealthy -> /ready returns 503
+        HealthCheckServiceOptions options = GetHealthCheckOptions();
+        HealthCheckRegistration secretStore = options.Registrations.First(r => r.Name == "dapr-secretstore");
+
+        secretStore.FailureStatus.ShouldBe(HealthStatus.Unhealthy);
+    }
+
+    [Fact]
     public void HealthyStatusCode_Maps200() {
         // Verify status code mapping: Healthy -> 200
         var statusCodes = new Dictionary<HealthStatus, int> {
@@ -152,14 +162,14 @@ public class ReadinessEndpointTests {
         // Verify the three-endpoint strategy: /health (all), /alive (live), /ready (ready)
         HealthCheckServiceOptions options = GetHealthCheckOptions();
 
-        // All checks (for /health - no filter): 5 DAPR + 1 self.
-        options.Registrations.Count.ShouldBe(6);
+        // All checks (for /health - no filter): 6 DAPR + 1 self.
+        options.Registrations.Count.ShouldBe(7);
 
         // Live-only checks (for /alive)
         options.Registrations.Where(r => r.Tags.Contains("live")).Count().ShouldBe(1);
 
-        // Ready-only checks (for /ready): 5 DAPR checks (dapr-actor-placement added in 2c37ae2c).
-        options.Registrations.Where(r => r.Tags.Contains("ready")).Count().ShouldBe(5);
+        // Ready-only checks (for /ready): 6 DAPR checks (dapr-secretstore added in Story 7.6).
+        options.Registrations.Where(r => r.Tags.Contains("ready")).Count().ShouldBe(6);
 
         // No check has both tags
         options.Registrations.Where(r => r.Tags.Contains("live") && r.Tags.Contains("ready")).ShouldBeEmpty();

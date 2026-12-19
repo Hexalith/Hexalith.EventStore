@@ -96,8 +96,8 @@ public sealed class AdminApiAccessTokenProvider {
         string clientId;
         string? resolvedClientSecret = null;
 
-        bool useDaprSecret = IsDaprClientSecretConfigured();
-        if (grantType == ClientCredentialsGrantType && useDaprSecret) {
+        bool daprClientSecretConfigured = IsDaprClientSecretConfigured();
+        if (grantType == ClientCredentialsGrantType && daprClientSecretConfigured) {
             (clientId, resolvedClientSecret) = await ResolveDaprClientCredentialsAsync(cancellationToken).ConfigureAwait(false);
         }
         else {

@@ -6,7 +6,7 @@ namespace Hexalith.EventStore.Aspire;
 public sealed class HexalithEventStoreOpenBaoOptions
 {
     /// <summary>Gets the default Aspire resource name for the local OpenBao container.</summary>
-    public const string DefaultResourceName = "openbao";
+    public const string DefaultResourceName = "openbao-server";
 
     /// <summary>Gets the default configuration key that disables local OpenBao provisioning when set to <c>false</c>.</summary>
     public const string DefaultEnableOpenBaoConfigurationKey = "EnableOpenBao";

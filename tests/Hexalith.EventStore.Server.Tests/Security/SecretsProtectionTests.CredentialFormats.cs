@@ -161,6 +161,13 @@ public sealed partial class SecretsProtectionTests
         foreach (Match assignment in SecretAssignmentStartPattern().Matches(content))
         {
             Group name = assignment.Groups["name"];
+            if (string.Equals(name.Value, "allowedSecrets", StringComparison.Ordinal)
+                && content.Contains("apiVersion: dapr.io/", StringComparison.Ordinal)
+                && content.Contains("kind: Configuration", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             if (!IsCredentialName(name.Value) || !HasStructuralColonPrefix(content, name.Index)) continue;
             int colon = name.Index + name.Length;
             while (colon < content.Length && content[colon] is '"' or '\'' or ' ' or '\t' or ']') colon++;

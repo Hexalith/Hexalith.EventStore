@@ -584,8 +584,8 @@ public class EventStoreServerServiceCollectionExtensionsTests {
         ["EventStore:IdempotencyAdmission:Enabled"] = "true",
         ["EventStore:IdempotencyAdmission:ActiveDigestKeyVersion"] = "v1",
         ["EventStore:IdempotencyAdmission:DigestKeySource"] = "DaprSecret",
-        ["EventStore:IdempotencyAdmission:DigestKeySecretStoreName"] = "secretstore",
-        ["EventStore:IdempotencyAdmission:DigestKeySecretName"] = "eventstore-idempotency",
+        ["EventStore:IdempotencyAdmission:DigestKeySecretStoreName"] = "openbao",
+        ["EventStore:IdempotencyAdmission:DigestKeySecretName"] = "eventstore/idempotency-digest-keys",
         ["EventStore:IdempotencyAdmission:DigestKeySecretGeneration"] = "generation-1",
     };
 

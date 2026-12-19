@@ -81,7 +81,7 @@ evaluated_universe:
   linked_compile_boundaries:
     - project: src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
       source_pattern: '../Hexalith.EventStore/**/*.cs'
-      observed_linked_count: 146
+      observed_linked_count: 147
       significant_linked_paths:
         - src/Hexalith.EventStore/SignalRHub/SignalRServiceCollectionExtensions.cs
         - src/Hexalith.EventStore/SignalRHub/SignalROptions.cs
@@ -90,6 +90,7 @@ evaluated_universe:
         - src/Hexalith.EventStore/SignalRHub/SignalRRuntimeProofIdentity.cs
         - src/Hexalith.EventStore/Configuration/DaprRateLimitConfigSync.cs
         - src/Hexalith.EventStore/HealthChecks/DaprActorPlacementProbe.cs
+        - src/Hexalith.EventStore/HealthChecks/DaprSecretStoreHealthCheck.cs
       notes: >-
         Packable release package Gateway compiles linked EventStore host source, including the
         SignalR Redis backplane registration covered by accepted-scoped-exception signalr-replica-distribution.
@@ -498,13 +499,22 @@ operations:
 
   - row_id: rt-dapr-secrets-openbao
     classification: shipped-runtime
-    owning_project: src/Hexalith.EventStore.Server/Hexalith.EventStore.Server.csproj
+    owning_project: src/Hexalith.EventStore.Client/Hexalith.EventStore.Client.csproj
     exact_paths:
+      - src/Hexalith.EventStore.Contracts/Secrets/OpenBaoSecretContractValidator.cs
+      - src/Hexalith.EventStore.Client/Secrets/DaprOpenBaoSecretProvider.cs
       - src/Hexalith.EventStore.Server/Commands/DaprSecretIdempotencyDigestKeyProvider.cs
+      - src/Hexalith.EventStore.ServiceDefaults/Authentication/JwtWorkloadAssertionIssuer.cs
+      - src/Hexalith.EventStore.Admin.UI/Services/AdminApiAccessTokenProvider.cs
+      - src/Hexalith.EventStore/HealthChecks/DaprSecretStoreHealthCheck.cs
+      - deploy/dapr/openbao-secret-contract.yaml
+      - deploy/dapr/secretstore-openbao.yaml
+      - deploy/dapr/openbao/policies/
     provenance: direct-source
     guarantees:
-      - Application reads logical secret names solely via DaprClient.GetSecretAsync (AD-24)
-      - Zero provider secret-store SDKs or hardcoded credentials in application code
+      - Application reads logical secret names solely via DaprClient.GetSecretAsync("openbao", logicalName, ...) with exact-key/generation validation, bounded maxAge < overlap cache, buffer zeroization, and dapr-secretstore readiness gating (AD-24)
+      - Production component credentials bind through secretKeyRef + auth.secretStore: openbao with default-deny openbao/kubernetes secret scopes and least-privilege HCL policies
+      - Zero provider secret-store SDKs, BulkGetSecret, version_id pinning, or hardcoded credentials in application code
     dapr_api_or_component: DaprClient GetSecretAsync over openbao (secretstores.hashicorp.vault/v1)
     profiles:
       development-apphost: unqualified
@@ -512,7 +522,7 @@ operations:
     disposition: unqualified
     owner: Security and Platform Operations owners
     owner_story: 7-6-openbao-secret-contract-and-rotation
-    qualification_evidence: Code seam uses DaprClient.GetSecretAsync; canonical deploy/dapr/openbao-secret-contract.yaml and OpenBao component/advisory floor remain absent pending Story 7.6.
+    qualification_evidence: Story 7.6 delivered canonical deploy/dapr/openbao-secret-contract.yaml, singleton secretstore-openbao.yaml, per-app HCL policies, default-deny secret scopes, DaprOpenBaoSecretProvider, >= 2.7.2 / >= 2.6.5 OpenBao floor, Aspire local OpenBao composition, and real pinned OpenBao 2.7.3 live-sidecar proof; full Platform production-profile.yaml rendering remains gated by Stories 5.7 and 3.19.
     review_removal_trigger: Re-qualify on OpenBao server version floor, secret contract, or rotation workflow changes.
 
   - row_id: rt-dapr-configuration-ratelimit
@@ -638,6 +648,7 @@ operations:
       - src/Hexalith.EventStore.AppHost/DaprComponents/operational-statestore.yaml
       - src/Hexalith.EventStore.AppHost/DaprComponents/statestore-tenants.yaml
       - src/Hexalith.EventStore.AppHost/DaprComponents/statestore-subscriber-proof.yaml
+      - src/Hexalith.EventStore.AppHost/DaprComponents/secretstore-openbao.yaml
       - deploy/dapr/
       - samples/dapr-components/
       - samples/deploy/kubernetes/
@@ -666,6 +677,7 @@ operations:
     exact_paths:
       - src/Hexalith.EventStore.Aspire/Hexalith.EventStore.Aspire.csproj
       - src/Hexalith.EventStore.Aspire/HexalithEventStoreExtensions.cs
+      - src/Hexalith.EventStore.Aspire/HexalithEventStoreOpenBaoExtensions.cs
       - src/Hexalith.EventStore.Aspire/AspireDaprSharedComponents.cs
     provenance: direct-source
     guarantees:

@@ -30,12 +30,15 @@ public sealed class AppHostSidecarArgumentParityTests
     [
         "SKIP_PREREQUISITE_CHECK",
         "EnableKeycloak",
+        "EnableOpenBao",
+        "OpenBaoHttpPort",
         "EnablePubSubTestSubscriber",
         "Dapr__PlacementHostAddress",
         "Dapr__SchedulerHostAddress",
         "EventStore__StateStoreComponentPath",
         "EventStore__OperationalStateStoreComponentPath",
         "EventStore__PubSubComponentPath",
+        "EventStore__SecretStoreComponentPath",
         "EventStore__ResiliencyConfigPath",
         "Authentication__JwtBearer__Authority",
         "Authentication__JwtBearer__Issuer",
@@ -71,7 +74,7 @@ public sealed class AppHostSidecarArgumentParityTests
             // Verify component resources have explicit isolated LocalPaths (zero generated fallbacks).
             DaprComponentResource[] components = builder.Resources.OfType<DaprComponentResource>().ToArray();
             components.Select(static c => c.Name).Order(StringComparer.Ordinal).ShouldBe(
-                ["operational-statestore", "pubsub", "statestore", "tenants-statestore"]);
+                ["openbao", "operational-statestore", "pubsub", "statestore", "tenants-statestore"]);
             foreach (DaprComponentResource component in components)
             {
                 string localPath = component.Options.ShouldNotBeNull().LocalPath.ShouldNotBeNull(
@@ -98,7 +101,7 @@ public sealed class AppHostSidecarArgumentParityTests
             // Render effective `dapr run` CLI arguments for every sidecar resource without triggering Program.RunAsync.
             Dictionary<string, string[]> sidecarArgs = await RenderDaprRunArgsAsync(builder).ConfigureAwait(true);
 
-            // 1. eventstore: statestore + operational-statestore + pubsub + resiliency, port 3501, /alive, ACL.
+            // 1. eventstore: statestore + operational-statestore + pubsub + openbao + resiliency, port 3501, /alive, ACL.
             string[] eventStoreCli = sidecarArgs["eventstore"];
             AssertSingleFlag(eventStoreCli, "--app-id", "eventstore");
             AssertSingleFlag(eventStoreCli, "--dapr-http-port", "3501");
@@ -109,7 +112,7 @@ public sealed class AppHostSidecarArgumentParityTests
             Path.GetFileName(GetSingleFlagValue(eventStoreCli, "--config")).ShouldBe("accesscontrol.yaml");
             AssertMountedYamlFileNames(
                 eventStoreCli,
-                ["operational-statestore.yaml", "pubsub.yaml", "resiliency.yaml", "statestore.yaml"]);
+                ["operational-statestore.yaml", "pubsub.yaml", "resiliency.yaml", "secretstore-openbao.yaml", "statestore.yaml"]);
 
             // 2. eventstore-admin: operational-statestore + resiliency ONLY (no statestore, no pubsub), /alive, ACL.
             string[] adminCli = sidecarArgs["eventstore-admin"];

@@ -47,12 +47,15 @@ internal static class AppHostTopologyProjector
     [
         "SKIP_PREREQUISITE_CHECK",
         "EnableKeycloak",
+        "EnableOpenBao",
+        "OpenBaoHttpPort",
         "EnablePubSubTestSubscriber",
         "Dapr__PlacementHostAddress",
         "Dapr__SchedulerHostAddress",
         "EventStore__StateStoreComponentPath",
         "EventStore__OperationalStateStoreComponentPath",
         "EventStore__PubSubComponentPath",
+        "EventStore__SecretStoreComponentPath",
         "EventStore__ResiliencyConfigPath",
         "Authentication__JwtBearer__Authority",
         "Authentication__JwtBearer__Issuer",
@@ -95,6 +98,7 @@ internal static class AppHostTopologyProjector
         {
             Environment.SetEnvironmentVariable("SKIP_PREREQUISITE_CHECK", "true");
             Environment.SetEnvironmentVariable("EnableKeycloak", "false");
+            Environment.SetEnvironmentVariable("EnableOpenBao", "false");
             Environment.SetEnvironmentVariable("Dapr__PlacementHostAddress", DefaultPlacementAddress);
             Environment.SetEnvironmentVariable("Dapr__SchedulerHostAddress", DefaultSchedulerAddress);
             string[] appHostArgs = includeTestSubscriber
@@ -138,6 +142,7 @@ internal static class AppHostTopologyProjector
         {
             Environment.SetEnvironmentVariable("SKIP_PREREQUISITE_CHECK", "true");
             Environment.SetEnvironmentVariable("EnableKeycloak", "false");
+            Environment.SetEnvironmentVariable("EnableOpenBao", "false");
             Environment.SetEnvironmentVariable("Dapr__PlacementHostAddress", DefaultPlacementAddress);
             Environment.SetEnvironmentVariable("Dapr__SchedulerHostAddress", DefaultSchedulerAddress);
             Environment.SetEnvironmentVariable("Authentication__JwtBearer__Authority", "https://identity.example.test/tenant");

@@ -4,6 +4,8 @@ using Hexalith.EventStore.Contracts.Secrets;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.Client.Secrets;
 
@@ -24,14 +26,17 @@ public static class DaprSecretProviderServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton(static _ => new DaprClientBuilder().Build());
         _ = services.AddOptions<DaprOpenBaoSecretProviderOptions>();
         if (configure is not null)
         {
             _ = services.Configure(configure);
         }
 
-        services.TryAddSingleton<IApplicationSecretProvider, DaprOpenBaoSecretProvider>();
+        services.TryAddSingleton<IApplicationSecretProvider>(static sp => new DaprOpenBaoSecretProvider(
+            () => sp.GetService<DaprClient>(),
+            sp.GetRequiredService<IOptions<DaprOpenBaoSecretProviderOptions>>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetService<ILogger<DaprOpenBaoSecretProvider>>()));
         return services;
     }
 }
