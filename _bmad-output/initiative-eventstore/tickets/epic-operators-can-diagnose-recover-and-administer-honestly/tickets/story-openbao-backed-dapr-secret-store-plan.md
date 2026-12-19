@@ -3,7 +3,7 @@ title: 'OpenBao-Backed DAPR Secret Store'
 type: feature
 ticket: '6'
 created: '2026-12-19'
-status: built
+status: done
 baseline_revision: '8a6abcbe5c71705fcf1d33b445688bed970c18f1'
 route: full
 route_source: auto
@@ -140,3 +140,9 @@ context:
 - `bash scripts/validate-docs.sh` -- expected: markdownlint, lychee links, and doc checks pass
 - `dotnet build Hexalith.EventStore.slnx --configuration Release -p:UseHexalithProjectReferences=false` -- expected: 0 warnings, 0 errors
 - `python3 references/Hexalith.Builds/check.py` -- expected: passes before any push
+
+**CI & PR Verification Record:**
+- **PR:** https://github.com/Hexalith/Hexalith.EventStore/pull/462 (`MERGED` into `main` on `2026-12-19T17:39:56Z`)
+- **Merge Commit SHA:** `f66cc2a91b52e600ba5f578be4f5fc3970dad6f7` (verified PR head SHA `e59860621719a22be0f62ed38b5336bd0c6afd54`)
+- **GitHub Actions CI:** `ci / Build and tests` — `SUCCESS` (31m42s) — https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50511646299/job/155857042865
+- **Local Pre-Push Gate:** `python3 references/Hexalith.Builds/check.py` — exit 0 on `e59860621719a22be0f62ed38b5336bd0c6afd54`
