@@ -72,6 +72,7 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
             {
                 await page.GotoAsync("/types");
                 await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
+                await WaitForInteractiveHydrationAsync(page);
                 await page.Locator(selector).ClickAsync();
                 await page.WaitForURLAsync($"**{target}", new PageWaitForURLOptions { Timeout = (float)_navTimeout.TotalMilliseconds });
             }
@@ -94,6 +95,7 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
             await page.GotoAsync(startingUrl);
             await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
             await page.WaitForSelectorAsync("h1:has-text('Type Catalog')");
+            await WaitForInteractiveHydrationAsync(page);
 
             foreach ((string target, string selector) in _navigationTargets)
             {
@@ -117,7 +119,15 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
                 // Re-arm for next iteration: navigate back to the starting URL.
                 await page.GotoAsync(startingUrl);
                 await page.WaitForSelectorAsync("h1:has-text('Type Catalog')");
+                await WaitForInteractiveHydrationAsync(page);
             }
         }
+    }
+
+    private static async Task WaitForInteractiveHydrationAsync(IPage page)
+    {
+        await page.WaitForFunctionAsync(
+            "() => window.hexalithAdmin?._shortcutHandlers?.size > 0",
+            options: new PageWaitForFunctionOptions { Timeout = 5000 });
     }
 }
