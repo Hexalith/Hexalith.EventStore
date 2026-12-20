@@ -40,6 +40,9 @@ public class Dw5SidebarShortcutBrowserAtddTests
 
         await using (context)
         {
+            // FrontComposer Desktop tier (>= 1366px) renders the toggleable 72px/48px rail;
+            // Playwright's default 1280px viewport is CompactDesktop (always 48px icon-only).
+            await page.SetViewportSizeAsync(1440, 900);
             await page.GotoAsync("/");
             await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
@@ -72,6 +75,9 @@ public class Dw5SidebarShortcutBrowserAtddTests
         (IBrowserContext context, IPage page) = await _fixture.CreatePageAsync();
         await using (context)
         {
+            // FrontComposer Desktop tier (>= 1366px) renders the toggleable 72px/48px rail;
+            // Playwright's default 1280px viewport is CompactDesktop (always 48px icon-only).
+            await page.SetViewportSizeAsync(1440, 900);
             await page.GotoAsync("/");
             await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
@@ -113,6 +119,9 @@ public class Dw5SidebarShortcutBrowserAtddTests
         (IBrowserContext context, IPage page) = await _fixture.CreatePageAsync();
         await using (context)
         {
+            // FrontComposer Desktop tier (>= 1366px) renders the toggleable 72px/48px rail;
+            // Playwright's default 1280px viewport is CompactDesktop (always 48px icon-only).
+            await page.SetViewportSizeAsync(1440, 900);
             await page.GotoAsync("/");
             await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
