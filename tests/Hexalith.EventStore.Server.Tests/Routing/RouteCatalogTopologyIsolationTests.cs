@@ -47,6 +47,31 @@ public class RouteCatalogTopologyIsolationTests
     }
 
     [Fact]
+    public void VersionedHealthRequiresAnObservedExactAnonymousGetAndCompleteDeclaration()
+    {
+        var fixture = new RouteCatalogTestFixture();
+        var envelope = SchemaThree(fixture.Envelope);
+        const string method = "api/v1/health";
+        var endpoint = new RouteCatalogReceiverEndpoint("/" + method, [], null, [], true, false, false);
+        void Validate(RouteCatalogReceiverEndpoint[] endpoints, string verb = "GET", bool declared = true)
+            => RouteCatalogTopologyValidator.ValidateDevelopment(fixture.Observations[0].TopologyDocuments[0],
+                Acl("consumer", method, verb), envelope, fixture.Hosts, fixture.Hosts[0].AppId, null,
+                new("development-health-v1", endpoints), [.. fixture.Hosts.Select(host => host.AppId), "consumer"],
+                declared ? [new("consumer", method, [verb])] : []);
+
+        Validate([endpoint]);
+        Validate([endpoint with { Methods = ["GET"] }]);
+        Should.Throw<RouteCatalogValidationException>(() => Validate([]));
+        Should.Throw<RouteCatalogValidationException>(() => Validate([endpoint], declared: false));
+        Should.Throw<RouteCatalogValidationException>(() => Validate([endpoint], "POST"));
+        Should.Throw<RouteCatalogValidationException>(() => Validate([endpoint with { IsPattern = true }]));
+        Should.Throw<RouteCatalogValidationException>(() => Validate([endpoint with { Anonymous = false }]));
+        Should.Throw<RouteCatalogValidationException>(() => Validate([endpoint with { Methods = ["POST"] }]));
+        Should.Throw<RouteCatalogValidationException>(() => Validate([endpoint with { Pattern = "/api/v1/other" }]));
+        Should.Throw<RouteCatalogValidationException>(() => Validate([endpoint, endpoint]));
+    }
+
+    [Fact]
     public void SelectedAndOwnerDeclaredCallerInventoriesAreCoveredByObservedIdentity()
     {
         var fixture = new RouteCatalogTestFixture();

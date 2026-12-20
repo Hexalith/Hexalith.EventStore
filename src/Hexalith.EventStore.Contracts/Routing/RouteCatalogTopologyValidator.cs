@@ -117,6 +117,18 @@ public static class RouteCatalogTopologyValidator
                         && (subscription.DevelopmentReplayAppId != caller || canonical != method
                             || !verbs.SequenceEqual(["POST"], StringComparer.Ordinal))))
                         throw Failure("unqualified-subscriber-replay-grant");
+                    if (envelope.SchemaVersion == 3 && method == "api/v1/health")
+                    {
+                        // This versioned probe is an application endpoint, outside the SDK receiver fence.
+                        // Require a selected, explicitly declared caller and unambiguous route metadata.
+                        if (!completeInventory || !verbs.SequenceEqual(["GET"], StringComparer.Ordinal)
+                            || receiver is null || receiver.FenceVersion != "development-health-v1"
+                            || receiver.Endpoints is not [{ Pattern: "/api/v1/health", Anonymous: true, IsPattern: false,
+                                Operation: null, Policies.Count: 0, Admitted: false } probe]
+                            || probe.Methods.Count != 0 && !probe.Methods.SequenceEqual(["GET"], StringComparer.Ordinal))
+                            throw Failure("unqualified-readiness-probe-grant");
+                        continue;
+                    }
                     if (envelope.SchemaVersion == 3 && method is "ready" or "health" or "alive")
                     {
                         if (verbs.Length != 1 || verbs[0] != "GET" || receiver is null || !receiver.Endpoints.Any(endpoint =>

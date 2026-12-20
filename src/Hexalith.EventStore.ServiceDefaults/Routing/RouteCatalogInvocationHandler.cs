@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using Hexalith.EventStore.Contracts.Routing;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Diagnostics;
 
 namespace Hexalith.EventStore.ServiceDefaults.Routing;
@@ -8,6 +9,12 @@ namespace Hexalith.EventStore.ServiceDefaults.Routing;
 /// <summary>Fences every Dapr HTTP invocation, including inventoried auxiliary replay and reconstruction calls.</summary>
 public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
 {
+    /// <summary>The exact SDK page transport. This operation always needs a durable lease.</summary>
+    internal const string NativeScanMethod = "api/v1/streams/scan/workload";
+
+    /// <summary>Names the additional page proof required by the native scan receiver.</summary>
+    internal const string NativeScanProofHeader = "X-Hexalith-Native-Source-Scan-Proof";
+
     private const string InvokePrefix = "/v1.0/invoke/";
     private static readonly Uri RelativeProbeBaseUri = new("http://relative.invalid/", UriKind.Absolute);
     private static readonly MethodInfo? DisableAuthenticationOnRedirect = typeof(HttpRequestMessage).GetMethod(
@@ -256,12 +263,13 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
                     lease = await _authority.AcquireAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
-            else if (_authority is RouteCatalogAuthority concreteProcess
+            else if (_authority is RouteCatalogAuthority activeAuthority
                 && request.Method == HttpMethod.Post
                 && (string.Equals(method, "process", StringComparison.Ordinal)
-                    || string.Equals(method, Hexalith.EventStore.Contracts.Commands.CommandPreAdmissionAuthorizationContract.MethodName, StringComparison.Ordinal)))
+                    || string.Equals(method, Hexalith.EventStore.Contracts.Commands.CommandPreAdmissionAuthorizationContract.MethodName, StringComparison.Ordinal)
+                    || IsNativeScan(request, rawMethod)))
             {
-                lease = await concreteProcess.AcquireActiveGenerationAsync(cancellationToken).ConfigureAwait(false);
+                lease = await activeAuthority.AcquireActiveGenerationAsync(cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -330,6 +338,14 @@ public sealed class RouteCatalogInvocationHandler : HttpMessageHandler
             ? await held.InvokeAsync(SendTransportAsync).ConfigureAwait(false)
             : await lease.InvokeRemoteAsync(() => SendTransportAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
     }
+
+    // Header presence selects the acquisition strategy only. SendLeasedAsync still
+    // enforces the committed destination and the gateway verifies both credentials.
+    private bool IsNativeScan(HttpRequestMessage request, string rawMethod)
+        => _options?.Value is { DevelopmentFixture: true, Profile: "Development", RequireTechnicalHttpBinding: true }
+            && rawMethod == NativeScanMethod && request.RequestUri is { Query.Length: 0, Fragment.Length: 0 }
+            && request.Headers.Contains(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName)
+            && request.Headers.Contains(NativeScanProofHeader);
 
     internal static bool IsReadOnlyStreamWorkloadRequest(string method, HttpMethod httpMethod)
         => httpMethod == HttpMethod.Post

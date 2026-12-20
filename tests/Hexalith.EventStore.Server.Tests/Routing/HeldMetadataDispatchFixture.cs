@@ -30,15 +30,19 @@ internal sealed class HeldMetadataDispatchFixture : IAsyncDisposable
     internal int Writes => Store.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IRouteCatalogStateStore.CompareExchangeAsync));
 
     /// <summary>Starts the actual SDK MVC inventory and issues leases from the selected local host identity.</summary>
-    internal async Task StartAsync(string localApp = "eventstore", IReadOnlyList<RouteCatalogDeclaredInvocation>? invocations = null)
+    internal async Task StartAsync(string localApp = "eventstore", IReadOnlyList<RouteCatalogDeclaredInvocation>? invocations = null,
+        bool includeNativeScan = false)
     {
         await Receiver.StartAsync(TestContext.Current.CancellationToken,
             services: services => services.AddControllers().ConfigureApplicationPartManager(manager => manager.FeatureProviders.Add(new HeldMetadataStreamFeatureProvider())),
             fullInventory: true, activate: false,
             inventoryAssembly: "Hexalith.EventStore.Gateway", invocations: invocations ?? [new(localApp, "api/v1/streams/read/workload", ["POST"])]).ConfigureAwait(false);
         var auxiliary = new RouteCatalogAuxiliaryOperation("eventstore", "api/v1/streams/read/workload", "eventstore:stream-read", "gateway");
-        Receiver.Catalog.UpdateObservation(0, Receiver.Catalog.Observations[0] with { AuxiliaryOperations = [auxiliary] });
-        var candidate = Receiver.Catalog.Candidate() with { AuxiliaryOperations = [auxiliary] };
+        RouteCatalogAuxiliaryOperation[] operations = includeNativeScan
+            ? [auxiliary, new("eventstore", "api/v1/streams/scan/workload", "eventstore:stream-scan-native", "gateway")]
+            : [auxiliary];
+        Receiver.Catalog.UpdateObservation(0, Receiver.Catalog.Observations[0] with { AuxiliaryOperations = operations });
+        var candidate = Receiver.Catalog.Candidate() with { AuxiliaryOperations = operations };
         candidate = candidate with { TrustProof = RouteCatalogActivationBinding.ComputeDigest(candidate) };
         await Receiver.Catalog.ActivateAsync(candidate).ConfigureAwait(false);
         Options = new() { Identity = Receiver.Catalog.Hosts.Single(host => host.AppId == localApp), Profile = "Development",

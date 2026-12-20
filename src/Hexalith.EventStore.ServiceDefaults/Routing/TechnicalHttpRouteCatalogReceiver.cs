@@ -176,10 +176,20 @@ public sealed class TechnicalHttpRouteCatalogReceiver
                         var authority = context.RequestServices.GetRequiredService<IRouteCatalogAuthority>();
                         bool commandSubmit = selectedAction?.ControllerTypeInfo.FullName == "Hexalith.EventStore.Controllers.CommandsController"
                             && selectedAction.ActionName is "Submit" or "SubmitWorkload" or "SubmitBoundWorkload";
+                        // The captured core action retains its workload policy, bound proof
+                        // and peer validation. A scan is never a read-only metadata lease.
+                        bool nativeScan = captured.StartsWith("core:", StringComparison.Ordinal)
+                            && context.Request.Method == HttpMethods.Post
+                            && context.Request.Path.Value == "/" + RouteCatalogInvocationHandler.NativeScanMethod
+                            && !context.Request.QueryString.HasValue
+                            && context.Request.Headers.ContainsKey(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName)
+                            && context.Request.Headers.ContainsKey(RouteCatalogInvocationHandler.NativeScanProofHeader)
+                            && selectedAction?.ControllerTypeInfo.FullName == "Hexalith.EventStore.Controllers.StreamsController"
+                            && selectedAction.MethodInfo.Name == "ReadNativeSourceScanPageAsync";
                         bool readOnly = await IsReadOnlyStreamWorkloadEndpointAsync(
                             context, description, captured, selectedAction, context.RequestAborted).ConfigureAwait(false);
                         lease = await AcquireDispatchAsync(authority, readOnly,
-                            commandSubmit, context.RequestAborted).ConfigureAwait(false);
+                            commandSubmit || nativeScan, context.RequestAborted).ConfigureAwait(false);
                         stage?.Complete();
                     }
                     var snapshot = lease.Snapshot;
