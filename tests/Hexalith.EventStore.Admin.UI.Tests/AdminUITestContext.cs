@@ -1,7 +1,11 @@
 using Bunit;
 using Bunit.Rendering;
 
+using Hexalith.EventStore.Admin.UI.Routing;
 using Hexalith.EventStore.Admin.UI.Tests.Services;
+using Hexalith.FrontComposer.Contracts.Rendering;
+using Hexalith.FrontComposer.Shell.Extensions;
+using Hexalith.FrontComposer.Shell.Options;
 
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -60,6 +64,12 @@ public class AdminUITestContext : BunitContext {
             .Returns(Task.FromResult(new AuthenticationState(user)));
 
         _ = Services.AddSingleton(authStateProvider);
+        _ = Services.AddScoped<AdminShellUserContextAccessor>();
+        _ = Services.AddScoped<IUserContextAccessor>(sp => sp.GetRequiredService<AdminShellUserContextAccessor>());
+        _ = Services.Configure<FcShellOptions>(static options =>
+            options.AppTitle = EventStoreAdminDomainRegistration.ModuleName);
+        _ = Services.AddHexalithFrontComposerQuickstart();
+        _ = Services.AddHexalithDomain<EventStoreAdminDomainMarker>();
         _ = Services.AddScoped<AdminUserContext>();
         _ = Services.AddScoped<ThemeState>();
         _ = Services.AddScoped<InitiatorFocusService>();

@@ -23,7 +23,12 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
 {
     private static readonly TimeSpan _navTimeout = TimeSpan.FromSeconds(3);
 
-    private static readonly string[] _sidebarTargets = ["/commands", "/events", "/streams"];
+    private static readonly (string TargetPath, string Selector)[] _navigationTargets =
+    [
+        ("/commands", "[data-testid='admin-dashboard-tabs'] fluent-tab#commands"),
+        ("/events", "[data-testid='admin-subview-events']"),
+        ("/streams", "[data-testid='admin-subview-streams']"),
+    ];
 
     private readonly PlaywrightFixture _fixture;
 
@@ -63,24 +68,23 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
 
         await using (context)
         {
-            await page.GotoAsync("/types");
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
-
-            foreach (string target in _sidebarTargets)
+            foreach ((string target, string selector) in _navigationTargets)
             {
-                await page.Locator($".admin-sidebar nav a[href='{target}']").ClickAsync();
+                await page.GotoAsync("/types");
+                await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
+                await page.Locator(selector).ClickAsync();
                 await page.WaitForURLAsync($"**{target}", new PageWaitForURLOptions { Timeout = (float)_navTimeout.TotalMilliseconds });
             }
 
             errors.ShouldBeEmpty(
-                customMessage: "DW5 AC#2/#5: console errors observed during /types sidebar navigation: "
+                customMessage: "DW5 AC#2/#5: console errors observed during /types navigation: "
                     + string.Join(" | ", errors));
         }
     }
 
     private async Task AssertSidebarNavFromTypeCatalog(string startingUrl)
     {
-        // AC#2 — From the given /types URL, click each sidebar target and assert BOTH
+        // AC#2 — From the given /types URL, click each target and assert BOTH
         // a URL transition AND a visible page transition within the bounded timeout.
         // A URL-only change is insufficient if the old TypeCatalog content remains
         // visible; a DOM-only change is insufficient if the URL stays on /types.
@@ -88,12 +92,12 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
         await using (context)
         {
             await page.GotoAsync(startingUrl);
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
             await page.WaitForSelectorAsync("h1:has-text('Type Catalog')");
 
-            foreach (string target in _sidebarTargets)
+            foreach ((string target, string selector) in _navigationTargets)
             {
-                await page.Locator($".admin-sidebar nav a[href='{target}']").ClickAsync();
+                await page.Locator(selector).ClickAsync();
 
                 // URL transition.
                 await page.WaitForURLAsync(

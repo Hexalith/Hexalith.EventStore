@@ -61,6 +61,7 @@
 @code {
     private FluentDialog? _dialog;
     private bool _isOpen;
+    private bool _isAuthenticated;
     private bool _isAdmin;
 
     protected override void OnInitialized() => Authentication.AuthenticationStateChanged += OnIdentityChanged;
@@ -68,16 +69,24 @@
     private void OnIdentityChanged(Task<AuthenticationState> state)
         => _ = InvokeAsync(async () =>
         {
+            _isAuthenticated = false;
             _isAdmin = false;
             OnSearchChanged();
             StateHasChanged();
             await RefreshAccessAsync();
+            if (!_isAuthenticated && _isOpen)
+            {
+                await CloseAsync();
+            }
+
             StateHasChanged();
         });
 
     private async Task RefreshAccessAsync()
     {
-        _isAdmin = await UserContext.HasMinimumRoleAsync(AdminRole.Admin);
+        AdminRole? role = await UserContext.GetAuthenticatedRoleAsync();
+        _isAuthenticated = role.HasValue;
+        _isAdmin = role.HasValue && role.Value >= AdminRole.Admin;
         OnSearchChanged();
     }
 
@@ -110,6 +119,11 @@
         {
             _searchQuery = null;
             await RefreshAccessAsync();
+            if (!_isAuthenticated)
+            {
+                return;
+            }
+
             _focusSearchRequested = true;
             if (_dialog is not null)
             {
@@ -158,6 +172,12 @@
 
     private void OnSearchChanged()
     {
+        if (!_isAuthenticated)
+        {
+            _filteredResults = [];
+            return;
+        }
+
         _filteredResults = [.. CommandPaletteCatalog.Filter(_searchQuery).Where(item => !item.AdminOnly || _isAdmin)];
     }
 

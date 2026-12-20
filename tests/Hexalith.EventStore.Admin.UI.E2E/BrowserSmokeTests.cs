@@ -24,12 +24,12 @@ public class BrowserSmokeTests
             await page.GotoAsync("/");
 
             // Wait for Blazor Server to hydrate the shell
-            await page.WaitForSelectorAsync("main[role='main']");
+            await page.WaitForSelectorAsync("#fc-main-content[role='main']");
 
             // The shell can appear before Blazor applies its asynchronous PageTitle.
             // Wait for the same title condition rather than sampling an empty head.
             await Assertions.Expect(page).ToHaveTitleAsync(
-                new Regex("Hexalith EventStore Admin", RegexOptions.IgnoreCase),
+                new Regex("^Event Store Admin$", RegexOptions.IgnoreCase),
                 new PageAssertionsToHaveTitleOptions { Timeout = 5000 });
         }
     }
@@ -41,20 +41,20 @@ public class BrowserSmokeTests
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
 
             // Skip-to-main link is present for keyboard users
-            ILocator skipLink = page.Locator("a.skip-to-main");
+            ILocator skipLink = page.Locator("a.fc-skip-link");
             (await skipLink.CountAsync()).ShouldBeGreaterThan(0);
 
-            // Navigation landmark contains expected links
-            ILocator nav = page.Locator(".admin-sidebar nav[aria-label='Main navigation']");
-            string navText = await nav.InnerTextAsync();
-            navText.ShouldContain("Home");
-            navText.ShouldContain("Commands");
-            navText.ShouldContain("Events");
-            navText.ShouldContain("Streams");
-            navText.ShouldContain("Health");
+            // Dashboard 10-tab strip contains expected canonical sections
+            ILocator tabs = page.Locator("[data-testid='admin-dashboard-tabs']");
+            string tabsText = await tabs.InnerTextAsync();
+            tabsText.ShouldContain("Overview");
+            tabsText.ShouldContain("Commands");
+            tabsText.ShouldContain("Streams & Events");
+            tabsText.ShouldContain("Topology");
+            tabsText.ShouldContain("Recovery");
         }
     }
 
@@ -65,10 +65,10 @@ public class BrowserSmokeTests
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
 
-            // Click the Commands nav link
-            await page.Locator(".admin-sidebar nav a[href='/commands']").ClickAsync();
+            // Click the Commands tab
+            await page.Locator("[data-testid='admin-dashboard-tabs'] fluent-tab#commands").ClickAsync();
 
             // Wait for the (event-driven, Blazor Server) URL commit before asserting —
             // a synchronous Url check here races the navigation.
@@ -88,7 +88,7 @@ public class BrowserSmokeTests
             // Functional: the shell hydrates and the main landmark appears (WaitForSelector
             // throws on timeout). Blazor Server hydration time varies under CI load, so the
             // "within 3s" perf budget is owned by perf-lab.yml, not asserted here.
-            IElementHandle? main = await page.WaitForSelectorAsync("main[role='main']");
+            IElementHandle? main = await page.WaitForSelectorAsync("#fc-main-content[role='main']");
             main.ShouldNotBeNull();
         }
     }
@@ -100,7 +100,7 @@ public class BrowserSmokeTests
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync("main[role='main']");
+            await page.WaitForSelectorAsync("#fc-main-content[role='main']");
 
             // Stat cards should render (either with data or loading placeholders)
             ILocator statCards = page.Locator(".stat-card-grid");

@@ -8,23 +8,32 @@ window.hexalithAdmin = {
     registerShortcuts: function (dotNetRef) {
         const registrationId = `shortcuts-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         const handler = function (e) {
-            // Only Ctrl+letter — exclude Shift/Alt/Meta so browser shortcuts
+            // Only Ctrl+letter (or Meta+K on macOS) — exclude Shift/Alt so browser shortcuts
             // (Ctrl+Shift+B bookmarks bar, Ctrl+Shift+K Firefox web console,
             // AltGr-driven characters which raise ctrlKey+altKey) fall through.
-            if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) {
+            const isPrimaryMod = (e.ctrlKey && !e.metaKey) || (e.metaKey && !e.ctrlKey);
+            if (!isPrimaryMod || e.shiftKey || e.altKey) {
                 return;
             }
             const key = e.key?.toLowerCase();
-            // Ctrl+K: Command palette
+            // Inside FrontComposerShell, IShortcutService owns Ctrl+K/Meta+K and Ctrl+B
+            // so only a single shortcut handler executes. Outside the shell root (e.g. body focus),
+            // this document fallback invokes the same layout handler.
+            const insideShell = e.target instanceof Element && e.target.closest(".fc-shell-root") !== null;
+            // Ctrl+K / Meta+K: Command palette
             if (key === "k") {
                 e.preventDefault();
-                dotNetRef.invokeMethodAsync("OnCommandPaletteShortcut");
+                if (!insideShell) {
+                    dotNetRef.invokeMethodAsync("OnCommandPaletteShortcut");
+                }
                 return;
             }
-            // Ctrl+B: Toggle sidebar
-            if (key === "b") {
+            // Ctrl+B: Toggle navigation rail
+            if (key === "b" && e.ctrlKey && !e.metaKey) {
                 e.preventDefault();
-                dotNetRef.invokeMethodAsync("OnToggleSidebarShortcut");
+                if (!insideShell) {
+                    dotNetRef.invokeMethodAsync("OnToggleSidebarShortcut");
+                }
             }
         };
 

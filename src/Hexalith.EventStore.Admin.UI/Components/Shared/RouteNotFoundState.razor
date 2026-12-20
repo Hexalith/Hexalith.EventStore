@@ -1,0 +1,36 @@
+@page "/not-found"
+@namespace Hexalith.EventStore.Admin.UI.Components.Shared
+
+<FluentStack Orientation="Orientation.Vertical" VerticalGap="16px" data-testid="admin-route-not-found">
+    <FcPageHeader PageTitle="@PageTitleText"
+                  Heading="@Heading"
+                  HeadingId="admin-route-not-found-heading"
+                  HeadingTabIndex="-1"
+                  Description="@Message" />
+    <FluentMessageBar Intent="MessageBarIntent.Warning" Title="@Heading" AllowDismiss="false" data-testid="admin-route-not-found-banner">
+        @Message
+    </FluentMessageBar>
+    <div>
+        <FluentAnchorButton Href="@RecoveryHref"
+                            Appearance="ButtonAppearance.Primary"
+                            data-testid="admin-route-not-found-recovery">
+            @RecoveryLabel
+        </FluentAnchorButton>
+    </div>
+</FluentStack>
+
+@code {
+    [Parameter]
+    public string Heading { get; set; } = "Page not found";
+
+    [Parameter]
+    public string Message { get; set; } = "The requested route is not available or cannot be confirmed for your current scope.";
+
+    [Parameter]
+    public string RecoveryHref { get; set; } = "/";
+
+    [Parameter]
+    public string RecoveryLabel { get; set; } = "Return to Overview";
+
+    private string PageTitleText => $"{Heading} - Event Store Admin";
+}

@@ -291,4 +291,22 @@ public class BreadcrumbTests : AdminUITestContext {
         AngleSharp.Dom.IElement current = cut.Find("[aria-current='page']");
         current.TextContent.ShouldBe("Deferred & Backlog");
     }
+
+    [Theory]
+    [InlineData("/dapr", "DAPR")]
+    [InlineData("/dapr/actors", "Actors")]
+    [InlineData("/dapr/pubsub", "Pub/Sub")]
+    [InlineData("/dapr/resiliency", "Resiliency")]
+    [InlineData("/dapr/health-history", "Health History")]
+    public void Breadcrumb_RendersSemanticLabels_ForDaprRoutes(string path, string expectedCurrent) {
+        NavigationManager navMan = Services.GetRequiredService<NavigationManager>();
+        navMan.NavigateTo(path);
+
+        IRenderedComponent<Breadcrumb> cut = Render<Breadcrumb>();
+
+        AngleSharp.Dom.IElement current = cut.Find("[aria-current='page']");
+        current.TextContent.ShouldBe(expectedCurrent);
+        current.ClassList.ShouldNotContain("monospace");
+        cut.Markup.ShouldContain("DAPR");
+    }
 }

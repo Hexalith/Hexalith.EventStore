@@ -53,7 +53,7 @@ public class SmokeTests : IClassFixture<WebApplicationFactory<Program>>
 
         // Assert — shell renders within reasonable time
         response.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
-        content.ShouldContain("Hexalith EventStore Admin");
+        content.ShouldContain("Event Store Admin");
         content.ShouldContain("lang=\"en\"");
         factory.Services.GetRequiredService<E2EAdminApiHandler>().VerifyNoRejectedRequests();
     }
@@ -69,9 +69,10 @@ public class SmokeTests : IClassFixture<WebApplicationFactory<Program>>
         HttpResponseMessage response = await client.GetAsync("/");
         string content = await response.Content.ReadAsStringAsync();
 
-        // Assert — accessibility: skip-to-main-content link present
+        // Assert — accessibility: skip-to-content link present
         response.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
-        content.ShouldContain("Skip to main content");
+        content.ShouldContain("Skip to content");
+        content.ShouldContain("fc-skip-link");
         factory.Services.GetRequiredService<E2EAdminApiHandler>().VerifyNoRejectedRequests();
     }
 
@@ -88,9 +89,9 @@ public class SmokeTests : IClassFixture<WebApplicationFactory<Program>>
 
         // Assert — semantic HTML structure
         response.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
-        content.ShouldContain("<main");
+        content.ShouldContain("id=\"fc-main-content\"");
         content.ShouldContain("role=\"main\"");
-        content.ShouldContain("<nav");
+        content.ShouldContain("role=\"navigation\"");
         factory.Services.GetRequiredService<E2EAdminApiHandler>().VerifyNoRejectedRequests();
     }
 
