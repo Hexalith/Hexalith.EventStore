@@ -72,7 +72,7 @@ public class TypeCatalogPageTests : AdminUITestContext {
         // Switch to commands tab
         IRenderedComponent<Microsoft.FluentUI.AspNetCore.Components.FluentTab> commandsTab = cut
             .FindComponents<Microsoft.FluentUI.AspNetCore.Components.FluentTab>()
-            .First(t => t.Instance.Id == "commands");
+            .First(t => t.Instance.Id == "type-catalog-commands");
         _ = cut.InvokeAsync(() => cut.Instance.GetType()
             .GetMethod("OnTabChanged", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
             ?.Invoke(cut.Instance, ["commands"]));
