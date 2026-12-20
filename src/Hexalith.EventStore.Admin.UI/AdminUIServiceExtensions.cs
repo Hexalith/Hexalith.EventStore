@@ -3,11 +3,17 @@ using Dapr.Client;
 using Hexalith.EventStore.Client.Registration;
 using Hexalith.EventStore.Client.Secrets;
 using Hexalith.EventStore.Contracts.Secrets;
+using Hexalith.EventStore.Admin.UI.Routing;
 using Hexalith.EventStore.Admin.UI.Services;
 using Hexalith.EventStore.SignalR;
 using Hexalith.EventStore.ServiceDefaults;
+using Hexalith.FrontComposer.Contracts;
+using Hexalith.FrontComposer.Contracts.Rendering;
+using Hexalith.FrontComposer.Shell.Extensions;
+using Hexalith.FrontComposer.Shell.Options;
 
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
@@ -46,6 +52,16 @@ public static class AdminUIServiceExtensions {
         _ = builder.Services.AddCascadingAuthenticationState();
         _ = builder.Services.AddScoped<DevelopmentAdminRoleState>();
         _ = builder.Services.AddScoped<AuthenticationStateProvider, TokenAuthenticationStateProvider>();
+        _ = builder.Services.AddScoped<AdminShellUserContextAccessor>();
+        _ = builder.Services.AddScoped<IUserContextAccessor>(sp => sp.GetRequiredService<AdminShellUserContextAccessor>());
+
+        // FrontComposer shell bootstrap in validated order: Quickstart -> Domain.
+        // TokenAuthenticationStateProvider and AdminShellUserContextAccessor are registered first
+        // so Quickstart's TryAddScoped defaults preserve them.
+        _ = builder.Services.Configure<FcShellOptions>(static options =>
+            options.AppTitle = EventStoreAdminDomainRegistration.ModuleName);
+        _ = builder.Services.AddHexalithFrontComposerQuickstart();
+        _ = builder.Services.AddHexalithDomain<EventStoreAdminDomainMarker>();
 
         // Admin API authentication for protected Admin.Server endpoints
         AdminApiAccessTokenProvider.AddHttpClient(builder.Services);
@@ -204,6 +220,15 @@ public static class AdminUIServiceExtensions {
                 _ = branch.UseHttpsRedirection();
             });
         _ = app.UseAntiforgery();
+
+        _ = app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+        _ = app.Use(static async (context, next) => {
+            await next(context).ConfigureAwait(false);
+            if (context.Response.StatusCode != StatusCodes.Status404NotFound
+                && context.Features.Get<IStatusCodePagesFeature>() is { } statusPages) {
+                statusPages.Enabled = false;
+            }
+        });
 
         _ = app.MapStaticAssets();
 

@@ -48,25 +48,7 @@
 }
 
 @code {
-    private static readonly IReadOnlyDictionary<string, string> _routeLabels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["streams"] = "Streams",
-        ["health"] = "Health",
-        ["projections"] = "Projections",
-        ["types"] = "Type Catalog",
-        ["commands"] = "Commands",
-        ["events"] = "Events",
-        ["services"] = "Services",
-        ["tenants"] = "Tenants",
-        ["storage"] = "Storage",
-        ["snapshots"] = "Snapshots",
-        ["compaction"] = "Compaction",
-        ["backups"] = "Backups",
-        ["deferred"] = "Deferred & Backlog",
-        ["settings"] = "Settings",
-        ["dead-letters"] = "Dead Letters",
-        ["consistency"] = "Consistency",
-    };
+    private static IReadOnlyDictionary<string, string> RouteLabels => Hexalith.EventStore.Admin.UI.Routing.AdminRouteManifest.SegmentLabels;
 
     private List<BreadcrumbSegment> _segments = [];
     private bool _showFullPath;
@@ -123,7 +105,7 @@
         foreach (string part in parts)
         {
             currentPath += "/" + part;
-            if (_routeLabels.TryGetValue(part, out string? displayName))
+            if (RouteLabels.TryGetValue(part, out string? displayName))
             {
                 _segments.Add(new BreadcrumbSegment(displayName, currentPath, false, false));
             }

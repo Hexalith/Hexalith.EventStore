@@ -50,6 +50,7 @@ public class RouteRenderSmokeTests
     [InlineData("/snapshots", "Snapshots")]
     [InlineData("/compaction", "Compaction")]
     [InlineData("/backups", "Backups")]
+    [InlineData("/deferred", "Deferred & Backlog")]
     [InlineData("/consistency", "Consistency")]
     [InlineData("/settings", "Settings")]
     public async Task Route_RendersHeadingAndMainLandmark_WithoutRenderErrors(string route, string expectedHeading)
@@ -68,8 +69,8 @@ public class RouteRenderSmokeTests
         {
             await page.GotoAsync(route);
 
-            // Hydration signal: the layout's main landmark is present.
-            await page.WaitForSelectorAsync("main[role='main']");
+            // Hydration signal: FrontComposerShell's single main landmark is present.
+            await page.WaitForSelectorAsync("#fc-main-content[role='main']");
 
             // The page's own H1 renders (proves the route resolved to its component, not a 404/blank shell).
             await page.WaitForSelectorAsync($"h1:has-text(\"{expectedHeading}\")");
@@ -79,53 +80,47 @@ public class RouteRenderSmokeTests
         }
     }
 
-    // FLOW-01 — Theme toggle cycles System → Light and persists to localStorage across a reload.
+    // FLOW-01 — FcThemeToggle switches to Light and persists across a reload via FrontComposer storage.
     [Fact]
     public async Task ThemeToggle_CyclesToLightAndPersistsAcrossReload()
     {
-        const string themeKey = "hexalith-admin-theme";
-
         (IBrowserContext context, IPage page) = await _fixture.CreatePageAsync();
         await using (context)
         {
             await page.GotoAsync("/");
+            await page.WaitForSelectorAsync("#fc-main-content[role='main']");
             await WaitForShortcutRegistrationAsync(page);
 
-            // Default ThemeState.Mode is System, so the toggle offers "Switch to light theme".
-            ILocator toggle = page.Locator("[aria-label='Switch to light theme']");
-            await toggle.WaitForAsync(new LocatorWaitForOptions
+            ILocator themeTrigger = page.Locator("fluent-menu-button[aria-label^='Change theme:']").First;
+            await themeTrigger.WaitForAsync(new LocatorWaitForOptions
             {
                 State = WaitForSelectorState.Visible,
                 Timeout = (float)_interactionTimeout.TotalMilliseconds,
             });
 
-            await toggle.ClickAsync();
+            await themeTrigger.ClickAsync();
 
-            // The click cycles to Light and writes the choice through JS interop.
-            await page.WaitForFunctionAsync(
-                "(args) => localStorage.getItem(args.key) === 'Light'",
-                new { key = themeKey },
-                new PageWaitForFunctionOptions { Timeout = (float)_interactionTimeout.TotalMilliseconds });
-
-            // The button's affordance now advances to the next mode in the cycle (Light → Dark).
-            await page.Locator("[aria-label='Switch to dark theme']").WaitForAsync(new LocatorWaitForOptions
+            ILocator lightItem = page.Locator("fluent-menu-item[aria-label='Light']").First;
+            await lightItem.WaitForAsync(new LocatorWaitForOptions
             {
                 State = WaitForSelectorState.Visible,
                 Timeout = (float)_interactionTimeout.TotalMilliseconds,
             });
 
-            // Persistence contract: a reload restores Light from localStorage.
+            await lightItem.ClickAsync();
+
+            await page.Locator("fluent-menu-button[aria-label='Change theme: Light']").First.WaitForAsync(new LocatorWaitForOptions
+            {
+                State = WaitForSelectorState.Visible,
+                Timeout = (float)_interactionTimeout.TotalMilliseconds,
+            });
+
+            // Persistence contract: a reload restores Light from FrontComposer scoped storage.
             await page.ReloadAsync();
-            await page.WaitForSelectorAsync("main[role='main']");
+            await page.WaitForSelectorAsync("#fc-main-content[role='main']");
             await WaitForShortcutRegistrationAsync(page);
 
-            string? restored = await page.EvaluateAsync<string?>(
-                "(args) => localStorage.getItem(args.key)",
-                new { key = themeKey });
-            restored.ShouldBe("Light",
-                customMessage: "Theme choice must survive a reload via localStorage.");
-
-            await page.Locator("[aria-label='Switch to dark theme']").WaitForAsync(new LocatorWaitForOptions
+            await page.Locator("fluent-menu-button[aria-label='Change theme: Light']").First.WaitForAsync(new LocatorWaitForOptions
             {
                 State = WaitForSelectorState.Visible,
                 Timeout = (float)_interactionTimeout.TotalMilliseconds,
@@ -145,7 +140,7 @@ public class RouteRenderSmokeTests
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
 
             await page.Keyboard.PressAsync("Control+k");
@@ -187,7 +182,7 @@ public class RouteRenderSmokeTests
         await using (context)
         {
             await page.GotoAsync("/events");
-            await page.WaitForSelectorAsync("main[role='main']");
+            await page.WaitForSelectorAsync("#fc-main-content[role='main']");
 
             ILocator breadcrumb = page.Locator("nav[aria-label='Breadcrumb']");
             await breadcrumb.WaitForAsync(new LocatorWaitForOptions

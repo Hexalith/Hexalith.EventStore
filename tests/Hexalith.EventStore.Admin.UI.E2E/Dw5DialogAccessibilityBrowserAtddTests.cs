@@ -99,7 +99,7 @@ public class Dw5DialogAccessibilityBrowserAtddTests
         // event → click "View payload"). This scaffold pins the DOM contract; the
         // navigation steps live with the seeded environment.
         await page.GotoAsync("/streams");
-        await page.WaitForSelectorAsync("main[role='main']");
+        await page.WaitForSelectorAsync("#fc-main-content[role='main']");
 
         // The dev removes this throw and replaces it with the seeded interaction sequence
         // that opens the dialog. Until then the test remains Skip-guarded above.
@@ -114,7 +114,7 @@ public class Dw5DialogAccessibilityBrowserAtddTests
         // with the concrete seeded interaction (likely: /streams → select a stream →
         // open Event Debugger → step to an event → click "View payload").
         await page.GotoAsync("/streams");
-        await page.WaitForSelectorAsync("main[role='main']");
+        await page.WaitForSelectorAsync("#fc-main-content[role='main']");
 
         throw new InvalidOperationException(
             "DW5 AC#9 scaffold: replace this throw with the seeded interaction that opens "

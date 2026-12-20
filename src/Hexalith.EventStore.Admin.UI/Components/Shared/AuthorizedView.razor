@@ -10,6 +10,10 @@
 {
     @ChildContent
 }
+else if (NotAuthorized is not null)
+{
+    @NotAuthorized
+}
 
 @code {
     [Parameter]
@@ -17,6 +21,9 @@
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? NotAuthorized { get; set; }
 
     private bool _isAuthorized;
 
@@ -30,6 +37,8 @@
     {
         _ = InvokeAsync(async () =>
         {
+            _isAuthorized = false;
+            StateHasChanged();
             await RefreshAuthorizationAsync().ConfigureAwait(false);
             StateHasChanged();
         });

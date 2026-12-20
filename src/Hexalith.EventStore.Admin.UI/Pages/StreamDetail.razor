@@ -1,28 +1,40 @@
 @page "/streams/{TenantId}/{Domain}/{AggregateId}"
 @namespace Hexalith.EventStore.Admin.UI.Pages
 @using Hexalith.EventStore.Admin.Abstractions.Models.Streams
+@using Hexalith.EventStore.Admin.UI.Routing
 @using Hexalith.EventStore.Admin.UI.Services
+@using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.JSInterop
 @using static Hexalith.EventStore.Admin.UI.Components.Shared.StatusBadge
 @implements IAsyncDisposable
 @inject AdminStreamApiClient ApiClient
+@inject AuthenticationStateProvider AuthenticationStateProvider
 @inject DashboardRefreshService RefreshService
 @inject ViewportService Viewport
 @inject NavigationManager Navigation
 @inject IJSRuntime JSRuntime
 
-<PageTitle>Stream @AggregateId - Hexalith EventStore</PageTitle>
+@if (_routeBlocked)
+{
+    <RouteNotFoundState Heading="Stream route unavailable"
+                        Message="@_routeBlockedMessage"
+                        RecoveryHref="/streams"
+                        RecoveryLabel="Return to Streams" />
+}
+else
+{
+<PageTitle>Stream @_validatedAggregateId - Event Store Admin</PageTitle>
 
 <nav class="admin-breadcrumb" aria-label="Breadcrumb">
     <a href="/">Home</a>
     <span class="separator" aria-hidden="true">/</span>
     <a href="/streams">Streams</a>
     <span class="separator" aria-hidden="true">/</span>
-    <a href="@($"/streams?tenant={Uri.EscapeDataString(TenantId)}")">@TenantId</a>
+    <a href="@($"/streams?tenant={Uri.EscapeDataString(_canonicalTenantId)}")">@_canonicalTenantId</a>
     <span class="separator" aria-hidden="true">/</span>
-    <a href="@($"/streams?tenant={Uri.EscapeDataString(TenantId)}&domain={Uri.EscapeDataString(Domain)}")">@Domain</a>
+    <a href="@($"/streams?tenant={Uri.EscapeDataString(_canonicalTenantId)}&domain={Uri.EscapeDataString(_canonicalDomain)}")">@_canonicalDomain</a>
     <span class="separator" aria-hidden="true">/</span>
-    <span class="current">@AggregateId</span>
+    <span class="current">@_validatedAggregateId</span>
 </nav>
 
 @if (_loading)
@@ -47,7 +59,7 @@ else
     <FluentStack Orientation="Orientation.Horizontal" HorizontalGap="16" VerticalAlignment="VerticalAlignment.Center"
                  Style="margin: 16px 0 8px 0;">
         <h1 style="margin: 0; font-size: 20px;">
-            <span class="monospace">@TenantId / @Domain / @AggregateId</span>
+            <span class="monospace">@_canonicalTenantId / @_canonicalDomain / @_validatedAggregateId</span>
             <FluentButton Appearance="ButtonAppearance.Transparent"
                           Title="Copy stream key"
                           OnClick="@CopyStreamKey"
@@ -122,7 +134,7 @@ else
     {
         @* Command sandbox replaces the detail panel *@
         <div style="margin-top: 16px;">
-            <CommandSandbox TenantId="@TenantId" Domain="@Domain" AggregateId="@AggregateId"
+            <CommandSandbox TenantId="@_canonicalTenantId" Domain="@_canonicalDomain" AggregateId="@_validatedAggregateId"
                             InitialSequence="@_sandboxSequence"
                             OnClose="CloseSandbox"
                             OnNavigateToEvent="OnSandboxNavigateToEvent" />
@@ -132,10 +144,10 @@ else
     {
         @* Correlation trace map replaces the detail panel *@
         <div style="margin-top: 16px;">
-            <CorrelationTraceMap TenantId="@TenantId"
+            <CorrelationTraceMap TenantId="@_canonicalTenantId"
                                 CorrelationId="@_traceCorrelationId"
-                                Domain="@Domain"
-                                AggregateId="@AggregateId"
+                                Domain="@_canonicalDomain"
+                                AggregateId="@_validatedAggregateId"
                                 OnClose="CloseTraceMap"
                                 OnNavigateToEvent="OnTraceNavigateToEvent" />
         </div>
@@ -144,7 +156,7 @@ else
     {
         @* Step-through debugger replaces the detail panel *@
         <div style="margin-top: 16px;">
-            <EventDebugger TenantId="@TenantId" Domain="@Domain" AggregateId="@AggregateId"
+            <EventDebugger TenantId="@_canonicalTenantId" Domain="@_canonicalDomain" AggregateId="@_validatedAggregateId"
                            InitialSequence="@_stepSequence"
                            OnClose="CloseStepDebugger"
                            OnNavigateToEvent="OnStepNavigateToEvent"
@@ -157,7 +169,7 @@ else
     {
         @* Bisect tool replaces the detail panel *@
         <div style="margin-top: 16px;" @onkeydown="OnDetailKeyDown">
-            <BisectTool TenantId="@TenantId" Domain="@Domain" AggregateId="@AggregateId"
+            <BisectTool TenantId="@_canonicalTenantId" Domain="@_canonicalDomain" AggregateId="@_validatedAggregateId"
                         InitialGoodSequence="@_bisectGood"
                         InitialBadSequence="@_bisectBad"
                         OnClose="CloseBisectTool"
@@ -169,7 +181,7 @@ else
     {
         @* Blame viewer replaces the detail panel *@
         <div style="margin-top: 16px;" @onkeydown="OnDetailKeyDown">
-            <BlameViewer TenantId="@TenantId" Domain="@Domain" AggregateId="@AggregateId"
+            <BlameViewer TenantId="@_canonicalTenantId" Domain="@_canonicalDomain" AggregateId="@_validatedAggregateId"
                          AtSequence="@_blameSequence"
                          OnClose="CloseBlameViewer"
                          OnNavigateToEvent="OnBlameNavigateToEvent" />
@@ -179,7 +191,7 @@ else
     {
         @* Diff viewer replaces the detail panel *@
         <div style="margin-top: 16px;" @onkeydown="OnDetailKeyDown">
-            <StateDiffViewer TenantId="@TenantId" Domain="@Domain" AggregateId="@AggregateId"
+            <StateDiffViewer TenantId="@_canonicalTenantId" Domain="@_canonicalDomain" AggregateId="@_validatedAggregateId"
                              FromSequence="@_diffFrom" ToSequence="@_diffTo"
                              OnClose="CloseDiffViewer" />
         </div>
@@ -223,10 +235,11 @@ else
 
     @if (_showInspectorModal)
     {
-        <StateInspectorModal TenantId="@TenantId" Domain="@Domain" AggregateId="@AggregateId"
+        <StateInspectorModal TenantId="@_canonicalTenantId" Domain="@_canonicalDomain" AggregateId="@_validatedAggregateId"
                              InitialSequenceNumber="@_inspectorSequence"
                              OnClose="CloseInspectorModal" />
     }
+}
 }
 
 @code {
@@ -235,6 +248,13 @@ else
 
     private bool _loading = true;
     private bool _disposed;
+    private bool _routeBlocked;
+    private bool _runtimeSubscriptionsInitialized;
+    private string? _loadedStreamKey;
+    private string _routeBlockedMessage = string.Empty;
+    private string _canonicalTenantId = string.Empty;
+    private string _canonicalDomain = string.Empty;
+    private string _validatedAggregateId = string.Empty;
     private string? _error;
 
     private long _eventCount;
@@ -335,7 +355,61 @@ else
     [SupplyParameterFromQuery(Name = "trace")]
     public string? QueryTrace { get; set; }
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync()
+    {
+        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        return Task.CompletedTask;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!await ValidateAndAuthorizeRouteAsync())
+        {
+            return;
+        }
+
+        string streamKey = BuildStreamKey(_canonicalTenantId, _canonicalDomain, _validatedAggregateId);
+        if (string.Equals(_loadedStreamKey, streamKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (!_runtimeSubscriptionsInitialized)
+        {
+            _runtimeSubscriptionsInitialized = true;
+            RefreshService.OnDataChanged += OnDataChanged;
+            Viewport.OnViewportChanged += OnViewportChanged;
+            await Viewport.InitializeAsync();
+        }
+
+        ResetStreamStateForRouteChange();
+        ApplyQueryParameters();
+        _loadedStreamKey = streamKey;
+        await LoadTimelineAsync();
+    }
+
+    private static string BuildStreamKey(string tenantId, string domain, string aggregateId)
+        => string.Concat(tenantId, "\0", domain, "\0", aggregateId);
+
+    private void ResetStreamStateForRouteChange()
+    {
+        _error = null;
+        _eventCount = 0;
+        _lastActivity = null;
+        _streamStatus = null;
+        _hasSnapshot = false;
+        _previousSequenceNumbers = [];
+        _timelineEntries = [];
+        _totalCount = 0;
+        _fromSequence = null;
+        _toSequence = null;
+        _selectedEntryType = null;
+        _correlationFilter = null;
+        _compareMode = false;
+        ResetAllViewModes();
+    }
+
+    private void ApplyQueryParameters()
     {
         _fromSequence = QueryFrom;
         _toSequence = QueryTo;
@@ -388,11 +462,90 @@ else
             _showInspectorModal = true;
             _inspectorSequence = QueryInspect.Value;
         }
+    }
 
-        RefreshService.OnDataChanged += OnDataChanged;
-        Viewport.OnViewportChanged += OnViewportChanged;
-        await Viewport.InitializeAsync();
-        await LoadTimelineAsync();
+    private async Task<bool> ValidateAndAuthorizeRouteAsync()
+    {
+        AdminRouteParameterValidationResult validation = AdminRouteParameterGuard.ValidateStreamRoute(TenantId, Domain, AggregateId);
+        if (!validation.IsValid)
+        {
+            BlockRoute(validation.SafeMessage!);
+            return false;
+        }
+
+        AuthenticationState authState = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        if (!AdminRouteParameterGuard.IsTenantAuthorized(authState.User, validation.CanonicalTenantId, out string? deniedMessage))
+        {
+            BlockRoute(deniedMessage!);
+            return false;
+        }
+
+        _canonicalTenantId = validation.CanonicalTenantId;
+        _canonicalDomain = validation.CanonicalDomain;
+        _validatedAggregateId = validation.AggregateId;
+        _routeBlocked = false;
+        _routeBlockedMessage = string.Empty;
+        return true;
+    }
+
+    private void BlockRoute(string safeMessage)
+    {
+        _routeBlocked = true;
+        _routeBlockedMessage = safeMessage;
+        _loadedStreamKey = null;
+        _loading = false;
+        _error = null;
+        _canonicalTenantId = string.Empty;
+        _canonicalDomain = string.Empty;
+        _validatedAggregateId = string.Empty;
+        _eventCount = 0;
+        _lastActivity = null;
+        _streamStatus = null;
+        _hasSnapshot = false;
+        _previousSequenceNumbers = [];
+        _timelineEntries = [];
+        _totalCount = 0;
+        ResetAllViewModes();
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> stateTask)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (!await ValidateAndAuthorizeRouteAsync())
+            {
+                StateHasChanged();
+                return;
+            }
+
+            string streamKey = BuildStreamKey(_canonicalTenantId, _canonicalDomain, _validatedAggregateId);
+            if (!string.Equals(_loadedStreamKey, streamKey, StringComparison.Ordinal))
+            {
+                if (!_runtimeSubscriptionsInitialized)
+                {
+                    _runtimeSubscriptionsInitialized = true;
+                    RefreshService.OnDataChanged += OnDataChanged;
+                    Viewport.OnViewportChanged += OnViewportChanged;
+                    await Viewport.InitializeAsync();
+                }
+
+                ResetStreamStateForRouteChange();
+                ApplyQueryParameters();
+                _loadedStreamKey = streamKey;
+                await LoadTimelineAsync();
+                StateHasChanged();
+            }
+        });
     }
 
     private RenderFragment RenderTimelineGrid() => __builder =>
@@ -410,7 +563,7 @@ else
     {
         if (_selectedEntry?.EntryType == TimelineEntryType.Event)
         {
-            <EventDetailPanel TenantId="@TenantId" Domain="@Domain" AggregateId="@AggregateId"
+            <EventDetailPanel TenantId="@_canonicalTenantId" Domain="@_canonicalDomain" AggregateId="@_validatedAggregateId"
                               SequenceNumber="@_selectedEntry.SequenceNumber"
                               OnCopyCorrelation="@CopyToClipboardAsync"
                               OnOpenTraceMap="@OpenTraceMapForCorrelation"
@@ -428,6 +581,11 @@ else
 
     private async Task LoadTimelineAsync()
     {
+        if (_routeBlocked)
+        {
+            return;
+        }
+
         _loading = true;
         _error = null;
 
@@ -437,7 +595,7 @@ else
             int count = hasFilters ? FilteredPageSize : PageSize;
 
             PagedResult<TimelineEntry> result = await ApiClient.GetStreamTimelineAsync(
-                TenantId, Domain, AggregateId, _fromSequence, _toSequence, count);
+                _canonicalTenantId, _canonicalDomain, _validatedAggregateId, _fromSequence, _toSequence, count);
 
             _totalCount = result.TotalCount;
 
@@ -470,9 +628,9 @@ else
                     .FirstOrDefault(e => e.SequenceNumber == _selectedSequence.Value);
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _error = ex.Message;
+            _error = "The stream timeline could not be loaded from the Admin API.";
         }
         finally
         {
@@ -482,7 +640,7 @@ else
 
     private async void OnDataChanged(DashboardData data)
     {
-        if (_disposed)
+        if (_disposed || _routeBlocked)
         {
             return;
         }
@@ -871,7 +1029,12 @@ else
 
     private async Task CopyStreamKey()
     {
-        string streamKey = $"{TenantId}/{Domain}/{AggregateId}";
+        if (_routeBlocked)
+        {
+            return;
+        }
+
+        string streamKey = $"{_canonicalTenantId}/{_canonicalDomain}/{_validatedAggregateId}";
         await CopyToClipboardAsync(streamKey);
     }
 
@@ -968,7 +1131,12 @@ else
             queryParams.Add($"inspect={_inspectorSequence.Value}");
         }
 
-        string path = $"/streams/{Uri.EscapeDataString(TenantId)}/{Uri.EscapeDataString(Domain)}/{Uri.EscapeDataString(AggregateId)}";
+        if (_routeBlocked)
+        {
+            return;
+        }
+
+        string path = $"/streams/{Uri.EscapeDataString(_canonicalTenantId)}/{Uri.EscapeDataString(_canonicalDomain)}/{Uri.EscapeDataString(_validatedAggregateId)}";
         string url = queryParams.Count > 0 ? $"{path}?{string.Join('&', queryParams)}" : path;
         Navigation.NavigateTo(url, forceLoad: false, replace: true);
     }
@@ -1029,6 +1197,7 @@ else
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         RefreshService.OnDataChanged -= OnDataChanged;
         Viewport.OnViewportChanged -= OnViewportChanged;
         await Viewport.DisposeAsync();

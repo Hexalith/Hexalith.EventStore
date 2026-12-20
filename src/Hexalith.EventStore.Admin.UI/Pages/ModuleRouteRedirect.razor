@@ -1,0 +1,60 @@
+@page "/event-store-admin"
+@page "/event-store-admin/overview"
+@page "/event-store-admin/{Tab}"
+
+@using Hexalith.EventStore.Admin.UI.Components.Shared
+@using Hexalith.EventStore.Admin.UI.Routing
+
+@inject NavigationManager NavigationManager
+
+@if (_invalidCompatibilityTab)
+{
+    <RouteNotFoundState Heading="Route unavailable"
+                        Message="The requested Event Store Admin tab could not be resolved. No data was loaded." />
+}
+else
+{
+    <PageTitle>Event Store Admin</PageTitle>
+    <div role="status" aria-live="polite" data-testid="module-route-redirect">
+        <FcPageHeader Heading="Event Store Admin"
+                      HeadingId="module-redirect-heading"
+                      HeadingTabIndex="-1"
+                      Description="Redirecting to the canonical Event Store Admin view." />
+    </div>
+}
+
+@code {
+    private bool _invalidCompatibilityTab;
+    private string? _resolvedTarget;
+
+    [Parameter]
+    public string? Tab { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (AdminRouteManifest.TryResolveModuleCompatibilityRedirect(Tab, out string canonicalRoute))
+        {
+            _invalidCompatibilityTab = false;
+            _resolvedTarget = canonicalRoute;
+        }
+        else
+        {
+            _invalidCompatibilityTab = true;
+            _resolvedTarget = null;
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (_invalidCompatibilityTab || string.IsNullOrWhiteSpace(_resolvedTarget))
+        {
+            return;
+        }
+
+        string currentPath = AdminRouteManifest.NormalizePath(NavigationManager.Uri);
+        if (!string.Equals(currentPath, _resolvedTarget, StringComparison.OrdinalIgnoreCase))
+        {
+            NavigationManager.NavigateTo(_resolvedTarget, forceLoad: false, replace: true);
+        }
+    }
+}

@@ -136,8 +136,19 @@ body {
 /* Main content area */
 .admin-main {
     flex: 1;
-    padding: 24px;
+    padding: 16px 0;
     overflow-y: auto;
+}
+
+/* Horizontal overflow layout exception for 10-tab dashboard strip (DESIGN.md / EXPERIENCE.md) */
+.admin-tabs-bar {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.admin-subview-bar {
+    padding: 8px 0 4px;
+    border-bottom: 1px solid var(--colorNeutralStroke2);
 }
 
 /* StatCard grid responsive */

@@ -41,6 +41,14 @@
         <HexalithCommonsRoot Condition="'$(HexalithCommonsRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../Hexalith.Commons/src/libraries/Hexalith.Commons.UniqueIds/')">$(MSBuildThisFileDirectory)../Hexalith.Commons</HexalithCommonsRoot>
         <HexalithCommonsRoot Condition="'$(HexalithCommonsRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../references/Hexalith.Commons/src/libraries/Hexalith.Commons.UniqueIds/')">$(MSBuildThisFileDirectory)../references/Hexalith.Commons</HexalithCommonsRoot>
 
+        <!-- Resolve Hexalith.FrontComposer source path for co-located submodule layouts.
+             Source mode is selected only when UseHexalithProjectReferences=true and the
+             full Contracts/Contracts.UI/Shell family is present; otherwise centrally
+             cataloged NuGet packages (HexalithFrontComposerVersion) are used (AD-11). -->
+        <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)references/Hexalith.FrontComposer/src/Hexalith.FrontComposer.Shell/Hexalith.FrontComposer.Shell.csproj')">$(MSBuildThisFileDirectory)references/Hexalith.FrontComposer</HexalithFrontComposerRoot>
+        <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../Hexalith.FrontComposer/src/Hexalith.FrontComposer.Shell/Hexalith.FrontComposer.Shell.csproj')">$(MSBuildThisFileDirectory)../Hexalith.FrontComposer</HexalithFrontComposerRoot>
+        <HexalithFrontComposerRoot Condition="'$(HexalithFrontComposerRoot)' == '' and Exists('$(MSBuildThisFileDirectory)../references/Hexalith.FrontComposer/src/Hexalith.FrontComposer.Shell/Hexalith.FrontComposer.Shell.csproj')">$(MSBuildThisFileDirectory)../references/Hexalith.FrontComposer</HexalithFrontComposerRoot>
+
         <!-- Cross-repo Hexalith dependencies use centrally pinned NuGet packages by default
              so plain restore/build graphs stay consistent for Release. Override
              UseHexalithProjectReferences=true or UseNuGetDeps=false only for intentional
@@ -53,6 +61,10 @@
         <UseNuGetDeps Condition="'$(UseNuGetDeps)' == ''">true</UseNuGetDeps>
         <HexalithCommonsFromSource Condition="'$(UseHexalithProjectReferences)' == 'true' and Exists('$(HexalithCommonsRoot)\src\libraries\Hexalith.Commons.UniqueIds\Hexalith.Commons.UniqueIds.csproj')">true</HexalithCommonsFromSource>
         <HexalithTenantsFromSource Condition="'$(UseHexalithProjectReferences)' == 'true' and Exists('$(HexalithTenantsBasePath)\Hexalith.Tenants.Contracts\Hexalith.Tenants.Contracts.csproj')">true</HexalithTenantsFromSource>
+        <HexalithFrontComposerFromSource Condition="'$(UseHexalithProjectReferences)' == 'true' and Exists('$(HexalithFrontComposerRoot)/src/Hexalith.FrontComposer.Contracts/Hexalith.FrontComposer.Contracts.csproj') and Exists('$(HexalithFrontComposerRoot)/src/Hexalith.FrontComposer.Contracts.UI/Hexalith.FrontComposer.Contracts.UI.csproj') and Exists('$(HexalithFrontComposerRoot)/src/Hexalith.FrontComposer.Shell/Hexalith.FrontComposer.Shell.csproj')">true</HexalithFrontComposerFromSource>
+        <!-- Static graph restore preserves ProjectReference AdditionalProperties (e.g. FrontComposerRoot=false)
+             when building FrontComposer as an embedded source submodule inside EventStore. -->
+        <RestoreUseStaticGraphEvaluation Condition="'$(HexalithFrontComposerFromSource)' == 'true'">true</RestoreUseStaticGraphEvaluation>
         <NoWarn>$(NoWarn);IDE0028</NoWarn>
     </PropertyGroup>
 

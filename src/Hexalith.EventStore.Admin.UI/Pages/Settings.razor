@@ -5,16 +5,33 @@
 
 @inject IStringLocalizer<AdminResources> Text
 
-<PageTitle>Settings - Hexalith EventStore</PageTitle>
+<PageTitle>Settings - Event Store Admin</PageTitle>
 
 <h1 style="margin: 0 0 16px;">Settings</h1>
 
 <AuthorizedView MinimumRole="AdminRole.Admin">
-    <DeferredOperationBanner Title="@Text["DeferredSettingsBannerTitle"]"
-                         CapabilityId="@_settingsEntry.CapabilityId"
-                         TrackingArtifact="@_settingsEntry.TrackingArtifact"
-                         TrackingStory="@_settingsEntry.TrackingStory"
-                         Summary="@_settingsEntry.Summary" />
+    <ChildContent>
+        <DeferredOperationBanner Title="@Text["DeferredSettingsBannerTitle"]"
+                             CapabilityId="@_settingsEntry.CapabilityId"
+                             TrackingArtifact="@_settingsEntry.TrackingArtifact"
+                             TrackingStory="@_settingsEntry.TrackingStory"
+                             Summary="@_settingsEntry.Summary" />
+    </ChildContent>
+    <NotAuthorized>
+        <FluentMessageBar Intent="MessageBarIntent.Warning"
+                          Title="Access denied"
+                          AllowDismiss="false"
+                          data-testid="settings-access-denied">
+            Access cannot be confirmed for this scope.
+        </FluentMessageBar>
+        <div style="margin-top: 12px;">
+            <FluentAnchorButton Href="/"
+                                Appearance="ButtonAppearance.Outline"
+                                data-testid="settings-access-denied-recovery">
+                Return to Overview
+            </FluentAnchorButton>
+        </div>
+    </NotAuthorized>
 </AuthorizedView>
 
 @code {

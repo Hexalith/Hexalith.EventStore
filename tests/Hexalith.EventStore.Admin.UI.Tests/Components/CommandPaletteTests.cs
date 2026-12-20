@@ -209,4 +209,23 @@ public class CommandPaletteTests : AdminUITestContext {
         items.Select(i => i.Label).ShouldNotContain("Import Stream");
         items.Select(i => i.Label).ShouldNotContain("Compaction Manager");
     }
+
+    [Fact]
+    public async Task CommandPalette_UnauthenticatedPrincipal_RefusesToOpenAndReturnsEmptyResults() {
+        AuthenticationStateProvider auth = Services.GetRequiredService<AuthenticationStateProvider>();
+        _ = auth.GetAuthenticationStateAsync()
+            .Returns(Task.FromResult(new AuthenticationState(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity()))));
+
+        IRenderedComponent<Hexalith.EventStore.Admin.UI.Components.CommandPalette> cut = Render<Hexalith.EventStore.Admin.UI.Components.CommandPalette>();
+
+        await cut.InvokeAsync(() => cut.Instance.OpenAsync(force: true));
+
+        ((bool)GetRequiredPrivateField("_isOpen").GetValue(cut.Instance)!).ShouldBeFalse();
+        ((bool)GetRequiredPrivateField("_focusSearchRequested").GetValue(cut.Instance)!).ShouldBeFalse();
+        GetFilteredResults(cut.Instance).ShouldBeEmpty();
+
+        GetRequiredPrivateField("_searchQuery").SetValue(cut.Instance, "Health");
+        _ = GetRequiredPrivateMethod("OnSearchChanged").Invoke(cut.Instance, null);
+        GetFilteredResults(cut.Instance).ShouldBeEmpty();
+    }
 }

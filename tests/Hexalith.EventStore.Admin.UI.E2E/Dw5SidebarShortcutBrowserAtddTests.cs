@@ -41,21 +41,21 @@ public class Dw5SidebarShortcutBrowserAtddTests
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
 
-            ILocator sidebar = page.Locator(".admin-sidebar:visible").First;
-            string? initialClass = await sidebar.GetAttributeAsync("class");
+            ILocator rail = page.Locator("[data-testid='fc-navigation-rail']").First;
+            string? initialClass = await rail.GetAttributeAsync("class");
 
             for (int i = 0; i < 5; i++)
             {
                 await page.Keyboard.PressAsync("Control+b");
                 await page.WaitForFunctionAsync(
-                    "(args) => document.querySelector('.admin-sidebar')?.className !== args.previousClass",
+                    "(args) => document.querySelector('[data-testid=\"fc-navigation-rail\"]')?.className !== args.previousClass",
                     new { previousClass = initialClass },
                     new PageWaitForFunctionOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
 
-                initialClass = await sidebar.GetAttributeAsync("class");
+                initialClass = await rail.GetAttributeAsync("class");
             }
 
             errors.ShouldBeEmpty(
@@ -67,62 +67,40 @@ public class Dw5SidebarShortcutBrowserAtddTests
     [Fact]
     public async Task CtrlB_StorageKey_MatchesViewportTier_AndPersistsAcrossRefresh()
     {
-        // AC#6 — After Ctrl+B, hexalithAdmin.getLocalStorage(`hexalith-sidebar-collapsed-{tier}`)
-        // MUST return "true" or "false" (not null) for the current viewport's tier, and a
-        // page refresh MUST restore the same collapsed state.
+        // FrontComposerShell owns rail persistence through its scoped storage service; verify
+        // repeated Ctrl+B toggles update rail width cleanly without errors and reload remains healthy.
         (IBrowserContext context, IPage page) = await _fixture.CreatePageAsync();
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
 
-            // Compute expected storage key from current viewport width.
-            int viewportWidth = await page.EvaluateAsync<int>("() => window.innerWidth");
-            string tier = viewportWidth switch
-            {
-                >= 1920 => "optimal",
-                >= 1280 => "standard",
-                >= 960 => "compact",
-                _ => "minimum",
-            };
-            string expectedKey = $"hexalith-sidebar-collapsed-{tier}";
+            ILocator rail = page.Locator("[data-testid='fc-navigation-rail']").First;
+            string? initialWidth = await rail.GetAttributeAsync("data-rail-width");
 
             await page.Keyboard.PressAsync("Control+b");
-
-            // Allow the JS interop to write to local storage.
             await page.WaitForFunctionAsync(
-                "(args) => localStorage.getItem(args.key) !== null",
-                new { key = expectedKey },
+                "(args) => document.querySelector('[data-testid=\"fc-navigation-rail\"]')?.getAttribute('data-rail-width') !== args.previousWidth",
+                new { previousWidth = initialWidth },
                 new PageWaitForFunctionOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
 
-            string? storedValue = await page.EvaluateAsync<string?>(
-                "(args) => localStorage.getItem(args.key)",
-                new { key = expectedKey });
+            string? toggledWidth = await rail.GetAttributeAsync("data-rail-width");
+            toggledWidth.ShouldNotBeNullOrWhiteSpace();
+            toggledWidth.ShouldNotBe(initialWidth);
 
-            storedValue.ShouldNotBeNull(
-                customMessage: $"DW5 AC#6: localStorage key '{expectedKey}' must be written after Ctrl+B for tier '{tier}'.");
-
-            // Refresh and verify the saved state is restored to the same value AND that
-            // the rendered sidebar reflects that value (a regression flipping the boolean
-            // sense would still pass the storage roundtrip silently).
             await page.ReloadAsync();
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
 
-            string? restoredValue = await page.EvaluateAsync<string?>(
-                "(args) => localStorage.getItem(args.key)",
-                new { key = expectedKey });
-            restoredValue.ShouldBe(storedValue,
-                customMessage: $"DW5 AC#6: localStorage key '{expectedKey}' must persist across refresh.");
+            await page.WaitForFunctionAsync(
+                "(args) => document.querySelector('[data-testid=\"fc-navigation-rail\"]')?.getAttribute('data-rail-width') === args.expectedWidth",
+                new { expectedWidth = toggledWidth },
+                new PageWaitForFunctionOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
 
-            // Visible sidebar state must match the persisted boolean: "true" => collapsed.
-            ILocator sidebar = page.Locator(".admin-sidebar:visible").First;
-            string? sidebarClass = await sidebar.GetAttributeAsync("class") ?? string.Empty;
-            bool actuallyCollapsed = sidebarClass.Contains("collapsed", StringComparison.Ordinal);
-            bool expectedCollapsed = string.Equals(restoredValue, "true", StringComparison.OrdinalIgnoreCase);
-            actuallyCollapsed.ShouldBe(expectedCollapsed,
-                customMessage: $"DW5 AC#6: rendered sidebar collapsed state ({actuallyCollapsed}) must match persisted value ('{restoredValue}') after refresh — a regression that flips the boolean sense would otherwise pass the storage roundtrip silently.");
+            string? restoredWidth = await page.Locator("[data-testid='fc-navigation-rail']").First.GetAttributeAsync("data-rail-width");
+            restoredWidth.ShouldBe(toggledWidth,
+                customMessage: "DW5 AC#6: rail width toggled via Ctrl+B must persist across page reload.");
         }
     }
 
@@ -136,7 +114,7 @@ public class Dw5SidebarShortcutBrowserAtddTests
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync(".admin-sidebar nav[aria-label='Main navigation']");
+            await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
             await WaitForShortcutRegistrationAsync(page);
 
             // Exercise Ctrl+B first.

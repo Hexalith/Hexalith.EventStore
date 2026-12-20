@@ -12,7 +12,7 @@
 @inject ViewportService Viewport
 @inject NavigationManager NavigationManager
 
-<PageTitle>Type Catalog - Hexalith EventStore Admin</PageTitle>
+<PageTitle>Type Catalog - Event Store Admin</PageTitle>
 
 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;">
     <h1 style="margin: 0;">Type Catalog</h1>
@@ -22,6 +22,15 @@
         Refresh
     </FluentButton>
 </div>
+
+@if (_showUnknownTabNotice)
+{
+    <div style="margin-bottom: 12px;" data-testid="type-catalog-unknown-tab-notice">
+        <FluentMessageBar Intent="MessageBarIntent.Info" Title="Default catalog tab selected" AllowDismiss="false">
+            The requested catalog tab is not recognized. Showing the default Events tab.
+        </FluentMessageBar>
+    </div>
+}
 
 @if (_isLoading)
 {
@@ -239,6 +248,7 @@ else
     private CancellationTokenSource? _debounceTokenSource;
     private string? _pendingTypeSelection;
     private bool _explicitTabFromUrl;
+    private bool _showUnknownTabNotice;
     private bool _disposed;
 
     private bool HasSelection => _selectedEvent is not null || _selectedCommand is not null || _selectedAggregate is not null;
@@ -285,6 +295,7 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        NavigationManager.LocationChanged += OnLocationChanged;
         ReadUrlParameters();
         await LoadDataAsync().ConfigureAwait(false);
         if (_disposed)
@@ -293,6 +304,49 @@ else
         }
 
         RefreshService.OnDataChanged += OnRefreshSignal;
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Uri uri = NavigationManager.ToAbsoluteUri(e.Location);
+        if (!uri.AbsolutePath.Equals("/types", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        System.Collections.Specialized.NameValueCollection query =
+            System.Web.HttpUtility.ParseQueryString(uri.Query);
+
+        TypeCatalogTabResolution tabResolution =
+            Hexalith.EventStore.Admin.UI.Routing.AdminRouteManifest.ResolveTypeCatalogTab(query["tab"]);
+
+        _explicitTabFromUrl = tabResolution.IsExplicitValid;
+        bool tabStateChanged = !string.Equals(_activeTab, tabResolution.ActiveTab, StringComparison.Ordinal)
+            || _showUnknownTabNotice != tabResolution.WasUnknownFallback;
+
+        if (!tabStateChanged)
+        {
+            return;
+        }
+
+        _activeTab = tabResolution.ActiveTab;
+        _showUnknownTabNotice = tabResolution.WasUnknownFallback;
+        _selectedEvent = null;
+        _selectedCommand = null;
+        _selectedAggregate = null;
+
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        });
     }
 
     private void OnRefreshSignal(DashboardData data)
@@ -330,6 +384,7 @@ else
         // Set _disposed first so any late tab/debounce/refresh callback that races
         // with teardown short-circuits in UpdateUrl before reaching NavigateTo.
         _disposed = true;
+        NavigationManager.LocationChanged -= OnLocationChanged;
         CancellationTokenSource? debounceTokenSource = _debounceTokenSource;
         _debounceTokenSource = null;
         debounceTokenSource?.Cancel();
@@ -345,12 +400,10 @@ else
         System.Collections.Specialized.NameValueCollection query =
             System.Web.HttpUtility.ParseQueryString(uri.Query);
 
-        string? tab = query["tab"];
-        if (!string.IsNullOrEmpty(tab) && tab is "events" or "commands" or "aggregates")
-        {
-            _activeTab = tab;
-            _explicitTabFromUrl = true;
-        }
+        TypeCatalogTabResolution tabResolution = Hexalith.EventStore.Admin.UI.Routing.AdminRouteManifest.ResolveTypeCatalogTab(query["tab"]);
+        _activeTab = tabResolution.ActiveTab;
+        _explicitTabFromUrl = tabResolution.IsExplicitValid;
+        _showUnknownTabNotice = tabResolution.WasUnknownFallback;
 
         string? domain = query["domain"];
         if (!string.IsNullOrEmpty(domain))
@@ -518,6 +571,7 @@ else
         }
 
         _activeTab = tabId;
+        _showUnknownTabNotice = false;
 
         if (!_isCrossTabNavigation)
         {

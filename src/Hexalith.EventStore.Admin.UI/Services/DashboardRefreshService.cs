@@ -10,11 +10,13 @@ namespace Hexalith.EventStore.Admin.UI.Services;
 /// </summary>
 public sealed class DashboardRefreshService : IAsyncDisposable, IDisposable {
     private readonly AdminStreamApiClient _apiClient;
-    private readonly CancellationTokenSource _cts = new();
     private readonly ILogger<DashboardRefreshService> _logger;
-    private readonly PeriodicTimer _timer;
+    private readonly Lock _lifecycleLock = new();
+    private CancellationTokenSource? _cts;
+    private PeriodicTimer? _timer;
     private int _isRefreshing;
     private Task? _timerLoop;
+    private bool _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DashboardRefreshService"/> class.
@@ -26,7 +28,15 @@ public sealed class DashboardRefreshService : IAsyncDisposable, IDisposable {
         ILogger<DashboardRefreshService> logger) {
         _apiClient = apiClient;
         _logger = logger;
-        _timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>Gets whether the background polling loop is currently active.</summary>
+    public bool IsRunning {
+        get {
+            lock (_lifecycleLock) {
+                return _timerLoop is not null && !_disposed;
+            }
+        }
     }
 
     /// <summary>
@@ -41,33 +51,38 @@ public sealed class DashboardRefreshService : IAsyncDisposable, IDisposable {
 
     /// <inheritdoc/>
     public async ValueTask DisposeAsync() {
-        await _cts.CancelAsync().ConfigureAwait(false);
-        _timer.Dispose();
-        if (_timerLoop is not null) {
+        (CancellationTokenSource? cts, PeriodicTimer? timer, Task? loop) = DetachLoop(markDisposed: true);
+        if (cts is not null) {
+            await cts.CancelAsync().ConfigureAwait(false);
+        }
+
+        timer?.Dispose();
+        if (loop is not null) {
             try {
-                await _timerLoop.ConfigureAwait(false);
+                await loop.ConfigureAwait(false);
             }
             catch (OperationCanceledException) {
             }
         }
 
-        _cts.Dispose();
+        cts?.Dispose();
         GC.SuppressFinalize(this);
     }
 
     /// <inheritdoc/>
     public void Dispose() {
-        _cts.Cancel();
-        _timer.Dispose();
-        if (_timerLoop is not null) {
+        (CancellationTokenSource? cts, PeriodicTimer? timer, Task? loop) = DetachLoop(markDisposed: true);
+        cts?.Cancel();
+        timer?.Dispose();
+        if (loop is not null) {
             try {
-                _timerLoop.GetAwaiter().GetResult();
+                loop.GetAwaiter().GetResult();
             }
             catch (OperationCanceledException) {
             }
         }
 
-        _cts.Dispose();
+        cts?.Dispose();
         GC.SuppressFinalize(this);
     }
 
@@ -75,39 +90,83 @@ public sealed class DashboardRefreshService : IAsyncDisposable, IDisposable {
     /// Starts the polling timer loop.
     /// </summary>
     public void Start() {
-        if (_timerLoop is not null) {
-            return;
-        }
+        lock (_lifecycleLock) {
+            if (_disposed || _timerLoop is not null) {
+                return;
+            }
 
-        _timerLoop = RunTimerLoopAsync();
+            CancellationTokenSource cts = new();
+            PeriodicTimer timer = new(TimeSpan.FromSeconds(30));
+            _cts = cts;
+            _timer = timer;
+            _timerLoop = RunTimerLoopAsync(timer, cts.Token);
+        }
+    }
+
+    /// <summary>
+    /// Stops the active polling timer loop without disposing the service so an authenticated
+    /// scope transition can safely restart polling later.
+    /// </summary>
+    public void Stop() {
+        (CancellationTokenSource? cts, PeriodicTimer? timer, _) = DetachLoop(markDisposed: false);
+        cts?.Cancel();
+        timer?.Dispose();
+        cts?.Dispose();
     }
 
     /// <summary>
     /// Triggers an immediate refresh, bypassing the polling interval.
     /// Called by SignalR signal handlers to provide near-real-time updates.
     /// </summary>
-    public async Task TriggerImmediateRefreshAsync() => await RefreshAsync().ConfigureAwait(false);
+    public async Task TriggerImmediateRefreshAsync() {
+        CancellationToken ct;
+        lock (_lifecycleLock) {
+            if (_disposed) {
+                return;
+            }
 
-    private async Task RefreshAsync() {
+            ct = _cts?.Token ?? CancellationToken.None;
+        }
+
+        await RefreshAsync(ct).ConfigureAwait(false);
+    }
+
+    private (CancellationTokenSource? Cts, PeriodicTimer? Timer, Task? Loop) DetachLoop(bool markDisposed) {
+        lock (_lifecycleLock) {
+            if (markDisposed) {
+                _disposed = true;
+            }
+
+            CancellationTokenSource? cts = _cts;
+            PeriodicTimer? timer = _timer;
+            Task? loop = _timerLoop;
+            _cts = null;
+            _timer = null;
+            _timerLoop = null;
+            return (cts, timer, loop);
+        }
+    }
+
+    private async Task RefreshAsync(CancellationToken cancellationToken) {
         if (Interlocked.CompareExchange(ref _isRefreshing, 1, 0) != 0) {
             return;
         }
 
         try {
             SystemHealthReport? health = await _apiClient
-                .GetSystemHealthAsync(_cts.Token)
+                .GetSystemHealthAsync(cancellationToken)
                 .ConfigureAwait(false);
             PagedResult<StreamSummary>? streams = null;
             if (health is not null && health.TotalEventCount > 0) {
                 streams = await _apiClient
-                    .GetRecentlyActiveStreamsAsync(null, null, 100, _cts.Token)
+                    .GetRecentlyActiveStreamsAsync(null, null, 100, cancellationToken)
                     .ConfigureAwait(false);
             }
 
             OnDataChanged?.Invoke(new DashboardData(health, streams));
         }
         catch (OperationCanceledException) {
-            // Service is disposing — do not fire error event
+            // Service is stopping or disposing — do not fire error event
         }
         catch (Exception ex) {
             _logger.LogWarning(ex, "Dashboard refresh failed");
@@ -118,14 +177,14 @@ public sealed class DashboardRefreshService : IAsyncDisposable, IDisposable {
         }
     }
 
-    private async Task RunTimerLoopAsync() {
+    private async Task RunTimerLoopAsync(PeriodicTimer timer, CancellationToken cancellationToken) {
         try {
-            while (await _timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false)) {
-                await RefreshAsync().ConfigureAwait(false);
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false)) {
+                await RefreshAsync(cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) {
-            // Expected on dispose
+            // Expected on stop or dispose
         }
     }
 }

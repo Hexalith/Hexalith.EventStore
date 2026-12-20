@@ -1,28 +1,46 @@
+@using System.Security.Claims
+@using Fluxor
 @using Hexalith.EventStore.Admin.Abstractions.Models.Common
-@using Hexalith.EventStore.Admin.UI.Services
 @using Hexalith.EventStore.Admin.UI.Components
-@using Microsoft.AspNetCore.SignalR.Client
+@using Hexalith.EventStore.Admin.UI.Routing
+@using Hexalith.EventStore.Admin.UI.Services
+@using Hexalith.FrontComposer.Contracts.Lifecycle
+@using Hexalith.FrontComposer.Contracts.Shortcuts
+@using Hexalith.FrontComposer.Shell.Services
+@using Hexalith.FrontComposer.Shell.Shortcuts
+@using Hexalith.FrontComposer.Shell.State.Navigation
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Routing
 @using Microsoft.JSInterop
 @inherits LayoutComponentBase
 @inject IJSRuntime JSRuntime
 @inject NavigationManager NavigationManager
+@inject AuthenticationStateProvider AuthenticationStateProvider
 @inject AdminUserContext UserContext
+@inject AdminShellUserContextAccessor ShellUserContext
+@inject ScopeBoundaryService ScopeBoundary
 @inject EventStoreSignalRClient SignalRClient
 @inject DashboardRefreshService RefreshService
-@inject ThemeState ThemeState
-@inject ViewportService ViewportService
 @inject DevelopmentAdminRoleState RoleState
+@inject IShortcutService ShortcutService
+@inject FrontComposerShortcutRegistrar ShortcutRegistrar
+@inject IDispatcher Dispatcher
+@inject IUlidFactory UlidFactory
 @implements IAsyncDisposable
 
-<a href="#main-content" class="skip-to-main">Skip to main content</a>
-
-<FluentLayout>
-    <FluentLayoutItem Area="@LayoutArea.Header">
-        <FluentLayoutHamburger />
-        <div style="display: flex; align-items: center; width: 100%; justify-content: space-between;">
-            <span style="font-weight: 600;">Hexalith EventStore Admin</span>
-            <div style="display: flex; align-items: center; gap: 12px;">
+<FrontComposerShell AppTitle="@EventStoreAdminDomainRegistration.ModuleName">
+    <HeaderEnd>
+        @if (ScopeBoundary.IsCurrent)
+        {
+            <FluentStack Horizontal="true" VerticalAlignment="VerticalAlignment.Center" HorizontalGap="8px">
                 <HeaderStatusIndicator ConnectionStatus="_connectionStatus" HealthSummary="@_healthSummary" />
+                <FluentButton Appearance="ButtonAppearance.Subtle"
+                              aria-label="Open command palette"
+                              title="Command palette (Ctrl+K)"
+                              data-testid="admin-command-palette-trigger"
+                              OnClick="OpenCommandPaletteAsync">
+                    <FluentIcon Value="@(new Icons.Regular.Size20.Search())" />
+                </FluentButton>
                 @if (RoleState.IsRoleSwitcherAvailable)
                 {
                     <FluentSelect TOption="string" TValue="string"
@@ -36,72 +54,171 @@
                         <FluentOption Value="@nameof(AdminRole.Admin)">Admin</FluentOption>
                     </FluentSelect>
                 }
-                <ThemeToggle />
-            </div>
-        </div>
-    </FluentLayoutItem>
+            </FluentStack>
+        }
+    </HeaderEnd>
+    <ChildContent>
+        <FcPageLayout Mode="FcPageLayoutMode.FullWidth">
+            @if (_activeTab is not null)
+            {
+                <FcPageHeader Heading="@CurrentHeaderHeading"
+                              PageTitle="@CurrentPageTitle"
+                              HeadingId="@HeaderHeadingId"
+                              HeadingTabIndex="-1"
+                              Eyebrow="@EventStoreAdminDomainRegistration.ModuleName"
+                              TestId="admin-page-header" />
+                @if (!string.IsNullOrWhiteSpace(CurrentHeaderHeading))
+                {
+                    <FcContentLabel LabelledBy="@HeaderHeadingId" />
+                }
+                <Breadcrumb />
+                <div class="admin-tabs-bar">
+                    <FcPageTabs ActiveTabId="@_activeTab.Id"
+                                ActiveTabIdChanged="@OnActiveTabIdChangedAsync"
+                                AriaLabel="Event Store Admin sections"
+                                TestId="admin-dashboard-tabs">
+                        @foreach (AdminDashboardTab tab in AdminRouteManifest.Tabs)
+                        {
+                            <FcPageTab @key="tab.Id"
+                                       Id="@tab.Id"
+                                       Header="@tab.Label"
+                                       DeferredLoading="true">
+                                @if (string.Equals(_activeTab.Id, tab.Id, StringComparison.Ordinal))
+                                {
+                                    IReadOnlyList<AdminRouteEntry> subViews = AdminRouteManifest.GetSubViewsForTab(tab.Id);
+                                    @if (subViews.Count > 1)
+                                    {
+                                        <nav class="admin-subview-bar"
+                                             aria-label="@($"{tab.Label} views")"
+                                             data-testid="admin-subview-nav">
+                                            <FluentStack Horizontal="true" Wrap="true" HorizontalGap="8px" VerticalGap="4px">
+                                                @foreach (AdminRouteEntry subView in subViews)
+                                                {
+                                                    bool isCurrentSubView = IsCurrentPath(subView.Template);
+                                                    <FluentAnchorButton @key="subView.Template"
+                                                                        Href="@subView.Template"
+                                                                        Appearance="@(isCurrentSubView ? ButtonAppearance.Primary : ButtonAppearance.Subtle)"
+                                                                        Size="ButtonSize.Small"
+                                                                        aria-current="@(isCurrentSubView ? "page" : null)"
+                                                                        data-testid="@($"admin-subview-{subView.Template.Trim('/').Replace('/', '-')}")">
+                                                        @subView.Label
+                                                    </FluentAnchorButton>
+                                                }
+                                            </FluentStack>
+                                        </nav>
+                                    }
+                                    <div id="main-content" class="admin-main">
+                                        @Body
+                                    </div>
+                                }
+                            </FcPageTab>
+                        }
+                    </FcPageTabs>
+                </div>
+            }
+            else
+            {
+                <div id="main-content" class="admin-main" data-testid="admin-unmatched-route-container">
+                    @Body
+                </div>
+            }
+        </FcPageLayout>
+    </ChildContent>
+</FrontComposerShell>
 
-    <FluentLayoutItem Area="@LayoutArea.Navigation" Width="@(_sidebarCollapsed ? "140px" : "220px")" Class="@($"admin-sidebar{(_sidebarCollapsed ? " collapsed" : string.Empty)}")">
-        <NavMenu Width="@(_sidebarCollapsed ? "140px" : "220px")" UserRole="_userRole" />
-    </FluentLayoutItem>
-
-    <FluentLayoutItem Area="@LayoutArea.Content">
-        <div class="narrow-screen-warning" role="alert">
-            Dashboard optimized for wider screens.
-        </div>
-        <Breadcrumb />
-        <main id="main-content" class="admin-main" role="main">
-            @Body
-        </main>
-    </FluentLayoutItem>
-</FluentLayout>
-
-<FluentProviders />
-
-<CommandPalette @ref="_commandPalette" />
+@if (ScopeBoundary.IsCurrent)
+{
+    <CommandPalette @ref="_commandPalette" />
+}
 
 @code {
-    private bool _sidebarCollapsed;
-    private AdminRole _userRole = AdminRole.ReadOnly;
+    private const string HeaderHeadingId = "admin-page-heading";
+
+    private AdminDashboardTab? _activeTab;
+    private AdminRouteEntry? _activeRoute;
+    private ClaimsPrincipal? _currentPrincipal;
+    private bool _interactiveInitialized;
+    private bool _disposed;
     private DotNetObjectReference<MainLayout>? _dotNetRef;
     private CommandPalette? _commandPalette;
     private string? _shortcutRegistrationId;
+    private IDisposable? _ctrlKOverride;
+    private IDisposable? _metaKOverride;
+    private IDisposable? _homeChordOverride;
+    private IDisposable? _ctrlBRegistration;
     private HeaderStatusIndicator.ConnectionStatusType _connectionStatus = HeaderStatusIndicator.ConnectionStatusType.Unknown;
     private string _healthSummary = "\u2014";
     private bool _pollingFailed;
     private bool _pollingSucceeded;
     private string _selectedRoleValue = nameof(AdminRole.Admin);
 
+    private string CurrentHeaderHeading
+        => _activeRoute is not null && !_activeRoute.OwnsPageHeading
+            ? _activeRoute.Label
+            : string.Empty;
+
+    private string CurrentPageTitle
+        => _activeRoute is null
+            ? EventStoreAdminDomainRegistration.ModuleName
+            : string.Equals(_activeRoute.Template, "/", StringComparison.Ordinal)
+                ? EventStoreAdminDomainRegistration.ModuleName
+                : $"{_activeRoute.Label} - {EventStoreAdminDomainRegistration.ModuleName}";
+
+    protected override void OnInitialized()
+    {
+        NavigationManager.LocationChanged += OnLocationChanged;
+        ScopeBoundary.Changed += OnScopeBoundaryChanged;
+        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+
+        try
+        {
+            Task<AuthenticationState> authTask = AuthenticationStateProvider.GetAuthenticationStateAsync();
+            if (authTask.IsCompletedSuccessfully)
+            {
+                _currentPrincipal = authTask.Result.User;
+            }
+        }
+        catch (Exception)
+        {
+            _currentPrincipal = null;
+        }
+
+        ScopeBoundary.Synchronize();
+        SyncRouteState(NavigationManager.Uri);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _currentPrincipal = await ShellUserContext.RefreshAsync();
+        ScopeBoundary.Synchronize();
+        SyncRouteState(NavigationManager.Uri);
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
         {
-            // Wire theme changes
-            ThemeState.Changed += OnThemeChanged;
-
             // Wire connection status from SignalR + polling
             RefreshService.OnDataChanged += OnPollingSuccess;
             RefreshService.OnError += OnPollingFailure;
             RoleState.RoleChanged += OnDevelopmentRoleChanged;
-            RefreshService.Start();
-            _ = RefreshService.TriggerImmediateRefreshAsync();
-            UpdateConnectionStatus();
+            _interactiveInitialized = true;
+            SyncRefreshPollingForScope();
 
-            _userRole = await UserContext.GetRoleAsync();
+            _ = await UserContext.GetRoleAsync();
             _selectedRoleValue = RoleState.SelectedRole.ToString();
+
+            // Register FrontComposer defaults first (idempotent), then claim ctrl+k / meta+k
+            // so EventStore's role-filtered CommandPalette is the sole Ctrl+K owner without
+            // colliding with FrontComposer's built-in FcCommandPalette.
+            await ShortcutRegistrar.RegisterShellDefaultsAsync();
+            _ctrlKOverride = ShortcutService.Register("ctrl+k", "Open Command Palette", OnCommandPaletteShortcut);
+            _metaKOverride = ShortcutService.Register("meta+k", "Open Command Palette", OnCommandPaletteShortcut);
+            _homeChordOverride = ShortcutService.Register("g h", "Navigate to Overview", NavigateToOverviewAsync, routeUrl: "/");
+            _ctrlBRegistration = ShortcutService.Register("ctrl+b", "Toggle Navigation Rail", OnToggleSidebarShortcut);
 
             try
             {
-                await LoadSidebarStateForCurrentTierAsync();
-
-                // Subscribe to viewport changes so the sidebar auto-collapses when
-                // the window narrows below 1280px and restores the user's saved
-                // state for the new tier when it widens back. Without this, the
-                // sidebar stays at whatever state it had on first render and
-                // fights the CSS media queries.
-                await ViewportService.InitializeAsync();
-                ViewportService.OnViewportChanged += OnViewportChanged;
-
                 _dotNetRef = DotNetObjectReference.Create(this);
                 _shortcutRegistrationId = await JSRuntime.InvokeAsync<string>("hexalithAdmin.registerShortcuts", _dotNetRef);
             }
@@ -114,57 +231,160 @@
         }
     }
 
-    private async Task LoadSidebarStateForCurrentTierAsync()
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
     {
-        try
+        SyncRouteState(e.Location);
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void OnScopeBoundaryChanged(object? sender, EventArgs e)
+    {
+        if (_disposed)
         {
-            string storageKey = await GetSidebarStorageKeyAsync();
-            string? savedState = await JSRuntime.InvokeAsync<string?>("hexalithAdmin.getLocalStorage", storageKey);
-            if (bool.TryParse(savedState, out bool collapsed))
-            {
-                _sidebarCollapsed = collapsed;
-            }
-            else
-            {
-                // Two states only:
-                //   _sidebarCollapsed = false → Normal: 220px, icons + labels (≥1280px default)
-                //   _sidebarCollapsed = true  → Compact-text: 140px, labels only, no icons (<1280px default)
-                // Ctrl+B toggles between the two regardless of viewport (saved per-tier).
-                _sidebarCollapsed = IsNarrowTier(storageKey);
-            }
+            return;
         }
-        catch (JSDisconnectedException)
+
+        _ = InvokeAsync(() =>
         {
-            // The circuit ended before this optional browser interaction completed.
+            if (_disposed)
+            {
+                return;
+            }
+
+            SyncRouteState(NavigationManager.Uri);
+            SyncRefreshPollingForScope();
+            StateHasChanged();
+        });
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> stateTask)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            try
+            {
+                AuthenticationState state = await stateTask;
+                _currentPrincipal = state.User;
+            }
+            catch (Exception)
+            {
+                _currentPrincipal = null;
+            }
+
+            ScopeBoundary.Synchronize();
+            SyncRouteState(NavigationManager.Uri);
+            SyncRefreshPollingForScope();
+            StateHasChanged();
+        });
+    }
+
+    private void SyncRouteState(string uri)
+    {
+        if (AdminRouteManifest.TryResolveRoute(uri, out AdminRouteEntry? route)
+            && route is not null
+            && AdminRouteManifest.TryResolveTabForPath(uri, out AdminDashboardTab? tab))
+        {
+            if (route.PageType == typeof(Pages.StreamDetail)
+                && (!AdminRouteManifest.TryExtractStreamTenant(uri, out string canonicalTenant)
+                    || !AdminRouteParameterGuard.IsTenantAuthorized(_currentPrincipal, canonicalTenant, out _)))
+            {
+                _activeRoute = null;
+                _activeTab = null;
+                return;
+            }
+
+            _activeRoute = route;
+            _activeTab = tab;
+        }
+        else
+        {
+            _activeRoute = null;
+            _activeTab = null;
         }
     }
 
-    private void OnViewportChanged()
+    private void SyncRefreshPollingForScope()
     {
-        _ = InvokeAsync(async () =>
+        if (!_interactiveInitialized || _disposed)
         {
-            try
+            return;
+        }
+
+        if (ScopeBoundary.IsCurrent)
+        {
+            if (!RefreshService.IsRunning)
             {
-                await LoadSidebarStateForCurrentTierAsync();
-                StateHasChanged();
+                RefreshService.Start();
+                _ = RefreshService.TriggerImmediateRefreshAsync();
             }
-            catch (JSDisconnectedException)
-            {
-                // Circuit disconnected during resize — safe to ignore
-            }
-            catch (ObjectDisposedException)
-            {
-                // Component disposed mid-resize — safe to ignore
-            }
-        });
+
+            UpdateConnectionStatus();
+        }
+        else
+        {
+            RefreshService.Stop();
+            _pollingFailed = false;
+            _pollingSucceeded = false;
+            _connectionStatus = HeaderStatusIndicator.ConnectionStatusType.Unknown;
+            _healthSummary = "\u2014";
+        }
     }
+
+    private Task OnActiveTabIdChangedAsync(string? tabId)
+    {
+        if (string.IsNullOrWhiteSpace(tabId)
+            || string.Equals(tabId, _activeTab?.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return Task.CompletedTask;
+        }
+
+        if (AdminRouteManifest.TryResolveTabRootRoute(tabId, out string targetRoute))
+        {
+            string currentPath = AdminRouteManifest.NormalizePath(NavigationManager.Uri);
+            if (!string.Equals(currentPath, targetRoute, StringComparison.OrdinalIgnoreCase))
+            {
+                NavigationManager.NavigateTo(targetRoute);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private bool IsCurrentPath(string template)
+        => string.Equals(
+            AdminRouteManifest.NormalizePath(NavigationManager.Uri),
+            AdminRouteManifest.NormalizePath(template),
+            StringComparison.OrdinalIgnoreCase);
+
+    private Task NavigateToOverviewAsync()
+    {
+        NavigationManager.NavigateTo("/");
+        return Task.CompletedTask;
+    }
+
+    private Task OpenCommandPaletteAsync() => OnCommandPaletteShortcut();
 
     [JSInvokable]
     public async Task OnCommandPaletteShortcut()
     {
+        if (!ScopeBoundary.IsCurrent)
+        {
+            return;
+        }
+
         await InvokeAsync(async () =>
         {
-            if (_commandPalette is not null)
+            if (ScopeBoundary.IsCurrent && _commandPalette is not null)
             {
                 await _commandPalette.OpenAsync(force: true);
             }
@@ -174,49 +394,12 @@
     [JSInvokable]
     public async Task OnToggleSidebarShortcut()
     {
-        await InvokeAsync(async () =>
+        await InvokeAsync(() =>
         {
-            try
-            {
-                _sidebarCollapsed = !_sidebarCollapsed;
-                string storageKey = await GetSidebarStorageKeyAsync();
-                await JSRuntime.InvokeVoidAsync("hexalithAdmin.setLocalStorage", storageKey, _sidebarCollapsed.ToString().ToLowerInvariant());
-                StateHasChanged();
-            }
-            catch (JSDisconnectedException)
-            {
-                // Circuit disconnected mid-shortcut — safe to ignore
-            }
+            Dispatcher.Dispatch(new SidebarToggledAction(UlidFactory.NewUlid()));
+            StateHasChanged();
         });
     }
-
-    private async Task<string> GetSidebarStorageKeyAsync()
-    {
-        try
-        {
-            int viewportWidth = await JSRuntime.InvokeAsync<int>("hexalithAdmin.getViewportWidth");
-            string tier = viewportWidth switch
-            {
-                >= 1920 => "optimal",
-                >= 1280 => "standard",
-                >= 960 => "compact",
-                _ => "minimum",
-            };
-
-            return $"hexalith-sidebar-collapsed-{tier}";
-        }
-        catch (JSDisconnectedException)
-        {
-            // The circuit ended before this optional browser interaction completed.
-            return "hexalith-sidebar-collapsed-minimum";
-        }
-    }
-
-    // Narrow viewport tiers default to a collapsed sidebar when no saved state exists.
-    // compact and minimum both qualify; optimal/standard do not.
-    private static bool IsNarrowTier(string storageKey)
-        => storageKey.EndsWith("-compact", StringComparison.Ordinal)
-            || storageKey.EndsWith("-minimum", StringComparison.Ordinal);
 
     private void OnPollingSuccess(DashboardData data)
     {
@@ -276,11 +459,6 @@
         }
     }
 
-    private void OnThemeChanged()
-    {
-        _ = InvokeAsync(StateHasChanged);
-    }
-
     private Task OnSelectedRoleChangedAsync(string? value)
     {
         if (Enum.TryParse(value, ignoreCase: false, out AdminRole role))
@@ -295,7 +473,6 @@
     {
         _ = InvokeAsync(() =>
         {
-            _userRole = role;
             _selectedRoleValue = role.ToString();
             StateHasChanged();
         });
@@ -303,11 +480,18 @@
 
     public async ValueTask DisposeAsync()
     {
-        ThemeState.Changed -= OnThemeChanged;
+        _disposed = true;
+        NavigationManager.LocationChanged -= OnLocationChanged;
+        ScopeBoundary.Changed -= OnScopeBoundaryChanged;
+        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         RefreshService.OnDataChanged -= OnPollingSuccess;
         RefreshService.OnError -= OnPollingFailure;
         RoleState.RoleChanged -= OnDevelopmentRoleChanged;
-        ViewportService.OnViewportChanged -= OnViewportChanged;
+
+        _ctrlKOverride?.Dispose();
+        _metaKOverride?.Dispose();
+        _homeChordOverride?.Dispose();
+        _ctrlBRegistration?.Dispose();
 
         try
         {
