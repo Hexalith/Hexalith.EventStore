@@ -513,7 +513,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                             request.AggregateId, EventCount: 0, RejectionEventType: null,
                             FailureReason: "ConcurrencyConflict", TimeoutDuration: null,
                             MessageId: executionMessageId, CorrelationId: executionCorrelationId,
-                            Retryable: false), cancellationToken).ConfigureAwait(false);
+                            Retryable: false) { Domain = executionRequest.Domain }, cancellationToken).ConfigureAwait(false);
                     conflictStatusStage?.Complete();
                 }
                 catch (OperationCanceledException)
@@ -626,7 +626,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                         FailureReason: null,
                         TimeoutDuration: null,
                         MessageId: executionMessageId,
-                        CorrelationId: executionCorrelationId);
+                        CorrelationId: executionCorrelationId) { Domain = executionRequest.Domain };
                     using var statusWriteStage = diagnostics?.Start(DispatchStageName.StatusWrite);
                     await statusStore.WriteStatusAsync(
                         request.Tenant,

@@ -27,4 +27,9 @@ public record ArchivedCommand(
     Dictionary<string, string>? Extensions,
     DateTimeOffset OriginalTimestamp,
     string? MessageId = null,
-    string? CorrelationId = null);
+    string? CorrelationId = null)
+{
+    /// <summary>Opaque owner of restricted status access. Omitted on ordinary and legacy commands.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? StatusEnrollment { get; init; }
+}

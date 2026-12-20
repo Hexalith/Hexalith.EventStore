@@ -133,6 +133,9 @@ public class CommandsController(
         CancellationToken cancellationToken, string? boundPrincipalId = null, ClaimsPrincipal? platformPrincipal = null) {
         ArgumentNullException.ThrowIfNull(request);
 
+        RestrictedHumanGateway? restriction = HttpContext.Features.Get<RestrictedHumanGateway>();
+        if (restriction is not null && (workloadOnly || !restriction.Allows(request))) return Forbid();
+
         bool platformScope = TenantCanonicalizer.IsPlatformScope(request.Tenant);
         if (Request.Headers.ContainsKey("X-Hexalith-Scope") && (!platformScope
                 || !string.Equals(Request.Headers["X-Hexalith-Scope"].ToString(), request.Tenant, StringComparison.Ordinal))
@@ -315,6 +318,7 @@ public class CommandsController(
             IsGlobalAdmin: IsGlobalAdministrator(platformPrincipal ?? User),
             IdempotencyKey: request.IdempotencyKey)
         {
+            StatusEnrollment = restriction?.Enrollment,
             AuthenticatedSubject = workloadOnly
                 ? boundPrincipalId ?? User.FindFirst(EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType)?.Value
                 : User.FindFirst("sub")?.Value,

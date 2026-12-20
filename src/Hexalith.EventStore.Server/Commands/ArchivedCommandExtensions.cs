@@ -23,7 +23,7 @@ public static class ArchivedCommandExtensions {
             command.Extensions,
             DateTimeOffset.UtcNow,
             command.MessageId,
-            command.CorrelationId);
+            command.CorrelationId) { StatusEnrollment = command.StatusEnrollment };
     }
 
     /// <summary>
