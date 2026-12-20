@@ -3,7 +3,7 @@ title: 'Honest Deferred Admin Operations'
 type: feature
 ticket: 4
 created: '2026-12-19'
-status: built
+status: done
 baseline_revision: '99f471f7ea16836b917bbc5c79bf735bc39be6e4'
 route: full
 route_source: auto
@@ -164,9 +164,15 @@ Disabled `GET /api/v1/admin/health/dapr/history` uses `reasonCode: "health-histo
 
 ## Verification
 
+### 2026-12-20 acceptance
+
+- Maintainer `jpiquot` merged [PR #466](https://github.com/Hexalith/Hexalith.EventStore/pull/466) into `main` at `2026-12-20T08:50:33Z`. The merged revision `45172c2d4994a23ba47334ac3bc0c05d986b5e1b` and tested PR head `18f009e70ea77f9dd84b2439f72798fb3bb6944c` have identical Git trees.
+- [PR build and tests](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/50601937143/job/156138680564) passed on that PR head, including the Release build, unit tests and integration tests.
+- `python3 references/Hexalith.Builds/check.py` passed on the same head with 22,197 tests passed, zero failed and 60 skipped across 21 projects. The initial 137 ms result for `RehydrateAsync_ThousandEvents_CompletesWithin100ms` did not recur in the full run with six .NET processors. The 100 ms limit was unchanged.
+
 ### 2026-12-19 remediation
 
-Verified in a disposable copy of the working tree based on `4d1c0bcf0a9bb33367c0440ab2cddffa8ee651d4`. Acceptance still requires the PR, green CI for the exact revision and maintainer approval.
+Verified in a disposable copy of the working tree based on `4d1c0bcf0a9bb33367c0440ab2cddffa8ee651d4`.
 
 - `dotnet build Hexalith.EventStore.slnx -c Release -m:1` passed with zero warnings and errors.
 - `python3 scripts/verify-admin-endpoint-inventory.py` matched all 68 actions.
