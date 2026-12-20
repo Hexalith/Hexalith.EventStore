@@ -30,7 +30,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   backfill:
-    uses: "Hexalith/Hexalith.Builds/.github/workflows/container-backfill.yml@v6.22.3"
+    uses: "Hexalith/Hexalith.Builds/.github/workflows/container-backfill.yml@v6.22.4"
     permissions:
       contents: read
     with:
@@ -47,7 +47,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: "Hexalith/Hexalith.Builds/Github/publish-container-backfill@v6.22.3"
+      - uses: "Hexalith/Hexalith.Builds/Github/publish-container-backfill@v6.22.4"
         with:
           version: ${{ needs.backfill.outputs.version }}
           sha: ${{ needs.backfill.outputs.sha }}
