@@ -1,14 +1,20 @@
+using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.UI.Components;
+using Hexalith.EventStore.Admin.UI.Pages;
+using Hexalith.EventStore.Contracts.Identity;
+
+using Microsoft.AspNetCore.Components;
 
 namespace Hexalith.EventStore.Admin.UI.Tests.Governance;
 
 /// <summary>
-/// Closed-matrix and source-scan guard enforcing atomic promotion (R3/R15):
-/// fails if a 501 is removed, a hidden control is re-enabled, a synthetic deferred ID returns,
-/// or copy/docs drift without updating catalog, server, UI, and docs together.
+/// Closed-matrix and reflection/source-scan guard enforcing atomic promotion (R3/R15):
+/// binds every catalog server verb, route template, UI destination, CLI stub, and doc reference
+/// to the real controller attributes and compiled Blazor page routes.
 /// </summary>
 public class DeferredCapabilityInventoryTests {
     private static readonly string[] ForbiddenDeferredPatterns = [
@@ -21,6 +27,15 @@ public class DeferredCapabilityInventoryTests {
         "deferred-compaction",
         "Run Compaction",
     ];
+
+    private static readonly Dictionary<string, Type> ExpectedDestinationPages = new(StringComparer.OrdinalIgnoreCase) {
+        ["/backups"] = typeof(Backups),
+        ["/compaction"] = typeof(Compaction),
+        ["/dapr/health-history"] = typeof(DaprHealthHistory),
+        ["/deferred"] = typeof(Deferred),
+        ["/settings"] = typeof(Settings),
+        ["/snapshots"] = typeof(Snapshots),
+    };
 
     [Fact]
     [Trait("Category", "Governance")]
@@ -90,11 +105,13 @@ public class DeferredCapabilityInventoryTests {
             .ToArray();
         subcommandAdds.ShouldNotBeEmpty();
         subcommandAdds.ShouldAllBe(line => line.Contains("StubCommands.Create(", StringComparison.Ordinal));
+        backupCliSource.ShouldContain("DeferredCapabilityCatalog.CliBackupList");
         backupCliSource.ShouldNotContain("BackupTriggerCommand");
         backupCliSource.ShouldNotContain("BackupValidateCommand");
         backupCliSource.ShouldNotContain("BackupRestoreCommand");
         backupCliSource.ShouldNotContain("BackupImportStreamCommand");
 
+        CommandPaletteCatalog.AllItems.ShouldNotContain(item => DeferredCapabilityCatalog.IsLegacyDeferredRoute(item.Href));
         string[] paletteLabels = CommandPaletteCatalog.AllItems.Select(i => i.Label).ToArray();
         paletteLabels.ShouldNotContain("Backup & Restore");
         paletteLabels.ShouldNotContain("Import Stream");
@@ -109,14 +126,18 @@ public class DeferredCapabilityInventoryTests {
     [Fact]
     [Trait("Category", "Governance")]
     public void DeferredPage_DeclaresCanonicalRouteAndEveryLegacyDeepLink() {
-        string repoRoot = Dw5TestPaths.RepoRoot();
-        string deferredSource = File.ReadAllText(Path.Combine(repoRoot, "src", "Hexalith.EventStore.Admin.UI", "Pages", "Deferred.razor"));
+        string[] compiledRoutes = typeof(Deferred)
+            .GetCustomAttributes<RouteAttribute>(inherit: false)
+            .Select(r => r.Template)
+            .ToArray();
 
-        deferredSource.ShouldContain("@page \"/deferred\"");
+        compiledRoutes.ShouldContain("/deferred");
         foreach (string legacyRoute in DeferredCapabilityCatalog.LegacyDeferredRoutes) {
-            deferredSource.ShouldContain($"@page \"{legacyRoute}\"");
+            compiledRoutes.ShouldContain(legacyRoute);
         }
 
+        string repoRoot = Dw5TestPaths.RepoRoot();
+        string deferredSource = File.ReadAllText(Path.Combine(repoRoot, "src", "Hexalith.EventStore.Admin.UI", "Pages", "Deferred.razor"));
         deferredSource.ShouldContain("FluentAccordion");
         deferredSource.ShouldNotContain("<InputFile");
         deferredSource.ShouldNotContain("<FluentButton");
@@ -140,7 +161,7 @@ public class DeferredCapabilityInventoryTests {
 
     [Fact]
     [Trait("Category", "Governance")]
-    public void ServerControllersAndDocs_AlignWithClosedDeferredMatrix() {
+    public void ServerControllersUiRoutesAndDocs_AlignExactlyWithClosedDeferredMatrix() {
         string repoRoot = Dw5TestPaths.RepoRoot();
         string controllersDir = Path.Combine(repoRoot, "src", "Hexalith.EventStore.Admin.Server", "Controllers");
         Dictionary<string, string> controllerCache = new(StringComparer.Ordinal);
@@ -153,8 +174,66 @@ public class DeferredCapabilityInventoryTests {
             [DeferredCapabilityCatalog.HealthHistory] = nameof(DeferredCapabilityCatalog.HealthHistory),
         };
 
-        foreach (DeferredCapabilityEntry entry in DeferredCapabilityCatalog.Entries) {
+        // Collect all actual compiled @page routes in Hexalith.EventStore.Admin.UI
+        Dictionary<string, Type> actualBlazorRoutes = typeof(Deferred).Assembly
+            .GetTypes()
+            .Where(t => typeof(IComponent).IsAssignableFrom(t))
+            .SelectMany(t => t.GetCustomAttributes<RouteAttribute>(inherit: false).Select(r => (r.Template, Type: t)))
+            .ToDictionary(pair => pair.Template, pair => pair.Type, StringComparer.OrdinalIgnoreCase);
+
+        string apiContracts = File.ReadAllText(Path.Combine(repoRoot, "docs", "brownfield", "api-contracts.md"));
+        string componentInventory = File.ReadAllText(Path.Combine(repoRoot, "docs", "brownfield", "component-inventory.md"));
+        string notImplementedDoc = File.ReadAllText(Path.Combine(repoRoot, "docs", "reference", "problems", "not-implemented.md"));
+        string roadmapDoc = File.ReadAllText(Path.Combine(repoRoot, "docs", "community", "roadmap.md"));
+        string nugetPackagesDoc = File.ReadAllText(Path.Combine(repoRoot, "docs", "reference", "nuget-packages.md"));
+
+        // Independent expectations prevent a valid route or page being swapped between capabilities.
+        (string Id, string Destination, string Ui, string Server, string Route, string Story, string? Policy, string Artifact)[] expected = [
+            ("backup-create", "/backups", "Hidden", "NotImplemented501", "POST /api/v1/admin/backups/{tenantId}", "7.22", "AdminFull", "NFR15"),
+            ("backup-validate", "/backups", "Hidden", "NotImplemented501", "POST /api/v1/admin/backups/{backupId}/validate", "7.22", "AdminFull", "NFR15"),
+            ("backup-restore", "/backups", "Hidden", "NotImplemented501", "POST /api/v1/admin/backups/{backupId}/restore", "7.22", "AdminFull", "NFR15"),
+            ("stream-import", "/backups", "Hidden", "NotImplemented501", "POST /api/v1/admin/backups/import-stream", "7.22", "AdminFull", "NFR15"),
+            ("cli-backup-list", "/deferred", "ReadOnly", "NoServerRoute", "None", "7.22", "AdminReadOnly", "AD-35 / NFR15"),
+            ("stream-export-streaming", "/deferred", "ReadOnly", "NoServerRoute", "None", "BACKLOG-STREAMING-EXPORT", "AdminFull", "FR34 / BACKLOG-STREAMING-EXPORT"),
+            ("compaction-trigger", "/compaction", "Hidden", "NotImplemented501", "POST /api/v1/admin/storage/{tenantId}/compact", "BACKLOG-COMPACTION", "AdminOperator", "NFR15 / BACKLOG-COMPACTION"),
+            ("health-history", "/dapr/health-history", "ReadOnly", "ConditionalNotImplemented501", "GET /api/v1/admin/health/dapr/history", "7.19", "AdminReadOnly", "FR34 / NFR15"),
+            ("backup-admission", "/deferred", "ReadOnly", "DeferredValidation503", "POST /api/v1/admin/backups/admissions", "22.7c", "AdminFull", "Story 22.7c"),
+            ("dashboard-settings", "/settings", "ReadOnly", "NoServerRoute", "None", "7.20", "AdminFull", "UX-DR22"),
+            ("stream-export-bounded", "/backups", "Implemented", "Implemented", "POST /api/v1/admin/backups/export-stream", "Implemented", "AdminFull", "FR34"),
+            ("manual-snapshot", "/snapshots", "Implemented", "Implemented", "POST /api/v1/admin/storage/{tenantId}/{domain}/{aggregateId}/snapshot", "Implemented", "AdminOperator", "FR34"),
+            ("gdpr-1", "/deferred", "PlanningOnly", "NoServerRoute", "None", "7.15", null, "GDPR-1"),
+            ("iam-1", "/deferred", "PlanningOnly", "NoServerRoute", "None", "7.16", null, "IAM-1"),
+            ("kit-1", "/deferred", "PlanningOnly", "NoServerRoute", "None", "7.17", null, "KIT-1"),
+            ("rest-gen-hardening", "/deferred", "PlanningOnly", "NoServerRoute", "None", "7.18", null, "REST-GEN-HARDENING"),
+        ];
+        DeferredCapabilityCatalog.Entries.Select(e => e.CapabilityId).Order().ShouldBe(expected.Select(e => e.Id).Order());
+        foreach (var row in expected) {
+            DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(row.Id);
+            entry.CanonicalDestination.ShouldBe(row.Destination);
+            entry.UiDisposition.ToString().ShouldBe(row.Ui);
+            entry.ServerDisposition.ToString().ShouldBe(row.Server);
+            (entry.ServerRoute is null ? "None" : $"{entry.HttpMethod} {entry.ServerRoute}").ShouldBe(row.Route);
+            entry.TrackingStory.ShouldBe(row.Story);
+            entry.RequiredPolicy.ShouldBe(row.Policy);
+            entry.TrackingArtifact.ShouldBe(row.Artifact);
+            apiContracts.ShouldContain($"| `{row.Id}` | `{row.Destination}` | `{row.Ui}` | `{row.Server}` | `{row.Route}` | `{row.Story}` | `{row.Policy ?? "None"}` | `{row.Artifact}` |");
+            if (row.Story.StartsWith("BACKLOG-", StringComparison.Ordinal)) {
+                roadmapDoc.ShouldContain($"#### {row.Story}");
+            }
+
+            // No deferred operational entry may list Story 7.4 as its future owner.
+            entry.TrackingStory.ShouldNotBe("7.4", $"Catalog entry '{entry.CapabilityId}' must identify a future owner, not Story 7.4.");
+
+            // Bind every CanonicalDestination to an actual compiled Blazor page route and expected page type.
+            actualBlazorRoutes.ShouldContainKey(
+                entry.CanonicalDestination,
+                $"Catalog destination '{entry.CanonicalDestination}' for '{entry.CapabilityId}' is not a compiled @page route.");
+            ExpectedDestinationPages.ShouldContainKey(entry.CanonicalDestination);
+            actualBlazorRoutes[entry.CanonicalDestination].ShouldBe(ExpectedDestinationPages[entry.CanonicalDestination]);
+
             if (entry.ControllerAction is null) {
+                entry.ServerRoute.ShouldBeNull();
+                entry.HttpMethod.ShouldBeNull();
                 continue;
             }
 
@@ -171,6 +250,19 @@ public class DeferredCapabilityInventoryTests {
             }
 
             (string classAttributes, string actionAttributes, string actionBody) = ExtractControllerActionSections(controllerSource, controllerName, actionName);
+
+            // Bind actual controller [Route] + action [HttpVerb(template)] to catalog HttpMethod and ServerRoute
+            string controllerPrefix = ExtractControllerRoutePrefix(classAttributes, controllerName);
+            (string actualVerb, string actualTemplate) = ExtractActionHttpBinding(actionAttributes, entry.ControllerAction);
+            string actualFullRoute = NormalizeRouteTemplate(controllerPrefix, actualTemplate);
+
+            actualVerb.ShouldBe(entry.HttpMethod, $"HTTP verb mismatch for '{entry.CapabilityId}' ({entry.ControllerAction}).");
+            actualFullRoute.ShouldBe(entry.ServerRoute, $"Route template mismatch for '{entry.CapabilityId}' ({entry.ControllerAction}).");
+
+            // Bind server-backed catalog route to docs/brownfield/api-contracts.md
+            apiContracts.ShouldContain(
+                $"`{entry.HttpMethod} {entry.ServerRoute}`",
+                customMessage: $"api-contracts.md must document `{entry.HttpMethod} {entry.ServerRoute}` for '{entry.CapabilityId}'.");
 
             if (entry.RequiredPolicy is not null) {
                 string expectedPolicySymbol = entry.RequiredPolicy switch {
@@ -200,6 +292,9 @@ public class DeferredCapabilityInventoryTests {
                     customMessage: $"{entry.ControllerAction} must reference DeferredCapabilityCatalog.{capabilityConstantNames[entry.CapabilityId]}.");
 
                 if (entry.ServerDisposition == DeferredServerDisposition.NotImplemented501) {
+                    actionAttributes.ShouldContain(
+                        "[EventStoreDeferredHttpAction]",
+                        customMessage: $"{entry.ControllerAction} must carry [EventStoreDeferredHttpAction].");
                     actionAttributes.ShouldNotContain(
                         "StatusCodes.Status200OK",
                         customMessage: $"{entry.ControllerAction} must not advertise HTTP 200.");
@@ -213,23 +308,80 @@ public class DeferredCapabilityInventoryTests {
         controllerCache["AdminBackupsController"].ShouldNotContain("errorCode is \"Deferred\"");
         controllerCache["AdminStorageController"].ShouldNotContain("errorCode is \"Deferred\"");
 
-        string apiContracts = File.ReadAllText(Path.Combine(repoRoot, "docs", "brownfield", "api-contracts.md"));
-        string componentInventory = File.ReadAllText(Path.Combine(repoRoot, "docs", "brownfield", "component-inventory.md"));
-        string notImplementedDoc = File.ReadAllText(Path.Combine(repoRoot, "docs", "reference", "problems", "not-implemented.md"));
-        string roadmapDoc = File.ReadAllText(Path.Combine(repoRoot, "docs", "community", "roadmap.md"));
-        string nugetPackagesDoc = File.ReadAllText(Path.Combine(repoRoot, "docs", "reference", "nuget-packages.md"));
-
         apiContracts.ShouldContain("DeferredCapabilityCatalog");
         apiContracts.ShouldContain("Unavailable in this release.");
         componentInventory.ShouldContain("DeferredOperationBanner");
         componentInventory.ShouldContain("`/deferred`");
         notImplementedDoc.ShouldContain("Unavailable in this release.");
         notImplementedDoc.ShouldContain("health-history-disabled");
+        notImplementedDoc.ShouldNotContain("01J8Z9Y0X1W2V3U4T5S6R7Q8P9");
+        Match ulidMatch = Regex.Match(notImplementedDoc, @"X-Correlation-ID:\s*([A-Z0-9]{26})");
+        ulidMatch.Success.ShouldBeTrue("not-implemented.md must include a canonical ULID X-Correlation-ID example.");
+        MessageIdGrammar.IsValid(ulidMatch.Groups[1].Value, 2).ShouldBeTrue("not-implemented.md correlationId example must be a v2-valid ULID.");
         roadmapDoc.ShouldContain("GDPR-1");
         roadmapDoc.ShouldContain("REST-GEN-HARDENING");
         nugetPackagesDoc.ShouldContain("DeferredCapabilityCatalog");
         nugetPackagesDoc.ShouldContain("AdminDeferredOperationProblem");
         nugetPackagesDoc.ShouldContain("Unavailable in this release.");
+    }
+
+    private static string ExtractControllerRoutePrefix(string classAttributes, string controllerName) {
+        Match match = Regex.Match(classAttributes, @"\[Route\(""([^""]+)""\)\]");
+        match.Success.ShouldBeTrue($"Controller '{controllerName}' must declare [Route(\"...\")].");
+        return match.Groups[1].Value;
+    }
+
+    private static (string Verb, string Template) ExtractActionHttpBinding(string actionAttributes, string controllerAction) {
+        Match match = Regex.Match(actionAttributes, @"\[Http(Get|Post|Put|Delete|Patch)(?:\(""([^""]*)""\))?\]");
+        match.Success.ShouldBeTrue($"Action '{controllerAction}' must declare an [Http*] verb attribute.");
+        return (match.Groups[1].Value.ToUpperInvariant(), match.Groups[2].Success ? match.Groups[2].Value : string.Empty);
+    }
+
+    private static string NormalizeRouteTemplate(string prefix, string template) {
+        string combined = "/" + prefix.Trim('/');
+        if (!string.IsNullOrEmpty(template)) {
+            string stripped = StripRouteConstraints(template).Trim('/');
+            combined += "/" + stripped;
+        }
+
+        return combined;
+    }
+
+    private static string StripRouteConstraints(string template) {
+        System.Text.StringBuilder result = new();
+        int i = 0;
+        while (i < template.Length) {
+            if (template[i] != '{') {
+                _ = result.Append(template[i++]);
+                continue;
+            }
+
+            int end = i + 1;
+            while (end < template.Length && template[end] is not (':' or '}')) {
+                end++;
+            }
+
+            string name = template[(i + 1)..end];
+            if (end < template.Length && template[end] == ':') {
+                int depth = 0;
+                end++;
+                while (end < template.Length && !(template[end] == '}' && depth == 0)) {
+                    if (template[end] == '(') {
+                        depth++;
+                    }
+                    else if (template[end] == ')') {
+                        depth--;
+                    }
+
+                    end++;
+                }
+            }
+
+            _ = result.Append('{').Append(name).Append('}');
+            i = end + 1;
+        }
+
+        return result.ToString();
     }
 
     private static (string ClassAttributes, string ActionAttributes, string ActionBody) ExtractControllerActionSections(

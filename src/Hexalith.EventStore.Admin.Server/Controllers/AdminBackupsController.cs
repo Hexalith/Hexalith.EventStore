@@ -8,6 +8,7 @@ using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Problems;
+using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Contracts.Security;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
@@ -62,6 +63,7 @@ public class AdminBackupsController(
     /// authentication, canonical tenant authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{tenantId:regex(^(?!export-stream$|import-stream$).+$)}")]
+    [EventStoreDeferredHttpAction]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
@@ -84,7 +86,12 @@ public class AdminBackupsController(
                 "Tenant identifier must be a valid canonical tenant identifier.");
         }
 
-        if (!AdminDeferredOperationResult.IsValidOptionalDescription(description)) {
+        if (!AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "includeSnapshots", null, out _)) {
+            return AdminDeferredOperationResult.BadRequest(HttpContext, "Invalid Backup Request", "Specify includeSnapshots once or omit it.");
+        }
+
+        if (!AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "description", description, out string? rawDescription)
+            || !AdminDeferredOperationResult.IsValidOptionalDescription(rawDescription)) {
             return AdminDeferredOperationResult.BadRequest(
                 HttpContext,
                 "Invalid Backup Request",
@@ -98,10 +105,12 @@ public class AdminBackupsController(
 
     /// <summary>
     /// Deferred backup validation endpoint. Always returns typed HTTP 501 Not Implemented after
-    /// authentication, authorization, and bounded input validation.
+    /// authentication, canonical tenant authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{backupId}/validate")]
+    [EventStoreDeferredHttpAction]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -109,9 +118,17 @@ public class AdminBackupsController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> ValidateBackup(
         string backupId,
+        [FromQuery] string tenantId,
         CancellationToken ct = default) {
         _ = ct;
         await Task.CompletedTask.ConfigureAwait(false);
+        if (!TenantCanonicalizer.TryCanonicalize(tenantId, out _)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Backup Validation Request",
+                "Tenant identifier must be a valid canonical tenant identifier.");
+        }
+
         if (!AdminDeferredOperationResult.IsValidBackupId(backupId)) {
             return AdminDeferredOperationResult.BadRequest(
                 HttpContext,
@@ -126,10 +143,12 @@ public class AdminBackupsController(
 
     /// <summary>
     /// Deferred backup restore endpoint. Always returns typed HTTP 501 Not Implemented after
-    /// authentication, authorization, and bounded input validation.
+    /// authentication, canonical tenant authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{backupId}/restore")]
+    [EventStoreDeferredHttpAction]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
@@ -137,17 +156,30 @@ public class AdminBackupsController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> TriggerRestore(
         string backupId,
-        [FromQuery] DateTimeOffset? pointInTime,
+        [FromQuery] string tenantId,
+        [FromQuery] DateTimeOffset? pointInTime = null,
         [FromQuery] bool dryRun = false,
         CancellationToken ct = default) {
         _ = dryRun;
         _ = ct;
         await Task.CompletedTask.ConfigureAwait(false);
+        if (!TenantCanonicalizer.TryCanonicalize(tenantId, out _)) {
+            return AdminDeferredOperationResult.BadRequest(
+                HttpContext,
+                "Invalid Restore Request",
+                "Tenant identifier must be a valid canonical tenant identifier.");
+        }
+
         if (!AdminDeferredOperationResult.IsValidBackupId(backupId)) {
             return AdminDeferredOperationResult.BadRequest(
                 HttpContext,
                 "Invalid Restore Request",
                 "Backup identifier must be 1 to 128 ASCII letters, digits, hyphens, or underscores.");
+        }
+
+        if (!AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "pointInTime", null, out _)
+            || !AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "dryRun", null, out _)) {
+            return AdminDeferredOperationResult.BadRequest(HttpContext, "Invalid Restore Request", "Specify each restore option once or omit it.");
         }
 
         if (pointInTime.HasValue && pointInTime.Value > DateTimeOffset.UtcNow) {
@@ -198,6 +230,7 @@ public class AdminBackupsController(
     /// authentication, canonical tenant authorization, body-size enforcement, and bounded input validation.
     /// </summary>
     [HttpPost("import-stream")]
+    [EventStoreDeferredHttpAction]
     [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [RequestSizeLimit(AdminRequestSizeLimits.BackupImportJsonBody)]

@@ -27,17 +27,21 @@
   <data name="DeferredPageTitle" xml:space="preserve"><value>Deferred &amp; Backlog</value></data>
   <data name="DeferredOperationsSectionHeading" xml:space="preserve"><value>Deferred Operations</value></data>
   <data name="DeferredPlanningSectionHeading" xml:space="preserve"><value>Planning-Only Backlog Artifacts</value></data>
+  <data name="DeferredAccessDenied" xml:space="preserve"><value>Access denied.</value></data>
   <data name="DeferredLegacyRouteNotice" xml:space="preserve"><value>This legacy route is unsupported in this release. Review the read-only Deferred &amp; Backlog catalog below for approved tracking context.</value></data>
   <data name="DeferredCatalogBannerTitle" xml:space="preserve"><value>Read-only deferred capability catalog</value></data>
   <data name="DeferredBackupsBannerTitle" xml:space="preserve"><value>Backup creation, validation, restore, and stream import</value></data>
-  <data name="DeferredBackupsBannerSummary" xml:space="preserve"><value>Historical backup records and bounded Stream Export remain available below.</value></data>
+  <data name="DeferredBackupsBannerSummary" xml:space="preserve"><value>Historical backup records are read-only. Bounded Stream Export is available in the page toolbar.</value></data>
+  <data name="DeferredBackupsReadOnlyBannerSummary" xml:space="preserve"><value>Historical backup records are read-only.</value></data>
   <data name="DeferredCompactionBannerTitle" xml:space="preserve"><value>Storage compaction</value></data>
-  <data name="DeferredCompactionBannerSummary" xml:space="preserve"><value>Historical compaction records remain read-only below.</value></data>
+  <data name="DeferredCompactionBannerSummary" xml:space="preserve"><value>Historical compaction records are read-only.</value></data>
   <data name="DeferredHealthHistoryBannerTitle" xml:space="preserve"><value>DAPR health history collection</value></data>
   <data name="DeferredHealthHistoryBannerSummary" xml:space="preserve"><value>DAPR health history collection is disabled in this environment.</value></data>
   <data name="DeferredSettingsBannerTitle" xml:space="preserve"><value>Admin dashboard settings</value></data>
   <data name="BackupsEmptyDescription" xml:space="preserve"><value>No historical backup records are available for this scope. Backup creation, validation, restore, and stream import are unavailable in this release.</value></data>
+  <data name="BackupsSelectTenantPrompt" xml:space="preserve"><value>Select a tenant to view historical backup records.</value></data>
   <data name="CompactionEmptyDescription" xml:space="preserve"><value>No historical compaction records are available for this scope. Storage compaction is unavailable in this release.</value></data>
+  <data name="CompactionSelectTenantPrompt" xml:space="preserve"><value>Select a tenant to view historical compaction records.</value></data>
   <data name="SnapshotTarget" xml:space="preserve"><value>Snapshot for '{0}/{1}/{2}'</value></data>
   <data name="SnapshotPolicyTarget" xml:space="preserve"><value>Snapshot policy for '{0}/{1}/{2}'</value></data>
   <data name="SnapshotCreateImpact" xml:space="preserve"><value>Create a snapshot at the aggregate's current version.</value></data>

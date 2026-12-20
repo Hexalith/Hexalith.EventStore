@@ -2,6 +2,7 @@ using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+using Hexalith.EventStore.Contracts.Identity;
 
 namespace Hexalith.EventStore.Admin.UI.Services;
 
@@ -15,6 +16,7 @@ namespace Hexalith.EventStore.Admin.UI.Services;
 public enum TenantProvenance {
     Registered = 0,
     ObservedOnly = 1,
+    Granted = 2,
 }
 
 /// <summary>
@@ -119,11 +121,10 @@ public class AdminTenantOptionsProvider {
 
         if (registered.Status == SourceStatus.Loaded) {
             foreach (TenantSummary t in registered.Tenants) {
-                if (string.IsNullOrWhiteSpace(t.TenantId)) {
+                if (!TenantCanonicalizer.TryCanonicalize(t.TenantId, out string normalized)) {
                     continue;
                 }
 
-                string normalized = NormalizeTenantId(t.TenantId);
                 string displayName = string.IsNullOrWhiteSpace(t.Name) ? normalized : t.Name;
                 byId[normalized] = new TenantOption(normalized, displayName, TenantProvenance.Registered);
             }
@@ -131,11 +132,10 @@ public class AdminTenantOptionsProvider {
 
         if (observed.Status == SourceStatus.Loaded) {
             foreach (string tid in observed.TenantIds) {
-                if (string.IsNullOrWhiteSpace(tid)) {
+                if (!TenantCanonicalizer.TryCanonicalize(tid, out string normalized)) {
                     continue;
                 }
 
-                string normalized = NormalizeTenantId(tid);
                 if (!byId.ContainsKey(normalized)) {
                     byId[normalized] = new TenantOption(normalized, normalized, TenantProvenance.ObservedOnly);
                 }
@@ -155,9 +155,6 @@ public class AdminTenantOptionsProvider {
             ? new TenantOptionsResult(sorted, TenantOptionsLoadStatus.Partial, PartialDiagnostic)
             : new TenantOptionsResult(sorted, TenantOptionsLoadStatus.Loaded, null);
     }
-
-    private static string NormalizeTenantId(string tenantId) =>
-        tenantId.Trim().ToLowerInvariant();
 
     private async Task<RegisteredOutcome> LoadRegisteredAsync(CancellationToken ct) {
         try {

@@ -147,12 +147,20 @@ internal static class TechnicalHttpActionObservation
             .Concat(action.MethodInfo.GetCustomAttributes<ProducesResponseTypeAttribute>()).DistinctBy(response => (response.StatusCode, response.Type)).OrderBy(response => response.StatusCode)
             .ThenBy(response => response.Type.FullName, StringComparer.Ordinal).ToArray();
         if (!responses.Select(response => (response.StatusCode, response.Type)).SequenceEqual(declaredResponses.Select(response => (response.StatusCode, response.Type)))
-            || !responses.Any(response =>
-                (response.StatusCode is >= 200 and < 300 && (response.Type != typeof(void) || response.StatusCode == StatusCodes.Status204NoContent))
-                || (response.StatusCode == StatusCodes.Status501NotImplemented && response.Type != typeof(void)))) throw new RouteCatalogUnavailableException("technical-http-response-metadata");
+            || !HasQualifiedResponseMetadata(action, responses)) throw new RouteCatalogUnavailableException("technical-http-response-metadata");
         return new(Pattern(endpoint), methods, $"{pass.AssemblyIdentity(action.ControllerTypeInfo.Assembly)}:{action.MethodInfo.MetadataToken}:{action.MethodInfo}",
             Hash(new { parameters = requests, constraints = TechnicalHttpRouteTemplate.ObserveConstraints(endpoint, services, pass) }), Hash(responses.Select(response => new { response.StatusCode, type = pass.TypeIdentity(response.Type), schema = pass.Schema(response.Type) }).ToArray()),
             policies, Hash(effectivePolicies), Hash(filters)) { CredentialKind = workload ? "workload" : null };
+    }
+
+    internal static bool HasQualifiedResponseMetadata(ControllerActionDescriptor action, IReadOnlyList<ProducesResponseTypeAttribute> responses)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        ArgumentNullException.ThrowIfNull(responses);
+        bool isDeferredAction = action.MethodInfo.IsDefined(typeof(EventStoreDeferredHttpActionAttribute), inherit: false);
+        return responses.Any(response =>
+            (response.StatusCode is >= 200 and < 300 && (response.Type != typeof(void) || response.StatusCode == StatusCodes.Status204NoContent))
+            || (isDeferredAction && response.StatusCode == StatusCodes.Status501NotImplemented && response.Type == typeof(ProblemDetails)));
     }
 
     internal static string Pattern(RouteEndpoint endpoint) => "/" + (endpoint.RoutePattern.RawText

@@ -11,7 +11,7 @@ risk: medium
 review: quick
 review_source: pinned
 lenses_ran: [quick]
-review_loop_iteration: 0
+review_loop_iteration: 1
 context:
   - AGENTS.md
   - _bmad-output/initiative-eventstore/architecture-eventstore/architecture-eventstore.md
@@ -76,12 +76,24 @@ context:
 
 ## Implementation Notes
 
-- Added closed 15-entry `DeferredCapabilityCatalog` and `AdminDeferredOperationProblem` contract under `src/Hexalith.EventStore.Admin.Abstractions/Deferred/` (one type per file).
+- Added closed 16-entry `DeferredCapabilityCatalog` and `AdminDeferredOperationProblem` contract under `src/Hexalith.EventStore.Admin.Abstractions/Deferred/` (one type per file).
 - Updated `AdminBackupsController`, `AdminStorageController`, and `AdminHealthController` (`!HealthHistoryEnabled`) to enforce auth (`401`), role/canonical tenant scoping (`403`), body size (`413`), and bounded validation (`400`, including `PostConfigure<ApiBehaviorOptions>` `InvalidModelStateResponseFactory` in `AddAdminApi` with ULID `correlationId` and zero echoed input) before returning typed HTTP `501 Not Implemented` with zero downstream service/DAPR/audit calls.
 - Updated `src/Hexalith.EventStore.ServiceDefaults/Routing/TechnicalHttpActionObservation.cs` (3 lines) so Story 5.13 technical route-catalog observation accepts actions whose declared response metadata is typed `501 Not Implemented`.
 - Consolidated Admin UI ProblemDetails parsing in `AdminProblemResponseParser`, removed deferred forms/buttons/dialogs/file pickers/`"Run Compaction"`/palette items, added `DeferredOperationBanner` and `/deferred` (plus 7 legacy deep-link routes) with resource-backed `"Unavailable in this release."`, gated `EmptyState` on `!_apiUnavailable` in `Backups.razor`/`Compaction.razor`, and aligned CLI/MCP `501` and spoofed-success safety handling.
 
+- The resumed build adds a distinct CLI list entry, documents both approved roadmap stories and checks all 16 rows. The palette and Settings enforce the Admin role. Explicit authenticated tenant grants supplement directory results. The literal tenant `all` uses dedicated indexes and receives 503 while they are unavailable. No legacy global index was migrated. Global DAPR history requires the explicit platform read scope and permission.
+- The [deferred work companion](../../../deferred-work-7-4.md) records resolution of the original three follow-ups and the unrelated packaging test concern. The main deferred-work file links to this companion.
+
 ## Plan Change Log
+
+2026-12-19, review iteration 1. The original tasks left scope enforcement, role-based disclosure and terminal response handling underspecified. Follow the pass 2 triage below to avoid exposing global history, misleading outcomes or unsupported tracking. KEEP the existing tracked and untracked remediation work, typed 501 contract, validated 400/403/413 precedence, implemented export and snapshot behavior, review regression tests and original baseline. The starting checkout contains user edits. No implementation edits from this run to revert.
+
+**Implementation tasks** (pass 2, including patch rows)
+- [x] Admin.Server, Contracts/Routing/AdminPlatformScopeCatalog.cs and Admin.UI/Services/AdminHealthHistoryApiClient.cs — DAPR history is global. Apply explicit platform read scope and permission as for GetSystemHealth, reject tenant selectors, update metadata/docs and HTTP tests. Preserve enabled reads. In DaprBackupQueryService.cs and DaprStorageQueryService.cs prevent foreign records escaping a scoped read. Test mixed data including literal tenant all.
+- [x] Admin.UI/Pages/{Backups,Compaction,Deferred}.razor — explicit canonical directory selection, no implicit or repaired scope, validate history rows before display, handle native export dismissal, role-filter the catalog and legacy pages. Cover with bUnit.
+- [x] Admin.UI/Services and Pages/DaprHealthHistory.razor — fix all pass 2 response, timeout, logging and disabled contract findings and add focused tests. Admin.Cli/Client/AdminApiClient.cs and Admin.Mcp/Tools/BackupWriteTools.cs — correct CLI error mapping and MCP metadata with tests.
+- [x] docs/community/roadmap.md — document approved follow-up stories BACKLOG-COMPACTION and BACKLOG-STREAMING-EXPORT with scope, dependencies and acceptance, no runtime authority. Bind catalog IDs, destinations, dispositions and routes independently in docs and DeferredCapabilityInventoryTests.cs. Verify the prior review checklist against current changes.
+- Verification jobs must use run-with-temp with repository copies, feeds and build outputs under its TMPDIR. Preserve existing changes and leave unrelated packaging work untouched. Wait for child work. No Git mutations.
 
 ## Review Triage Log
 
@@ -94,6 +106,38 @@ Quick review pass 1 — 1 high, 3 medium, 1 low, 0 false, 0 maybe-false.
 | One-type-per-file violation in `AdminProblemResponseParser.cs` | low | patch | New file declares both `AdminProblemResponseParser` and nested `private sealed record ParsedProblem`. Replace `ParsedProblem` with a value tuple so the file declares strictly one C# type. |
 | Incomplete cross-surface atomic-promotion governance tests | medium | patch | `DeferredCapabilityInventoryTests` only checks hardcoded substrings, skips `docs/reference/nuget-packages.md`, does not iterate `DeferredCapabilityCatalog.Entries` against server controller reflection (`[Authorize]`/`[ProducesResponseType]`/route) or CLI `BackupCommand.cs` wiring, and `DeferredCapabilityCatalogTests` does not assert non-empty `UiControl`. Strengthen both test classes to cross-check every catalog row against server reflection, `Backups.razor`, `BackupCommand.cs`, and all 5 updated docs. |
 | `Backups.razor` and `Compaction.razor` render `EmptyState` alongside load-error `IssueBanner` | medium | patch | When initial load throws (`_apiUnavailable == true`), `_filteredJobs.Count == 0` still renders `<EmptyState>` ("No backups" / "No compaction jobs") alongside the error banner, violating `EXPERIENCE.md` L276. Gate the empty state on `!_apiUnavailable` on both pages and assert its absence in load-error bUnit tests. |
+
+Quick review pass 2, resumed against the remediation branch.
+
+| Finding | Verdict | Route | Evidence and action |
+|---|---|---|---|
+| Health history scope | high | bad_plan | AdminHealthController.GetComponentHealthHistoryAsync has only role checks. Its platform-wide data has no tenant key. Add the same explicit platform admission as GetSystemHealth. |
+| Implicit tenant selection | high | bad_plan | Both job pages default to option zero, trim URL inputs and insert arbitrary values as options, contrary to AD-27. Require explicit validated selection. |
+| History record isolation | high | bad_plan | Both Dapr query services return the full index even for the tenant named all, which shares the legacy global suffix. The new pages accept the entire result. Check scope at both boundaries. |
+| Role disclosure | medium | bad_plan | Deferred.razor gives every role all operational links including AdminFull Settings. Gate the grids and aliases by authenticated role. |
+| Missing future owners | medium | patch | The catalog's two BACKLOG identifiers have no matching document. The user approved both as roadmap stories on 2026-12-19. |
+| Destination equivalence | medium | bad_plan | DeferredCapabilityInventoryTests derives both expected and actual pages from the same destination key. An independent documented mapping must pin each capability. |
+| Unbounded success reads | medium | bad_plan | ResponseHeadersRead ends the client deadline before JSON consumption in all three clients. IOException can also escape the pages. Bound body reads and map failures. |
+| Untrusted problem text | medium | bad_plan | The parser forwards arbitrary 4xx detail and health displays raw exception messages. Use local safe outcomes. |
+| Inconsistent disabled contract | medium | bad_plan | Health checks only HTTP status and reason. Missing type is synthesized and mismatched capability passes. Require consistent data. |
+| URL logging | medium | patch | AdminBackupApiClient includes the description query in logged URLs. Log only the catalog operation. |
+| CLI tracking spoof | medium | bad_plan | BuildProblemMessage uses upstream tracking before a command can check the catalog. Resolve locally. |
+| CLI malformed fields | medium | patch | TryGetInt32 on a string and GetString on malformed escapes can throw InvalidOperationException outside the JSON catch. Return the safe failure. |
+| MCP confirmation metadata | medium | patch | BackupWriteTools descriptions promise preview and execution despite the guard. Correct both descriptions. |
+| Export dialog dismissal | medium | bad_plan | The explicit Cancel button invalidates the export generation but FluentDialog dismissal leaves the dialog marked open. Handle both paths. |
+| Packaging property evaluation | medium | defer | Three audit overrides came from the unrelated container publishing change c958f69174833d9ca02f5e7e143e68e95c78e683, before Admin remediation. No change to those tests here. |
+
+Quick review pass 3, after remediation. All seven findings were patched and tested. No new runtime operations were added.
+
+| Finding | Verdict | Route | Evidence and action |
+|---|---|---|---|
+| Settings and palette visibility | medium | patch | RouteView has no role check. Settings and Export Stream bypass the navigation restrictions. Apply the existing admin role check to the page and palette filter. |
+| Incomplete tenant directory | high | patch | ListTenants requires Admin and recent streams require admin:read. Authorized tenant-bound operators may have neither. Include validated explicit grants in the available choices without auto-selecting one. |
+| Scalar query ambiguity | medium | patch | MVC can bind a blank nullable date as null or only the first supplied value. Apply the existing raw optional query guard to all boolean and date parameters. |
+| Incomplete history records | medium | patch | The default JSON options permit absent constructor parameters, including status and the ID used by TruncateId. Enforce required fields before presenting records. |
+| Untrusted history messages | medium | patch | The job details, export failure toast and health status copy still use returned text. Use safe local strings. |
+| Literal all key | high | patch | Filtering the shared legacy suffix cannot distinguish an incomplete tenant index from a global result. Use a distinct key for the literal tenant and withhold ambiguous data per AD-27. |
+| Inventory policy and artifact | medium | patch | The independent mapping omits policy and artifact. Palette label checks miss renamed legacy links. Pin both fields and check destinations. |
 
 ## Design Notes
 
@@ -120,6 +164,30 @@ Disabled `GET /api/v1/admin/health/dapr/history` uses `reasonCode: "health-histo
 
 ## Verification
 
+### 2026-12-19 remediation
+
+Verified in a disposable copy of the working tree based on `4d1c0bcf0a9bb33367c0440ab2cddffa8ee651d4`. Acceptance still requires the PR, green CI for the exact revision and maintainer approval.
+
+- `dotnet build Hexalith.EventStore.slnx -c Release -m:1` passed with zero warnings and errors.
+- `python3 scripts/verify-admin-endpoint-inventory.py` matched all 68 actions.
+- `git diff --check` passed.
+- Ran `dotnet test --project "tests/$project/$project.csproj" -c Debug -p:UseHexalithProjectReferences=true` individually for each project below. The 21 DW2 skips were pre-existing. No story test was skipped.
+
+| Project | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| Hexalith.EventStore.Admin.Abstractions.Tests | 531 | 0 | 0 |
+| Hexalith.EventStore.Admin.Server.Tests | 917 | 0 | 13 |
+| Hexalith.EventStore.Admin.Server.Host.Tests | 169 | 0 | 0 |
+| Hexalith.EventStore.Admin.UI.Tests | 1190 | 0 | 0 |
+| Hexalith.EventStore.Admin.Cli.Tests | 387 | 0 | 0 |
+| Hexalith.EventStore.Admin.Mcp.Tests | 427 | 0 | 8 |
+| Hexalith.EventStore.ServiceDefaults.Tests | 210 | 0 | 0 |
+| **Total** | **3831** | **0** | **21** |
+
+The matrix is covered by AdminDeferredOperationsHostTests and AdminRequestBodySizeTests (typed 501, scope denial and bounded validation), DeferredCapabilityInventoryTests, DeferredPageTests, BackupsPageTests and CompactionPageTests (16 entries, seven aliases, read-only tracking and scoped history), and the client, resilience, CLI and MCP tests (terminal failures and spoofed success). No separate scheduler or mutation-audit service is registered for these operations. The host checks observe the command services, DAPR state and HTTP provider boundaries.
+
+### Original implementation
+
 **Commands:**
 - `dotnet build Hexalith.EventStore.slnx -c Release -m:1` -- expected: 0 warnings, 0 errors.
 - `python3 scripts/verify-admin-endpoint-inventory.py` -- expected: exit 0 (all 68 actions match).
@@ -138,6 +206,8 @@ Disabled `GET /api/v1/admin/health/dapr/history` uses `reasonCode: "health-histo
 
 ## Code Review
 
+The following report describes the original review. Its 26 patches and three previously deferred history/export issues were addressed in the remediation above. The original findings and evidence are retained for context.
+
 ### 2026-12-19
 
 **Code review complete.** 0 `decision-needed`, 26 `patch`, 3 `defer`, 4 rejected.
@@ -146,62 +216,62 @@ Disabled `GET /api/v1/admin/health/dapr/history` uses `reasonCode: "health-histo
 
 #### Patches
 
-The reviewer’s three recommendations were approved on 2026-12-19. The following three items record those decisions and remain open for implementation.
+The reviewer’s three recommendations were approved on 2026-12-19. The following three items record those decisions.
 
-- [ ] [Review][Patch] Validation and restore disclose availability without a selected scope (high) [src/Hexalith.EventStore.Admin.Server/Controllers/AdminBackupsController.cs:103] [src/Hexalith.EventStore.Admin.Server/Controllers/AdminBackupsController.cs:131]
+- [x] [Review][Patch] Validation and restore disclose availability without a selected scope (high) [src/Hexalith.EventStore.Admin.Server/Controllers/AdminBackupsController.cs:103] [src/Hexalith.EventStore.Admin.Server/Controllers/AdminBackupsController.cs:131]
   Require an explicit canonical tenant for validation and restore, and update the callers and inventory. Both backup-ID actions check the global Admin role and ID syntax alone. I reproduced 501 with tenantId=system on both. Existing metadata calls these tenantless, but the story requires explicit scope before disclosure. No backup was accessed.
-- [ ] [Review][Patch] Diagnostic IDs pass as ULIDs (medium) [src/Hexalith.EventStore.Admin.Server/Authorization/AdminAuthorizationDenial.cs:29]
+- [x] [Review][Patch] Diagnostic IDs pass as ULIDs (medium) [src/Hexalith.EventStore.Admin.Server/Authorization/AdminAuthorizationDenial.cs:29]
   Enforce ULIDs for the deferred response and its matching header while retaining inbound diagnostic IDs separately. The diagnostic grammar accepts request-123 and the middleware restores it on response start. The Kestrel test even expects a GUID header. Consumers cannot assume the story’s ULID format.
-- [ ] [Review][Patch] Tracking owner identifies current story (medium) [src/Hexalith.EventStore.Admin.Abstractions/Deferred/DeferredCapabilityCatalog.cs:143]
+- [x] [Review][Patch] Tracking owner identifies current story (medium) [src/Hexalith.EventStore.Admin.Abstractions/Deferred/DeferredCapabilityCatalog.cs:143]
   Assign approved implementation stories for compaction and streaming export. No dedicated implementation stories were found in the initiative ticket inventory. Establish the owning stories before referencing their IDs. The catalog assigns compaction and streaming export to 7.4, which supplies neither engine. The tracking column fails to identify the required future owner.
 
 The remaining findings cover the implementation and its tests.
 
-- [ ] [Review][Patch] The named client retries a terminal 501 (high) [src/Hexalith.EventStore.Admin.UI/Services/AdminHealthHistoryApiClient.cs:33]
+- [x] [Review][Patch] The named client retries a terminal 501 (high) [src/Hexalith.EventStore.Admin.UI/Services/AdminHealthHistoryApiClient.cs:33]
   The configured retry handler consumed 501 and returned a subsequent 200 in a two-call check. This hides disabled health history from the page and can repeat deferred submissions. Treat 501 as terminal for the named AdminApi client and test the registered pipeline with a 501 followed by 200.
-- [ ] [Review][Patch] Model binding erases invalid whitespace before validation (medium) [src/Hexalith.EventStore.Admin.Server/Controllers/AdminDeferredOperationResult.cs:117] [src/Hexalith.EventStore.Admin.Server/Controllers/AdminBackupsController.cs:87]
+- [x] [Review][Patch] Model binding erases invalid whitespace before validation (medium) [src/Hexalith.EventStore.Admin.Server/Controllers/AdminDeferredOperationResult.cs:117] [src/Hexalith.EventStore.Admin.Server/Controllers/AdminBackupsController.cs:87]
   The test host returned 501 for a 257-space description and a blank compaction domain. Invalid inputs should return 400 before disclosure. Validate supplied query values before MVC converts whitespace to null. Cover the server boundary with whitespace and omitted values.
-- [ ] [Review][Patch] Safe model-binding responses apply to the entire host (medium) [src/Hexalith.EventStore.Admin.Server/Configuration/ServiceCollectionExtensions.cs:83]
+- [x] [Review][Patch] Safe model-binding responses apply to the entire host (medium) [src/Hexalith.EventStore.Admin.Server/Configuration/ServiceCollectionExtensions.cs:83]
   The post-configuration replaces the host factory even on implemented actions. Existing consumers lose field-level validation results and hosts lose customized formatting. Preserve the previous validation factory outside the affected actions and test a co-hosted controller.
-- [ ] [Review][Patch] Any typed 501 substitutes for success metadata (medium) [src/Hexalith.EventStore.ServiceDefaults/Routing/TechnicalHttpActionObservation.cs:152]
+- [x] [Review][Patch] Any typed 501 substitutes for success metadata (medium) [src/Hexalith.EventStore.ServiceDefaults/Routing/TechnicalHttpActionObservation.cs:152]
   An unrelated action can drop all success metadata and pass this check with a 501 string. The exception lacks limits for action identity and response type. Limit the exception to designated deferred actions with typed ProblemDetails. Keep the existing success requirement elsewhere.
-- [ ] [Review][Patch] Response size is checked after HttpClient buffers the body (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:156] [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:152]
+- [x] [Review][Patch] Response size is checked after HttpClient buffers the body (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:156] [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:152]
   All three clients use default response buffering. The 64 KiB parser limit does not bound the network read or initial allocation. Request response headers first and enforce the error-body cap while reading. Keep a bound on the time allowed to read content.
-- [ ] [Review][Patch] Unexpected 202 treated as a completed read (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:53]
+- [x] [Review][Patch] Unexpected 202 treated as a completed read (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:53]
   IsSuccessStatusCode already includes 202. A parseable non-final response is presented as history despite allowAccepted being false. Specify the final response codes allowed per method and test 202 on history reads.
-- [ ] [Review][Patch] The health page infers disabled collection from conflicting status or type (medium) [src/Hexalith.EventStore.Admin.UI/Services/Exceptions/AdminApiProblemException.cs:46] [src/Hexalith.EventStore.Admin.UI/Pages/DaprHealthHistory.razor:420]
+- [x] [Review][Patch] The health page infers disabled collection from conflicting status or type (medium) [src/Hexalith.EventStore.Admin.UI/Services/Exceptions/AdminApiProblemException.cs:46] [src/Hexalith.EventStore.Admin.UI/Pages/DaprHealthHistory.razor:420]
   A 404 bearing the deferred type URI and an unrelated 501 both reach the disabled banner. Existing tests only exercise consistent payloads. Require a consistent HTTP status and disabled-history contract. Give conflicting or unrecognized responses a safe generic error.
-- [ ] [Review][Patch] Upstream copy and tracking can contradict the catalog (medium) [src/Hexalith.EventStore.Admin.UI/Pages/DaprHealthHistory.razor:122] [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:78]
+- [x] [Review][Patch] Upstream copy and tracking can contradict the catalog (medium) [src/Hexalith.EventStore.Admin.UI/Pages/DaprHealthHistory.razor:122] [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:78]
   The parser accepts arbitrary 501 detail and the UI prefers upstream tracking fields. A success phrase or unrelated story can reach the displayed error or banner. Use local unavailable copy and approved catalog tracking. Test contradictory upstream detail, capability and tracking values.
-- [ ] [Review][Patch] Malformed string escapes can escape the parser (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:171]
+- [x] [Review][Patch] Malformed string escapes can escape the parser (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminProblemResponseParser.cs:171]
   An isolated .NET check confirmed that JsonElement.GetString throws InvalidOperationException for an unpaired surrogate. It escapes the parser and the two job pages’ catches. Handle malformed field values at the JSON boundary and test an unpaired escaped surrogate.
-- [ ] [Review][Patch] Overlapping history loads publish mixed results (medium) [src/Hexalith.EventStore.Admin.UI/Pages/DaprHealthHistory.razor:375]
+- [x] [Review][Patch] Overlapping history loads publish mixed results (medium) [src/Hexalith.EventStore.Admin.UI/Pages/DaprHealthHistory.razor:375]
   Range controls remain enabled while requests are outstanding. A 501 followed by an overlapping 200 leaves both the disabled banner and timeline visible. Publish only the latest health request’s result and clear incompatible state together.
-- [ ] [Review][Patch] MCP still offers confirmation (medium) [src/Hexalith.EventStore.Admin.Mcp/Tools/BackupWriteTools.cs:42]
+- [x] [Review][Patch] MCP still offers confirmation (medium) [src/Hexalith.EventStore.Admin.Mcp/Tools/BackupWriteTools.cs:42]
   The registered backup-trigger tool offers confirm=true before reaching the catalog check. Only the confirmed path reports unavailable. Resolve availability before offering confirmation and test the default preview as well as confirmed calls.
-- [ ] [Review][Patch] Resilience exceptions escape UI handling (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminBackupApiClient.cs:39]
+- [x] [Review][Patch] Resilience exceptions escape UI handling (medium) [src/Hexalith.EventStore.Admin.UI/Services/AdminBackupApiClient.cs:39]
   The configured standard handler can raise TimeoutRejectedException or BrokenCircuitException. Neither is caught by the new client filters or the history pages, allowing a failed render. Map Polly timeout and circuit-open failures to the existing safe states without swallowing caller cancellation.
-- [ ] [Review][Patch] The inventory test does not bind catalog routes and destinations to actual endpoints (medium) [tests/Hexalith.EventStore.Admin.UI.Tests/Governance/DeferredCapabilityInventoryTests.cs:143] [tests/Hexalith.EventStore.Admin.UI.Tests/Governance/DeferredCapabilityInventoryTests.cs:156]
+- [x] [Review][Patch] The inventory test does not bind catalog routes and destinations to actual endpoints (medium) [tests/Hexalith.EventStore.Admin.UI.Tests/Governance/DeferredCapabilityInventoryTests.cs:143] [tests/Hexalith.EventStore.Admin.UI.Tests/Governance/DeferredCapabilityInventoryTests.cs:156]
   The source scan checks symbols and selected phrases. Swapping the restore template for validation or changing its destination to /settings passes the independent checks. Check installed verbs and route templates against each catalog row, including expected destinations and corresponding documentation.
-- [ ] [Review][Patch] Export submission and focus coverage was deleted (medium) [tests/Hexalith.EventStore.Admin.UI.Tests/Pages/BackupsPageTests.cs:132]
+- [x] [Review][Patch] Export submission and focus coverage was deleted (medium) [tests/Hexalith.EventStore.Admin.UI.Tests/Pages/BackupsPageTests.cs:132]
   The remaining test clicks Cancel and checks the dialog disappeared. It never submits, checks the download or error, or verifies restored focus. Restore download and failure tests and verify focus on the initiating control after the dialog closes.
-- [ ] [Review][Patch] Legacy deep-link tests bypass router dispatch (medium) [tests/Hexalith.EventStore.Admin.UI.Tests/Pages/DeferredPageTests.cs:51]
+- [x] [Review][Patch] Legacy deep-link tests bypass router dispatch (medium) [tests/Hexalith.EventStore.Admin.UI.Tests/Pages/DeferredPageTests.cs:51]
   The tests set a mock location then construct Deferred directly. Competing registrations or broken dispatch would be missed. Navigate through the real router for all seven aliases and check the read-only result.
-- [ ] [Review][Patch] Disabled history component validation lacks HTTP coverage (medium) [src/Hexalith.EventStore.Admin.Server/Controllers/AdminHealthController.cs:111]
+- [x] [Review][Patch] Disabled history component validation lacks HTTP coverage (medium) [src/Hexalith.EventStore.Admin.Server/Controllers/AdminHealthController.cs:111]
   The HTTP tests exercise invalid dates but omit invalid and overlength component filters, leaving validation precedence unprotected. Test an invalid character and a 129-character component with history disabled. Require a safe 400 and no service work.
-- [ ] [Review][Patch] Planning rows do not state dependencies or risks (medium) [src/Hexalith.EventStore.Admin.Abstractions/Deferred/DeferredCapabilityCatalog.cs:236]
+- [x] [Review][Patch] Planning rows do not state dependencies or risks (medium) [src/Hexalith.EventStore.Admin.Abstractions/Deferred/DeferredCapabilityCatalog.cs:236]
   All four rows restate the name and planning status only. The read-only grid has no additional dependency or risk source. Null policy is appropriate for artifacts without runtime operations. Include approved dependency or risk details for all four planning artifacts while keeping them read-only.
-- [ ] [Review][Patch] List stub borrows the creation entry (medium) [src/Hexalith.EventStore.Admin.Cli/Commands/Backup/BackupCommand.cs:21]
+- [x] [Review][Patch] List stub borrows the creation entry (medium) [src/Hexalith.EventStore.Admin.Cli/Commands/Backup/BackupCommand.cs:21]
   The registered list stub uses createCapability. The matrix cannot independently describe the unavailable CLI read and the implemented server read. Track the CLI list stub independently from creation and the implemented server read.
-- [ ] [Review][Patch] Failed history loads still render zero or stale metrics (medium) [src/Hexalith.EventStore.Admin.UI/Pages/Compaction.razor:98] [src/Hexalith.EventStore.Admin.UI/Pages/Backups.razor:82]
+- [x] [Review][Patch] Failed history loads still render zero or stale metrics (medium) [src/Hexalith.EventStore.Admin.UI/Pages/Compaction.razor:98] [src/Hexalith.EventStore.Admin.UI/Pages/Backups.razor:82]
   The previous fix hides EmptyState only. A failed initial load still reports zero or Never, and previous rows and counters remain visible after failure without a stale label. Hide unavailable metrics and label or clear stale results after failure. Test initial failures and refresh failures.
-- [ ] [Review][Patch] Zero-call tests only check service substitutes (medium) [tests/Hexalith.EventStore.Admin.Server.Tests/IntegrationTests/AdminDeferredOperationsHostTests.cs:339]
+- [x] [Review][Patch] Zero-call tests only check service substitutes (medium) [tests/Hexalith.EventStore.Admin.Server.Tests/IntegrationTests/AdminDeferredOperationsHostTests.cs:339]
   Tests check command and query substitutes but do not protect separate audit admission, job scheduling or provider calls. No such calls were found in the reviewed actions. Observe audit admission and other downstream boundaries in the host fixture in addition to the service substitutes.
-- [ ] [Review][Patch] Export summary misstates availability (low) [src/Hexalith.EventStore.Admin.UI/Pages/Backups.razor:47]
+- [x] [Review][Patch] Export summary misstates availability (low) [src/Hexalith.EventStore.Admin.UI/Pages/Backups.razor:47]
   The shared banner directs read-only users to a hidden button and points admins in the wrong direction. Remove the directional claim and make the export hint role-aware.
-- [ ] [Review][Patch] CLI tests lose original stderr writer (low) [tests/Hexalith.EventStore.Admin.Cli.Tests/Commands/Backup/BackupTriggerCommandTests.cs:61]
+- [x] [Review][Patch] CLI tests lose original stderr writer (low) [tests/Hexalith.EventStore.Admin.Cli.Tests/Commands/Backup/BackupTriggerCommandTests.cs:61]
   Replacing rather than restoring Console.Error breaks an outer runner’s output capture. Restore the captured Console.Error writer in finally.
-- [ ] [Review][Patch] Invalid canonical ULID example (low) [docs/reference/problems/not-implemented.md:62]
+- [x] [Review][Patch] Invalid canonical ULID example (low) [docs/reference/problems/not-implemented.md:62]
   The example and client fixture contain U, which MessageIdGrammar v2 excludes. Use a v2-valid ULID in the documentation and client fixtures.
 
 #### Pre-existing issues

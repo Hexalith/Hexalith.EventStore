@@ -78,9 +78,7 @@ public static class BackupTriggerCommand {
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupCreate)) {
-                DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupCreate);
-                Console.Error.WriteLine(AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
-                return ExitCodes.Error;
+                return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.BackupCreate);
             }
 
             Console.Error.WriteLine($"Backup triggered. Operation ID: {result.OperationId}");
@@ -95,6 +93,9 @@ public static class BackupTriggerCommand {
 
             int writeResult = writer.Write(output);
             return writeResult != ExitCodes.Success ? writeResult : ExitCodes.Success;
+        }
+        catch (AdminApiException ex) when (ex.HttpStatusCode == AdminDeferredOperationProblem.StatusCode) {
+            return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.BackupCreate);
         }
         catch (AdminApiException ex) {
             string message = ex.HttpStatusCode switch {

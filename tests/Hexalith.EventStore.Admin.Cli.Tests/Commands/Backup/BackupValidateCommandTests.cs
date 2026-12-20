@@ -31,18 +31,21 @@ public class BackupValidateCommandTests {
     public async Task BackupValidateCommand_501_WritesCanonicalMessageAndReturnsError() {
         MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.NotImplemented));
         GlobalOptions options = CreateOptions("table");
+        TextWriter originalError = Console.Error;
         StringWriter stderr = new();
         Console.SetError(stderr);
 
         try {
             using AdminApiClient client = new(options, handler);
-            int exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-abc123", CancellationToken.None);
+            int exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-abc123", "tenant-a", CancellationToken.None);
 
             exitCode.ShouldBe(ExitCodes.Error);
             stderr.ToString().ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
+            handler.LastRequest.ShouldNotBeNull();
+            handler.LastRequest.RequestUri!.AbsoluteUri.ShouldContain("tenantId=tenant-a");
         }
         finally {
-            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetError(originalError);
         }
     }
 
@@ -51,13 +54,14 @@ public class BackupValidateCommandTests {
         AdminOperationResult result = new(true, "op-1", "Validation started", null);
         (AdminApiClient client, _) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
+        TextWriter originalError = Console.Error;
         StringWriter stderr = new();
         Console.SetError(stderr);
 
         try {
             int exitCode;
             using (client) {
-                exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-abc123", CancellationToken.None);
+                exitCode = await BackupValidateCommand.ExecuteAsync(client, options, "bkp-abc123", "tenant-a", CancellationToken.None);
             }
 
             exitCode.ShouldBe(ExitCodes.Error);
@@ -65,7 +69,7 @@ public class BackupValidateCommandTests {
             stderr.ToString().ShouldNotContain("Backup validation started.");
         }
         finally {
-            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetError(originalError);
         }
     }
 

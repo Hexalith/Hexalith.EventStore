@@ -117,12 +117,13 @@ public class DaprHealthHistoryPageTests : AdminUITestContext {
                     [],
                     HasData: false,
                     HistoryStatus: SystemHealthMetricStatus.Available,
-                    StatusMessage: "Health history source was read successfully; the remote DAPR inventory reported no component rows for this sample.")));
+                    StatusMessage: "SENTINEL")));
 
         IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("No component rows recorded"), TimeSpan.FromSeconds(5));
 
         cut.Markup.ShouldContain("remote DAPR inventory reported no component rows");
+        cut.Markup.ShouldNotContain("SENTINEL");
         cut.Markup.ShouldNotContain("No health history available yet");
     }
 
@@ -135,7 +136,7 @@ public class DaprHealthHistoryPageTests : AdminUITestContext {
                     [],
                     HasData: false,
                     HistoryStatus: SystemHealthMetricStatus.Unavailable,
-                    StatusMessage: "Health history storage is unavailable.")));
+                    StatusMessage: "SENTINEL")));
 
         IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
         cut.WaitForAssertion(
@@ -143,6 +144,7 @@ public class DaprHealthHistoryPageTests : AdminUITestContext {
             TimeSpan.FromSeconds(5));
 
         cut.Markup.ShouldContain("Health history storage unavailable");
+        cut.Markup.ShouldNotContain("SENTINEL");
         cut.Markup.ShouldNotContain("No health history available yet");
     }
 
@@ -386,18 +388,148 @@ public class DaprHealthHistoryPageTests : AdminUITestContext {
                 problemType: AdminDeferredOperationProblem.TypeUri,
                 extensions: new Dictionary<string, object?> {
                     [AdminDeferredOperationProblem.ExtensionCapabilityId] = DeferredCapabilityCatalog.HealthHistory,
-                    [AdminDeferredOperationProblem.ExtensionTrackingArtifact] = "FR34",
-                    [AdminDeferredOperationProblem.ExtensionTrackingStory] = "7.4",
+                    [AdminDeferredOperationProblem.ExtensionTrackingArtifact] = "FR34 / NFR15",
+                    [AdminDeferredOperationProblem.ExtensionTrackingStory] = "7.19",
                 }));
 
         IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
         cut.WaitForAssertion(() => cut.Markup.ShouldContain(AdminDeferredOperationProblem.UnavailableDetail), TimeSpan.FromSeconds(5));
 
         cut.Markup.ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
-        cut.Markup.ShouldContain("FR34");
-        cut.Markup.ShouldContain("7.4");
+        cut.Markup.ShouldContain("FR34 / NFR15");
+        cut.Markup.ShouldContain("7.19");
         cut.Markup.ShouldContain("/deferred");
         cut.Markup.ShouldNotContain("Unable to retrieve health history");
+    }
+
+    [Fact]
+    public void HealthHistoryPage_UsesLocalCatalogTracking_WhenUpstream501TrackingContradictsCatalog() {
+        _ = _mockClient.GetHealthHistoryAsync(
+            Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns<DaprComponentHealthTimeline?>(_ => throw new AdminApiProblemException(
+                "Spoofed upstream success message",
+                HttpStatusCode.NotImplemented,
+                "Spoofed Title",
+                "Spoofed upstream success message",
+                AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled,
+                problemType: AdminDeferredOperationProblem.TypeUri,
+                extensions: new Dictionary<string, object?> {
+                    [AdminDeferredOperationProblem.ExtensionCapabilityId] = DeferredCapabilityCatalog.HealthHistory,
+                    [AdminDeferredOperationProblem.ExtensionTrackingArtifact] = "FAKE-ARTIFACT",
+                    [AdminDeferredOperationProblem.ExtensionTrackingStory] = "99.9",
+                }));
+
+        IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain(AdminDeferredOperationProblem.UnavailableDetail), TimeSpan.FromSeconds(5));
+
+        cut.Markup.ShouldContain("FR34 / NFR15");
+        cut.Markup.ShouldContain("7.19");
+        cut.Markup.ShouldNotContain("FAKE-ARTIFACT");
+        cut.Markup.ShouldNotContain("99.9");
+        cut.Markup.ShouldNotContain("Spoofed upstream success message");
+    }
+
+    [Theory]
+    [InlineData(null, "health-history")]
+    [InlineData("https://example.com", "health-history")]
+    [InlineData("https://hexalith.io/problems/not-implemented", "backup-create")]
+    [InlineData("https://hexalith.io/problems/not-implemented", null)]
+    public void InconsistentHealthProblem_ShowsGenericError(string? type, string? capability) {
+        _ = _mockClient.GetHealthHistoryAsync(
+            Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns<DaprComponentHealthTimeline?>(_ => throw new AdminApiProblemException(
+                "SENTINEL", HttpStatusCode.NotImplemented,
+                errorCode: AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled,
+                problemType: type,
+                extensions: new Dictionary<string, object?> { ["capabilityId"] = capability }));
+
+        IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
+        cut.Markup.ShouldContain("Unable to retrieve health history");
+        cut.Markup.ShouldNotContain("SENTINEL");
+        cut.Markup.ShouldNotContain("deferred-operation-banner");
+    }
+
+    [Fact]
+    public void HealthHistoryPage_ShowsGenericError_When404CarriesDeferredProblemType() {
+        _ = _mockClient.GetHealthHistoryAsync(
+            Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns<DaprComponentHealthTimeline?>(_ => throw new AdminApiProblemException(
+                "The requested resource was not found.",
+                HttpStatusCode.NotFound,
+                "Not Found",
+                "The requested resource was not found.",
+                AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled,
+                problemType: AdminDeferredOperationProblem.TypeUri));
+
+        IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Unable to retrieve health history"), TimeSpan.FromSeconds(5));
+
+        cut.Markup.ShouldContain("Unable to retrieve health history");
+        cut.Markup.ShouldNotContain("deferred-operation-banner");
+        cut.Markup.ShouldNotContain(AdminDeferredOperationProblem.UnavailableDetail);
+    }
+
+    [Fact]
+    public void HealthHistoryPage_ShowsGenericError_When501CarriesUnrelatedReasonCode() {
+        _ = _mockClient.GetHealthHistoryAsync(
+            Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns<DaprComponentHealthTimeline?>(_ => throw new AdminApiProblemException(
+                AdminDeferredOperationProblem.UnavailableDetail,
+                HttpStatusCode.NotImplemented,
+                AdminDeferredOperationProblem.DefaultTitle,
+                AdminDeferredOperationProblem.UnavailableDetail,
+                AdminDeferredOperationProblem.ReasonCodeOperationDeferred,
+                problemType: AdminDeferredOperationProblem.TypeUri));
+
+        IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Unable to retrieve health history"), TimeSpan.FromSeconds(5));
+
+        cut.Markup.ShouldContain("Unable to retrieve health history");
+        cut.Markup.ShouldNotContain("deferred-operation-banner");
+    }
+
+    [Fact]
+    public async Task HealthHistoryPage_OverlappingLoads_IgnoresStale501AfterNewer200Completes() {
+        TaskCompletionSource<DaprComponentHealthTimeline?> firstCall = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<DaprComponentHealthTimeline?> secondCall = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int callCount = 0;
+
+        _ = _mockClient.GetHealthHistoryAsync(
+            Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Interlocked.Increment(ref callCount) == 1 ? firstCall.Task : secondCall.Task);
+
+        IRenderedComponent<DaprHealthHistory> cut = Render<DaprHealthHistory>();
+        cut.WaitForAssertion(() => callCount.ShouldBe(1), TimeSpan.FromSeconds(5));
+
+        // Start overlapping second request via range button
+        IRenderedComponent<Microsoft.FluentUI.AspNetCore.Components.FluentButton> sixHourBtn = cut
+            .FindComponents<Microsoft.FluentUI.AspNetCore.Components.FluentButton>()
+            .First(b => b.Markup.Contains("6 Hours"));
+        Task secondLoad = sixHourBtn.InvokeAsync(sixHourBtn.Instance.OnClick.InvokeAsync);
+        cut.WaitForAssertion(() => callCount.ShouldBe(2), TimeSpan.FromSeconds(5));
+
+        // Complete the newer second request with 200 OK data first
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        secondCall.SetResult(new DaprComponentHealthTimeline(
+            [new DaprHealthHistoryEntry("statestore", "state.redis", HealthStatus.Healthy, now.AddMinutes(-10))],
+            HasData: true));
+        await secondLoad;
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("Timeline Heatmap"), TimeSpan.FromSeconds(5));
+
+        // Now complete the stale first request with 501 — must be ignored!
+        firstCall.SetException(new AdminApiProblemException(
+            AdminDeferredOperationProblem.UnavailableDetail,
+            HttpStatusCode.NotImplemented,
+            AdminDeferredOperationProblem.DefaultTitle,
+            AdminDeferredOperationProblem.UnavailableDetail,
+            AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled,
+            problemType: AdminDeferredOperationProblem.TypeUri,
+            extensions: new Dictionary<string, object?> { ["capabilityId"] = DeferredCapabilityCatalog.HealthHistory }));
+
+        await Task.Delay(50);
+        cut.Render();
+        cut.Markup.ShouldContain("Timeline Heatmap");
+        cut.Markup.ShouldNotContain("deferred-operation-banner");
     }
 
     [Fact]

@@ -80,6 +80,7 @@ public class AdminHealthController(
     /// health history collection is disabled.
     /// </summary>
     [HttpGet("dapr/history")]
+    [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(DaprComponentHealthTimeline), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -91,6 +92,11 @@ public class AdminHealthController(
         [FromQuery] DateTimeOffset? to = null,
         [FromQuery] string? component = null,
         CancellationToken ct = default) {
+        if (!AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "from", null, out _)
+            || !AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "to", null, out _)) {
+            return AdminDeferredOperationResult.BadRequest(HttpContext, "Invalid time range", "Specify each time bound once or omit it.");
+        }
+
         DateTimeOffset effectiveFrom = from ?? DateTimeOffset.UtcNow.AddHours(-24);
         DateTimeOffset effectiveTo = to ?? DateTimeOffset.UtcNow;
 
@@ -108,7 +114,8 @@ public class AdminHealthController(
                 "Maximum queryable range is 7 days.");
         }
 
-        if (!AdminDeferredOperationResult.IsValidOptionalComponentName(component)) {
+        if (!AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "component", component, out string? rawComponent)
+            || !AdminDeferredOperationResult.IsValidOptionalComponentName(rawComponent)) {
             return AdminDeferredOperationResult.BadRequest(
                 HttpContext,
                 "Invalid component filter",
@@ -123,7 +130,7 @@ public class AdminHealthController(
 
         try {
             DaprComponentHealthTimeline timeline = await healthQueryService
-                .GetComponentHealthHistoryAsync(effectiveFrom, effectiveTo, component, ct)
+                .GetComponentHealthHistoryAsync(effectiveFrom, effectiveTo, rawComponent, ct)
                 .ConfigureAwait(false);
             return Ok(timeline);
         }

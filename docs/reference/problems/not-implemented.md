@@ -59,7 +59,7 @@ audit, or background-job side effects.
 ```http
 HTTP/1.1 501 Not Implemented
 Content-Type: application/problem+json
-X-Correlation-ID: 01J8Z9Y0X1W2V3U4T5S6R7Q8P9
+X-Correlation-ID: 01J8Z9Y0X1W2V3T4S5R6Q7P8N9
 
 {
     "type": "https://hexalith.io/problems/not-implemented",
@@ -67,7 +67,7 @@ X-Correlation-ID: 01J8Z9Y0X1W2V3U4T5S6R7Q8P9
     "status": 501,
     "detail": "Unavailable in this release.",
     "instance": "/api/v1/admin/backups/tenant-a",
-    "correlationId": "01J8Z9Y0X1W2V3U4T5S6R7Q8P9",
+    "correlationId": "01J8Z9Y0X1W2V3T4S5R6Q7P8N9",
     "reasonCode": "operation-deferred",
     "capabilityId": "backup-create",
     "trackingArtifact": "NFR15",
@@ -75,7 +75,9 @@ X-Correlation-ID: 01J8Z9Y0X1W2V3U4T5S6R7Q8P9
 }
 ```
 
-When DAPR health history collection is disabled (`AdminServer:HealthHistoryEnabled = false`),
+DAPR health history is platform-wide. The caller must supply `X-Hexalith-Scope: platform:eventstore-admin`
+and have the `admin:read` permission. A tenant selector or missing platform scope results in `403`
+before disclosure. When DAPR health history collection is disabled (`AdminServer:HealthHistoryEnabled = false`),
 `GET /api/v1/admin/health/dapr/history` returns the same contract with
 `"reasonCode": "health-history-disabled"` and `"capabilityId": "health-history"`.
 

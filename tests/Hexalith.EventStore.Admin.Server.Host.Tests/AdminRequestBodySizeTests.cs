@@ -18,6 +18,7 @@ using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Host.Middleware;
+using Hexalith.EventStore.Contracts.Identity;
 
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -69,8 +70,8 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
         using HttpResponseMessage response = await client.SendAsync(request);
 
         await AssertBoundaryResultAsync(response, rejected);
-        response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).Single().ShouldBe(correlationId);
         if (rejected) {
+            response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).Single().ShouldBe(correlationId);
             using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             problem.RootElement.GetProperty("correlationId").GetString().ShouldBe(correlationId);
             _ = await factory.StreamService.DidNotReceiveWithAnyArgs()
@@ -80,16 +81,37 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
         else if (import) {
             response.StatusCode.ShouldBe(HttpStatusCode.NotImplemented);
             response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
+            string responseCorrelation = response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).Single();
+            MessageIdGrammar.IsValid(responseCorrelation, 2).ShouldBeTrue();
             using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            problem.RootElement.GetProperty("correlationId").GetString().ShouldBe(responseCorrelation);
             problem.RootElement.GetProperty("detail").GetString().ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
             problem.RootElement.GetProperty("capabilityId").GetString().ShouldBe(DeferredCapabilityCatalog.StreamImport);
             _ = await factory.BackupCommandService.DidNotReceiveWithAnyArgs()
                 .ImportStreamAsync(default!, default!, default);
         }
         else {
+            response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).Single().ShouldBe(correlationId);
             _ = await factory.StreamService.Received(1).SandboxCommandAsync(
                 "tenant-a", "domain", "aggregate", Arg.Any<SandboxCommandRequest>(), Arg.Any<CancellationToken>());
         }
+    }
+
+    [Fact]
+    public async Task DeferredEndpoint_WithNonUlidDiagnosticCorrelationHeader_EmitsMatchingUlidInHeaderAndBody() {
+        using HttpClient client = CreateAdminClient();
+        using HttpRequestMessage request = new(HttpMethod.Post, "/api/v1/admin/backups/tenant-a");
+        _ = request.Headers.TryAddWithoutValidation(CorrelationIdMiddleware.HeaderName, "request-123");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.NotImplemented);
+        response.Content.Headers.ContentType!.MediaType.ShouldBe("application/problem+json");
+        string responseCorrelation = response.Headers.GetValues(CorrelationIdMiddleware.HeaderName).Single();
+        responseCorrelation.ShouldNotBe("request-123");
+        MessageIdGrammar.IsValid(responseCorrelation, 2).ShouldBeTrue();
+        using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        problem.RootElement.GetProperty("correlationId").GetString().ShouldBe(responseCorrelation);
     }
 
     [Fact]

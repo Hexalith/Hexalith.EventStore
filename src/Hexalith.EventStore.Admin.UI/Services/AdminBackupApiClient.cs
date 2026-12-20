@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 
@@ -5,6 +6,9 @@ using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+
+using Polly.CircuitBreaker;
+using Polly.Timeout;
 
 namespace Hexalith.EventStore.Admin.UI.Services;
 
@@ -15,10 +19,16 @@ namespace Hexalith.EventStore.Admin.UI.Services;
 public class AdminBackupApiClient(
     IHttpClientFactory httpClientFactory,
     ILogger<AdminBackupApiClient> logger) {
+    private static readonly JsonSerializerOptions HistoryJson = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+    };
+
     /// <summary>
-    /// Gets backup jobs, optionally filtered by tenant.
+    /// Gets backup jobs, scoped by tenant.
     /// </summary>
-    /// <param name="tenantId">Optional tenant filter.</param>
+    /// <param name="tenantId">Tenant identifier.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A list of backup jobs.</returns>
     public virtual async Task<IReadOnlyList<BackupJob>> GetBackupJobsAsync(
@@ -29,19 +39,34 @@ public class AdminBackupApiClient(
             ? "api/v1/admin/backups"
             : $"api/v1/admin/backups?tenantId={Uri.EscapeDataString(tenantId)}";
         try {
-            using HttpResponseMessage response = await client.GetAsync(url, ct).ConfigureAwait(false);
-            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct).ConfigureAwait(false);
-            IReadOnlyList<BackupJob>? result = await response.Content
-                .ReadFromJsonAsync<IReadOnlyList<BackupJob>>(ct)
+            using HttpRequestMessage request = new(HttpMethod.Get, url);
+            using CancellationTokenSource deadline = AdminProblemResponseParser.StartDeadline(client, ct);
+            using HttpResponseMessage response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
                 .ConfigureAwait(false);
-            return result ?? [];
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, deadline.Token).ConfigureAwait(false);
+            IReadOnlyList<BackupJob>? result = await response.Content.ReadFromJsonAsync<IReadOnlyList<BackupJob>>(HistoryJson, deadline.Token)
+                .ConfigureAwait(false);
+            if (result is null || result.Any(job => job is null || string.IsNullOrWhiteSpace(job.BackupId) || !Enum.IsDefined(job.Status))) {
+                throw new JsonException("Admin API returned invalid backup job history.");
+            }
+
+            return result;
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
-            logger.LogWarning(ex, "Request timed out fetching backup jobs from {Url}", url);
+        catch (TimeoutRejectedException ex) {
+            logger.LogWarning("Request timed out fetching backup jobs.");
             throw new TimeoutException("The request to load backup jobs timed out.", ex);
         }
-        catch (HttpRequestException ex) {
-            logger.LogError(ex, "Failed to fetch backup jobs from {Url}", url);
+        catch (BrokenCircuitException ex) {
+            logger.LogWarning("Circuit breaker open fetching backup jobs.");
+            throw new ServiceUnavailableException("Unable to load backup jobs.", ex);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning("Request timed out fetching backup jobs.");
+            throw new TimeoutException("The request to load backup jobs timed out.", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException) {
+            logger.LogError("Failed to fetch backup jobs.");
             throw new ServiceUnavailableException("Unable to load backup jobs.", ex);
         }
     }
@@ -82,13 +107,17 @@ public class AdminBackupApiClient(
     /// Rejects spoofed success responses while the capability remains deferred in <see cref="DeferredCapabilityCatalog"/>.
     /// </summary>
     /// <param name="backupId">The backup identifier.</param>
+    /// <param name="tenantId">The explicit tenant identifier.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The operation result when the capability is promoted.</returns>
     public virtual async Task<AdminOperationResult?> ValidateBackupAsync(
         string backupId,
+        string? tenantId = null,
         CancellationToken ct = default) {
         HttpClient client = httpClientFactory.CreateClient("AdminApi");
-        string url = $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate";
+        string url = string.IsNullOrWhiteSpace(tenantId)
+            ? $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate"
+            : $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate?tenantId={Uri.EscapeDataString(tenantId)}";
         return await PostDeferredOperationAsync(
             client,
             url,
@@ -105,16 +134,22 @@ public class AdminBackupApiClient(
     /// <param name="backupId">The backup identifier.</param>
     /// <param name="pointInTime">Optional point-in-time cutoff.</param>
     /// <param name="dryRun">Whether to validate without applying.</param>
+    /// <param name="tenantId">The explicit tenant identifier.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The operation result when the capability is promoted.</returns>
     public virtual async Task<AdminOperationResult?> TriggerRestoreAsync(
         string backupId,
         DateTimeOffset? pointInTime = null,
         bool dryRun = false,
+        string? tenantId = null,
         CancellationToken ct = default) {
         HttpClient client = httpClientFactory.CreateClient("AdminApi");
         StringBuilder urlBuilder = new();
         _ = urlBuilder.Append($"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/restore?dryRun={dryRun}");
+        if (!string.IsNullOrWhiteSpace(tenantId)) {
+            _ = urlBuilder.Append($"&tenantId={Uri.EscapeDataString(tenantId)}");
+        }
+
         if (pointInTime.HasValue) {
             _ = urlBuilder.Append($"&pointInTime={Uri.EscapeDataString(pointInTime.Value.ToString("o"))}");
         }
@@ -141,18 +176,31 @@ public class AdminBackupApiClient(
         HttpClient client = httpClientFactory.CreateClient("AdminApi");
         const string url = "api/v1/admin/backups/export-stream";
         try {
-            using HttpResponseMessage response = await client.PostAsJsonAsync(url, request, ct).ConfigureAwait(false);
-            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct, allowAccepted: true).ConfigureAwait(false);
-            return await response.Content
-                .ReadFromJsonAsync<StreamExportResult>(ct)
+            using HttpRequestMessage httpRequest = new(HttpMethod.Post, url) {
+                Content = JsonContent.Create(request),
+            };
+            using CancellationTokenSource deadline = AdminProblemResponseParser.StartDeadline(client, ct);
+            using HttpResponseMessage response = await client
+                .SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                .ConfigureAwait(false);
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, deadline.Token).ConfigureAwait(false);
+            return await response.Content.ReadFromJsonAsync<StreamExportResult>(deadline.Token)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
-            logger.LogWarning(ex, "Request timed out exporting stream at {Url}", url);
+        catch (TimeoutRejectedException ex) {
+            logger.LogWarning("Request timed out exporting stream.");
             throw new TimeoutException("The stream export request timed out.", ex);
         }
-        catch (HttpRequestException ex) {
-            logger.LogError(ex, "Failed to export stream at {Url}", url);
+        catch (BrokenCircuitException ex) {
+            logger.LogWarning("Circuit breaker open exporting stream.");
+            throw new ServiceUnavailableException("Unable to export stream.", ex);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning("Request timed out exporting stream.");
+            throw new TimeoutException("The stream export request timed out.", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException) {
+            logger.LogError("Failed to export stream.");
             throw new ServiceUnavailableException("Unable to export stream.", ex);
         }
     }
@@ -189,10 +237,15 @@ public class AdminBackupApiClient(
         string unavailableMessage,
         CancellationToken ct) {
         try {
-            using HttpResponseMessage response = await client.PostAsync(url, content, ct).ConfigureAwait(false);
-            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct, allowAccepted: true).ConfigureAwait(false);
-            AdminOperationResult? result = await response.Content
-                .ReadFromJsonAsync<AdminOperationResult>(ct)
+            using HttpRequestMessage request = new(HttpMethod.Post, url) {
+                Content = content,
+            };
+            using CancellationTokenSource deadline = AdminProblemResponseParser.StartDeadline(client, ct);
+            using HttpResponseMessage response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                .ConfigureAwait(false);
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, deadline.Token, allowAccepted: true).ConfigureAwait(false);
+            AdminOperationResult? result = await response.Content.ReadFromJsonAsync<AdminOperationResult>(deadline.Token)
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(capabilityId)) {
@@ -202,12 +255,20 @@ public class AdminBackupApiClient(
 
             return result;
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
-            logger.LogWarning(ex, "Request timed out calling {Url}", url);
+        catch (TimeoutRejectedException ex) {
+            logger.LogWarning("Request timed out calling {Operation}", capabilityId);
             throw new TimeoutException("The admin API request timed out.", ex);
         }
-        catch (HttpRequestException ex) {
-            logger.LogError(ex, "Failed calling {Url}", url);
+        catch (BrokenCircuitException ex) {
+            logger.LogWarning("Circuit breaker open calling {Operation}", capabilityId);
+            throw new ServiceUnavailableException(unavailableMessage, ex);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning("Request timed out calling {Operation}", capabilityId);
+            throw new TimeoutException("The admin API request timed out.", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException) {
+            logger.LogError("Failed calling {Operation}", capabilityId);
             throw new ServiceUnavailableException(unavailableMessage, ex);
         }
     }

@@ -69,9 +69,7 @@ public static class BackupImportStreamCommand {
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.StreamImport)) {
-                DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.StreamImport);
-                Console.Error.WriteLine(AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
-                return ExitCodes.Error;
+                return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.StreamImport);
             }
 
             Console.Error.WriteLine($"Stream imported. Operation ID: {result.OperationId}");
@@ -86,6 +84,9 @@ public static class BackupImportStreamCommand {
 
             int writeResult = writer.Write(output);
             return writeResult != ExitCodes.Success ? writeResult : ExitCodes.Success;
+        }
+        catch (AdminApiException ex) when (ex.HttpStatusCode == AdminDeferredOperationProblem.StatusCode) {
+            return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.StreamImport);
         }
         catch (AdminApiException ex) {
             Console.Error.WriteLine(ex.Message);

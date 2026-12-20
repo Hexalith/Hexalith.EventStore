@@ -12,6 +12,8 @@
 @implements IAsyncDisposable
 
 @inject AdminBackupApiClient BackupApi
+@inject AdminTenantOptionsProvider TenantOptionsProvider
+@inject AdminUserContext UserContext
 @inject NavigationManager NavigationManager
 @inject INotificationService ToastService
 @inject IJSRuntime JSRuntime
@@ -39,12 +41,12 @@
     </div>
 </div>
 
-@* Deferred capability notice (read-only) *@
+@* Deferred capability notice (read-only, role-aware summary) *@
 <DeferredOperationBanner Title="@Text["DeferredBackupsBannerTitle"]"
                          CapabilityId="@_backupCreateEntry.CapabilityId"
                          TrackingArtifact="@_backupCreateEntry.TrackingArtifact"
                          TrackingStory="@_backupCreateEntry.TrackingStory"
-                         Summary="@Text["DeferredBackupsBannerSummary"]" />
+                         Summary="@(_isAdmin ? Text["DeferredBackupsBannerSummary"] : Text["DeferredBackupsReadOnlyBannerSummary"])" />
 
 @* Error state *@
 <IssueBanner Visible="@_apiUnavailable"
@@ -53,70 +55,92 @@
              ActionLabel="Retry"
              OnAction="LoadDataAsync" />
 
-@* Tenant filter *@
-<div class="storage-filter-bar">
-    <FluentTextInput @bind-Value="_tenantFilterInput"
-                     @bind-Value:after="OnTenantFilterChanged"
-                     Placeholder="Filter by tenant ID..."
-                     aria-label="Filter by tenant ID"
-                     style="min-width: 280px;" />
+@* Tenant selector (explicit canonical tenant scope required by Admin.Server) *@
+<div class="storage-filter-bar" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 16px;">
+    <FluentSelect TOption="string" TValue="string"
+                  Value="@(_selectedTenantId ?? string.Empty)"
+                  ValueChanged="OnTenantSelectedAsync"
+                  aria-label="Select tenant"
+                  Style="min-width: 240px;">
+        <FluentOption TValue="string" Value="@string.Empty">Select a tenant...</FluentOption>
+        @foreach (TenantOption tenant in _tenantOptions)
+        {
+            <FluentOption TValue="string" Value="@tenant.TenantId">@tenant.DisplayName</FluentOption>
+        }
+    </FluentSelect>
 </div>
 
-@* Summary stat cards *@
-<FluentGrid Spacing="3" style="margin-bottom: 16px;">
-    @if (_isLoading)
-    {
-        <FluentGridItem xs="6" sm="6" md="3">
-            <SkeletonCard />
-        </FluentGridItem>
-        <FluentGridItem xs="6" sm="6" md="3">
-            <SkeletonCard />
-        </FluentGridItem>
-        <FluentGridItem xs="6" sm="6" md="3">
-            <SkeletonCard />
-        </FluentGridItem>
-        <FluentGridItem xs="6" sm="6" md="3">
-            <SkeletonCard />
-        </FluentGridItem>
-    }
-    else
-    {
-        <FluentGridItem xs="6" sm="6" md="3">
-            <StatCard Label="Active Backups"
-                      Value="@ActiveBackupCount.ToString("N0")"
-                      Severity="@(ActiveBackupCount > 0 ? "warning" : "neutral")"
-                      Title="Backups with Pending or Running status" />
-        </FluentGridItem>
-        <FluentGridItem xs="6" sm="6" md="3">
-            <StatCard Label="Completed (30d)"
-                      Value="@CompletedLast30Days.ToString("N0")"
-                      Severity="neutral"
-                      Title="Completed backups in the last 30 days" />
-        </FluentGridItem>
-        <FluentGridItem xs="6" sm="6" md="3">
-            <StatCard Label="Total Backup Size"
-                      Value="@FormatTotalBackupSize()"
-                      Severity="neutral"
-                      Title="Sum of all completed backup sizes" />
-        </FluentGridItem>
-        <FluentGridItem xs="6" sm="6" md="3">
-            <StatCard Label="Last Successful"
-                      Value="@FormatLastSuccessful()"
-                      Severity="neutral"
-                      Title="Time since last completed backup" />
-        </FluentGridItem>
-    }
-</FluentGrid>
+@if (!string.IsNullOrEmpty(_tenantsDiagnostic))
+{
+    <div role="status" aria-live="polite" data-testid="tenant-options-diagnostic"
+         style="font-size: 12px; color: var(--colorNeutralForeground3); margin-bottom: 12px;">
+        @_tenantsDiagnostic
+    </div>
+}
+
+@* Summary stat cards — rendered only while loading or when fresh tenant-scoped history loaded *@
+@if (_isLoading || (_hasLoadedSuccessfully && !_apiUnavailable))
+{
+    <FluentGrid Spacing="3" style="margin-bottom: 16px;">
+        @if (_isLoading)
+        {
+            <FluentGridItem xs="6" sm="6" md="3">
+                <SkeletonCard />
+            </FluentGridItem>
+            <FluentGridItem xs="6" sm="6" md="3">
+                <SkeletonCard />
+            </FluentGridItem>
+            <FluentGridItem xs="6" sm="6" md="3">
+                <SkeletonCard />
+            </FluentGridItem>
+            <FluentGridItem xs="6" sm="6" md="3">
+                <SkeletonCard />
+            </FluentGridItem>
+        }
+        else
+        {
+            <FluentGridItem xs="6" sm="6" md="3">
+                <StatCard Label="Active Backups"
+                          Value="@ActiveBackupCount.ToString("N0")"
+                          Severity="@(ActiveBackupCount > 0 ? "warning" : "neutral")"
+                          Title="Backups with Pending or Running status" />
+            </FluentGridItem>
+            <FluentGridItem xs="6" sm="6" md="3">
+                <StatCard Label="Completed (30d)"
+                          Value="@CompletedLast30Days.ToString("N0")"
+                          Severity="neutral"
+                          Title="Completed backups in the last 30 days" />
+            </FluentGridItem>
+            <FluentGridItem xs="6" sm="6" md="3">
+                <StatCard Label="Total Backup Size"
+                          Value="@FormatTotalBackupSize()"
+                          Severity="neutral"
+                          Title="Sum of all completed backup sizes" />
+            </FluentGridItem>
+            <FluentGridItem xs="6" sm="6" md="3">
+                <StatCard Label="Last Successful"
+                          Value="@FormatLastSuccessful()"
+                          Severity="neutral"
+                          Title="Time since last completed backup" />
+            </FluentGridItem>
+        }
+    </FluentGrid>
+}
 
 @* Read-only backup job history grid *@
-@if (!_isLoading)
+@if (!_isLoading && !_apiUnavailable)
 {
-    @if (_filteredJobs.Count == 0 && !_apiUnavailable)
+    @if (string.IsNullOrEmpty(_selectedTenantId))
+    {
+        <EmptyState Title="Select a tenant"
+                    Description="@Text["BackupsSelectTenantPrompt"]" />
+    }
+    else if (_hasLoadedSuccessfully && _filteredJobs.Count == 0)
     {
         <EmptyState Title="No backups"
                     Description="@Text["BackupsEmptyDescription"]" />
     }
-    else if (_filteredJobs.Count > 0)
+    else if (_hasLoadedSuccessfully && _filteredJobs.Count > 0)
     {
         <FluentDataGrid Items="@_filteredJobs.AsQueryable()" TGridItem="BackupJob"
                         Style="width: 100%; margin-bottom: 24px;"
@@ -172,10 +196,10 @@
         </FluentDataGrid>
 
         @* Expanded error detail for failed job *@
-        @if (_expandedJob is not null && _expandedJob.Status == BackupJobStatus.Failed && _expandedJob.ErrorMessage is not null)
+        @if (_expandedJob is not null && _expandedJob.Status == BackupJobStatus.Failed)
         {
             <FluentCard Class="backup-error-detail" aria-label="Error details">
-                <pre style="margin: 0; white-space: pre-wrap;">@_expandedJob.ErrorMessage</pre>
+                <FluentText>Backup failed. Check the service logs for details.</FluentText>
             </FluentCard>
         }
     }
@@ -184,7 +208,7 @@
 @* Export Stream Dialog (implemented bounded export) *@
 @if (_showExportDialog)
 {
-    <FluentDialog @ref="_exportDialog" Modal="true"
+    <FluentDialog @ref="_exportDialog" Modal="true" OnStateChange="OnExportDialogStateChangedAsync"
                   aria-label="Export Stream"
                   Style="min-width: 400px; max-width: 500px;">
         <FluentDialogBody>
@@ -194,18 +218,22 @@
             <ChildContent>
                 <FluentTextInput @bind-Value="_exportTenantId"
                                  Label="Tenant ID" Required="true"
+                                 Disabled="@_isOperating"
                                  Style="width: 100%; margin-bottom: 12px;"
                                  aria-label="Tenant ID" />
                 <FluentTextInput @bind-Value="_exportDomain"
                                  Label="Domain" Required="true"
+                                 Disabled="@_isOperating"
                                  Style="width: 100%; margin-bottom: 12px;"
                                  aria-label="Domain" />
                 <FluentTextInput @bind-Value="_exportAggregateId"
                                  Label="Aggregate ID" Required="true"
+                                 Disabled="@_isOperating"
                                  Style="width: 100%; margin-bottom: 12px;"
                                  aria-label="Aggregate ID" />
                 <FluentSelect TOption="string" TValue="string" @bind-Value="_exportFormat"
                               Label="Format"
+                              Disabled="@_isOperating"
                               Style="width: 100%; margin-bottom: 12px;"
                               aria-label="Export format">
                     <FluentOption TValue="string" Value="@("JSON")">JSON</FluentOption>
@@ -238,15 +266,19 @@
 
     private IReadOnlyList<BackupJob>? _jobs;
     private IReadOnlyList<BackupJob> _filteredJobs = [];
+    private IReadOnlyList<TenantOption> _tenantOptions = [];
+    private string? _tenantsDiagnostic;
+    private string? _selectedTenantId;
+    private bool _isAdmin;
     private bool _isLoading = true;
+    private bool _hasLoadedSuccessfully;
     private bool _apiUnavailable;
     private bool _disposed;
     private string _apiErrorMessage = "The admin backend service may be unavailable. Check DAPR sidecar connectivity.";
-    private string? _tenantFilter;
-    private string? _tenantFilterInput;
-    private Timer? _debounceTimer;
     private CancellationTokenSource? _loadCts;
+    private int _loadGeneration;
     private CancellationTokenSource? _operationCts;
+    private int _exportGeneration;
     private bool _isOperating;
     private BackupJob? _expandedJob;
 
@@ -263,8 +295,6 @@
     private void UpdateFilteredJobs()
     {
         _filteredJobs = _jobs?
-            .Where(j => string.IsNullOrEmpty(_tenantFilter)
-                || j.TenantId.StartsWith(_tenantFilter, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(j => j.CreatedAtUtc)
             .ToList() ?? [];
     }
@@ -277,15 +307,32 @@
             && j.CreatedAtUtc >= DateTimeOffset.UtcNow.AddDays(-30));
 
     private bool CanExport =>
-        !string.IsNullOrWhiteSpace(_exportTenantId)
+        Hexalith.EventStore.Contracts.Identity.TenantCanonicalizer.TryCanonicalize(_exportTenantId, out _)
         && !string.IsNullOrWhiteSpace(_exportDomain)
         && !string.IsNullOrWhiteSpace(_exportAggregateId);
 
     protected override async Task OnInitializedAsync()
     {
-        ReadUrlParameters();
-        _tenantFilterInput = _tenantFilter;
-        await LoadDataAsync();
+        _isAdmin = await UserContext.HasMinimumRoleAsync(AdminRole.Admin).ConfigureAwait(false);
+        await LoadTenantOptionsAsync().ConfigureAwait(false);
+    }
+
+    [SupplyParameterFromQuery(Name = "tenant")]
+    private string[]? RequestedTenants { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tenantId")]
+    private string[]? ConflictingTenants { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string? scope = RequestedTenants is [string tenant] && ConflictingTenants is not { Length: > 0 }
+            ? HistoryTenantSelection.Resolve(tenant, _tenantOptions)
+            : null;
+        if (_isLoading || _selectedTenantId != scope)
+        {
+            _selectedTenantId = scope;
+            await LoadDataAsync();
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -297,21 +344,62 @@
         }
     }
 
+    private async Task LoadTenantOptionsAsync()
+    {
+        TenantOptionsResult result = await TenantOptionsProvider.GetTenantOptionsAsync().ConfigureAwait(false);
+        _tenantOptions = await UserContext.GetHistoryTenantOptionsAsync(result).ConfigureAwait(false);
+        _tenantsDiagnostic = _tenantOptions.Count > 0 && result.Status is TenantOptionsLoadStatus.Empty or TenantOptionsLoadStatus.Forbidden
+            ? null
+            : result.Diagnostic;
+    }
+
     private async Task LoadDataAsync()
     {
+        int generation = Interlocked.Increment(ref _loadGeneration);
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = new CancellationTokenSource();
         CancellationToken ct = _loadCts.Token;
 
-        _isLoading = _jobs is null;
+        if (string.IsNullOrWhiteSpace(_selectedTenantId))
+        {
+            _jobs = null;
+            _filteredJobs = [];
+            _expandedJob = null;
+            _hasLoadedSuccessfully = false;
+            _apiUnavailable = false;
+            _isLoading = false;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        _jobs = null;
+        _filteredJobs = [];
+        _expandedJob = null;
+        _hasLoadedSuccessfully = false;
+        _isLoading = true;
+        _apiUnavailable = false;
+        await InvokeAsync(StateHasChanged);
+
         try
         {
             IReadOnlyList<BackupJob> result = await BackupApi
-                .GetBackupJobsAsync(null, ct)
+                .GetBackupJobsAsync(_selectedTenantId, ct)
                 .ConfigureAwait(false);
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            if (result is null || result.Any(job => job is null || job.TenantId != _selectedTenantId))
+            {
+                ClearJobsOnError("Job history did not match the selected tenant.");
+                return;
+            }
+
             _jobs = result;
             UpdateFilteredJobs();
+            _hasLoadedSuccessfully = true;
             _apiUnavailable = false;
             _apiErrorMessage = "The admin backend service may be unavailable. Check DAPR sidecar connectivity.";
         }
@@ -321,44 +409,85 @@
         }
         catch (UnauthorizedAccessException)
         {
-            _apiUnavailable = true;
-            _apiErrorMessage = "Authentication required. Please sign in again.";
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            ClearJobsOnError("Authentication required. Please sign in again.");
         }
         catch (ForbiddenAccessException)
         {
-            _apiUnavailable = true;
-            _apiErrorMessage = "Access denied. Insufficient permissions to view backup jobs.";
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            ClearJobsOnError("Access denied. Insufficient permissions to view backup jobs.");
         }
-        catch (AdminApiProblemException ex)
+        catch (AdminApiProblemException)
         {
-            _apiUnavailable = true;
-            _apiErrorMessage = ex.Detail ?? ex.Message;
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            ClearJobsOnError("The job history request was rejected.");
         }
         catch (TimeoutException)
         {
-            _apiUnavailable = true;
-            _apiErrorMessage = "The request to load backup jobs timed out.";
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            ClearJobsOnError("The request to load backup jobs timed out.");
         }
         catch (JsonException)
         {
-            _apiUnavailable = true;
-            _apiErrorMessage = "Backup jobs response could not be read.";
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            ClearJobsOnError("Backup jobs response could not be read.");
         }
         catch (HttpRequestException ex)
         {
-            _apiUnavailable = true;
-            _apiErrorMessage = $"Unable to load backup jobs ({(int?)ex.StatusCode ?? 0}).";
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            ClearJobsOnError($"Unable to load backup jobs ({(int?)ex.StatusCode ?? 0}).");
         }
         catch (ServiceUnavailableException)
         {
-            _apiUnavailable = true;
-            _apiErrorMessage = "The admin backend service may be unavailable. Check DAPR sidecar connectivity.";
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            ClearJobsOnError("The admin backend service may be unavailable. Check DAPR sidecar connectivity.");
         }
         finally
         {
-            _isLoading = false;
-            await InvokeAsync(StateHasChanged);
+            if (generation == _loadGeneration && !_disposed)
+            {
+                _isLoading = false;
+                await InvokeAsync(StateHasChanged);
+            }
         }
+    }
+
+    private void ClearJobsOnError(string message)
+    {
+        _jobs = null;
+        _filteredJobs = [];
+        _expandedJob = null;
+        _hasLoadedSuccessfully = false;
+        _apiUnavailable = true;
+        _apiErrorMessage = message;
     }
 
     private async Task OnManualRefresh()
@@ -366,49 +495,20 @@
         await LoadDataAsync();
     }
 
-    private void OnTenantFilterChanged()
+    private async Task OnTenantSelectedAsync(string? tenantId)
     {
-        _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-        _debounceTimer?.Dispose();
-        _debounceTimer = new Timer(OnDebounceElapsed, null, 300, Timeout.Infinite);
-    }
-
-    private void OnDebounceElapsed(object? state)
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _ = InvokeAsync(() =>
-        {
-            if (_disposed)
-            {
-                return;
-            }
-
-            _tenantFilter = string.IsNullOrWhiteSpace(_tenantFilterInput)
-                ? null
-                : _tenantFilterInput.Trim();
-            UpdateFilteredJobs();
-            UpdateUrl();
-            StateHasChanged();
-        });
-    }
-
-    private void ReadUrlParameters()
-    {
-        Uri uri = NavigationManager.ToAbsoluteUri(NavigationManager.Uri);
-        System.Collections.Specialized.NameValueCollection query = System.Web.HttpUtility.ParseQueryString(uri.Query);
-        _tenantFilter = query["tenant"];
+        _selectedTenantId = HistoryTenantSelection.Resolve(tenantId, _tenantOptions);
+        _expandedJob = null;
+        UpdateUrl();
+        await LoadDataAsync();
     }
 
     private void UpdateUrl()
     {
         List<string> queryParams = [];
-        if (!string.IsNullOrEmpty(_tenantFilter))
+        if (!string.IsNullOrEmpty(_selectedTenantId))
         {
-            queryParams.Add($"tenant={Uri.EscapeDataString(_tenantFilter)}");
+            queryParams.Add($"tenant={Uri.EscapeDataString(_selectedTenantId)}");
         }
 
         string url = queryParams.Count > 0 ? $"/backups?{string.Join('&', queryParams)}" : "/backups";
@@ -504,7 +604,9 @@
             return;
         }
 
-        _exportTenantId = string.Empty;
+        _ = Interlocked.Increment(ref _exportGeneration);
+        _isOperating = false;
+        _exportTenantId = _selectedTenantId ?? string.Empty;
         _exportDomain = string.Empty;
         _exportAggregateId = string.Empty;
         _exportFormat = "JSON";
@@ -513,14 +615,33 @@
         _pendingShowExport = true;
     }
 
-    private async Task CloseExportDialogAsync()
+    private Task OnExportDialogStateChangedAsync(DialogEventArgs args)
+        => args.State is DialogState.Closing or DialogState.Closed
+            ? EndExportAsync(hideDialog: false)
+            : Task.CompletedTask;
+
+    private Task CloseExportDialogAsync() => EndExportAsync(hideDialog: true);
+
+    private async Task EndExportAsync(bool hideDialog)
     {
-        if (_exportDialog is not null)
+        if (!_showExportDialog)
+        {
+            return;
+        }
+
+        _showExportDialog = false;
+        _pendingShowExport = false;
+        _ = Interlocked.Increment(ref _exportGeneration);
+        _operationCts?.Cancel();
+        _operationCts?.Dispose();
+        _operationCts = null;
+        _isOperating = false;
+
+        if (hideDialog && _exportDialog is not null)
         {
             await _exportDialog.HideAsync().ConfigureAwait(false);
         }
 
-        _showExportDialog = false;
         string? focusId = _exportInitiatorId;
         _exportInitiatorId = null;
         await InvokeAsync(StateHasChanged).ConfigureAwait(false);
@@ -529,67 +650,107 @@
 
     private async Task OnExportConfirm()
     {
+        if (!Hexalith.EventStore.Contracts.Identity.TenantCanonicalizer.TryCanonicalize(_exportTenantId, out string tenantId)
+            || !CanExport || !_showExportDialog || _isOperating)
+        {
+            return;
+        }
+
+        int exportGeneration = _exportGeneration;
         _isOperating = true;
         _operationCts?.Cancel();
         _operationCts?.Dispose();
         _operationCts = new CancellationTokenSource();
+        CancellationToken exportToken = _operationCts.Token;
+
         try
         {
             StreamExportResult? result = await BackupApi.ExportStreamAsync(
                 new StreamExportRequest(
-                    _exportTenantId!.Trim(),
+                    tenantId,
                     _exportDomain!.Trim(),
                     _exportAggregateId!.Trim(),
                     _exportFormat),
-                _operationCts.Token);
+                exportToken);
+
+            if (exportToken.IsCancellationRequested || !_showExportDialog || exportGeneration != _exportGeneration || _disposed)
+            {
+                return;
+            }
 
             if (result?.Success == true
                 && !string.IsNullOrWhiteSpace(result.Content)
                 && !string.IsNullOrWhiteSpace(result.FileName))
             {
                 await JSRuntime.InvokeVoidAsync("blazorDownloadFile", result.FileName, result.Content);
+                if (exportToken.IsCancellationRequested || !_showExportDialog || exportGeneration != _exportGeneration || _disposed)
+                {
+                    return;
+                }
+
                 await ShowSuccessToastBestEffortAsync($"Exported {result.EventCount:N0} events.");
                 await CloseExportDialogAsync().ConfigureAwait(false);
             }
             else
             {
-                await ShowErrorToastBestEffortAsync(result?.ErrorMessage ?? "Stream export failed.");
+                await ShowErrorToastBestEffortAsync("Stream export failed.");
             }
-        }
-        catch (AdminApiProblemException ex)
-        {
-            await ShowErrorToastBestEffortAsync(ex.Detail ?? ex.Message);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            await ShowErrorToastBestEffortAsync("Authentication required. Please sign in again.");
-            await CloseExportDialogAsync().ConfigureAwait(false);
-        }
-        catch (ForbiddenAccessException)
-        {
-            await ShowErrorToastBestEffortAsync("Access denied. Administrator permission is required.");
-            await CloseExportDialogAsync().ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            await ShowErrorToastBestEffortAsync("Stream export request timed out.");
-        }
-        catch (JsonException)
-        {
-            await ShowErrorToastBestEffortAsync("Stream export response could not be read.");
-        }
-        catch (ServiceUnavailableException)
-        {
-            await ShowErrorToastBestEffortAsync("Admin service unavailable. Try again later.");
         }
         catch (OperationCanceledException)
         {
             // Silently handle cancellation
         }
+        catch (AdminApiProblemException)
+        {
+            if (exportGeneration == _exportGeneration && !_disposed)
+            {
+                await ShowErrorToastBestEffortAsync("The stream export request was rejected.");
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (exportGeneration == _exportGeneration && !_disposed)
+            {
+                await ShowErrorToastBestEffortAsync("Authentication required. Please sign in again.");
+                await CloseExportDialogAsync().ConfigureAwait(false);
+            }
+        }
+        catch (ForbiddenAccessException)
+        {
+            if (exportGeneration == _exportGeneration && !_disposed)
+            {
+                await ShowErrorToastBestEffortAsync("Access denied. Administrator permission is required.");
+                await CloseExportDialogAsync().ConfigureAwait(false);
+            }
+        }
+        catch (TimeoutException)
+        {
+            if (exportGeneration == _exportGeneration && !_disposed)
+            {
+                await ShowErrorToastBestEffortAsync("Stream export request timed out.");
+            }
+        }
+        catch (JsonException)
+        {
+            if (exportGeneration == _exportGeneration && !_disposed)
+            {
+                await ShowErrorToastBestEffortAsync("Stream export response could not be read.");
+            }
+        }
+        catch (ServiceUnavailableException)
+        {
+            if (exportGeneration == _exportGeneration && !_disposed)
+            {
+                await ShowErrorToastBestEffortAsync("Admin service unavailable. Try again later.");
+            }
+        }
         finally
         {
-            _isOperating = false;
-            await InvokeAsync(StateHasChanged);
+            if (exportGeneration == _exportGeneration && !_disposed)
+            {
+                _isOperating = false;
+                await InvokeAsync(StateHasChanged);
+            }
         }
     }
 
@@ -617,16 +778,13 @@
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         _disposed = true;
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _operationCts?.Cancel();
         _operationCts?.Dispose();
-        if (_debounceTimer is not null)
-        {
-            await _debounceTimer.DisposeAsync();
-        }
+        return ValueTask.CompletedTask;
     }
 }

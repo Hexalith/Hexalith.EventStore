@@ -43,8 +43,7 @@ public sealed class AdminApiProblemException(
     public IReadOnlyDictionary<string, object?> Extensions { get; } = extensions ?? new Dictionary<string, object?>();
 
     /// <summary>Gets a value indicating whether the response represents an unimplemented or deferred operation (HTTP 501).</summary>
-    public bool IsNotImplemented => StatusCode == HttpStatusCode.NotImplemented
-        || string.Equals(ProblemType, AdminDeferredOperationProblem.TypeUri, StringComparison.Ordinal);
+    public bool IsNotImplemented => StatusCode == HttpStatusCode.NotImplemented;
 
     /// <summary>Gets the deferred capability identifier extension, when supplied.</summary>
     public string? CapabilityId => GetExtensionString(AdminDeferredOperationProblem.ExtensionCapabilityId);

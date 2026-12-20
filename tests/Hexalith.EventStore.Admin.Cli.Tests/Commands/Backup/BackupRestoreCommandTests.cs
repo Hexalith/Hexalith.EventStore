@@ -32,13 +32,14 @@ public class BackupRestoreCommandTests {
         AdminOperationResult result = new(true, "op-1", "Restore initiated", null);
         (AdminApiClient client, _) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
+        TextWriter originalError = Console.Error;
         StringWriter stderr = new();
         Console.SetError(stderr);
 
         try {
             int exitCode;
             using (client) {
-                exitCode = await BackupRestoreCommand.ExecuteAsync(client, options, "bkp-abc123", null, false, CancellationToken.None);
+                exitCode = await BackupRestoreCommand.ExecuteAsync(client, options, "bkp-abc123", null, false, "tenant-a", CancellationToken.None);
             }
 
             exitCode.ShouldBe(ExitCodes.Error);
@@ -46,7 +47,7 @@ public class BackupRestoreCommandTests {
             stderr.ToString().ShouldNotContain("Restore initiated.");
         }
         finally {
-            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetError(originalError);
         }
     }
 
@@ -58,12 +59,13 @@ public class BackupRestoreCommandTests {
         DateTimeOffset pointInTime = new(2026, 3, 20, 10, 0, 0, TimeSpan.Zero);
 
         using (client) {
-            int exitCode = await BackupRestoreCommand.ExecuteAsync(client, options, "bkp-abc123", pointInTime, true, CancellationToken.None);
+            int exitCode = await BackupRestoreCommand.ExecuteAsync(client, options, "bkp-abc123", pointInTime, true, "tenant-a", CancellationToken.None);
             exitCode.ShouldBe(ExitCodes.Error);
         }
 
         _ = handler.LastRequest.ShouldNotBeNull();
         string requestUri = handler.LastRequest.RequestUri!.AbsoluteUri;
+        requestUri.ShouldContain("tenantId=tenant-a");
         requestUri.ShouldContain("dryRun=true");
         requestUri.ShouldContain("pointInTime=");
         requestUri.ShouldContain("2026");

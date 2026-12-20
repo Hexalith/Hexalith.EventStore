@@ -41,7 +41,10 @@ public class CorrelationIdMiddleware(RequestDelegate next)
         // validated caller correlation at the final response boundary, including safe errors.
         context.Response.OnStarting(() =>
         {
-            context.Response.Headers[HeaderName] = correlationId;
+            string effectiveCorrelationId = context.Items[HttpContextKey] is string current && IsValidIdentifier(current)
+                ? current
+                : correlationId;
+            context.Response.Headers[HeaderName] = effectiveCorrelationId;
             return Task.CompletedTask;
         });
 

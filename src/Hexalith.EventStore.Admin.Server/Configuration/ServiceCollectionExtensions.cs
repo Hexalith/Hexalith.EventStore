@@ -3,11 +3,13 @@ using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Controllers;
 using Hexalith.EventStore.Admin.Server.OpenApi;
 using Hexalith.EventStore.Admin.Server.Services;
+using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -79,16 +81,35 @@ public static class ServiceCollectionExtensions {
         // 5. OpenAPI document generation (Story 14-5)
         _ = services.AddAdminOpenApi();
 
-        // 6. Support-safe model-validation errors (no caller-input echoing, ULID correlationId)
-        _ = services.PostConfigure<ApiBehaviorOptions>(options =>
-            options.InvalidModelStateResponseFactory = context =>
-                AdminDeferredOperationResult.BadRequest(
-                    context.HttpContext,
-                    "Invalid Request",
-                    "One or more request parameters are invalid."));
+        // 6. Support-safe model-validation errors scoped to deferred Admin boundary actions
+        // (no caller-input echoing, ULID correlationId) while preserving the host factory elsewhere.
+        _ = services.PostConfigure<ApiBehaviorOptions>(options => {
+            Func<ActionContext, IActionResult>? previousFactory = options.InvalidModelStateResponseFactory;
+            options.InvalidModelStateResponseFactory = context => {
+                if (IsDeferredBoundaryAction(context)) {
+                    return AdminDeferredOperationResult.BadRequest(
+                        context.HttpContext,
+                        "Invalid Request",
+                        "One or more request parameters are invalid.");
+                }
+
+                return previousFactory is not null
+                    ? previousFactory(context)
+                    : new BadRequestObjectResult(new ValidationProblemDetails(context.ModelState));
+            };
+        });
 
         return services;
     }
+
+    private static bool IsDeferredBoundaryAction(ActionContext context)
+        => context.ActionDescriptor is ControllerActionDescriptor descriptor
+            && (descriptor.MethodInfo.IsDefined(typeof(EventStoreDeferredHttpActionAttribute), inherit: false)
+                || (descriptor.ControllerTypeInfo.AsType() == typeof(AdminHealthController)
+                    && string.Equals(
+                        descriptor.MethodInfo.Name,
+                        nameof(AdminHealthController.GetComponentHealthHistoryAsync),
+                        StringComparison.Ordinal)));
 
     /// <summary>
     /// Registers OpenAPI document generation for the Admin API.

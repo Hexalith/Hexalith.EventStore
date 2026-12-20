@@ -1,3 +1,5 @@
+using System.Net;
+
 using Hexalith.EventStore.Contracts.Commands;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -36,6 +38,7 @@ public static class BoundedInvocationResilienceExtensions
             options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
             options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(60);
             PreserveGovernedSingleAttempt(options);
+            ExcludeTerminalNotImplemented(options);
         }).SelectPipelineBy(static _ => Extensions.GetResiliencePipelineKey);
         builder.ConfigureAdditionalHttpMessageHandlers(static (handlers, _) =>
         {
@@ -53,5 +56,19 @@ public static class BoundedInvocationResilienceExtensions
         options.Retry.ShouldHandle = args =>
             args.Context.GetRequestMessage()?.Options.TryGetValue(GovernedCommandRequest.SingleAttempt, out bool once) == true && once
                 ? ValueTask.FromResult(false) : ordinaryRetry(args);
+    }
+
+    // HTTP 501 Not Implemented is a terminal capability outcome, not a transient backend outage.
+    internal static void ExcludeTerminalNotImplemented(HttpStandardResilienceOptions options)
+    {
+        var ordinaryRetry = options.Retry.ShouldHandle;
+        options.Retry.ShouldHandle = args =>
+            args.Outcome.Result?.StatusCode == HttpStatusCode.NotImplemented
+                ? ValueTask.FromResult(false) : ordinaryRetry(args);
+
+        var ordinaryCircuitBreaker = options.CircuitBreaker.ShouldHandle;
+        options.CircuitBreaker.ShouldHandle = args =>
+            args.Outcome.Result?.StatusCode == HttpStatusCode.NotImplemented
+                ? ValueTask.FromResult(false) : ordinaryCircuitBreaker(args);
     }
 }

@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.UI.Services;
+using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.ServiceDefaults;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.ServiceDefaults.Tests;
@@ -148,7 +151,79 @@ public sealed class AdminApiResilienceTests
         capture.OutstandingLeases.ShouldBe(1);
     }
 
-    private static WebApplication Application(BoundedInvocationResilienceCapture capture, Action<IServiceCollection>? configure = null)
+    [Fact(Timeout = 10000)]
+    public async Task NotImplemented501IsTerminalAndNeverRetriedAcrossAdminApiPipeline()
+    {
+        int healthAttempts = 0;
+        int backupAttempts = 0;
+        var capture = new BoundedInvocationResilienceCapture((request, _) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("/health/dapr/history", StringComparison.Ordinal))
+            {
+                int attempt = Interlocked.Increment(ref healthAttempts);
+                if (attempt == 1)
+                {
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented)
+                    {
+                        Content = new StringContent(
+                            """{"type":"https://hexalith.io/problems/not-implemented","title":"Not Implemented","status":501,"detail":"Unavailable in this release.","reasonCode":"health-history-disabled","capabilityId":"health-history","trackingArtifact":"FR34 / NFR15","trackingStory":"7.19"}""",
+                            System.Text.Encoding.UTF8,
+                            "application/problem+json"),
+                    });
+                }
+
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"entries":[],"hasData":false,"isTruncated":false}""", System.Text.Encoding.UTF8, "application/json"),
+                });
+            }
+
+            int backupAttempt = Interlocked.Increment(ref backupAttempts);
+            if (backupAttempt == 1)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented)
+                {
+                    Content = new StringContent(
+                        """{"type":"https://hexalith.io/problems/not-implemented","title":"Not Implemented","status":501,"detail":"Unavailable in this release.","reasonCode":"operation-deferred","capabilityId":"backup-create","trackingArtifact":"NFR15","trackingStory":"7.22"}""",
+                        System.Text.Encoding.UTF8,
+                        "application/problem+json"),
+                });
+            }
+
+            return Task.FromResult(Success());
+        });
+
+        await using WebApplication app = Application(
+            capture,
+            additionalOperations: [
+                new("eventstore-admin", "api/v1/admin/health/dapr/history", "admin:read", "admin"),
+                new("eventstore-admin", "api/v1/admin/backups/tenant-a", "admin:full", "admin"),
+            ]);
+        using IServiceScope scope = app.Services.CreateScope();
+        AdminHealthHistoryApiClient healthClient = scope.ServiceProvider.GetRequiredService<AdminHealthHistoryApiClient>();
+        AdminBackupApiClient backupClient = scope.ServiceProvider.GetRequiredService<AdminBackupApiClient>();
+
+        AdminApiProblemException healthEx = await Should.ThrowAsync<AdminApiProblemException>(() =>
+            healthClient.GetHealthHistoryAsync(
+                DateTimeOffset.UtcNow.AddHours(-1),
+                DateTimeOffset.UtcNow,
+                ct: TestContext.Current.CancellationToken));
+        healthAttempts.ShouldBe(1);
+        healthEx.StatusCode.ShouldBe(HttpStatusCode.NotImplemented);
+        healthEx.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled);
+
+        AdminApiProblemException backupEx = await Should.ThrowAsync<AdminApiProblemException>(() =>
+            backupClient.TriggerBackupAsync("tenant-a", ct: TestContext.Current.CancellationToken));
+        backupAttempts.ShouldBe(1);
+        backupEx.StatusCode.ShouldBe(HttpStatusCode.NotImplemented);
+        backupEx.ErrorCode.ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
+    }
+
+    private static WebApplication Application(
+        BoundedInvocationResilienceCapture capture,
+        Action<IServiceCollection>? configure = null,
+        RouteCatalogAuxiliaryOperation[]? additionalOperations = null)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
         builder.Logging.ClearProviders();
@@ -164,7 +239,7 @@ public sealed class AdminApiResilienceTests
         builder.AddServiceDefaults();
         builder.AddAdminUI();
         builder.Services.AddEventStoreRouteCatalog(builder.Configuration);
-        capture.IsolateCatalog(builder.Services);
+        capture.IsolateCatalog(builder.Services, additionalOperations ?? []);
         configure?.Invoke(builder.Services);
         return builder.Build();
     }

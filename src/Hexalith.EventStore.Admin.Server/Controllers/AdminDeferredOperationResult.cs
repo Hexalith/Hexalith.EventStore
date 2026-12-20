@@ -6,6 +6,7 @@ using Hexalith.EventStore.Admin.Server.Authorization;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Primitives;
 
 namespace Hexalith.EventStore.Admin.Server.Controllers;
 
@@ -26,7 +27,7 @@ internal static class AdminDeferredOperationResult {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(capability);
 
-        string correlationId = AdminAuthorizationDenial.EnsureCorrelationId(context);
+        string correlationId = AdminAuthorizationDenial.EnsureUlidCorrelationId(context);
         ProblemDetails problem = new() {
             Type = AdminDeferredOperationProblem.TypeUri,
             Title = AdminDeferredOperationProblem.DefaultTitle,
@@ -53,7 +54,7 @@ internal static class AdminDeferredOperationResult {
     /// </summary>
     internal static BadRequestObjectResult BadRequest(HttpContext context, string title, string detail) {
         ArgumentNullException.ThrowIfNull(context);
-        string correlationId = AdminAuthorizationDenial.EnsureCorrelationId(context);
+        string correlationId = AdminAuthorizationDenial.EnsureUlidCorrelationId(context);
         ProblemDetails problem = new() {
             Type = ValidationProblemTypeUri,
             Title = title,
@@ -74,7 +75,7 @@ internal static class AdminDeferredOperationResult {
     /// </summary>
     internal static ObjectResult PayloadTooLarge(HttpContext context, string detail) {
         ArgumentNullException.ThrowIfNull(context);
-        string correlationId = AdminAuthorizationDenial.EnsureCorrelationId(context);
+        string correlationId = AdminAuthorizationDenial.EnsureUlidCorrelationId(context);
         ProblemDetails problem = new() {
             Status = StatusCodes.Status413PayloadTooLarge,
             Title = "Payload Too Large",
@@ -112,6 +113,40 @@ internal static class AdminDeferredOperationResult {
     }
 
     /// <summary>
+    /// Reads an optional query parameter before MVC whitespace-to-null conversion,
+    /// rejecting duplicate, empty, or whitespace-only supplied values.
+    /// </summary>
+    internal static bool TryReadOptionalQueryParameter(
+        HttpContext? context,
+        string queryKey,
+        string? boundValue,
+        out string? resolvedValue) {
+        if (context?.Request.Query is { } query && query.TryGetValue(queryKey, out StringValues rawValues)) {
+            if (rawValues.Count != 1) {
+                resolvedValue = null;
+                return false;
+            }
+
+            string? raw = rawValues[0];
+            if (string.IsNullOrWhiteSpace(raw)) {
+                resolvedValue = null;
+                return false;
+            }
+
+            resolvedValue = raw;
+            return true;
+        }
+
+        if (boundValue is not null && string.IsNullOrWhiteSpace(boundValue)) {
+            resolvedValue = null;
+            return false;
+        }
+
+        resolvedValue = boundValue;
+        return true;
+    }
+
+    /// <summary>
     /// Validates an optional backup description for bounded length and safe display characters.
     /// </summary>
     internal static bool IsValidOptionalDescription(string? description) {
@@ -119,7 +154,9 @@ internal static class AdminDeferredOperationResult {
             return true;
         }
 
-        if (description.Length > MaxDescriptionLength || !IsWellFormedSafeText(description)) {
+        if (string.IsNullOrWhiteSpace(description)
+            || description.Length > MaxDescriptionLength
+            || !IsWellFormedSafeText(description)) {
             return false;
         }
 

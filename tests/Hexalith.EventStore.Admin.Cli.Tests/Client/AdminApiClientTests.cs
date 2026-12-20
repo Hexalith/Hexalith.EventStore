@@ -6,6 +6,17 @@ using Hexalith.EventStore.Testing.Http;
 namespace Hexalith.EventStore.Admin.Cli.Tests.Client;
 
 public class AdminApiClientTests {
+    [Theory]
+    [InlineData("{\"status\":\"not-a-number\"}")]
+    [InlineData("{\"title\":\"\\uD800\"}")]
+    public async Task MalformedProblemFields_ReturnSafeFailure(string body) {
+        using HttpClient http = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.BadRequest, body);
+        using AdminApiClient client = new(http);
+        AdminApiException failure = await Should.ThrowAsync<AdminApiException>(() => client.GetAsync<object>("test", CancellationToken.None));
+        failure.HttpStatusCode.ShouldBe(400);
+        failure.Message.ShouldContain("HTTP 400");
+    }
+
     [Fact]
     public void AdminApiClient_SetsBaseUrl_FromGlobalOptions() {
         // Arrange & Act

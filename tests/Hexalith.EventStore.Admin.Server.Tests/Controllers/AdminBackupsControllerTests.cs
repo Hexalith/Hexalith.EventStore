@@ -104,11 +104,21 @@ public class AdminBackupsControllerTests {
         _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task TriggerBackup_WhitespaceDescription_Returns400Before501() {
+        IActionResult result = await _sut.TriggerBackup("tenant-a", "   ", true);
+
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        _commandService.ReceivedCalls().ShouldBeEmpty();
+    }
+
     // === ValidateBackup (deferred 501) ===
 
     [Fact]
     public async Task ValidateBackup_ValidRequest_ReturnsTyped501WithoutCallingService() {
-        IActionResult result = await _sut.ValidateBackup("backup-123");
+        IActionResult result = await _sut.ValidateBackup("backup-123", "tenant-a");
 
         AssertDeferred501(result, DeferredCapabilityCatalog.BackupValidate, "NFR15", "7.22");
         _commandService.ReceivedCalls().ShouldBeEmpty();
@@ -117,9 +127,22 @@ public class AdminBackupsControllerTests {
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
+    [InlineData("system")]
+    public async Task ValidateBackup_InvalidOrReservedTenant_Returns400Before501(string tenantId) {
+        IActionResult result = await _sut.ValidateBackup("backup-123", tenantId);
+
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        _commandService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
     [InlineData("../escape")]
     public async Task ValidateBackup_InvalidBackupId_Returns400Before501WithoutEchoingInput(string backupId) {
-        IActionResult result = await _sut.ValidateBackup(backupId);
+        IActionResult result = await _sut.ValidateBackup(backupId, "tenant-a");
 
         BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
         ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
@@ -135,15 +158,28 @@ public class AdminBackupsControllerTests {
 
     [Fact]
     public async Task TriggerRestore_ValidRequest_ReturnsTyped501WithoutCallingService() {
-        IActionResult result = await _sut.TriggerRestore("backup-123", DateTimeOffset.UtcNow.AddHours(-1), false);
+        IActionResult result = await _sut.TriggerRestore("backup-123", "tenant-a", DateTimeOffset.UtcNow.AddHours(-1), false);
 
         AssertDeferred501(result, DeferredCapabilityCatalog.BackupRestore, "NFR15", "7.22");
         _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("system")]
+    public async Task TriggerRestore_InvalidOrReservedTenant_Returns400Before501(string tenantId) {
+        IActionResult result = await _sut.TriggerRestore("backup-123", tenantId, DateTimeOffset.UtcNow.AddHours(-1), false);
+
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        _commandService.ReceivedCalls().ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task TriggerRestore_FuturePointInTime_Returns400Before501() {
-        IActionResult result = await _sut.TriggerRestore("backup-123", DateTimeOffset.UtcNow.AddHours(2), false);
+        IActionResult result = await _sut.TriggerRestore("backup-123", "tenant-a", DateTimeOffset.UtcNow.AddHours(2), false);
 
         BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
         ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();

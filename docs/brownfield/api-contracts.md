@@ -110,8 +110,8 @@ body classifications: every bound body has an enforced limit. Future actions mus
 |---|---|---|---:|---|
 | `GET /api/v1/admin/backups` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit tenant is query-bound. |
 | `POST /api/v1/admin/backups/{tenantId}` | `AdminFull` | none | N/A (bodyless) | Operation contract — tenant is route-bound; options are query-bound. |
-| `POST /api/v1/admin/backups/{backupId}/validate` | `AdminFull` | none | N/A (bodyless) | Operation contract — opaque backup identifier is route-bound. |
-| `POST /api/v1/admin/backups/{backupId}/restore` | `AdminFull` | none | N/A (bodyless) | Operation contract — identifier is route-bound; restore options are query-bound. |
+| `POST /api/v1/admin/backups/{backupId}/validate` | `AdminFull` | none | N/A (bodyless) | Operation contract — opaque backup identifier is route-bound; explicit tenant is query-bound. |
+| `POST /api/v1/admin/backups/{backupId}/restore` | `AdminFull` | none | N/A (bodyless) | Operation contract — identifier is route-bound; explicit tenant and restore options are query-bound. |
 | `POST /api/v1/admin/backups/export-stream` | `AdminFull` | `StreamExportRequest` JSON | 1 MiB | Story 5.2 ordinary Admin JSON boundary. |
 | `POST /api/v1/admin/backups/import-stream` | `AdminFull` | JSON string containing export content | 10 MiB | Story 5.2 explicit backup-import exception. |
 | `POST /api/v1/admin/backups/admissions` | `AdminFull` | `RestoredBackupAdmissionRequest` JSON | 1 MiB | Story 5.2 ordinary Admin JSON boundary. |
@@ -137,7 +137,7 @@ body classifications: every bound body has an enforced limit. Future actions mus
 | `POST /api/v1/admin/dead-letters/{tenantId}/archive` | `AdminOperator` | `DeadLetterActionRequest` JSON | 1 MiB | Story 5.2 ordinary Admin JSON boundary. |
 | `GET /api/v1/admin/health` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — read has no request body. |
 | `GET /api/v1/admin/health/dapr` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — read has no request body. |
-| `GET /api/v1/admin/health/dapr/history` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — range/filter inputs are query-bound. |
+| `GET /api/v1/admin/health/dapr/history` | `AdminReadOnly` | none | N/A (bodyless) | Requires `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read` even when disabled. Tenant selectors are forbidden. Range/filter inputs are query-bound. |
 | `GET /api/v1/admin/projections` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit tenant is query-bound. |
 | `GET /api/v1/admin/projections/{tenantId}/{projectionName}` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — scope and projection are route-bound. |
 | `POST /api/v1/admin/projections/{tenantId}/{projectionName}/pause` | `AdminOperator` | none | N/A (bodyless) | Operation contract — action is route-only. |
@@ -206,6 +206,38 @@ governs retained deferred Admin routes across Server, UI, CLI, MCP, and tests:
 - **Preserved implemented/distinct seams:** `GET /api/v1/admin/backups`, `POST /api/v1/admin/backups/export-stream`,
   Story 22.7c `POST /api/v1/admin/backups/admissions` (`503`/`DeferredValidation`) and crypto-shredding
   workflows, and snapshot endpoints remain active.
+
+#### Admin capability destinations
+
+Backup and compaction history require one explicit tenant from the directory or the authenticated
+user’s `eventstore:tenant` grants. The server independently authorizes each read.
+The literal tenant `all` uses `admin:backup-jobs:tenant:all` and `admin:storage-compaction-jobs:tenant:all`.
+If the corresponding tenant index is absent, history returns `503`. The legacy global buckets
+`admin:backup-jobs:all` and `admin:storage-compaction-jobs:all` are never read for this tenant.
+Other tenants retain their existing keys.
+
+Validation and restore require the `tenantId` query parameter alongside the backup ID. Global DAPR history requires
+the `platform:eventstore-admin` scope and `admin:read` permission even when collection is disabled.
+The CLI list stub has no server route of its own. The tenant-scoped backup history API remains available.
+
+| Capability ID | UI destination | UI disposition | Server disposition | HTTP endpoint | Tracking story | Required policy | Tracking artifact |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `backup-create` | `/backups` | `Hidden` | `NotImplemented501` | `POST /api/v1/admin/backups/{tenantId}` | `7.22` | `AdminFull` | `NFR15` |
+| `backup-validate` | `/backups` | `Hidden` | `NotImplemented501` | `POST /api/v1/admin/backups/{backupId}/validate` | `7.22` | `AdminFull` | `NFR15` |
+| `backup-restore` | `/backups` | `Hidden` | `NotImplemented501` | `POST /api/v1/admin/backups/{backupId}/restore` | `7.22` | `AdminFull` | `NFR15` |
+| `stream-import` | `/backups` | `Hidden` | `NotImplemented501` | `POST /api/v1/admin/backups/import-stream` | `7.22` | `AdminFull` | `NFR15` |
+| `cli-backup-list` | `/deferred` | `ReadOnly` | `NoServerRoute` | `None` | `7.22` | `AdminReadOnly` | `AD-35 / NFR15` |
+| `stream-export-streaming` | `/deferred` | `ReadOnly` | `NoServerRoute` | `None` | `BACKLOG-STREAMING-EXPORT` | `AdminFull` | `FR34 / BACKLOG-STREAMING-EXPORT` |
+| `compaction-trigger` | `/compaction` | `Hidden` | `NotImplemented501` | `POST /api/v1/admin/storage/{tenantId}/compact` | `BACKLOG-COMPACTION` | `AdminOperator` | `NFR15 / BACKLOG-COMPACTION` |
+| `health-history` | `/dapr/health-history` | `ReadOnly` | `ConditionalNotImplemented501` | `GET /api/v1/admin/health/dapr/history` | `7.19` | `AdminReadOnly` | `FR34 / NFR15` |
+| `backup-admission` | `/deferred` | `ReadOnly` | `DeferredValidation503` | `POST /api/v1/admin/backups/admissions` | `22.7c` | `AdminFull` | `Story 22.7c` |
+| `dashboard-settings` | `/settings` | `ReadOnly` | `NoServerRoute` | `None` | `7.20` | `AdminFull` | `UX-DR22` |
+| `stream-export-bounded` | `/backups` | `Implemented` | `Implemented` | `POST /api/v1/admin/backups/export-stream` | `Implemented` | `AdminFull` | `FR34` |
+| `manual-snapshot` | `/snapshots` | `Implemented` | `Implemented` | `POST /api/v1/admin/storage/{tenantId}/{domain}/{aggregateId}/snapshot` | `Implemented` | `AdminOperator` | `FR34` |
+| `gdpr-1` | `/deferred` | `PlanningOnly` | `NoServerRoute` | `None` | `7.15` | `None` | `GDPR-1` |
+| `iam-1` | `/deferred` | `PlanningOnly` | `NoServerRoute` | `None` | `7.16` | `None` | `IAM-1` |
+| `kit-1` | `/deferred` | `PlanningOnly` | `NoServerRoute` | `None` | `7.17` | `None` | `KIT-1` |
+| `rest-gen-hardening` | `/deferred` | `PlanningOnly` | `NoServerRoute` | `None` | `7.18` | `None` | `REST-GEN-HARDENING` |
 
 ## RFC 9457 Problem Types (selected)
 

@@ -125,10 +125,11 @@ public class AdminTenantOptionsProviderTests {
     }
 
     [Fact]
-    public async Task GetTenantOptionsAsync_NormalizesTenantIdCaseAndWhitespace() {
+    public async Task GetTenantOptionsAsync_NormalizesCaseWithoutRepairingWhitespace() {
         AdminTenantApiClient tenants = TenantsReturning(
-            new TenantSummary("  Tenant-A  ", "Acme", TenantStatusType.Active));
-        AdminStreamApiClient streams = StreamsReturning("TENANT-A", "tenant-a", "tenant-b");
+            new TenantSummary("  Tenant-A  ", "Acme", TenantStatusType.Active),
+            new TenantSummary("system", "Reserved", TenantStatusType.Active));
+        AdminStreamApiClient streams = StreamsReturning("TENANT-A", "tenant-a", "tenant-b", "  tenant-c", "*");
         AdminTenantOptionsProvider provider = CreateProvider(tenants, streams);
 
         TenantOptionsResult result = await provider.GetTenantOptionsAsync();

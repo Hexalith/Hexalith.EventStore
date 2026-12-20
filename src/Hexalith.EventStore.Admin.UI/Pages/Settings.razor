@@ -9,11 +9,13 @@
 
 <h1 style="margin: 0 0 16px;">Settings</h1>
 
-<DeferredOperationBanner Title="@Text["DeferredSettingsBannerTitle"]"
+<AuthorizedView MinimumRole="AdminRole.Admin">
+    <DeferredOperationBanner Title="@Text["DeferredSettingsBannerTitle"]"
                          CapabilityId="@_settingsEntry.CapabilityId"
                          TrackingArtifact="@_settingsEntry.TrackingArtifact"
                          TrackingStory="@_settingsEntry.TrackingStory"
                          Summary="@_settingsEntry.Summary" />
+</AuthorizedView>
 
 @code {
     private static readonly DeferredCapabilityEntry _settingsEntry =

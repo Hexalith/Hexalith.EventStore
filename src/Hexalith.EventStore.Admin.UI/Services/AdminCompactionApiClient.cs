@@ -1,7 +1,12 @@
+using System.Text.Json;
+
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+
+using Polly.CircuitBreaker;
+using Polly.Timeout;
 
 namespace Hexalith.EventStore.Admin.UI.Services;
 
@@ -12,10 +17,16 @@ namespace Hexalith.EventStore.Admin.UI.Services;
 public class AdminCompactionApiClient(
     IHttpClientFactory httpClientFactory,
     ILogger<AdminCompactionApiClient> logger) {
+    private static readonly JsonSerializerOptions HistoryJson = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+    };
+
     /// <summary>
-    /// Gets the compaction jobs, optionally filtered by tenant.
+    /// Gets the compaction jobs, scoped by tenant.
     /// </summary>
-    /// <param name="tenantId">Optional tenant filter.</param>
+    /// <param name="tenantId">Tenant identifier.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>A list of compaction jobs.</returns>
     public virtual async Task<IReadOnlyList<CompactionJob>> GetCompactionJobsAsync(
@@ -26,19 +37,34 @@ public class AdminCompactionApiClient(
             ? "api/v1/admin/storage/compaction-jobs"
             : $"api/v1/admin/storage/compaction-jobs?tenantId={Uri.EscapeDataString(tenantId)}";
         try {
-            using HttpResponseMessage response = await client.GetAsync(url, ct).ConfigureAwait(false);
-            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct).ConfigureAwait(false);
-            IReadOnlyList<CompactionJob>? result = await response.Content
-                .ReadFromJsonAsync<IReadOnlyList<CompactionJob>>(ct)
+            using HttpRequestMessage request = new(HttpMethod.Get, url);
+            using CancellationTokenSource deadline = AdminProblemResponseParser.StartDeadline(client, ct);
+            using HttpResponseMessage response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
                 .ConfigureAwait(false);
-            return result ?? [];
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, deadline.Token).ConfigureAwait(false);
+            IReadOnlyList<CompactionJob>? result = await response.Content.ReadFromJsonAsync<IReadOnlyList<CompactionJob>>(HistoryJson, deadline.Token)
+                .ConfigureAwait(false);
+            if (result is null || result.Any(job => job is null || string.IsNullOrWhiteSpace(job.OperationId) || !Enum.IsDefined(job.Status))) {
+                throw new JsonException("Admin API returned invalid compaction job history.");
+            }
+
+            return result;
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
-            logger.LogWarning(ex, "Request timed out fetching compaction jobs from {Url}", url);
+        catch (TimeoutRejectedException ex) {
+            logger.LogWarning("Request timed out fetching compaction jobs.");
             throw new TimeoutException("The request to load compaction jobs timed out.", ex);
         }
-        catch (HttpRequestException ex) {
-            logger.LogError(ex, "Failed to fetch compaction jobs from {Url}", url);
+        catch (BrokenCircuitException ex) {
+            logger.LogWarning("Circuit breaker open fetching compaction jobs.");
+            throw new ServiceUnavailableException("Unable to load compaction jobs.", ex);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning("Request timed out fetching compaction jobs.");
+            throw new TimeoutException("The request to load compaction jobs timed out.", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException) {
+            logger.LogError("Failed to fetch compaction jobs.");
             throw new ServiceUnavailableException("Unable to load compaction jobs.", ex);
         }
     }
@@ -60,10 +86,13 @@ public class AdminCompactionApiClient(
             ? $"api/v1/admin/storage/{Uri.EscapeDataString(tenantId)}/compact"
             : $"api/v1/admin/storage/{Uri.EscapeDataString(tenantId)}/compact?domain={Uri.EscapeDataString(domain)}";
         try {
-            using HttpResponseMessage response = await client.PostAsync(url, null, ct).ConfigureAwait(false);
-            await AdminProblemResponseParser.ThrowIfErrorAsync(response, ct, allowAccepted: true).ConfigureAwait(false);
-            AdminOperationResult? result = await response.Content
-                .ReadFromJsonAsync<AdminOperationResult>(ct)
+            using HttpRequestMessage request = new(HttpMethod.Post, url);
+            using CancellationTokenSource deadline = AdminProblemResponseParser.StartDeadline(client, ct);
+            using HttpResponseMessage response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
+                .ConfigureAwait(false);
+            await AdminProblemResponseParser.ThrowIfErrorAsync(response, deadline.Token, allowAccepted: true).ConfigureAwait(false);
+            AdminOperationResult? result = await response.Content.ReadFromJsonAsync<AdminOperationResult>(deadline.Token)
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.CompactionTrigger)) {
@@ -73,12 +102,20 @@ public class AdminCompactionApiClient(
 
             return result;
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
-            logger.LogWarning(ex, "Request timed out triggering compaction at {Url}", url);
+        catch (TimeoutRejectedException ex) {
+            logger.LogWarning("Request timed out triggering compaction.");
             throw new TimeoutException("The compaction request timed out.", ex);
         }
-        catch (HttpRequestException ex) {
-            logger.LogError(ex, "Failed to trigger compaction at {Url}", url);
+        catch (BrokenCircuitException ex) {
+            logger.LogWarning("Circuit breaker open triggering compaction.");
+            throw new ServiceUnavailableException("Unable to trigger compaction.", ex);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            logger.LogWarning("Request timed out triggering compaction.");
+            throw new TimeoutException("The compaction request timed out.", ex);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException) {
+            logger.LogError("Failed to trigger compaction.");
             throw new ServiceUnavailableException("Unable to trigger compaction.", ex);
         }
     }
