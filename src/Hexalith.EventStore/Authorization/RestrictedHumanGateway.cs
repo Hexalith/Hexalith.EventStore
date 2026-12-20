@@ -23,12 +23,14 @@ public sealed class RestrictedHumanGateway
     private readonly string _subject;
     private readonly Func<JsonWebToken, CancellationToken, Task<bool>> _current;
     private readonly Func<string, string, string, string, JsonElement, bool> _command;
+    private readonly Func<string, string, string, bool> _address;
     private readonly HashSet<(string Domain, string Aggregate)> _streams;
 
     /// <summary>Creates a single immutable enrollment. Never reuse an id across subjects or approvals.</summary>
     public RestrictedHumanGateway(Guid enrollment, string tenant, string subject,
         Func<JsonWebToken, CancellationToken, Task<bool>> current,
         Func<string, string, string, string, JsonElement, bool> command,
+        Func<string, string, string, bool> address,
         IEnumerable<(string Domain, string Aggregate)> streams)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
@@ -40,6 +42,7 @@ public sealed class RestrictedHumanGateway
         _subject = subject;
         _current = current ?? throw new ArgumentNullException(nameof(current));
         _command = command ?? throw new ArgumentNullException(nameof(command));
+        _address = address ?? throw new ArgumentNullException(nameof(address));
         _streams = [.. streams];
     }
 
@@ -49,6 +52,7 @@ public sealed class RestrictedHumanGateway
     public void Register(IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
+        services.PostConfigure<CommandStatusOptions>(options => options.RestrictedArchives = true);
         services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
         {
             if (options.EventsType is not null || options.ForwardDefaultSelector is not null
@@ -106,6 +110,7 @@ public sealed class RestrictedHumanGateway
 
     internal bool Allows(SubmitCommandRequest request) =>
         request.Tenant == _tenant && request.Extensions is null
+        && _address(request.Domain, request.AggregateId, request.CommandType)
         && _command(request.Tenant, request.Domain, request.AggregateId, request.CommandType, request.Payload);
 
     internal bool Allows(StreamReadRequest request) =>
@@ -117,20 +122,25 @@ public sealed class RestrictedHumanGateway
         string messageId, CancellationToken cancellationToken)
     {
         if (tenant != _tenant) return null;
-        ArchivedCommand? accepted = await archive.ReadCommandAsync(tenant, messageId, cancellationToken).ConfigureAwait(false);
-        if (accepted?.StatusEnrollment != Enrollment || accepted.MessageId != messageId || accepted.Tenant != tenant
-            || accepted.Payload is not { Length: > 0 } || string.IsNullOrWhiteSpace(accepted.CorrelationId))
-            return null;
-
         try
         {
+            var owner = await archive.ReadStatusOwnershipAsync(tenant, messageId, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (owner is null || !owner.Authorizes(Enrollment, tenant, messageId)
+                || !_address(owner.Domain, owner.AggregateId, owner.CommandType)) return null;
+
+            var accepted = await archive.ReadOwnedCommandAsync(owner, cancellationToken).ConfigureAwait(false);
+            if (accepted is null || owner != CommandStatusOwnership.Create(accepted, tenant, messageId, owner.ExpiresAt, owner.ArchiveId))
+                return null;
+
             using var document = JsonDocument.Parse(accepted.Payload);
-            return _command(tenant, accepted.Domain, accepted.AggregateId, accepted.CommandType, document.RootElement)
-                ? accepted : null;
+            if (!_command(tenant, accepted.Domain, accepted.AggregateId, accepted.CommandType, document.RootElement)
+                || owner != await archive.ReadStatusOwnershipAsync(tenant, messageId, cancellationToken).ConfigureAwait(false)
+                || owner.ExpiresAt <= DateTimeOffset.UtcNow) return null;
+            cancellationToken.ThrowIfCancellationRequested();
+            return accepted;
         }
-        catch (JsonException)
-        {
-            return null;
-        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception) { return null; }
     }
 }

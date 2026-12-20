@@ -156,6 +156,7 @@ public class DaprCommandStatusStore(
             (CommandStatusRecord? record, string? etag) = await daprClient.GetStateAndETagAsync<CommandStatusRecord>(
                 opts.StateStoreName,
                 key,
+                consistencyMode: opts.RestrictedArchives ? ConsistencyMode.Strong : null,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             if (record is null)
             {

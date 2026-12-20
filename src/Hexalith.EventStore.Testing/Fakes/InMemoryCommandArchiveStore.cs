@@ -10,7 +10,7 @@ namespace Hexalith.EventStore.Testing.Fakes;
 /// Simulates TTL expiry using stored expiration timestamps.
 /// </summary>
 public sealed class InMemoryCommandArchiveStore : ICommandArchiveStore {
-    private readonly ConcurrentDictionary<string, (ArchivedCommand Command, DateTimeOffset Expiry)> _store = new();
+    private readonly ConcurrentDictionary<string, (ArchivedCommand Command, DateTimeOffset Expiry, Guid Version)> _store = new();
 
     /// <summary>Gets or sets the TTL in seconds for new entries.</summary>
     public int TtlSeconds { get; set; } = CommandStatusConstants.DefaultTtlSeconds;
@@ -27,8 +27,29 @@ public sealed class InMemoryCommandArchiveStore : ICommandArchiveStore {
 
         string key = CommandArchiveConstants.BuildKey(tenantId, messageId);
         DateTimeOffset expiry = DateTimeOffset.UtcNow.AddSeconds(TtlSeconds);
-        _store[key] = (command, expiry);
+        _store[key] = (command, expiry, Guid.NewGuid());
         return Task.CompletedTask;
+    }
+
+    /// <inheritdoc/>
+    public Task<CommandStatusOwnership?> ReadStatusOwnershipAsync(
+        string tenantId, string messageId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(_store.TryGetValue(CommandArchiveConstants.BuildKey(tenantId, messageId), out var entry)
+            && entry.Expiry > DateTimeOffset.UtcNow
+            ? CommandStatusOwnership.Create(entry.Command, tenantId, messageId, entry.Expiry, entry.Version)
+            : null);
+    }
+
+    /// <inheritdoc/>
+    public Task<ArchivedCommand?> ReadOwnedCommandAsync(CommandStatusOwnership owner, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(_store.TryGetValue(CommandArchiveConstants.BuildKey(owner.Tenant, owner.MessageId), out var entry)
+            && entry.Version == owner.ArchiveId && entry.Expiry > DateTimeOffset.UtcNow
+            ? entry.Command : null);
     }
 
     /// <inheritdoc/>
@@ -41,7 +62,7 @@ public sealed class InMemoryCommandArchiveStore : ICommandArchiveStore {
 
         string key = CommandArchiveConstants.BuildKey(tenantId, messageId);
 
-        if (_store.TryGetValue(key, out (ArchivedCommand Command, DateTimeOffset Expiry) entry)) {
+        if (_store.TryGetValue(key, out var entry)) {
             if (entry.Expiry <= DateTimeOffset.UtcNow) {
                 _ = _store.TryRemove(key, out _);
                 return Task.FromResult<ArchivedCommand?>(null);
@@ -55,7 +76,7 @@ public sealed class InMemoryCommandArchiveStore : ICommandArchiveStore {
 
     /// <summary>Gets all stored archives (including expired) for test assertions.</summary>
     public IReadOnlyDictionary<string, (ArchivedCommand Command, DateTimeOffset Expiry)> GetAllArchived()
-        => _store;
+        => _store.ToDictionary(pair => pair.Key, pair => (pair.Value.Command, pair.Value.Expiry));
 
     /// <summary>Gets the count of stored archive entries.</summary>
     public int GetArchiveCount() => _store.Count;
