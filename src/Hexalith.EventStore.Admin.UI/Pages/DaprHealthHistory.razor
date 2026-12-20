@@ -1,5 +1,6 @@
 @page "/dapr/health-history"
 
+@using System.Net
 @using System.Text.Json
 
 @using Hexalith.EventStore.Admin.Abstractions.Deferred
@@ -54,7 +55,7 @@
 {
     <IssueBanner Visible="true"
                  Title="Health history storage unavailable"
-                 Description="@(_timeline.StatusMessage ?? "Health history storage could not be read. Live health and DAPR inventory remain authoritative for the current sample.")" />
+                 Description="Health history storage could not be read. Live health and DAPR inventory remain authoritative for the current sample." />
 }
 
 @if (!_isLoading && GetLatestSourceStatusIssue() is { } sourceIssue)
@@ -119,9 +120,9 @@
 @if (!_isLoading && _isHealthHistoryUnavailable)
 {
     <DeferredOperationBanner Title="@Text["DeferredHealthHistoryBannerTitle"]"
-                             CapabilityId="@(_deferredProblem?.CapabilityId ?? _healthHistoryEntry.CapabilityId)"
-                             TrackingArtifact="@(_deferredProblem?.TrackingArtifact ?? _healthHistoryEntry.TrackingArtifact)"
-                             TrackingStory="@(_deferredProblem?.TrackingStory ?? _healthHistoryEntry.TrackingStory)"
+                             CapabilityId="@_healthHistoryEntry.CapabilityId"
+                             TrackingArtifact="@_healthHistoryEntry.TrackingArtifact"
+                             TrackingStory="@_healthHistoryEntry.TrackingStory"
                              Summary="@Text["DeferredHealthHistoryBannerSummary"]" />
 }
 @if (!_isLoading && _timeline is not null && !_timeline.HasData && _timeline.HistoryStatus == SystemHealthMetricStatus.Available)
@@ -342,10 +343,12 @@
     private string? _selectedComponent;
     private bool _isLoading = true;
     private bool _isHealthHistoryUnavailable;
-    private AdminApiProblemException? _deferredProblem;
     private string? _errorMessage;
     private string? _transitionSearch = string.Empty;
     private (string Component, TimeSlot Slot)? _cellFilter;
+    private CancellationTokenSource? _loadCts;
+    private int _loadGeneration;
+    private bool _disposed;
 
     private List<string> _componentNames = [];
     private List<TimeSlot> _timeSlots = [];
@@ -374,16 +377,35 @@
 
     private async Task LoadDataAsync()
     {
+        int generation = Interlocked.Increment(ref _loadGeneration);
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        _loadCts = new CancellationTokenSource();
+        CancellationToken ct = _loadCts.Token;
+
         _isLoading = true;
         _errorMessage = null;
         _isHealthHistoryUnavailable = false;
-        _deferredProblem = null;
+        _timeline = null;
+        _componentNames = [];
+        _timeSlots = [];
+        _transitions = [];
+        _filteredTransitions = [];
         StateHasChanged();
 
         try
         {
             (DateTimeOffset from, DateTimeOffset to) = GetTimeRange(_selectedRange);
-            _timeline = await HistoryClient.GetHealthHistoryAsync(from, to, component: _selectedComponent, ct: default);
+            DaprComponentHealthTimeline? timeline = await HistoryClient.GetHealthHistoryAsync(from, to, component: _selectedComponent, ct: ct);
+
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _timeline = timeline;
+            _errorMessage = null;
+            _isHealthHistoryUnavailable = false;
 
             if (_timeline is null)
             {
@@ -417,43 +439,87 @@
                 _filteredTransitions = [];
             }
         }
-        catch (AdminApiProblemException ex) when (ex.IsNotImplemented)
+        catch (AdminApiProblemException ex) when (ex.StatusCode == HttpStatusCode.NotImplemented
+            && ex.ProblemType == AdminDeferredOperationProblem.TypeUri
+            && ex.CapabilityId == DeferredCapabilityCatalog.HealthHistory
+            && string.Equals(ex.ErrorCode, AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled, StringComparison.Ordinal))
         {
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
             _isHealthHistoryUnavailable = true;
-            _deferredProblem = ex;
+            _errorMessage = null;
             _timeline = null;
             _componentNames = [];
             _timeSlots = [];
             _transitions = [];
             _filteredTransitions = [];
         }
-        catch (AdminApiProblemException ex)
+        catch (AdminApiProblemException)
         {
-            _errorMessage = ex.Detail ?? ex.Message;
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _isHealthHistoryUnavailable = false;
+            _errorMessage = "The health history request was rejected.";
             _timeline = null;
         }
         catch (UnauthorizedAccessException)
         {
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _isHealthHistoryUnavailable = false;
             _errorMessage = "Authentication required. Please sign in again.";
             _timeline = null;
         }
         catch (ForbiddenAccessException)
         {
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _isHealthHistoryUnavailable = false;
             _errorMessage = "Access denied. Insufficient permissions to view health history.";
             _timeline = null;
         }
         catch (TimeoutException)
         {
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _isHealthHistoryUnavailable = false;
             _errorMessage = "Health history request timed out. Live health and DAPR inventory remain authoritative.";
             _timeline = null;
         }
         catch (JsonException)
         {
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _isHealthHistoryUnavailable = false;
             _errorMessage = "Health history response could not be read.";
             _timeline = null;
         }
         catch (ServiceUnavailableException)
         {
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _isHealthHistoryUnavailable = false;
             _errorMessage = "The admin backend service is temporarily unavailable.";
             _timeline = null;
         }
@@ -461,15 +527,24 @@
         {
             return;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _errorMessage = ex.Message;
+            if (generation != _loadGeneration || _disposed)
+            {
+                return;
+            }
+
+            _isHealthHistoryUnavailable = false;
+            _errorMessage = "Health history could not be loaded.";
             _timeline = null;
         }
         finally
         {
-            _isLoading = false;
-            StateHasChanged();
+            if (generation == _loadGeneration && !_disposed)
+            {
+                _isLoading = false;
+                StateHasChanged();
+            }
         }
     }
 
@@ -768,7 +843,7 @@
     private string GetEmptyAvailableHistoryDescription()
         => string.IsNullOrWhiteSpace(_timeline?.StatusMessage)
             ? "Health snapshots are collected every 60 seconds. Data will appear after the first collection cycle."
-            : _timeline.StatusMessage!;
+            : "The remote DAPR inventory reported no component rows for this sample.";
 
     private static List<StatusTransition> ComputeTransitions(DaprComponentHealthTimeline timeline)
     {
@@ -1001,7 +1076,9 @@
 
     public void Dispose()
     {
-        // No resources to dispose — no timer
+        _disposed = true;
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
     }
 
     private record TimeSlot(DateTimeOffset Start, DateTimeOffset End, string Label);

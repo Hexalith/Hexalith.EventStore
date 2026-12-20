@@ -75,7 +75,8 @@ Stdio JSON-RPC 2.0. Env: `EVENTSTORE_ADMIN_URL`, `EVENTSTORE_ADMIN_TOKEN`. Tools
   `tenant-users`, `types-list`.
 - **Write (exact callable set):** `projection-pause`, `projection-resume`, `projection-reset`,
   `projection-replay`, `consistency-trigger`, `consistency-cancel`, `backup-trigger` (deferred;
-  confirmation does not prove execution). Every write requires valid bounded inputs and
+  does not prove execution and returns `unavailable` with approved tracking context on both
+  `confirm=false` and `confirm=true` without sending an Admin API request). Every implemented write requires valid bounded inputs and
   `confirm=true` before it sends an Admin API request. For valid inputs, an omitted or false
   confirmation returns a non-mutating preview with the target, impact, and required permission;
   invalid inputs return a bounded `invalid-input` result. Neither path sends a request. Projection

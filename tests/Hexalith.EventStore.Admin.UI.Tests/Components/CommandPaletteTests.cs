@@ -1,6 +1,9 @@
 using Bunit;
 
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+
+using NSubstitute;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Hexalith.EventStore.Admin.UI.Tests.Components;
@@ -11,6 +14,30 @@ namespace Hexalith.EventStore.Admin.UI.Tests.Components;
 public class CommandPaletteTests : AdminUITestContext {
     private const System.Reflection.BindingFlags PrivateInstance =
         System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+
+    [Theory]
+    [InlineData("ReadOnly", false)]
+    [InlineData("Operator", false)]
+    [InlineData("Admin", true)]
+    public async Task SettingsAndExport_AreAdminOnlyOnDirectAndFilteredViews(string role, bool admin) {
+        AuthenticationStateProvider auth = Services.GetRequiredService<AuthenticationStateProvider>();
+        System.Security.Claims.ClaimsIdentity identity = new([new System.Security.Claims.Claim(AdminClaimTypes.Role, role)], "TestAuth");
+        _ = auth.GetAuthenticationStateAsync().Returns(new AuthenticationState(new System.Security.Claims.ClaimsPrincipal(identity)));
+        IRenderedComponent<Hexalith.EventStore.Admin.UI.Pages.Settings> settings = Render<Hexalith.EventStore.Admin.UI.Pages.Settings>();
+        settings.Markup.Contains("UX-DR22", StringComparison.Ordinal).ShouldBe(admin);
+        settings.Markup.Contains("Unavailable in this release.", StringComparison.Ordinal).ShouldBe(admin);
+
+        var cut = Render<Hexalith.EventStore.Admin.UI.Components.CommandPalette>();
+        await cut.InvokeAsync(cut.Instance.OpenAsync);
+        foreach (string label in new[] { "Settings", "Export Stream" }) {
+            GetFilteredResults(cut.Instance).Any(i => i.Label == label).ShouldBe(admin);
+            GetRequiredPrivateField("_searchQuery").SetValue(cut.Instance, label);
+            _ = GetRequiredPrivateMethod("OnSearchChanged").Invoke(cut.Instance, null);
+            GetFilteredResults(cut.Instance).Any(i => i.Label == label).ShouldBe(admin);
+            GetRequiredPrivateField("_searchQuery").SetValue(cut.Instance, null);
+            _ = GetRequiredPrivateMethod("OnSearchChanged").Invoke(cut.Instance, null);
+        }
+    }
 
     [Fact]
     public async Task CommandPalette_Open_ShowsCatalogAndRequestsFocus() {

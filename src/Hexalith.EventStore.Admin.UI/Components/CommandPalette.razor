@@ -1,3 +1,7 @@
+@using Hexalith.EventStore.Admin.UI.Services
+@implements IDisposable
+@inject AdminUserContext UserContext
+@inject AuthenticationStateProvider Authentication
 @inject IJSRuntime JSRuntime
 @inject NavigationManager NavigationManager
 
@@ -57,6 +61,28 @@
 @code {
     private FluentDialog? _dialog;
     private bool _isOpen;
+    private bool _isAdmin;
+
+    protected override void OnInitialized() => Authentication.AuthenticationStateChanged += OnIdentityChanged;
+
+    private void OnIdentityChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(async () =>
+        {
+            _isAdmin = false;
+            OnSearchChanged();
+            StateHasChanged();
+            await RefreshAccessAsync();
+            StateHasChanged();
+        });
+
+    private async Task RefreshAccessAsync()
+    {
+        _isAdmin = await UserContext.HasMinimumRoleAsync(AdminRole.Admin);
+        OnSearchChanged();
+    }
+
+    public void Dispose() => Authentication.AuthenticationStateChanged -= OnIdentityChanged;
+
     private DialogState _dialogState = DialogState.Closed;
     private bool _isTransitioning;
     private bool _focusSearchRequested;
@@ -83,7 +109,7 @@
         try
         {
             _searchQuery = null;
-            _filteredResults = [.. CommandPaletteCatalog.AllItems];
+            await RefreshAccessAsync();
             _focusSearchRequested = true;
             if (_dialog is not null)
             {
@@ -132,7 +158,7 @@
 
     private void OnSearchChanged()
     {
-        _filteredResults = [.. CommandPaletteCatalog.Filter(_searchQuery)];
+        _filteredResults = [.. CommandPaletteCatalog.Filter(_searchQuery).Where(item => !item.AdminOnly || _isAdmin)];
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

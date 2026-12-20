@@ -21,6 +21,7 @@ public class StubCommandsTests {
         root.Subcommands.Add(command);
 
         // Capture stderr
+        TextWriter originalError = Console.Error;
         StringWriter stderr = new();
         Console.SetError(stderr);
 
@@ -35,7 +36,7 @@ public class StubCommandsTests {
             stderr.ToString().ShouldNotContain("completed", Case.Insensitive);
         }
         finally {
-            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetError(originalError);
         }
     }
 }

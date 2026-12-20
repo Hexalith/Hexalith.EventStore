@@ -55,9 +55,19 @@ public class AdminStorageControllerTests {
         problem.Detail.ShouldBe(AdminDeferredOperationProblem.UnavailableDetail);
         problem.Extensions[AdminDeferredOperationProblem.ExtensionReasonCode].ShouldBe(AdminDeferredOperationProblem.ReasonCodeOperationDeferred);
         problem.Extensions[AdminDeferredOperationProblem.ExtensionCapabilityId].ShouldBe(DeferredCapabilityCatalog.CompactionTrigger);
-        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingArtifact].ShouldBe("NFR15");
-        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingStory].ShouldBe("7.4");
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingArtifact].ShouldBe("NFR15 / BACKLOG-COMPACTION");
+        problem.Extensions[AdminDeferredOperationProblem.ExtensionTrackingStory].ShouldBe("BACKLOG-COMPACTION");
         MessageIdGrammar.IsValid(problem.Extensions[AdminDeferredOperationProblem.ExtensionCorrelationId]?.ToString(), 2).ShouldBeTrue();
+        _commandService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task TriggerCompaction_BlankDomain_Returns400Before501() {
+        IActionResult result = await _sut.TriggerCompaction("tenant-a", "   ");
+
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ProblemDetails problem = badRequest.Value.ShouldBeOfType<ProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
         _commandService.ReceivedCalls().ShouldBeEmpty();
     }
 

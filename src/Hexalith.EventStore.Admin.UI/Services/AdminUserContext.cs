@@ -14,12 +14,14 @@ public sealed class AdminUserContext(AuthenticationStateProvider authStateProvid
     /// Returns <see cref="AdminRole.ReadOnly"/> if no role claim is found.
     /// </summary>
     public async Task<AdminRole> GetRoleAsync(CancellationToken cancellationToken = default) {
-        AuthenticationState? authState = await ReadCurrentAsync(cancellationToken).ConfigureAwait(false);
-        if (authState is not null && TryResolveRole(authState, out AdminRole role)) {
-            return role;
-        }
+        return await GetAuthenticatedRoleAsync(cancellationToken).ConfigureAwait(false) ?? AdminRole.ReadOnly;
+    }
 
-        return AdminRole.ReadOnly;
+    /// <summary>Returns no role for unauthenticated, unrecognized or invalidated identities.</summary>
+    internal async Task<AdminRole?> GetAuthenticatedRoleAsync(CancellationToken cancellationToken = default)
+    {
+        AuthenticationState? authState = await ReadCurrentAsync(cancellationToken).ConfigureAwait(false);
+        return authState is not null && TryResolveRole(authState, out AdminRole role) ? role : null;
     }
 
     /// <summary>
@@ -80,6 +82,13 @@ public sealed class AdminUserContext(AuthenticationStateProvider authStateProvid
     public async Task<bool> HasMinimumRoleAsync(AdminRole minimumRole, CancellationToken cancellationToken = default) {
         AuthenticationState? authState = await ReadCurrentAsync(cancellationToken).ConfigureAwait(false);
         return authState is not null && TryResolveRole(authState, out AdminRole currentRole) && currentRole >= minimumRole;
+    }
+
+    /// <summary>Reads the current principal for authenticated history tenant discovery.</summary>
+    internal async Task<IReadOnlyList<TenantOption>> GetHistoryTenantOptionsAsync(TenantOptionsResult directory)
+    {
+        AuthenticationState? state = await ReadCurrentAsync(default).ConfigureAwait(false);
+        return state is null ? [] : HistoryTenantSelection.ValidOptions(directory, state.User);
     }
 
     private async Task<AuthenticationState?> ReadCurrentAsync(CancellationToken cancellationToken) {

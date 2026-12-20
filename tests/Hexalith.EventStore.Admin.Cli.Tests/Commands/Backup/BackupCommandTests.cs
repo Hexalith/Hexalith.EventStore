@@ -39,15 +39,19 @@ public class BackupCommandTests {
     }
 
     [Theory]
-    [InlineData("create")]
-    [InlineData("restore")]
-    [InlineData("list")]
-    public async Task RegisteredSubcommand_IsExplicitlyUnavailableAndReturnsError(string subcommand) {
+    [InlineData("create", "NFR15", "7.22")]
+    [InlineData("restore", "NFR15", "7.22")]
+    [InlineData("list", "AD-35 / NFR15", "7.22")]
+    public async Task RegisteredSubcommand_IsExplicitlyUnavailableAndReturnsError(
+        string subcommand,
+        string expectedArtifact,
+        string expectedStory) {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var binding = GlobalOptionsBinding.Create();
         Command command = BackupCommand.Create(binding);
         RootCommand root = new("test");
         root.Subcommands.Add(command);
+        TextWriter originalError = Console.Error;
         StringWriter stderr = new();
         Console.SetError(stderr);
 
@@ -56,13 +60,13 @@ public class BackupCommandTests {
 
             exitCode.ShouldBe(ExitCodes.Error);
             stderr.ToString().ShouldContain("Unavailable in this release.");
-            stderr.ToString().ShouldContain("NFR15");
-            stderr.ToString().ShouldContain("7.22");
+            stderr.ToString().ShouldContain(expectedArtifact);
+            stderr.ToString().ShouldContain(expectedStory);
             stderr.ToString().ShouldNotContain("success", Case.Insensitive);
             stderr.ToString().ShouldNotContain("completed", Case.Insensitive);
         }
         finally {
-            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetError(originalError);
         }
     }
 }

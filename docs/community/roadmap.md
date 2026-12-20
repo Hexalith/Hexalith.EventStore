@@ -22,6 +22,27 @@ Upcoming work organized by priority:
 - **Production resource sizing guidance** — capacity planning, infrastructure sizing recommendations, and performance tuning guidance for production deployments
 - **Deferred Admin operations & backlog** — backup creation, validation, restore, stream import, storage compaction, editable dashboard settings, and planning-only backlog tracks (`GDPR-1` / Story 7.15, `IAM-1` / Story 7.16, `KIT-1` / Story 7.17, `REST-GEN-HARDENING` / Story 7.18) remain unavailable in this release and are surfaced read-only in the Admin UI `/deferred` catalog and via typed HTTP `501 Not Implemented` on retained deferred Admin endpoints
 
+### Deferred Admin follow-up stories
+
+These two stories were approved for planning on 2026-12-19. Neither grants runtime authority.
+The current [Admin capability matrix](../brownfield/api-contracts.md#admin-capability-destinations)
+continues to govern the API and UI. Both operations remain **Unavailable in this release.**
+
+#### BACKLOG-COMPACTION
+
+Scope covers tenant-scoped storage compaction and verifiable job history. Dependencies include
+an approved retention policy, provider support, snapshot and replay guarantees, and mutation audit admission.
+Acceptance requires proving that compaction preserves replay and recovery, isolates tenants even on retry,
+and reports only persisted outcomes. Denied or unaudited attempts must leave storage unchanged.
+
+#### BACKLOG-STREAMING-EXPORT
+
+Scope covers a streaming transport for authorized single-stream exports. The existing bounded
+export remains available. Dependencies include stream access checks, payload protection rules,
+transport limits and cancellation support. Acceptance requires bounded memory under backpressure,
+tenant isolation, safe handling of protected events and interruption tests that distinguish partial
+transfers from completed exports. Promotion requires coordinated catalog, server, client, UI and documentation changes.
+
 ### Future Considerations
 
 These are areas we are exploring but have not yet committed to. Community interest helps us prioritize:

@@ -14,6 +14,9 @@ public static class DeferredCapabilityCatalog {
     /// <summary>Capability ID for deferred backup restore.</summary>
     public const string BackupRestore = "backup-restore";
 
+    /// <summary>Capability ID for deferred CLI backup list stub subcommand.</summary>
+    public const string CliBackupList = "cli-backup-list";
+
     /// <summary>Capability ID for deferred stream import.</summary>
     public const string StreamImport = "stream-import";
 
@@ -128,6 +131,21 @@ public static class DeferredCapabilityCatalog {
             TrackingStory: "7.22",
             Summary: "Stream import requires approved payload validation, idempotency, target namespace, and audit guarantees."),
         new(
+            CapabilityId: CliBackupList,
+            DisplayName: "CLI Backup List",
+            HttpMethod: null,
+            ServerRoute: null,
+            ControllerAction: null,
+            RequiredPolicy: "AdminReadOnly",
+            UiControl: "eventstore-admin backup list stub command",
+            CanonicalDestination: "/deferred",
+            UiDisposition: DeferredUiDisposition.ReadOnly,
+            ServerDisposition: DeferredServerDisposition.NoServerRoute,
+            ReasonCode: AdminDeferredOperationProblem.ReasonCodeOperationDeferred,
+            TrackingArtifact: "AD-35 / NFR15",
+            TrackingStory: "7.22",
+            Summary: "CLI backup list subcommand is unavailable in this release while read-only backup history is served via Admin.Server GET /api/v1/admin/backups."),
+        new(
             CapabilityId: StreamExportStreaming,
             DisplayName: "Streaming Export Transport",
             HttpMethod: null,
@@ -139,8 +157,8 @@ public static class DeferredCapabilityCatalog {
             UiDisposition: DeferredUiDisposition.ReadOnly,
             ServerDisposition: DeferredServerDisposition.NoServerRoute,
             ReasonCode: AdminDeferredOperationProblem.ReasonCodeOperationDeferred,
-            TrackingArtifact: "FR34",
-            TrackingStory: "7.4",
+            TrackingArtifact: "FR34 / BACKLOG-STREAMING-EXPORT",
+            TrackingStory: "BACKLOG-STREAMING-EXPORT",
             Summary: "Unbounded streaming export transport is deferred; bounded stream export remains available on /backups."),
         new(
             CapabilityId: CompactionTrigger,
@@ -154,8 +172,8 @@ public static class DeferredCapabilityCatalog {
             UiDisposition: DeferredUiDisposition.Hidden,
             ServerDisposition: DeferredServerDisposition.NotImplemented501,
             ReasonCode: AdminDeferredOperationProblem.ReasonCodeOperationDeferred,
-            TrackingArtifact: "NFR15",
-            TrackingStory: "7.4",
+            TrackingArtifact: "NFR15 / BACKLOG-COMPACTION",
+            TrackingStory: "BACKLOG-COMPACTION",
             Summary: "EventStore write-once event keys require an approved non-destructive compaction model."),
         new(
             CapabilityId: HealthHistory,
@@ -169,8 +187,8 @@ public static class DeferredCapabilityCatalog {
             UiDisposition: DeferredUiDisposition.ReadOnly,
             ServerDisposition: DeferredServerDisposition.ConditionalNotImplemented501,
             ReasonCode: AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled,
-            TrackingArtifact: "FR34",
-            TrackingStory: "7.4",
+            TrackingArtifact: "FR34 / NFR15",
+            TrackingStory: "7.19",
             Summary: "Returns typed HTTP 501 when AdminServer:HealthHistoryEnabled is disabled."),
         new(
             CapabilityId: BackupAdmission,
@@ -246,7 +264,8 @@ public static class DeferredCapabilityCatalog {
             ReasonCode: "planning-only",
             TrackingArtifact: "GDPR-1",
             TrackingStory: "7.15",
-            Summary: "Post-MVP multi-facet GDPR aggregate erasure workflow remains planning-only."),
+            Summary: "Post-MVP multi-facet GDPR aggregate erasure workflow remains planning-only.",
+            DependenciesAndRisks: "Dependencies: event identity, snapshot/projection semantics, secret-store key management, and retention/legal policy. Risks: immutability conflict, personal data persisting in snapshots/read models/backups/logs/dead letters, and cross-tenant erasure incidents."),
         new(
             CapabilityId: Iam1,
             DisplayName: "Admin Interactive OIDC Login",
@@ -261,7 +280,8 @@ public static class DeferredCapabilityCatalog {
             ReasonCode: "planning-only",
             TrackingArtifact: "IAM-1",
             TrackingStory: "7.16",
-            Summary: "Interactive human OIDC login for Admin UI hosts remains planning-only."),
+            Summary: "Interactive human OIDC login for Admin UI hosts remains planning-only.",
+            DependenciesAndRisks: "Dependencies: Story 5.3 production auth guards, Story 7.2 claims normalization, Story 7.3 audit, and IdP callback decisions. Risks: blurred service vs user identity, missing tenant/permission normalization, and denied-state disclosure."),
         new(
             CapabilityId: Kit1,
             DisplayName: "Aggregate Test Kit",
@@ -276,7 +296,8 @@ public static class DeferredCapabilityCatalog {
             ReasonCode: "planning-only",
             TrackingArtifact: "KIT-1",
             TrackingStory: "7.17",
-            Summary: "Aggregate test kit backlog artifact remains planning-only."),
+            Summary: "Aggregate test kit backlog artifact remains planning-only.",
+            DependenciesAndRisks: "Dependencies: stable domain-service SDK contracts, testing package split, and event versioning/upcasting decisions. Risks: bypassing platform identity/serialization rules, pulling Server internals into lightweight test packages, and obscuring domain invariants."),
         new(
             CapabilityId: RestGenHardening,
             DisplayName: "REST Generator Hardening",
@@ -291,7 +312,8 @@ public static class DeferredCapabilityCatalog {
             ReasonCode: "planning-only",
             TrackingArtifact: "REST-GEN-HARDENING",
             TrackingStory: "7.18",
-            Summary: "REST generator hardening backlog artifact remains planning-only."),
+            Summary: "REST generator hardening backlog artifact remains planning-only.",
+            DependenciesAndRisks: "Dependencies: Epic D/Epic 2 retro findings, Story 1.2/2.11 provenance metadata, and Epic 2 action item 3 status Location policy. Risks: runtime contract failures, stale incremental generation, gateway error divergence, missing 1 MiB limit, and unvalidated tenant route mismatch."),
     ];
 
     private static readonly Dictionary<string, DeferredCapabilityEntry> _byId =

@@ -35,6 +35,8 @@ public sealed class AdminTestHost : IDisposable {
         // Override DAPR-backed services with NSubstitute mocks (singleton so the same instance is
         // visible to both the request pipeline and the test code that asserts Received(...)).
         _ = builder.Services.AddSingleton(_ => Substitute.For<DaprClient>());
+        _ = builder.Services.AddSingleton(_ => Substitute.For<IHttpClientFactory>());
+        _ = builder.Services.AddSingleton(_ => Substitute.For<IDaprInfrastructureQueryService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IStreamQueryService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IProjectionQueryService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IProjectionCommandService>());

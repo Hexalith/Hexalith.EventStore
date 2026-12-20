@@ -13,16 +13,16 @@ namespace Hexalith.EventStore.Admin.Mcp.Tools;
 [McpServerToolType]
 internal static class BackupWriteTools {
     /// <summary>
-    /// Submit a deferred backup request for a tenant.
+    /// Reports that tenant backup creation is unavailable.
     /// </summary>
     [McpServerTool(Name = "backup-trigger")]
-    [Description("Submit a deferred backup request for a tenant (requires confirm: true). Does not prove backup execution.")]
+    [Description("Backup creation is deferred. Unavailable in this release.")]
     public static async Task<string> TriggerBackup(
         AdminApiClient adminApiClient,
         [Description("Tenant ID")] string tenantId,
         [Description("Optional backup description")] string? description = null,
         [Description("Include snapshots in backup")] bool includeSnapshots = true,
-        [Description("Set to true to execute; false returns a preview")] bool confirm = false,
+        [Description("Ignored while backup creation is deferred. Unavailable in this release.")] bool confirm = false,
         CancellationToken cancellationToken = default) {
         description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
         string? validation = ToolHelper.ValidateRequired((tenantId, "tenantId"))
@@ -39,6 +39,13 @@ internal static class BackupWriteTools {
             return validation;
         }
 
+        if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupCreate)) {
+            DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupCreate);
+            return ToolHelper.SerializeError(
+                "unavailable",
+                AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
+        }
+
         if (!confirm) {
             return ToolHelper.SerializePreview(
                 "backup-trigger",
@@ -53,12 +60,6 @@ internal static class BackupWriteTools {
             AdminOperationResult? result = await adminApiClient
                 .TriggerBackupAsync(tenantId, description, includeSnapshots, cancellationToken)
                 .ConfigureAwait(false);
-            if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupCreate)) {
-                DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupCreate);
-                return ToolHelper.SerializeError(
-                    "unavailable",
-                    AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
-            }
 
             return result is null
                 ? ToolHelper.SerializeError("server-error", "No result returned from the server.")

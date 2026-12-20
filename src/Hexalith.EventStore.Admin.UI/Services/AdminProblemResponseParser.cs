@@ -11,8 +11,17 @@ namespace Hexalith.EventStore.Admin.UI.Services;
 /// Shared bounded RFC 9457 ProblemDetails parser for Admin UI HTTP API clients.
 /// </summary>
 internal static class AdminProblemResponseParser {
+    /// <summary>Keeps the named client's deadline active through streamed content reads.</summary>
+    internal static CancellationTokenSource StartDeadline(HttpClient client, CancellationToken ct)
+    {
+        CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(client.Timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromSeconds(30) : client.Timeout);
+        return deadline;
+    }
+
     private const int MaxProblemBodyBytes = 65_536;
     private const int MaxTextLength = 512;
+    private static readonly TimeSpan ProblemBodyReadTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly ISet<string> SafeProblemExtensions = new HashSet<string>(StringComparer.Ordinal) {
         AdminDeferredOperationProblem.ExtensionCorrelationId,
@@ -50,12 +59,12 @@ internal static class AdminProblemResponseParser {
         HttpResponseMessage response,
         CancellationToken ct,
         bool allowAccepted = false) {
-        if (response.IsSuccessStatusCode || (allowAccepted && response.StatusCode == HttpStatusCode.Accepted)) {
+        if (response.StatusCode == HttpStatusCode.OK
+            || (allowAccepted && response.StatusCode == HttpStatusCode.Accepted)) {
             return;
         }
 
         HttpStatusCode statusCode = response.StatusCode;
-        string? reasonPhrase = response.ReasonPhrase;
 
         if (statusCode == HttpStatusCode.Unauthorized) {
             throw new UnauthorizedAccessException("Authentication required. Please sign in again.");
@@ -69,23 +78,21 @@ internal static class AdminProblemResponseParser {
             throw new ServiceUnavailableException("The admin backend service is temporarily unavailable.");
         }
 
-        (string? Type, string? Title, string? Detail, IReadOnlyDictionary<string, object?> Extensions) problem =
+        (string? Type, IReadOnlyDictionary<string, object?> Extensions) problem =
             await ReadBoundedProblemAsync(response, ct).ConfigureAwait(false);
         string? reasonCode = GetExtensionString(problem.Extensions, AdminDeferredOperationProblem.ExtensionReasonCode);
         string? correlationId = GetExtensionString(problem.Extensions, AdminDeferredOperationProblem.ExtensionCorrelationId);
 
         if (statusCode == HttpStatusCode.NotImplemented) {
-            string detail = problem.Detail ?? AdminDeferredOperationProblem.UnavailableDetail;
-            string title = problem.Title ?? AdminDeferredOperationProblem.DefaultTitle;
             throw new AdminApiProblemException(
-                message: detail,
+                message: AdminDeferredOperationProblem.UnavailableDetail,
                 statusCode: statusCode,
-                title: title,
-                detail: detail,
-                errorCode: reasonCode ?? AdminDeferredOperationProblem.ReasonCodeOperationDeferred,
+                title: AdminDeferredOperationProblem.DefaultTitle,
+                detail: AdminDeferredOperationProblem.UnavailableDetail,
+                errorCode: reasonCode,
                 traceId: correlationId,
                 operationId: null,
-                problemType: problem.Type ?? AdminDeferredOperationProblem.TypeUri,
+                problemType: problem.Type,
                 extensions: problem.Extensions);
         }
 
@@ -102,13 +109,11 @@ internal static class AdminProblemResponseParser {
                 HttpStatusCode.UnprocessableEntity => "The operation was rejected by the server.",
                 _ => "The Admin API rejected the request.",
             };
-            string detail = problem.Detail ?? fallback;
-            string title = problem.Title ?? reasonPhrase ?? fallback;
             throw new AdminApiProblemException(
-                message: detail,
+                message: fallback,
                 statusCode: statusCode,
-                title: title,
-                detail: detail,
+                title: fallback,
+                detail: fallback,
                 errorCode: reasonCode,
                 traceId: correlationId,
                 operationId: null,
@@ -117,7 +122,7 @@ internal static class AdminProblemResponseParser {
         }
 
         throw new HttpRequestException(
-            $"Admin API returned {(int)statusCode}: {reasonPhrase}",
+            $"Admin API returned HTTP {(int)statusCode}.",
             null,
             statusCode);
     }
@@ -149,23 +154,27 @@ internal static class AdminProblemResponseParser {
 
     private static readonly IReadOnlyDictionary<string, object?> EmptyExtensions = new Dictionary<string, object?>();
 
-    private static async Task<(string? Type, string? Title, string? Detail, IReadOnlyDictionary<string, object?> Extensions)> ReadBoundedProblemAsync(
+    private static async Task<(string? Type, IReadOnlyDictionary<string, object?> Extensions)> ReadBoundedProblemAsync(
         HttpResponseMessage response,
         CancellationToken ct) {
+        using CancellationTokenSource readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        readCts.CancelAfter(ProblemBodyReadTimeout);
         try {
             if (response.Content.Headers.ContentLength > MaxProblemBodyBytes) {
-                return (null, null, null, EmptyExtensions);
+                return (null, EmptyExtensions);
             }
 
-            byte[]? bytes = await ReadBoundedBytesAsync(response, MaxProblemBodyBytes, ct).ConfigureAwait(false);
+            byte[]? bytes = await ReadBoundedBytesAsync(response, MaxProblemBodyBytes, readCts.Token).ConfigureAwait(false);
             if (bytes is null || bytes.Length == 0) {
-                return (null, null, null, EmptyExtensions);
+                return (null, EmptyExtensions);
             }
 
             using JsonDocument document = JsonDocument.Parse(bytes);
             JsonElement root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) {
-                return (null, null, null, EmptyExtensions);
+            if (root.ValueKind != JsonValueKind.Object
+                || (root.TryGetProperty("status", out JsonElement status)
+                    && (status.ValueKind != JsonValueKind.Number || !status.TryGetInt32(out int code) || code != (int)response.StatusCode))) {
+                return (null, EmptyExtensions);
             }
 
             Dictionary<string, object?> extensions = new(StringComparer.Ordinal);
@@ -182,15 +191,19 @@ internal static class AdminProblemResponseParser {
 
             return (
                 TryGetSafeString(root, "type"),
-                TryGetSafeString(root, "title"),
-                TryGetSafeString(root, "detail"),
                 extensions);
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
+            return (null, EmptyExtensions);
+        }
         catch (JsonException) {
-            return (null, null, null, EmptyExtensions);
+            return (null, EmptyExtensions);
+        }
+        catch (InvalidOperationException) {
+            return (null, EmptyExtensions);
         }
         catch (NotSupportedException) {
-            return (null, null, null, EmptyExtensions);
+            return (null, EmptyExtensions);
         }
     }
 
@@ -224,13 +237,13 @@ internal static class AdminProblemResponseParser {
             return null;
         }
 
-        return SanitizeString(value.GetString());
+        return SanitizeString(TryExtractString(value));
     }
 
     private static bool TryConvertSafeJsonValue(JsonElement value, out object? safeValue) {
         switch (value.ValueKind) {
             case JsonValueKind.String:
-                string? sanitized = SanitizeString(value.GetString());
+                string? sanitized = SanitizeString(TryExtractString(value));
                 safeValue = sanitized;
                 return sanitized is not null;
             case JsonValueKind.Number when value.TryGetInt64(out long longValue):
@@ -251,6 +264,18 @@ internal static class AdminProblemResponseParser {
             default:
                 safeValue = null;
                 return false;
+        }
+    }
+
+    private static string? TryExtractString(JsonElement value) {
+        try {
+            return value.GetString();
+        }
+        catch (InvalidOperationException) {
+            return null;
+        }
+        catch (JsonException) {
+            return null;
         }
     }
 

@@ -23,14 +23,17 @@ public static class BackupValidateCommand {
     /// </summary>
     public static Command Create(GlobalOptionsBinding binding) {
         Argument<string> backupIdArg = BackupArguments.BackupId();
+        Option<string?> tenantOption = new("--tenant") { Description = "Explicit tenant identifier" };
 
         Command command = new("validate", "Validate a backup's integrity");
         command.Arguments.Add(backupIdArg);
+        command.Options.Add(tenantOption);
 
         command.SetAction(async (parseResult, cancellationToken) => {
             GlobalOptions options = binding.Resolve(parseResult);
             string backupId = parseResult.GetValue(backupIdArg)!;
-            return await ExecuteAsync(options, backupId, cancellationToken).ConfigureAwait(false);
+            string? tenantId = parseResult.GetValue(tenantOption);
+            return await ExecuteAsync(options, backupId, tenantId, cancellationToken).ConfigureAwait(false);
         });
         return command;
     }
@@ -38,28 +41,43 @@ public static class BackupValidateCommand {
     internal static async Task<int> ExecuteAsync(
         GlobalOptions options,
         string backupId,
+        CancellationToken cancellationToken)
+        => await ExecuteAsync(options, backupId, tenantId: null, cancellationToken).ConfigureAwait(false);
+
+    internal static async Task<int> ExecuteAsync(
+        GlobalOptions options,
+        string backupId,
+        string? tenantId,
         CancellationToken cancellationToken) {
         using AdminApiClient client = new(options);
-        return await ExecuteAsync(client, options, backupId, cancellationToken).ConfigureAwait(false);
+        return await ExecuteAsync(client, options, backupId, tenantId, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<int> ExecuteAsync(
         AdminApiClient client,
         GlobalOptions options,
         string backupId,
+        CancellationToken cancellationToken)
+        => await ExecuteAsync(client, options, backupId, tenantId: null, cancellationToken).ConfigureAwait(false);
+
+    internal static async Task<int> ExecuteAsync(
+        AdminApiClient client,
+        GlobalOptions options,
+        string backupId,
+        string? tenantId,
         CancellationToken cancellationToken) {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate";
+            string path = string.IsNullOrWhiteSpace(tenantId)
+                ? $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate"
+                : $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate?tenantId={Uri.EscapeDataString(tenantId)}";
             AdminOperationResult result = await client
                 .PostAsync<AdminOperationResult>(path, cancellationToken)
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupValidate)) {
-                DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupValidate);
-                Console.Error.WriteLine(AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
-                return ExitCodes.Error;
+                return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.BackupValidate);
             }
 
             Console.Error.WriteLine($"Backup validation started. Operation ID: {result.OperationId}");
@@ -74,6 +92,9 @@ public static class BackupValidateCommand {
 
             int writeResult = writer.Write(output);
             return writeResult != ExitCodes.Success ? writeResult : ExitCodes.Success;
+        }
+        catch (AdminApiException ex) when (ex.HttpStatusCode == AdminDeferredOperationProblem.StatusCode) {
+            return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.BackupValidate);
         }
         catch (AdminApiException ex) {
             string message = ex.HttpStatusCode switch {

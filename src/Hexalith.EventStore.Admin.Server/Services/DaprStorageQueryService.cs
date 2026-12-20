@@ -82,17 +82,29 @@ public sealed partial class DaprStorageQueryService : IStorageQueryService {
     public async Task<IReadOnlyList<CompactionJob>> GetCompactionJobsAsync(
         string? tenantId,
         CancellationToken ct = default) {
-        string indexKey = $"admin:storage-compaction-jobs:{tenantId ?? "all"}";
+        if (tenantId is not null && !TenantCanonicalizer.TryCanonicalize(tenantId, out tenantId)) {
+            throw new ArgumentException("Tenant scope is invalid or reserved.", nameof(tenantId));
+        }
+
+        // The legacy "all" bucket contains global history and cannot establish tenant ownership.
+        string scope = tenantId == "all" ? "tenant:all" : tenantId ?? "all";
+        string indexKey = $"admin:storage-compaction-jobs:{scope}";
         List<CompactionJob>? result = await _daprClient
             .GetStateAsync<List<CompactionJob>>(_options.StateStoreName, indexKey, cancellationToken: ct)
             .ConfigureAwait(false);
+
+        if (result is null && tenantId == "all") {
+            throw new HttpRequestException("The tenant-specific job index is unavailable.");
+        }
 
         if (result is null) {
             _logger.LogWarning("Admin index '{IndexKey}' not found. Index population requires admin projection setup.", indexKey);
             return [];
         }
 
-        return result;
+        return tenantId is null
+            ? result
+            : result.Where(job => job is not null && string.Equals(job.TenantId, tenantId, StringComparison.Ordinal)).ToArray();
     }
 
     /// <inheritdoc/>

@@ -11,6 +11,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using NSubstitute;
 
+using Polly.CircuitBreaker;
+using Polly.Timeout;
+
 namespace Hexalith.EventStore.Admin.UI.Tests.Services;
 
 public class AdminCompactionApiClientTests {
@@ -20,6 +23,25 @@ public class AdminCompactionApiClientTests {
         return new AdminCompactionApiClient(factory, NullLogger<AdminCompactionApiClient>.Instance);
     }
 
+    [Theory]
+    [InlineData("missingStatus")]
+    [InlineData("missingId")]
+    [InlineData("nullId")]
+    [InlineData("blankId")]
+    [InlineData("undefinedStatus")]
+    public async Task InvalidHistoryRow_ThrowsJsonException(string invalidField) {
+        string json = """[{"operationId":"op-1","tenantId":"t1","domain":null,"status":2,"startedAtUtc":"2026-01-01T00:00:00Z","completedAtUtc":"2026-01-01T01:00:00Z","eventsCompacted":500,"spaceReclaimedBytes":1024,"errorMessage":null}]""";
+        json = invalidField switch {
+            "missingStatus" => json.Replace("\"status\":2,", string.Empty, StringComparison.Ordinal),
+            "missingId" => json.Replace("\"operationId\":\"op-1\",", string.Empty, StringComparison.Ordinal),
+            "nullId" => json.Replace("\"op-1\"", "null", StringComparison.Ordinal),
+            "blankId" => json.Replace("op-1", " ", StringComparison.Ordinal),
+            _ => json.Replace("\"status\":2", "\"status\":99", StringComparison.Ordinal),
+        };
+        using HttpClient http = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, json);
+        _ = await Should.ThrowAsync<JsonException>(() => CreateClient(http).GetCompactionJobsAsync("t1"));
+    }
+
     [Fact]
     public async Task GetCompactionJobsAsync_ReturnsJobs_WhenApiResponds() {
         string json = """[{"operationId":"op-1","tenantId":"t1","domain":null,"status":2,"startedAtUtc":"2026-01-01T00:00:00Z","completedAtUtc":"2026-01-01T01:00:00Z","eventsCompacted":500,"spaceReclaimedBytes":1024,"errorMessage":null}]""";
@@ -27,7 +49,7 @@ public class AdminCompactionApiClientTests {
 
         AdminCompactionApiClient client = CreateClient(httpClient);
 
-        IReadOnlyList<CompactionJob> result = await client.GetCompactionJobsAsync();
+        IReadOnlyList<CompactionJob> result = await client.GetCompactionJobsAsync("t1");
 
         result.Count.ShouldBe(1);
         result[0].OperationId.ShouldBe("op-1");
@@ -42,7 +64,27 @@ public class AdminCompactionApiClientTests {
         AdminCompactionApiClient client = CreateClient(httpClient);
 
         _ = await Should.ThrowAsync<ServiceUnavailableException>(
-            () => client.GetCompactionJobsAsync());
+            () => client.GetCompactionJobsAsync("t1"));
+    }
+
+    [Fact]
+    public async Task GetCompactionJobsAsync_ThrowsOnUnexpected202Accepted() {
+        using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.Accepted, "[]");
+
+        AdminCompactionApiClient client = CreateClient(httpClient);
+
+        _ = await Should.ThrowAsync<ServiceUnavailableException>(
+            () => client.GetCompactionJobsAsync("t1"));
+    }
+
+    [Fact]
+    public async Task GetCompactionJobsAsync_ThrowsJsonException_WhenApiReturnsJsonNull() {
+        using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, "null");
+
+        AdminCompactionApiClient client = CreateClient(httpClient);
+
+        _ = await Should.ThrowAsync<JsonException>(
+            () => client.GetCompactionJobsAsync("t1"));
     }
 
     [Fact]
@@ -55,8 +97,8 @@ public class AdminCompactionApiClientTests {
               "detail": "Unavailable in this release.",
               "reasonCode": "operation-deferred",
               "capabilityId": "compaction-trigger",
-              "trackingArtifact": "NFR15",
-              "trackingStory": "7.4"
+              "trackingArtifact": "NFR15 / BACKLOG-COMPACTION",
+              "trackingStory": "BACKLOG-COMPACTION"
             }
             """;
         using HttpClient httpClient = new(new MockHttpMessageHandler((_, _) => Task.FromResult(
@@ -86,16 +128,24 @@ public class AdminCompactionApiClientTests {
     }
 
     [Fact]
-    public async Task GetCompactionJobsAsync_DistinguishesMalformedJsonAndTimeout() {
+    public async Task GetCompactionJobsAsync_DistinguishesMalformedJsonTimeoutAndPollyResilienceExceptions() {
         using (HttpClient malformed = new(new MockHttpMessageHandler((_, _) => Task.FromResult(
             new HttpResponseMessage(HttpStatusCode.OK) {
                 Content = new StringContent("bad-json", Encoding.UTF8, "application/json"),
             }))) { BaseAddress = new Uri("https://localhost") }) {
-            _ = await Should.ThrowAsync<JsonException>(() => CreateClient(malformed).GetCompactionJobsAsync());
+            _ = await Should.ThrowAsync<JsonException>(() => CreateClient(malformed).GetCompactionJobsAsync("t1"));
         }
 
         using (HttpClient timeoutClient = MockHttpMessageHandler.CreateThrowingClient(new TaskCanceledException("Timed out"))) {
-            _ = await Should.ThrowAsync<TimeoutException>(() => CreateClient(timeoutClient).GetCompactionJobsAsync());
+            _ = await Should.ThrowAsync<TimeoutException>(() => CreateClient(timeoutClient).GetCompactionJobsAsync("t1"));
+        }
+
+        using (HttpClient pollyTimeout = MockHttpMessageHandler.CreateThrowingClient(new TimeoutRejectedException("Polly timeout"))) {
+            _ = await Should.ThrowAsync<TimeoutException>(() => CreateClient(pollyTimeout).GetCompactionJobsAsync("t1"));
+        }
+
+        using (HttpClient brokenCircuit = MockHttpMessageHandler.CreateThrowingClient(new BrokenCircuitException("Circuit open"))) {
+            _ = await Should.ThrowAsync<ServiceUnavailableException>(() => CreateClient(brokenCircuit).GetCompactionJobsAsync("t1"));
         }
     }
 }

@@ -39,14 +39,18 @@ internal sealed class BoundedInvocationResilienceCapture(
     }
 
     /// <summary>Supplies a canonical catalog and counts release callbacks without changing real guard behavior.</summary>
-    internal void IsolateCatalog(IServiceCollection services)
+    internal void IsolateCatalog(IServiceCollection services, params RouteCatalogAuxiliaryOperation[] additionalOperations)
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Hexalith.EventStore.slnx"))) directory = directory.Parent;
         byte[] bytes = File.ReadAllBytes(Path.Combine(directory!.FullName, "deploy/dapr/eventstore-routing-catalog.json"));
         RouteCatalogEnvelope envelope = RouteCatalogCodec.Decode(bytes);
+        RouteCatalogAuxiliaryOperation[] operations = [
+            new("eventstore-admin", "api/v1/admin/dapr/components", "admin:read", "admin"),
+            .. additionalOperations,
+        ];
         var snapshot = new CommittedRouteCatalogSnapshot(bytes, RouteCatalogCodec.ComputeRootDigest(envelope), 1,
-            [new("eventstore-admin", "api/v1/admin/dapr/components", "admin:read", "admin")], localAppId: "eventstore");
+            operations, localAppId: "eventstore");
         IRouteCatalogAuthority authority = Substitute.For<IRouteCatalogAuthority>();
         authority.AcquireAsync(Arg.Any<CancellationToken>()).Returns(_ =>
         {

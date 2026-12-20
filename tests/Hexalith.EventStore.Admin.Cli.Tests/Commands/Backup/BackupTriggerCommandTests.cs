@@ -37,14 +37,15 @@ public class BackupTriggerCommandTests {
               "detail": "Unavailable in this release.",
               "reasonCode": "operation-deferred",
               "capabilityId": "backup-create",
-              "trackingArtifact": "NFR15",
-              "trackingStory": "7.22"
+              "trackingArtifact": "FAKE",
+              "trackingStory": "99.9"
             }
             """;
         MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.NotImplemented) {
             Content = new StringContent(problemJson, Encoding.UTF8, "application/problem+json"),
         });
         GlobalOptions options = CreateOptions("table");
+        TextWriter originalError = Console.Error;
         StringWriter stderr = new();
         Console.SetError(stderr);
 
@@ -56,9 +57,11 @@ public class BackupTriggerCommandTests {
             stderr.ToString().ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
             stderr.ToString().ShouldContain("NFR15");
             stderr.ToString().ShouldContain("7.22");
+            stderr.ToString().ShouldNotContain("FAKE");
+            stderr.ToString().ShouldNotContain("99.9");
         }
         finally {
-            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetError(originalError);
         }
     }
 
@@ -67,6 +70,7 @@ public class BackupTriggerCommandTests {
         AdminOperationResult result = new(true, "op-1", "Backup triggered", null);
         (AdminApiClient client, _) = CreateMockClientWithHandler(result, HttpStatusCode.Accepted);
         GlobalOptions options = CreateOptions("table");
+        TextWriter originalError = Console.Error;
         StringWriter stderr = new();
         Console.SetError(stderr);
 
@@ -81,7 +85,7 @@ public class BackupTriggerCommandTests {
             stderr.ToString().ShouldNotContain("Backup triggered.");
         }
         finally {
-            Console.SetError(new StreamWriter(Console.OpenStandardError()) { AutoFlush = true });
+            Console.SetError(originalError);
         }
     }
 

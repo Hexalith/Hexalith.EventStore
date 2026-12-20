@@ -16,7 +16,7 @@ public static class CommandPaletteCatalog {
         new("Actions", "Services", "/services"),
         new("Actions", "Tenants", "/tenants"),
         new("Actions", "Streams", "/streams"),
-        new("Actions", "Settings", "/settings"),
+        new("Actions", "Settings", "/settings") { AdminOnly = true },
         new("Streams", "Recent Activity", "/streams"),
         new("Streams", "Inspect stream metadata", "/commands"),
         new("Actions", "Projections", "/projections"),
@@ -33,7 +33,7 @@ public static class CommandPaletteCatalog {
         new("Snapshots", "Snapshot Policies", "/snapshots"),
         new("Actions", "Compaction", "/compaction"),
         new("Actions", "Backups", "/backups"),
-        new("Backups", "Export Stream", "/backups"),
+        new("Backups", "Export Stream", "/backups") { AdminOnly = true },
         new("Actions", "Deferred & Backlog", "/deferred"),
         new("Actions", "Consistency", "/consistency"),
         new("Consistency", "Consistency Checker", "/consistency"),
@@ -102,5 +102,3 @@ public static class CommandPaletteCatalog {
     private static string Normalize(string value)
         => new(value.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
 }
-
-public sealed record CommandPaletteItem(string Category, string Label, string Href);

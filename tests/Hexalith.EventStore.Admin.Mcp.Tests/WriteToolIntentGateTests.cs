@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Mcp;
 using Hexalith.EventStore.Admin.Mcp.Tools;
@@ -17,7 +18,6 @@ public class WriteToolIntentGateTests
     private const string OperationResultJson = """{"success":true,"operationId":"operation-1","message":"Accepted","errorCode":null}""";
 
     [Theory]
-    [InlineData("backup-trigger", "/api/v1/admin/backups/tenant-1?includeSnapshots=true", "Admin", null, "/api/v1/admin/backups/tenant-1")]
     [InlineData("consistency-trigger", "/api/v1/admin/consistency/checks", "Operator", "{\"tenantId\":\"tenant-1\",\"domain\":null,\"checkTypes\":[0]}", null)]
     [InlineData("consistency-cancel", "/api/v1/admin/consistency/checks/check-1/cancel", "Admin", null, null)]
     [InlineData("projection-pause", "/api/v1/admin/projections/tenant-1/projection-1/pause", "Operator", null, null)]
@@ -64,6 +64,31 @@ public class WriteToolIntentGateTests
         requestedUri.PathAndQuery.ShouldBe(expectedPath);
         requestedMethod.ShouldBe(HttpMethod.Post);
         AssertRequestBody(requestedBody, expectedRequestBody);
+    }
+
+    [Fact]
+    public async Task DeferredBackupTriggerWriteTool_ReportsUnavailableWithoutOfferingConfirmationOrSendingRequests()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        int requestCount = 0;
+        using var handler = new MockHttpMessageHandler((_, _) => {
+            _ = Interlocked.Increment(ref requestCount);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        });
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://localhost:5443") };
+        var client = new AdminApiClient(httpClient);
+
+        foreach (bool? confirm in new bool?[] { null, false, true })
+        {
+            string response = await InvokeAsync("backup-trigger", client, confirm, cancellationToken);
+            using var document = JsonDocument.Parse(response);
+            document.RootElement.TryGetProperty("preview", out _).ShouldBeFalse();
+            document.RootElement.GetProperty("error").GetBoolean().ShouldBeTrue();
+            document.RootElement.GetProperty("adminApiStatus").GetString().ShouldBe("unavailable");
+            document.RootElement.GetProperty("message").GetString()!.ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
+        }
+
+        requestCount.ShouldBe(0);
     }
 
     [Fact]
@@ -246,10 +271,9 @@ public class WriteToolIntentGateTests
         requestCount.ShouldBe(0);
         using (JsonDocument previewDocument = JsonDocument.Parse(backupPreview))
         {
-            previewDocument.RootElement.GetProperty("preview").GetBoolean().ShouldBeTrue();
-            previewDocument.RootElement.GetProperty("target").GetString()!.Length.ShouldBeLessThanOrEqualTo(240);
-            previewDocument.RootElement.GetProperty("endpoint").GetString()!.Length.ShouldBeLessThanOrEqualTo(240);
-            previewDocument.RootElement.GetProperty("parameters").GetProperty("description").GetString().ShouldBe(optionalText);
+            previewDocument.RootElement.GetProperty("adminApiStatus").GetString().ShouldBe("unavailable");
+            previewDocument.RootElement.TryGetProperty("preview", out _).ShouldBeFalse();
+            backupPreview.ShouldNotContain(optionalText);
         }
 
         using JsonDocument consistencyDocument = JsonDocument.Parse(consistencyResult);
@@ -276,10 +300,10 @@ public class WriteToolIntentGateTests
         _ = await BackupWriteTools.TriggerBackup(client, "tenant-1", description: "   ", confirm: true, cancellationToken: cancellationToken);
         using (JsonDocument document = JsonDocument.Parse(backupPreview))
         {
-            document.RootElement.GetProperty("parameters").GetProperty("description").ValueKind.ShouldBe(JsonValueKind.Null);
+            document.RootElement.GetProperty("adminApiStatus").GetString().ShouldBe("unavailable");
+            document.RootElement.TryGetProperty("parameters", out _).ShouldBeFalse();
         }
-        _ = requestedUri.ShouldNotBeNull();
-        requestedUri.Query.ShouldNotContain("description", Case.Insensitive);
+        requestedUri.ShouldBeNull();
 
         string consistencyPreview = await ConsistencyWriteTools.TriggerCheck(
             client,

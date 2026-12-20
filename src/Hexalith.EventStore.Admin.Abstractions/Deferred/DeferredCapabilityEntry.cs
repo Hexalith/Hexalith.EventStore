@@ -17,6 +17,7 @@ namespace Hexalith.EventStore.Admin.Abstractions.Deferred;
 /// <param name="TrackingArtifact">The approved requirement, artifact, or backlog identifier.</param>
 /// <param name="TrackingStory">The owning story identifier or <c>Implemented</c>.</param>
 /// <param name="Summary">Concise support-safe operator explanation.</param>
+/// <param name="DependenciesAndRisks">Approved dependency and risk summary for planning-only backlog artifacts, or <see langword="null"/>.</param>
 public sealed record DeferredCapabilityEntry(
     string CapabilityId,
     string DisplayName,
@@ -31,7 +32,8 @@ public sealed record DeferredCapabilityEntry(
     string ReasonCode,
     string TrackingArtifact,
     string TrackingStory,
-    string Summary) {
+    string Summary,
+    string? DependenciesAndRisks = null) {
     /// <summary>
     /// Gets a value indicating whether the capability is always deferred to HTTP 501 on Admin.Server.
     /// </summary>

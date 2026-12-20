@@ -311,26 +311,40 @@ public class DaprStorageQueryServiceTests {
 
     // === GetCompactionJobsAsync ===
 
-    [Fact]
-    public async Task GetCompactionJobsAsync_ReturnsJobs_WhenIndexExists() {
+    [Theory]
+    [InlineData("tenant-a")]
+    [InlineData("all")]
+    public async Task GetCompactionJobsAsync_FiltersMixedIndex(string tenant) {
+        ArgumentNullException.ThrowIfNull(tenant);
         DaprClient daprClient = Substitute.For<DaprClient>();
         var jobs = new List<CompactionJob>
         {
-            new("op-1", "tenant-a", null, CompactionJobStatus.Completed, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, 500, 1024, null),
+            new("op-1", tenant, null, CompactionJobStatus.Completed, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, 500, 1024, null),
         };
 
+        jobs.Add(jobs[0] with { TenantId = "foreign" });
+        jobs.Add(jobs[0] with { TenantId = tenant.ToUpperInvariant() });
         _ = daprClient.GetStateAsync<List<CompactionJob>>(
             StateStoreName,
-            "admin:storage-compaction-jobs:tenant-a",
+            tenant == "all" ? "admin:storage-compaction-jobs:tenant:all" : $"admin:storage-compaction-jobs:{tenant}",
             cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => jobs);
 
         DaprStorageQueryService service = CreateService(daprClient);
 
-        IReadOnlyList<CompactionJob> result = await service.GetCompactionJobsAsync("tenant-a");
+        IReadOnlyList<CompactionJob> result = await service.GetCompactionJobsAsync(tenant);
 
-        result.Count.ShouldBe(1);
-        result[0].OperationId.ShouldBe("op-1");
+        result.ShouldBe([jobs[0]]);
+        daprClient.ReceivedCalls().Count().ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GetCompactionJobsAsync_MissingLiteralAllIndex_NeverReadsGlobalHistory() {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        DaprStorageQueryService service = CreateService(daprClient);
+
+        _ = await Should.ThrowAsync<HttpRequestException>(() => service.GetCompactionJobsAsync("all"));
+        daprClient.ReceivedCalls().Single().GetArguments()[1].ShouldBe("admin:storage-compaction-jobs:tenant:all");
     }
 
     [Fact]

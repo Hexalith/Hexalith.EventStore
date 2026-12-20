@@ -29,28 +29,43 @@ public class DaprBackupQueryServiceTests {
             NullLogger<DaprBackupQueryService>.Instance);
     }
 
-    [Fact]
-    public async Task GetBackupJobsAsync_ReturnsTenantJobs_WhenTenantIdProvided() {
+    [Theory]
+    [InlineData("tenant-a")]
+    [InlineData("all")]
+    public async Task GetBackupJobsAsync_FiltersMixedIndex(string tenant) {
+        ArgumentNullException.ThrowIfNull(tenant);
         DaprClient daprClient = Substitute.For<DaprClient>();
         var jobs = new List<BackupJob>
         {
-            new("backup-1", "tenant-a", null, "nightly", BackupJobType.Backup, BackupJobStatus.Completed,
+            new("backup-1", tenant, null, "nightly", BackupJobType.Backup, BackupJobStatus.Completed,
                 true, DateTimeOffset.UtcNow.AddHours(-2), DateTimeOffset.UtcNow, 1000, 50000, true, null),
         };
 
+        jobs.Add(jobs[0] with { TenantId = "foreign" });
+        jobs.Add(jobs[0] with { TenantId = tenant.ToUpperInvariant() });
         _ = daprClient.GetStateAsync<IReadOnlyList<BackupJob>>(
             StateStoreName,
-            "admin:backup-jobs:tenant-a",
+            tenant == "all" ? "admin:backup-jobs:tenant:all" : $"admin:backup-jobs:{tenant}",
             cancellationToken: Arg.Any<CancellationToken>())
             .Returns(_ => (IReadOnlyList<BackupJob>?)jobs);
 
         DaprBackupQueryService service = CreateService(daprClient);
 
-        IReadOnlyList<BackupJob> result = await service.GetBackupJobsAsync("tenant-a");
+        IReadOnlyList<BackupJob> result = await service.GetBackupJobsAsync(tenant);
 
-        result.Count.ShouldBe(1);
-        result[0].BackupId.ShouldBe("backup-1");
-        result[0].TenantId.ShouldBe("tenant-a");
+        result.ShouldBe([jobs[0]]);
+        daprClient.ReceivedCalls().Count().ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task GetBackupJobsAsync_MissingLiteralAllIndex_NeverReadsGlobalHistory() {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        DaprBackupQueryService service = CreateService(daprClient);
+
+        _ = daprClient.GetStateAsync<IReadOnlyList<BackupJob>>(StateStoreName, "admin:backup-jobs:tenant:all", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(_ => (IReadOnlyList<BackupJob>?)null);
+        _ = await Should.ThrowAsync<HttpRequestException>(() => service.GetBackupJobsAsync("all"));
+        daprClient.ReceivedCalls().Single().GetArguments()[1].ShouldBe("admin:backup-jobs:tenant:all");
     }
 
     [Fact]

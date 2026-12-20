@@ -4,6 +4,7 @@ using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.Contracts.Routing;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -138,6 +139,7 @@ public class AdminStorageController(
     /// authentication, canonical tenant authorization, and bounded input validation.
     /// </summary>
     [HttpPost("{tenantId}/compact")]
+    [EventStoreDeferredHttpAction]
     [Authorize(Policy = AdminAuthorizationPolicies.Operator)]
     [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
@@ -158,7 +160,8 @@ public class AdminStorageController(
                 "Tenant identifier must be a valid canonical tenant identifier.");
         }
 
-        if (!AdminDeferredOperationResult.IsValidOptionalDomain(domain)) {
+        if (!AdminDeferredOperationResult.TryReadOptionalQueryParameter(HttpContext, "domain", domain, out string? rawDomain)
+            || !AdminDeferredOperationResult.IsValidOptionalDomain(rawDomain)) {
             return AdminDeferredOperationResult.BadRequest(
                 HttpContext,
                 "Invalid Compaction Request",

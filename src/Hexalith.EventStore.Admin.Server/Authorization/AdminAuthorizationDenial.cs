@@ -10,6 +10,7 @@ namespace Hexalith.EventStore.Admin.Server.Authorization;
 internal static class AdminAuthorizationDenial
 {
     private const string CorrelationHeader = "X-Correlation-ID";
+    internal const string DiagnosticCorrelationContextKey = "DiagnosticCorrelationId";
 
     /// <summary>Creates a forbidden MVC result without request or grant details.</summary>
     internal static ObjectResult Forbidden(HttpContext context)
@@ -28,6 +29,28 @@ internal static class AdminAuthorizationDenial
         ArgumentNullException.ThrowIfNull(context);
         if (context.Items["CorrelationId"] is not string correlation || !CorrelationIdGrammar.IsValid(correlation))
         {
+            correlation = UniqueIdHelper.GenerateSortableUniqueStringId();
+            context.Items["CorrelationId"] = correlation;
+        }
+
+        context.Response.Headers[CorrelationHeader] = correlation;
+        return correlation;
+    }
+
+    /// <summary>
+    /// Ensures a v2-valid ULID correlation identifier is bound to the response and context,
+    /// preserving any distinct inbound diagnostic correlation identifier separately.
+    /// </summary>
+    internal static string EnsureUlidCorrelationId(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Items["CorrelationId"] is not string correlation || !MessageIdGrammar.IsValid(correlation, 2))
+        {
+            if (context.Items["CorrelationId"] is string diagnostic && !string.IsNullOrWhiteSpace(diagnostic))
+            {
+                context.Items[DiagnosticCorrelationContextKey] = diagnostic;
+            }
+
             correlation = UniqueIdHelper.GenerateSortableUniqueStringId();
             context.Items["CorrelationId"] = correlation;
         }

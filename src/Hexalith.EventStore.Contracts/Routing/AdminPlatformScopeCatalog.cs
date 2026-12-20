@@ -20,7 +20,7 @@ public static class AdminPlatformScopeCatalog
         => (controller == "Hexalith.EventStore.Admin.Server.Controllers.AdminStreamsController"
             && action is "GetRecentCommandsAsync" or "GetRecentlyActiveStreamsAsync"
             || controller == "Hexalith.EventStore.Admin.Server.Controllers.AdminHealthController"
-            && action == "GetSystemHealth"
+            && action is "GetSystemHealth" or "GetComponentHealthHistoryAsync"
             || controller == "Hexalith.EventStore.Controllers.AdminCommandsQueryController"
             && action == "GetRecentCommands")
                 ? new PlatformAdmissionDeclaration(Namespace, ReadPermission)

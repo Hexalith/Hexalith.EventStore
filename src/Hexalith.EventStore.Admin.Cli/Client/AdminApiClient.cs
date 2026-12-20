@@ -85,7 +85,7 @@ public class AdminApiClient : IDisposable {
         }
 
         using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, path, resolvedUrl, cancellationToken).ConfigureAwait(false);
+            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
             if (problemException is not null) {
                 throw problemException;
             }
@@ -98,8 +98,6 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})");
                 case 404:
                     throw new AdminApiException($"Endpoint not found at {resolvedUrl}{path}. Verify the Admin API version matches the CLI version.");
-                case 501:
-                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})");
             }
@@ -149,7 +147,7 @@ public class AdminApiClient : IDisposable {
                 return null;
             }
 
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, path, resolvedUrl, cancellationToken).ConfigureAwait(false);
+            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
             if (problemException is not null) {
                 throw problemException;
             }
@@ -159,8 +157,6 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Authentication required. Use --token to provide a JWT token. (URL: {resolvedUrl})");
                 case 403:
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})");
-                case 501:
-                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})");
             }
@@ -210,7 +206,7 @@ public class AdminApiClient : IDisposable {
         }
 
         using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, path, resolvedUrl, cancellationToken).ConfigureAwait(false);
+            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
             if (problemException is not null) {
                 throw problemException;
             }
@@ -223,8 +219,6 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
                 case 404:
                     throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
-                case 501:
-                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
             }
@@ -278,7 +272,7 @@ public class AdminApiClient : IDisposable {
         }
 
         using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, path, resolvedUrl, cancellationToken).ConfigureAwait(false);
+            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
             if (problemException is not null) {
                 throw problemException;
             }
@@ -291,8 +285,6 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
                 case 404:
                     throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
-                case 501:
-                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
             }
@@ -338,7 +330,7 @@ public class AdminApiClient : IDisposable {
         }
 
         using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, path, resolvedUrl, cancellationToken).ConfigureAwait(false);
+            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
             if (problemException is not null) {
                 throw problemException;
             }
@@ -351,8 +343,6 @@ public class AdminApiClient : IDisposable {
                     throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
                 case 404:
                     throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
-                case 501:
-                    throw new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, 501);
                 case >= 500:
                     throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
             }
@@ -383,21 +373,24 @@ public class AdminApiClient : IDisposable {
 
     private static async Task<AdminApiException?> TryCreateProblemExceptionAsync(
         HttpResponseMessage response,
-        string path,
-        string resolvedUrl,
         CancellationToken cancellationToken) {
         if (response.IsSuccessStatusCode) {
             return null;
         }
 
         int statusCode = (int)response.StatusCode;
+        // A terminal 501 is independent of upstream copy and tracking. Commands supply their own catalog entry.
+        if (statusCode == AdminDeferredOperationProblem.StatusCode) {
+            return new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, statusCode);
+        }
+
         long? contentLength = response.Content.Headers.ContentLength;
         if (contentLength is 0) {
             return null;
         }
 
         if (contentLength > MaxProblemDetailsBytes) {
-            return CreateGenericFailure(statusCode, resolvedUrl, path);
+            return CreateGenericFailure(statusCode);
         }
 
         byte[]? body;
@@ -405,14 +398,14 @@ public class AdminApiClient : IDisposable {
             body = await ReadBoundedBytesAsync(response, MaxProblemDetailsBytes, cancellationToken).ConfigureAwait(false);
         }
         catch (HttpRequestException) {
-            return CreateGenericFailure(statusCode, resolvedUrl, path);
+            return CreateGenericFailure(statusCode);
         }
         catch (IOException) {
-            return CreateGenericFailure(statusCode, resolvedUrl, path);
+            return CreateGenericFailure(statusCode);
         }
 
         if (body is null) {
-            return CreateGenericFailure(statusCode, resolvedUrl, path);
+            return CreateGenericFailure(statusCode);
         }
 
         if (body.Length == 0) {
@@ -422,18 +415,18 @@ public class AdminApiClient : IDisposable {
         try {
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.ValueKind is not JsonValueKind.Object) {
-                return CreateGenericFailure(statusCode, resolvedUrl, path);
+                return CreateGenericFailure(statusCode);
             }
 
             AdminApiProblemDetails problem = ParseSafeProblemDetails(doc.RootElement, statusCode);
             if (problem.Type is null && problem.Title is null && problem.Extensions.Count == 0) {
-                return CreateGenericFailure(statusCode, resolvedUrl, path);
+                return CreateGenericFailure(statusCode);
             }
 
             return new AdminApiException(BuildProblemMessage(problem, statusCode), statusCode, problem);
         }
-        catch (JsonException) {
-            return CreateGenericFailure(statusCode, resolvedUrl, path);
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) {
+            return CreateGenericFailure(statusCode);
         }
     }
 
@@ -485,16 +478,14 @@ public class AdminApiClient : IDisposable {
         }
     }
 
-    private static AdminApiException CreateGenericFailure(int statusCode, string resolvedUrl, string path)
-        => statusCode == AdminDeferredOperationProblem.StatusCode
-            ? new(AdminDeferredOperationProblem.UnavailableDetail, statusCode)
-            : new($"Admin API request failed with HTTP {statusCode}. (URL: {resolvedUrl}{path})", statusCode);
+    private static AdminApiException CreateGenericFailure(int statusCode)
+        => new($"Admin API request failed with HTTP {statusCode}.", statusCode);
 
     private static AdminApiProblemDetails ParseSafeProblemDetails(JsonElement root, int fallbackStatusCode) {
         string? type = GetSafeString(root, "type");
         string? title = GetSafeString(root, "title");
         string? detail = GetSafeString(root, "detail");
-        int? status = root.TryGetProperty("status", out JsonElement statusElement) && statusElement.TryGetInt32(out int parsedStatus)
+        int? status = root.TryGetProperty("status", out JsonElement statusElement) && statusElement.ValueKind == JsonValueKind.Number && statusElement.TryGetInt32(out int parsedStatus)
             ? parsedStatus
             : fallbackStatusCode;
 
@@ -513,12 +504,6 @@ public class AdminApiClient : IDisposable {
     }
 
     private static string BuildProblemMessage(AdminApiProblemDetails problem, int statusCode) {
-        if (statusCode == AdminDeferredOperationProblem.StatusCode) {
-            _ = problem.Extensions.TryGetValue(AdminDeferredOperationProblem.ExtensionTrackingArtifact, out string? trackingArtifact);
-            _ = problem.Extensions.TryGetValue(AdminDeferredOperationProblem.ExtensionTrackingStory, out string? trackingStory);
-            return AdminDeferredOperationProblem.FormatUnavailableWithTracking(trackingArtifact, trackingStory);
-        }
-
         string title = string.IsNullOrWhiteSpace(problem.Title)
             ? "Admin API request failed"
             : problem.Title;

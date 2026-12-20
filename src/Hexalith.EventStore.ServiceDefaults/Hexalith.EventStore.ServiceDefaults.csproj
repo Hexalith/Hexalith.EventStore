@@ -12,6 +12,7 @@
     <InternalsVisibleTo Include="Hexalith.EventStore.Admin.Server.Host" />
     <InternalsVisibleTo Include="Hexalith.EventStore.DomainService" />
     <InternalsVisibleTo Include="Hexalith.EventStore.Server.LiveSidecar.Tests" />
+    <InternalsVisibleTo Include="Hexalith.EventStore.ServiceDefaults.Tests" />
   </ItemGroup>
 
   <ItemGroup>

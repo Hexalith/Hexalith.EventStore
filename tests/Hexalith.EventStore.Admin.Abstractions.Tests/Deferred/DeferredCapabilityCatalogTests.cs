@@ -9,6 +9,7 @@ public class DeferredCapabilityCatalogTests {
             DeferredCapabilityCatalog.BackupCreate,
             DeferredCapabilityCatalog.BackupValidate,
             DeferredCapabilityCatalog.BackupRestore,
+            DeferredCapabilityCatalog.CliBackupList,
             DeferredCapabilityCatalog.StreamImport,
             DeferredCapabilityCatalog.StreamExportStreaming,
             DeferredCapabilityCatalog.CompactionTrigger,
@@ -34,6 +35,7 @@ public class DeferredCapabilityCatalogTests {
             entry.ReasonCode.ShouldNotBeNullOrWhiteSpace();
             entry.TrackingArtifact.ShouldNotBeNullOrWhiteSpace();
             entry.TrackingStory.ShouldNotBeNullOrWhiteSpace();
+            entry.TrackingStory.ShouldNotBe("7.4", $"Entry '{entry.CapabilityId}' must identify a future owner, not Story 7.4.");
             entry.Summary.ShouldNotBeNullOrWhiteSpace();
         }
     }
@@ -94,7 +96,8 @@ public class DeferredCapabilityCatalogTests {
         DeferredCapabilityCatalog.PlanningOnlyArtifacts.ShouldAllBe(e =>
             e.UiDisposition == DeferredUiDisposition.PlanningOnly
             && e.ServerDisposition == DeferredServerDisposition.NoServerRoute
-            && e.CanonicalDestination == "/deferred");
+            && e.CanonicalDestination == "/deferred"
+            && !string.IsNullOrWhiteSpace(e.DependenciesAndRisks));
     }
 
     [Theory]

@@ -23,20 +23,23 @@ public static class BackupRestoreCommand {
     /// </summary>
     public static Command Create(GlobalOptionsBinding binding) {
         Argument<string> backupIdArg = BackupArguments.BackupId();
+        Option<string?> tenantOption = new("--tenant") { Description = "Explicit tenant identifier" };
         Option<DateTimeOffset?> pointInTimeOption = new("--point-in-time") { Description = "Point-in-time for restore (ISO 8601 datetime)" };
         Option<bool> dryRunOption = new("--dry-run") { Description = "Validate restore feasibility without writing" };
 
         Command command = new("restore", "Restore from a backup");
         command.Arguments.Add(backupIdArg);
+        command.Options.Add(tenantOption);
         command.Options.Add(pointInTimeOption);
         command.Options.Add(dryRunOption);
 
         command.SetAction(async (parseResult, cancellationToken) => {
             GlobalOptions options = binding.Resolve(parseResult);
             string backupId = parseResult.GetValue(backupIdArg)!;
+            string? tenantId = parseResult.GetValue(tenantOption);
             DateTimeOffset? pointInTime = parseResult.GetValue(pointInTimeOption);
             bool dryRun = parseResult.GetValue(dryRunOption);
-            return await ExecuteAsync(options, backupId, pointInTime, dryRun, cancellationToken).ConfigureAwait(false);
+            return await ExecuteAsync(options, backupId, pointInTime, dryRun, tenantId, cancellationToken).ConfigureAwait(false);
         });
         return command;
     }
@@ -46,9 +49,18 @@ public static class BackupRestoreCommand {
         string backupId,
         DateTimeOffset? pointInTime,
         bool dryRun,
+        CancellationToken cancellationToken)
+        => await ExecuteAsync(options, backupId, pointInTime, dryRun, tenantId: null, cancellationToken).ConfigureAwait(false);
+
+    internal static async Task<int> ExecuteAsync(
+        GlobalOptions options,
+        string backupId,
+        DateTimeOffset? pointInTime,
+        bool dryRun,
+        string? tenantId,
         CancellationToken cancellationToken) {
         using AdminApiClient client = new(options);
-        return await ExecuteAsync(client, options, backupId, pointInTime, dryRun, cancellationToken).ConfigureAwait(false);
+        return await ExecuteAsync(client, options, backupId, pointInTime, dryRun, tenantId, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<int> ExecuteAsync(
@@ -57,12 +69,26 @@ public static class BackupRestoreCommand {
         string backupId,
         DateTimeOffset? pointInTime,
         bool dryRun,
+        CancellationToken cancellationToken)
+        => await ExecuteAsync(client, options, backupId, pointInTime, dryRun, tenantId: null, cancellationToken).ConfigureAwait(false);
+
+    internal static async Task<int> ExecuteAsync(
+        AdminApiClient client,
+        GlobalOptions options,
+        string backupId,
+        DateTimeOffset? pointInTime,
+        bool dryRun,
+        string? tenantId,
         CancellationToken cancellationToken) {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
             string path = $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/restore";
             List<string> queryParams = [];
+            if (!string.IsNullOrWhiteSpace(tenantId)) {
+                queryParams.Add($"tenantId={Uri.EscapeDataString(tenantId)}");
+            }
+
             if (pointInTime is not null) {
                 queryParams.Add($"pointInTime={Uri.EscapeDataString(pointInTime.Value.ToString("O"))}");
             }
@@ -77,9 +103,7 @@ public static class BackupRestoreCommand {
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupRestore)) {
-                DeferredCapabilityEntry entry = DeferredCapabilityCatalog.GetRequired(DeferredCapabilityCatalog.BackupRestore);
-                Console.Error.WriteLine(AdminDeferredOperationProblem.FormatUnavailableWithTracking(entry.TrackingArtifact, entry.TrackingStory));
-                return ExitCodes.Error;
+                return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.BackupRestore);
             }
 
             if (dryRun) {
@@ -99,6 +123,9 @@ public static class BackupRestoreCommand {
 
             int writeResult = writer.Write(output);
             return writeResult != ExitCodes.Success ? writeResult : ExitCodes.Success;
+        }
+        catch (AdminApiException ex) when (ex.HttpStatusCode == AdminDeferredOperationProblem.StatusCode) {
+            return BackupCommand.ReportUnavailable(DeferredCapabilityCatalog.BackupRestore);
         }
         catch (AdminApiException ex) {
             string message = ex.HttpStatusCode switch {
