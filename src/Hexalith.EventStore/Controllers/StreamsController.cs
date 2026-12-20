@@ -115,6 +115,8 @@ public sealed partial class StreamsController(
         bool workloadOnly,
         CancellationToken cancellationToken, bool nativeScan = false) {
         ArgumentNullException.ThrowIfNull(request);
+        if (HttpContext.Features.Get<RestrictedHumanGateway>() is { } restriction
+            && (workloadOnly || !restriction.Allows(request))) return Forbid();
         if (workloadOnly && request.Tenant is null)
             return ProblemWithReason(StatusCodes.Status400BadRequest, ProblemTypeUris.BadRequest,
                 "Bad Request", "Tenant and domain are required.", StreamReplayReasonCodes.MissingRequiredField);

@@ -26,6 +26,16 @@ public class DaprCommandStatusStoreTests {
     private DaprCommandStatusStore CreateStore() => new(_daprClient, _options, _logger);
 
     [Fact]
+    public async Task RestrictedStatusRequestsUseStrongReads()
+    {
+        _options.Value.RestrictedArchives = true;
+        var token = TestContext.Current.CancellationToken;
+        _ = await CreateStore().ReadStatusAsync("tenant-a", "message", token);
+        _ = await _daprClient.Received(1).GetStateAndETagAsync<CommandStatusRecord>(
+            "statestore", "tenant-a:message:status", ConsistencyMode.Strong, cancellationToken: token);
+    }
+
+    [Fact]
     public async Task WriteStatusAsync_ValidStatus_CallsSaveStateWithCorrectKey() {
         // Arrange
         DaprCommandStatusStore store = CreateStore();

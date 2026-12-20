@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Claims;
 
 using Hexalith.EventStore.Authentication;
+using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
@@ -150,12 +151,22 @@ public class CommandStatusController : ControllerBase {
                     requestCorrelationId);
             }
 
+            ArchivedCommand? accepted = null;
+            if (HttpContext.Features.Get<RestrictedHumanGateway>() is { } restriction)
+            {
+                accepted = await restriction.CorrespondingAsync(HttpContext.RequestServices.GetRequiredService<ICommandArchiveStore>(),
+                    storageTenant, messageId, cancellationToken).ConfigureAwait(false);
+                if (accepted is null) return Forbid();
+            }
+
             _ = activity?.SetTag(EventStoreActivitySource.TagTenantId, storageTenant);
             CommandStatusRecord? record = await _statusStore
                 .ReadStatusAsync(storageTenant, messageId, cancellationToken)
                 .ConfigureAwait(false);
             if (record is not null
                 && string.Equals(record.MessageId, messageId, StringComparison.Ordinal)
+                && (accepted is null || accepted.Domain == record.Domain && accepted.AggregateId == record.AggregateId
+                    && accepted.CorrelationId == record.CorrelationId)
                 && StatusDomainAllowed(record.Domain, Request.Headers["X-Hexalith-Scope"].ToString()))
             {
                 return CreateStatusResult(storageTenant, messageId, record, activity);

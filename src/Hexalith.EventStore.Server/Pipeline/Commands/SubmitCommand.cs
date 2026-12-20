@@ -18,6 +18,11 @@ public record SubmitCommand(
     bool IsGlobalAdmin = false,
     string? IdempotencyKey = null) : IRequest<SubmitCommandResult>
 {
+    /// <summary>Gateway enrollment for the status archive only. Never supplied by a caller or replay.</summary>
+    [System.Runtime.Serialization.IgnoreDataMember]
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid? StatusEnrollment { get; init; }
+
     /// <summary>Authenticated acting subject captured by the gateway; never bound from command JSON or extensions.</summary>
     [System.Runtime.Serialization.IgnoreDataMember]
     [System.Text.Json.Serialization.JsonIgnore]

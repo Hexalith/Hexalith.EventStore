@@ -23,4 +23,15 @@ public interface ICommandArchiveStore {
         string tenantId,
         string messageId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Reads only the immutable version authorized by a protected receipt. Never use a mutable fallback.</summary>
+    Task<ArchivedCommand?> ReadOwnedCommandAsync(CommandStatusOwnership owner, CancellationToken cancellationToken = default)
+        => Task.FromResult<ArchivedCommand?>(null);
+
+    /// <summary>Reads protected metadata without loading the command. Legacy stores deny restricted polls.</summary>
+    Task<CommandStatusOwnership?> ReadStatusOwnershipAsync(
+        string tenantId,
+        string messageId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<CommandStatusOwnership?>(null);
 }

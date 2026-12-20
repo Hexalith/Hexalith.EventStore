@@ -11,6 +11,7 @@ using Hexalith.EventStore.Client.Security;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.Authentication;
 using Hexalith.EventStore.Server.Identity;
+using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Pipeline;
@@ -132,6 +133,9 @@ public class CommandsController(
     private async Task<IActionResult> SubmitCoreAsync(SubmitCommandRequest request, bool workloadOnly,
         CancellationToken cancellationToken, string? boundPrincipalId = null, ClaimsPrincipal? platformPrincipal = null) {
         ArgumentNullException.ThrowIfNull(request);
+
+        RestrictedHumanGateway? restriction = HttpContext.Features.Get<RestrictedHumanGateway>();
+        if (restriction is not null && (workloadOnly || !restriction.Allows(request))) return Forbid();
 
         bool platformScope = TenantCanonicalizer.IsPlatformScope(request.Tenant);
         if (Request.Headers.ContainsKey("X-Hexalith-Scope") && (!platformScope
@@ -315,6 +319,7 @@ public class CommandsController(
             IsGlobalAdmin: IsGlobalAdministrator(platformPrincipal ?? User),
             IdempotencyKey: request.IdempotencyKey)
         {
+            StatusEnrollment = restriction?.Enrollment,
             AuthenticatedSubject = workloadOnly
                 ? boundPrincipalId ?? User.FindFirst(EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType)?.Value
                 : User.FindFirst("sub")?.Value,
@@ -355,6 +360,17 @@ public class CommandsController(
 
         // RFC 7231: Location header should be absolute URI
         string statusKey = result.MessageId ?? command.MessageId;
+        if (restriction is not null)
+        {
+            // Dispatch already succeeded. Do not imply that retrying is safe or advertise a
+            // status location when advisory archival failed or replay belongs to another decision.
+            var accepted = await restriction.CorrespondingAsync(HttpContext.RequestServices.GetRequiredService<ICommandArchiveStore>(),
+                command.Tenant, statusKey, cancellationToken).ConfigureAwait(false);
+            if (accepted is null || accepted.Domain != command.Domain || accepted.AggregateId != command.AggregateId
+                || accepted.CommandType != command.CommandType || !accepted.Payload.AsSpan().SequenceEqual(command.Payload)
+                || command.IdempotencyKey is null && accepted.CorrelationId != command.CorrelationId)
+                return Accepted(new { outcome = "accepted-status-unavailable" });
+        }
         string statusPath = workloadOnly && !platformScope
             ? $"/api/v1/commands/status/workload/{Uri.EscapeDataString(request.Tenant)}/{Uri.EscapeDataString(statusKey)}"
             : $"/api/v1/commands/status/{Uri.EscapeDataString(statusKey)}";
