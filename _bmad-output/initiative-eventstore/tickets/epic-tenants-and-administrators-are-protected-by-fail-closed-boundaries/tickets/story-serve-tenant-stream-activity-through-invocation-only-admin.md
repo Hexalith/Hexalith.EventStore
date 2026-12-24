@@ -9,7 +9,7 @@ context:
   - _bmad-output/initiative-eventstore/architecture-eventstore/architecture-eventstore.md
   - docs/architecture/candidates/eventstore-postgresql-state-stores.yaml
   - docs/architecture/candidates/eventstore-invocation-delivery-policies.yaml
-after: [16, 17, "7.23"]
+after: [16, 17]
 refined: false
 hitl: false
 risk: high
@@ -85,5 +85,6 @@ Verify: Start the invocation-only Admin fixture with only the declared invocatio
 
 ## Notes
 
+- The [7.23 producer handoff](../../epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-preserve-stream-identity-and-committed-activity-counts-plan.md#518-handoff) satisfied the approved prerequisite before [5.18 acceptance](story-serve-tenant-stream-activity-through-invocation-only-admin-plan.md#acceptance-and-closure-2026-12-18) on 2026-12-18.
 - Risk is high because incorrect routing or authorization can expose cross-tenant activity or restore privileged state access.
 - High-risk cross-check: Exercise owner app authorization directly with an otherwise permitted sidecar caller and a denied human scope. Verify zero owner lookup before comparing persisted effects.
