@@ -83,7 +83,7 @@ import type { ApiContext } from '../../src/types.js';
 
 export function createTestContext(mockServerUrl: string): ApiContext {
   return {
-    jwtToken: crypto.randomUUID(),
+    jwtToken: 'test-jwt-token',
     customerId: 1,
     baseUrl: `${mockServerUrl}/api/v2`,
   };
@@ -105,12 +105,11 @@ export function createTestContext(mockServerUrl: string): ApiContext {
 
 ```typescript
 .executeTest(async (mockServer: V3MockServer) => {
-  const context = createTestContext(mockServer.url);
   const response = await fetch(
     `${mockServer.url}/api/v2/common/fields?ruleType=!&ignoreFeatureFlags=true`,
     {
       headers: {
-        Authorization: `Bearer ${context.jwtToken}`,
+        Authorization: "Bearer test-jwt-token",
         "Content-Type": "application/json",
       },
     },
@@ -245,11 +244,10 @@ describe('Transaction Statistics - Count Endpoint', () => {
 
 ```typescript
 // BAD: Raw fetch duplicates headers and URL assembly
-const context = createTestContext(mockServer.url);
 const response = await fetch(`${mockServer.url}/api/v2/transactions`, {
   method: 'GET',
   headers: {
-    Authorization: `Bearer ${context.jwtToken}`,
+    Authorization: 'Bearer test-jwt-token',
     'Content-Type': 'application/json',
   },
 });

@@ -26,9 +26,6 @@ Use `createRequestFilter` and `noOpRequestFilter` from `@seontechnologies/pactjs
 ```typescript
 import { buildVerifierOptions, createRequestFilter } from '@seontechnologies/pactjs-utils';
 
-const auth = process.env.TEST_ACCESS_TOKEN;
-if (!auth) throw new Error('Set TEST_ACCESS_TOKEN for provider verification');
-
 const opts = buildVerifierOptions({
   provider: 'SampleMoviesAPI',
   port: '3001',
@@ -38,18 +35,18 @@ const opts = buildVerifierOptions({
   },
   requestFilter: createRequestFilter({
     // tokenGenerator returns raw token — filter adds "Bearer " prefix
-    tokenGenerator: () => auth,
+    tokenGenerator: () => 'test-auth-token-123',
   }),
 });
 
 // Every request during verification will have:
-// Authorization: Bearer <test-access-token>
+// Authorization: Bearer test-auth-token-123
 ```
 
 **Key Points**:
 
 - `tokenGenerator` is **synchronous** (`() => string`) — if you need async token fetching, resolve the token before creating the filter
-- Return the raw token value without the scheme — the filter adds the Bearer prefix
+- Return the raw token value, NOT `"Bearer ..."` — the filter adds the prefix
 - Filter sets `Authorization` header on every request during verification
 
 ### Example 2: Dynamic Token (Pre-resolved)
@@ -165,7 +162,7 @@ await new Verifier(opts).verifyProvider();
 ```typescript
 // ❌ Risk of double-prefix: "Bearer Bearer token"
 requestFilter: (req, res, next) => {
-  const token = getToken(); // What if getToken() already includes the scheme?
+  const token = getToken(); // What if getToken() returns "Bearer abc123"?
   req.headers['authorization'] = `Bearer ${token}`;
   next();
 };
@@ -176,7 +173,7 @@ requestFilter: (req, res, next) => {
 ```typescript
 // ✅ tokenGenerator returns raw value — filter handles prefix
 requestFilter: createRequestFilter({
-  tokenGenerator: () => getToken(), // Returns the raw token, without the scheme
+  tokenGenerator: () => getToken(), // Returns "abc123", not "Bearer abc123"
 });
 ```
 
