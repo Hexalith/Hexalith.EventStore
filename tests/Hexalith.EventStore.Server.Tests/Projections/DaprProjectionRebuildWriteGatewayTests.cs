@@ -50,8 +50,12 @@ public sealed class DaprProjectionRebuildWriteGatewayTests
     {
         // Use the pinned SDK's generated remoting response, including its return-value wrapper.
         Type providerType = typeof(ActorId).Assembly.GetType("Dapr.Actors.Communication.ActorMessageBodyJsonSerializationProvider", true)!;
-        Type responseType = AppDomain.CurrentDomain.GetAssemblies().SelectMany(assembly => assembly.GetTypes())
-            .Single(type => type.FullName == contract.FullName + "_.actorV1.mt." + method + "RespBody");
+        // Other tests may still be emitting proxy types in unrelated assemblies.
+        string responseName = $"{contract.FullName}_.actorV1.mt.{method}RespBody";
+        Type responseType = AppDomain.CurrentDomain.GetAssemblies()
+            .Select(assembly => assembly.GetType(responseName))
+            .OfType<Type>()
+            .Single();
         object response = Activator.CreateInstance(responseType)!;
         FieldInfo result = responseType.GetFields(BindingFlags.Instance | BindingFlags.Public).Single(field => field.FieldType == typeof(bool));
         result.SetValue(response, true);

@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using NSubstitute;
@@ -78,7 +79,10 @@ public partial class DaprDomainServiceInvokerTests
         var clients = Substitute.For<IHttpClientFactory>(); clients.CreateClient(DaprDomainServiceInvoker.HttpClientName).Returns(client);
         _resolver.ResolveAsync(command.TenantId, command.Domain, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(
             new DomainServiceRegistration("test-app", "process", command.TenantId, command.Domain, null));
-        var invoker = new DaprDomainServiceInvoker(dapr, clients, _resolver, _options, TimeProvider.System, _logger);
+        // The large wire round trip tests binding and payload integrity. Dedicated deadline tests
+        // advance the invoker clock explicitly. Caller cancellation and HTTP timeouts remain active.
+        TimeProvider invocationClock = nearLimit ? new FakeTimeProvider() : TimeProvider.System;
+        var invoker = new DaprDomainServiceInvoker(dapr, clients, _resolver, _options, invocationClock, _logger);
         (await invoker.InvokeCompleteSourceAsync(command, state, source, null, null, TestContext.Current.CancellationToken)).IsNoOp.ShouldBeTrue();
         invoked.ShouldBeTrue(); forward.Assertion.ShouldNotBeNull();
         await issuer.Received(1).IssueAsync(Arg.Is<WorkloadAssertionRequest>(request => request.Bindings != null && request.Bindings.ContainsKey(CommandSourceAuthorityBinding.DigestClaim)), Arg.Any<CancellationToken>());
