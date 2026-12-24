@@ -54,6 +54,24 @@ public sealed class CommandsControllerTrustedEffectNamespaceTests
         await mediator.DidNotReceiveWithAnyArgs().Send(default!, default);
     }
 
+    /// <summary>The reserved prefix is invalid even when the suffix is not a complete effect ID.</summary>
+    [Theory]
+    [InlineData("wrk-short", null, "MessageId")]
+    [InlineData("message-1", "wrk-", "IdempotencyKey")]
+    public async Task IncompleteEffectIdentifiersFailValidationAndNeverReachDispatch(
+        string messageId, string? key, string property)
+    {
+        var request = new SubmitCommandRequest(messageId, "tenant-a", "works", "target-1", "ResumeWorkItem",
+            JsonSerializer.SerializeToElement(new { }), IdempotencyKey: key);
+        var validation = new SubmitCommandRequestValidator().Validate(request);
+        validation.Errors.ShouldContain(error => error.PropertyName == property);
+
+        IMediator mediator = Substitute.For<IMediator>();
+        IActionResult result = await CreateController(mediator).Submit(request, TestContext.Current.CancellationToken);
+        result.ShouldBeOfType<BadRequestObjectResult>();
+        mediator.ReceivedCalls().ShouldBeEmpty();
+    }
+
     /// <summary>An ordinary identifier still reaches gateway admission.</summary>
     [Fact]
     public async Task OrdinaryIdentifierReachesAdmission()

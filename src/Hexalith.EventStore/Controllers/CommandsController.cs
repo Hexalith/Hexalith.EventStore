@@ -42,6 +42,7 @@ public class CommandsController(
     IConfiguration? configuration = null,
     IRouteCatalogAuthority? catalogAuthority = null) : ControllerBase {
     private const string GlobalAdminExtensionKey = "actor:globalAdmin";
+    private static readonly OrdinaryCommandIdentifierValidator _ordinaryIdentifiers = new();
 
     // ES-1 DoS guard for the optional domain-service result payload.
     // The length cap is the real protection: the result string comes from the domain-service
@@ -216,12 +217,12 @@ public class CommandsController(
             return Unauthorized();
         }
 
-        string messageId = request.MessageId ?? string.Empty;
-        if (messageId.StartsWith("wrk-", StringComparison.Ordinal)
-            || (request.IdempotencyKey?.StartsWith("wrk-", StringComparison.Ordinal) ?? false)) {
-            return BadRequest("The trusted effect identifier namespace is reserved.");
+        // Bound workload requests wrap the command and do not necessarily run the DTO validator.
+        if (!_ordinaryIdentifiers.Validate(request).IsValid) {
+            return BadRequest(OrdinaryCommandIdentifierValidator.ReservedNamespaceMessage);
         }
 
+        string messageId = request.MessageId ?? string.Empty;
         // SEC-4: Extension metadata sanitization at API gateway
         SanitizeResult sanitizeResult = extensionSanitizer.Sanitize(request.Extensions);
         if (!sanitizeResult.IsSuccess) {

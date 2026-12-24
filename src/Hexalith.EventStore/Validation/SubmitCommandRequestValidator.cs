@@ -31,6 +31,8 @@ public partial class SubmitCommandRequestValidator : AbstractValidator<SubmitCom
     private static readonly Regex _injectionPattern = InjectionPattern();
 
     public SubmitCommandRequestValidator() {
+        Include(new OrdinaryCommandIdentifierValidator());
+
         _ = RuleFor(x => x.MessageId)
             .Cascade(CascadeMode.Stop)
             .NotNull().WithMessage("MessageId is required")
