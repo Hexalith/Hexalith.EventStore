@@ -106,6 +106,160 @@ public class CommandRecoveryIntegrityTests
         => (Task)typeof(AggregateActor).GetMethod("OnActivateAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(actor, null)!;
 
+    private static CommandEnvelope WorkloadCommand(bool retry = false)
+    {
+        const string logical = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        var extensions = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [EventStoreGatewayVerifiedOrigin.ExtensionKey] = "orders",
+            [EventStoreGatewayVerifiedOrigin.ActorExtensionKey] = "operator",
+        };
+        if (retry) extensions.Add(WorkloadRetry.ExtensionKey, WorkloadRetry.Retry);
+
+        return Command(logical, logical) with
+        {
+            CorrelationId = logical,
+            UserId = "operator",
+            Extensions = extensions,
+            Payload = JsonSerializer.SerializeToUtf8Bytes(new { order = "a", at = "2026-01-02T00:00:00Z" }),
+        };
+    }
+
+    [Fact]
+    public async Task RetainedNoEffectReservesOneSuccessorAndKeepsTheOriginalReceiptAcrossRestart()
+    {
+        var state = new InMemoryStateManager();
+        var original = CreateActor(state, new InMemoryCommandStatusStore());
+        CommandEnvelope command = WorkloadCommand();
+        original.Invoker.InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>())
+            .Returns(WorkloadRetry.AuthorityUnavailable("at"));
+        (await original.Actor.ProcessCommandAsync(command)).EventCount.ShouldBe(0);
+        string key = IdempotencyChecker.GetRecordKey(command.MessageId);
+        IdempotencyRecord receipt = state.CommittedState[key].ShouldBeOfType<IdempotencyRecord>();
+        IdempotencyRecord persisted = JsonSerializer.Deserialize<IdempotencyRecord>(
+            JsonSerializer.Serialize(receipt)).ShouldNotBeNull();
+        persisted.ShouldBe(receipt);
+        await state.SetStateAsync(key, persisted, TestContext.Current.CancellationToken);
+        await state.SaveStateAsync(TestContext.Current.CancellationToken);
+
+        var statuses = new InMemoryCommandStatusStore();
+        var restarted = CreateActor(state, statuses);
+        (await restarted.Actor.ProcessCommandAsync(command)).ResultPayload.ShouldBe(WorkloadRetry.Retained);
+        (await statuses.ReadStatusAsync(command.TenantId, command.MessageId, TestContext.Current.CancellationToken))
+            .ShouldNotBeNull().EventCount.ShouldBe(0);
+        CommandEnvelope retry = WorkloadCommand(true) with
+        {
+            Payload = JsonSerializer.SerializeToUtf8Bytes(new { order = "a", at = "2026-01-03T00:00:00Z" }),
+        };
+        CommandProcessingResult committed = await restarted.Actor.ProcessCommandAsync(retry);
+        committed.EventCount.ShouldBe(2);
+        string successor = committed.WorkloadSuccessorId.ShouldNotBeNull();
+        successor.ShouldNotBe(command.MessageId);
+        JsonSerializer.Deserialize<CommandProcessingResult>(JsonSerializer.Serialize(committed))
+            .ShouldNotBeNull().WorkloadSuccessorId.ShouldBe(successor);
+        await restarted.Invoker.Received(1).InvokeAsync(Arg.Is<CommandEnvelope>(c =>
+            c.MessageId == successor && c.CausationId == command.MessageId && c.CorrelationId == command.MessageId
+            && !c.Extensions!.ContainsKey(WorkloadRetry.ExtensionKey)), Arg.Any<object?>());
+
+        var again = CreateActor(state, new InMemoryCommandStatusStore());
+        (await again.Actor.ProcessCommandAsync(retry)).WorkloadSuccessorId.ShouldBe(successor);
+        (await again.Actor.ProcessCommandAsync(command)).EventCount.ShouldBe(0);
+        state.CommittedState[key].ShouldBe(receipt);
+        await again.Invoker.DidNotReceive().InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>());
+    }
+
+    [Fact]
+    public async Task SecondNoEffectClosesTheReservationEvenIfTheSuccessorReceiptIsLost()
+    {
+        var state = new InMemoryStateManager();
+        var owner = CreateActor(state, new InMemoryCommandStatusStore());
+        owner.Invoker.InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>())
+            .Returns(WorkloadRetry.AuthorityUnavailable("at"));
+        (await owner.Actor.ProcessCommandAsync(WorkloadCommand())).EventCount.ShouldBe(0);
+        CommandEnvelope retry = WorkloadCommand(true);
+        var successor = await owner.Actor.RetryWorkloadCommandAsync(retry);
+        string execution = successor.WorkloadSuccessorId.ShouldNotBeNull();
+        successor.EventCount.ShouldBe(0);
+        (await owner.Actor.RetryWorkloadCommandAsync(retry)).WorkloadSuccessorId.ShouldBe(execution);
+        await owner.Invoker.Received(2).InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>());
+
+        await state.RemoveStateAsync(IdempotencyChecker.GetRecordKey(execution), TestContext.Current.CancellationToken);
+        await state.SaveStateAsync(TestContext.Current.CancellationToken);
+        var restarted = CreateActor(state, new InMemoryCommandStatusStore());
+        (await restarted.Actor.RetryWorkloadCommandAsync(retry)).Accepted.ShouldBeFalse();
+        await restarted.Invoker.DidNotReceive().InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>());
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("unclassified")]
+    [InlineData("effect")]
+    [InlineData("expired")]
+    [InlineData("corrupt")]
+    [InlineData("actor")]
+    [InlineData("origin")]
+    [InlineData("intent")]
+    [InlineData("type")]
+    [InlineData("aggregate")]
+    [InlineData("publication")]
+    [InlineData("timeout")]
+    [InlineData("unknown-version")]
+    public async Task RetryRequiresExactLiveAuthorityNoEffectEvidence(string scenario)
+    {
+        var state = new InMemoryStateManager();
+        var statuses = new InMemoryCommandStatusStore();
+        var original = CreateActor(state, statuses);
+        CommandEnvelope command = WorkloadCommand();
+        if (scenario != "effect")
+        {
+            original.Invoker.InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>())
+                .Returns(scenario == "unclassified" ? DomainResult.NoOp() : WorkloadRetry.AuthorityUnavailable("at"));
+        }
+
+        if (scenario != "missing") (await original.Actor.ProcessCommandAsync(command)).Accepted.ShouldBeTrue();
+        if (scenario is "expired" or "corrupt")
+        {
+            string key = IdempotencyChecker.GetRecordKey(command.MessageId);
+            var prior = (IdempotencyRecord)state.CommittedState[key];
+            await state.SetStateAsync(key, scenario == "expired"
+                ? prior with { ExpiresAt = DateTimeOffset.UtcNow.AddDays(-1) }
+                : prior with { RetryEvidence = prior.RetryEvidence! with { Digest = new string('0', 64) } },
+                TestContext.Current.CancellationToken);
+            await state.SaveStateAsync(TestContext.Current.CancellationToken);
+        }
+
+        if (scenario is "publication" or "timeout")
+        {
+            statuses = new InMemoryCommandStatusStore();
+            await statuses.WriteStatusAsync(command.TenantId, command.MessageId,
+                new CommandStatusRecord(scenario == "timeout" ? CommandStatus.TimedOut : CommandStatus.PublishFailed,
+                    DateTimeOffset.UtcNow, command.AggregateId, null, null, null, null, command.MessageId, command.MessageId)
+                { Domain = command.Domain }, TestContext.Current.CancellationToken);
+        }
+
+        var restarted = CreateActor(state, statuses);
+        CommandEnvelope retry = WorkloadCommand(true);
+        switch (scenario)
+        {
+            case "actor":
+                retry = retry with { UserId = "other" };
+                retry.Extensions![EventStoreGatewayVerifiedOrigin.ActorExtensionKey] = "other";
+                break;
+            case "origin": retry.Extensions![EventStoreGatewayVerifiedOrigin.ExtensionKey] = "other"; break;
+            case "type": retry = retry with { CommandType = "Other" }; break;
+            case "aggregate": retry = retry with { AggregateId = "other" }; break;
+            case "intent":
+                retry = retry with { Payload = JsonSerializer.SerializeToUtf8Bytes(new { order = "b", at = "2026-01-03T00:00:00Z" }) };
+                break;
+            case "unknown-version": retry.Extensions![WorkloadRetry.ExtensionKey] = "retry-v2"; break;
+        }
+
+        CommandProcessingResult refused = await restarted.Actor.ProcessCommandAsync(retry);
+        refused.Accepted.ShouldBeFalse();
+        refused.WorkloadSuccessorId.ShouldBeNull();
+        await restarted.Invoker.DidNotReceive().InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>());
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(CommandStatus.Received)]

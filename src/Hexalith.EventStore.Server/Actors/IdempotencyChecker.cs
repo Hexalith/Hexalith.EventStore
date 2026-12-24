@@ -20,6 +20,8 @@ public partial class IdempotencyChecker(
     private const string LegacyRedirectPrefix = "idempotency-legacy-redirect:";
     private const string TrustedEffectMessagePrefix = "wrk-";
 
+    internal WorkloadRetryEvidence? Predecessor { get; init; }
+
     private TimeProvider TimeProvider { get; } = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc/>
@@ -97,7 +99,7 @@ public partial class IdempotencyChecker(
 
         IdempotencyRecord record = stored.Value;
         if (!identity.Matches(record.MessageId, record.CausationId, record.CommandType)
-            || record.Disposition is null
+            || record.Disposition is not (IdempotencyRecordDisposition.Terminal or IdempotencyRecordDisposition.Recoverable)
             || record.ExpiresAt is null)
         {
             return new IdempotencyCheckResult(IdempotencyCheckOutcome.IdentityConflict);
@@ -132,6 +134,18 @@ public partial class IdempotencyChecker(
             expiresAt,
             disposition);
 
+        // The reservation and receipt share the actor's atomic save. Once consumed, loss
+        // of a successor receipt (even another zero-effect decision) cannot authorize a miss.
+        if (result.RetryEvidence is { } reserved)
+        {
+            await stateManager.AddStateAsync(reserved.ReservationKey, reserved.Digest).ConfigureAwait(false);
+        }
+
+        if (Predecessor is { } predecessor && identity.MessageId == predecessor.SuccessorId)
+        {
+            await stateManager.RemoveStateAsync(predecessor.ReservationKey).ConfigureAwait(false);
+        }
+
         await stateManager
             .SetStateAsync(GetKey(identity.MessageId), record)
             .ConfigureAwait(false);
@@ -146,7 +160,7 @@ public partial class IdempotencyChecker(
         bool isLegacyLookup)
     {
         if (!identity.Matches(record.MessageId, record.CausationId, record.CommandType)
-            || record.Disposition is null
+            || record.Disposition is not (IdempotencyRecordDisposition.Terminal or IdempotencyRecordDisposition.Recoverable)
             || record.ExpiresAt is null)
         {
             Log.IdempotencyIdentityConflict(logger);

@@ -180,11 +180,22 @@ public class CommandsController(
             return BadRequest("Gateway identity evidence is reserved.");
         }
 
+        bool retry = request.Extensions?.Keys.Any(key =>
+            string.Equals(key, WorkloadRetry.ExtensionKey, StringComparison.OrdinalIgnoreCase)) == true;
+        if (retry && (!workloadOnly || platformScope || boundPrincipalId is not null
+            || request.Extensions is not { Count: 1 } || request.Extensions.Single() is not
+                { Key: WorkloadRetry.ExtensionKey, Value: WorkloadRetry.Retry }
+            || request.IdempotencyKey is not null || request.CorrelationId is not null && request.CorrelationId != request.MessageId
+            || string.IsNullOrWhiteSpace(User.FindFirst(EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType)?.Value)))
+        {
+            return Forbid();
+        }
+
         string? workload = workloadOnly
             ? User.FindFirst(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType)?.Value
             : null;
         if (workloadOnly && (string.IsNullOrWhiteSpace(workload)
-            || boundPrincipalId is null && request.Extensions is { Count: > 0 }
+            || boundPrincipalId is null && !retry && request.Extensions is { Count: > 0 }
             || boundPrincipalId is null && !string.Equals(
                 User.FindFirst(EventStoreWorkloadAuthenticationDefaults.TenantBindingClaimType)?.Value,
                 request.Tenant,
@@ -300,6 +311,7 @@ public class CommandsController(
         {
             extensions ??= new Dictionary<string, string>(StringComparer.Ordinal);
             extensions[EventStoreGatewayVerifiedOrigin.ExtensionKey] = workload!;
+            if (retry) extensions[WorkloadRetry.ExtensionKey] = WorkloadRetry.Retry;
             string? verifiedActor = boundPrincipalId ?? User.FindFirst(EventStoreWorkloadAuthenticationDefaults.ActorBindingClaimType)?.Value;
             if (!string.IsNullOrWhiteSpace(verifiedActor))
             {

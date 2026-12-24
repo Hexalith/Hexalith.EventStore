@@ -40,6 +40,10 @@ public record IdempotencyRecord(
     string? FailureReason = null,
     bool ResultPayloadWithheld = false)
 {
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal WorkloadRetryEvidence? RetryEvidence { get; init; }
+
     /// <summary>Original actor execution version. Legacy and ordinary receipts have none.</summary>
     [System.Text.Json.Serialization.JsonInclude]
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -109,7 +113,7 @@ public record IdempotencyRecord(
             disposition,
             result.RejectionEventType,
             result.FailureReason,
-            result.ResultPayloadWithheld) { StatusVersion = result.StatusVersion };
+            result.ResultPayloadWithheld) { StatusVersion = result.StatusVersion, RetryEvidence = result.RetryEvidence };
     }
 
     /// <summary>
@@ -128,5 +132,5 @@ public record IdempotencyRecord(
             BackpressureThreshold,
             RejectionEventType,
             FailureReason,
-            ResultPayloadWithheld) { StatusVersion = StatusVersion };
+            ResultPayloadWithheld) { StatusVersion = StatusVersion, RetryEvidence = RetryEvidence };
 }

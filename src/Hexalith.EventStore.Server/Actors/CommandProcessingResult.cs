@@ -30,6 +30,15 @@ public record CommandProcessingResult(
     [property: DataMember] string? FailureReason = null,
     [property: DataMember] bool ResultPayloadWithheld = false)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal WorkloadRetryEvidence? RetryEvidence { get; init; }
+
+    /// <summary>Only the actor can assign the execution identity linked to a proven no-op.</summary>
+    [DataMember(EmitDefaultValue = false)]
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? WorkloadSuccessorId { get; init; }
+
     /// <summary>Original actor execution version. Legacy and ordinary receipts have none.</summary>
     [DataMember(EmitDefaultValue = false)]
     [System.Text.Json.Serialization.JsonInclude]

@@ -52,6 +52,22 @@ public class CommandRouterTests {
     }
 
     [Fact]
+    public async Task WorkloadRetryRequiresTheVersionedActorRpc()
+    {
+        var (router, factory, ordinary) = CreateRouter();
+        IWorkloadRetryActor owner = Substitute.For<IWorkloadRetryActor>();
+        factory.CreateActorProxy<IWorkloadRetryActor>(Arg.Any<ActorId>(), Arg.Any<string>()).Returns(owner);
+        owner.RetryWorkloadCommandAsync(Arg.Any<CommandEnvelope>()).Returns(new CommandProcessingResult(false));
+        SubmitCommand request = CreateTestCommand() with
+        {
+            Extensions = new() { [WorkloadRetry.ExtensionKey] = WorkloadRetry.Retry },
+        };
+        (await router.RouteCommandAsync(request, TestContext.Current.CancellationToken)).Accepted.ShouldBeFalse();
+        await owner.Received(1).RetryWorkloadCommandAsync(Arg.Is<CommandEnvelope>(c => c.MessageId == request.MessageId));
+        await ordinary.DidNotReceive().ProcessCommandAsync(Arg.Any<CommandEnvelope>());
+    }
+
+    [Fact]
     public async Task RouteCommandAsync_ValidCommand_CreatesCorrectActorId() {
         // Arrange
         (CommandRouter router, IActorProxyFactory factory, _) = CreateRouter();

@@ -706,7 +706,8 @@ public partial class AggregateActor(
         IdempotencyExecutionContext? executionContext,
         CancellationToken cancellationToken,
         TrustedEffectAdmission? effectAdmission = null,
-        string? humanAuthorityReceipt = null) {
+        string? humanAuthorityReceipt = null,
+        WorkloadRetryEvidence? predecessor = null) {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
         RefuseGovernedStreamWriter();
@@ -802,7 +803,14 @@ public partial class AggregateActor(
             var idempotencyChecker = new IdempotencyChecker(
                 StateManager,
                 Host.LoggerFactory.CreateLogger<IdempotencyChecker>(),
-                IdempotencyTimeProvider);
+                IdempotencyTimeProvider) { Predecessor = predecessor };
+            if (command.Extensions?.ContainsKey(WorkloadRetry.ExtensionKey) == true)
+            {
+                return executionContext is null && humanAuthorityReceipt is null && effectAdmission is null
+                    ? await RetryWorkloadAsync(command, idempotencyChecker, cancellationToken).ConfigureAwait(false)
+                    : new CommandProcessingResult(false, "command_identity_conflict", command.CorrelationId);
+            }
+
             var stateMachine = new ActorStateMachine(
                 StateManager,
                 Host.LoggerFactory.CreateLogger<ActorStateMachine>());
@@ -822,9 +830,14 @@ public partial class AggregateActor(
                 IdempotencyRecord? expectedMigratedRecord = null;
                 try
                 {
-                    idempotencyCheck = await idempotencyChecker
-                        .CheckAsync(commandIdentity)
-                        .ConfigureAwait(false);
+                    idempotencyCheck = predecessor is null
+                        ? await idempotencyChecker.CheckAsync(commandIdentity).ConfigureAwait(false)
+                        : await idempotencyChecker.InspectAsync(commandIdentity).ConfigureAwait(false);
+                    if (predecessor is not null && idempotencyCheck.Outcome == IdempotencyCheckOutcome.Miss
+                        && !await IsUnchangedWorkloadStreamAsync(command, predecessor, cancellationToken).ConfigureAwait(false))
+                    {
+                        return new CommandProcessingResult(false, "command_identity_conflict", command.CorrelationId);
+                    }
 
                     if (idempotencyCheck.StateMutationStaged)
                     {
@@ -952,7 +965,12 @@ public partial class AggregateActor(
 
                     if (idempotencyCheck.Outcome == IdempotencyCheckOutcome.ExactTerminalDuplicate)
                     {
+                        if (cached.RetryEvidence is { } proof && !proof.Matches(command, cached))
+                            return new CommandProcessingResult(false, "command_identity_conflict", command.CorrelationId);
+
                         await RepairMatchingTerminalAdvisoryAsync(command, cached).ConfigureAwait(false);
+                        if (cached.RetryEvidence is not null)
+                            return cached with { ResultPayload = WorkloadRetry.Retained };
                     }
 
                     return cached;
@@ -1665,6 +1683,20 @@ public partial class AggregateActor(
                         completeSourceAuthority,
                         cancellationToken,
                         streamHead.HasValue ? streamHead.Value.StateRevision : null).ConfigureAwait(false);
+                    string? payload = domainResult.ResultPayload;
+                    WorkloadRetryEvidence? evidence = null;
+                    if (payload?.StartsWith(WorkloadRetry.NoEffectPrefix, StringComparison.Ordinal) == true)
+                    {
+                        if (predecessor is null && effectAdmission is null && executionContext is null
+                            && humanAuthorityReceipt is null && TryMatchActorIdentity(command, out _))
+                        {
+                            evidence = WorkloadRetryEvidence.Create(command, payload,
+                                streamHead.HasValue ? streamHead.Value.CurrentSequence : 0);
+                        }
+
+                        payload = null;
+                    }
+
                     return await CompleteTerminalAsync(
                         command, causationId, idempotencyChecker, stateMachine, pipelineKeyPrefix,
                         accepted: true, eventCount: 0, errorMessage: null,
@@ -1674,7 +1706,8 @@ public partial class AggregateActor(
                         // A no-op carries the same completed-result evidence as an eventful success: the wire result
                         // and the domain-service invoker both preserve ResultPayload for IsNoOp, so dropping it here
                         // was the one link that withheld it from the caller.
-                        resultPayload: domainResult.ResultPayload,
+                        resultPayload: payload,
+                        retryEvidence: evidence,
                         effectAdmission: effectAdmission,
                         effectDisposition: TrustedEffectDisposition.NoOp).ConfigureAwait(false);
                 }
@@ -7150,7 +7183,8 @@ public partial class AggregateActor(
         string? resultPayload = null,
         TrustedEffectAdmission? effectAdmission = null,
         TrustedEffectDisposition? effectDisposition = null,
-        bool rangeProofVerified = false) {
+        bool rangeProofVerified = false,
+        WorkloadRetryEvidence? retryEvidence = null) {
         var result = new CommandProcessingResult(
             Accepted: accepted,
             ErrorMessage: errorMessage,
@@ -7159,7 +7193,7 @@ public partial class AggregateActor(
             ResultPayload: resultPayload,
             RejectionEventType: rejectionEventType,
             FailureReason: accepted ? null : "DomainRejected",
-            ResultPayloadWithheld: !accepted) { StatusVersion = command.StatusVersion };
+            ResultPayloadWithheld: !accepted) { StatusVersion = command.StatusVersion, RetryEvidence = retryEvidence };
 
         CommandStatus terminalStatus = accepted ? CommandStatus.Completed : CommandStatus.Rejected;
         var terminalAdvisory = new TerminalAdvisoryIntent(command.TenantId, command.Domain, command.AggregateId,

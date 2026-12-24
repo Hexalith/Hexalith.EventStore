@@ -493,6 +493,20 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                 return result;
             }
 
+            bool workloadRetry = request.Extensions?.ContainsKey(WorkloadRetry.ExtensionKey) == true;
+            if (workloadRetry)
+            {
+                if (processingResult.WorkloadSuccessorId is not { Length: 26 } successor || successor == request.MessageId
+                    || processingResult.CorrelationId != request.MessageId)
+                {
+                    throw new CommandIdentityConflictException(request.MessageId, request.CorrelationId, request.Tenant);
+                }
+
+                executionMessageId = successor;
+                executionRequest = executionRequest with { MessageId = successor };
+                result = result with { MessageId = successor };
+            }
+
             if (processingResult is { AdmissionDeferredBeforeProcessing: true, Accepted: false, EventCount: 0, RejectionEventType: null })
             {
                 if (admissionSession is not null && idempotencyAdmissionCoordinator is not null)
@@ -639,7 +653,8 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
             bool needsStatusWrite = request.StatusEnrollment is null && !coordinatedConflict && statusReadSucceeded
                 && observedStatus is null
                 && processingResult.ResultPayload is null;
-            bool needsArchiveWrite = archiveReadSucceeded && archived is null;
+            // A successor can be resolved only through its original owner, never as an independent replay.
+            bool needsArchiveWrite = !workloadRetry && archiveReadSucceeded && archived is null;
             bool needsCorrelationWrite = correlationIndex is not null;
             bool needsActivityTracking = activityTracker is not null;
             bool hasCommittedStreamSequence = streamActivityTracker is not null

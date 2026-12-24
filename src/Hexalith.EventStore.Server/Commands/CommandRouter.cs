@@ -93,6 +93,20 @@ public partial class CommandRouter : ICommandRouter {
 
             try {
                 using var stage = diagnostics?.Start(DispatchStageName.ActorRpc, CancellationToken.None);
+                if (envelope.Extensions?.ContainsKey(WorkloadRetry.ExtensionKey) == true)
+                {
+                    if (coordinationActorId is not null || command.HumanAuthorityReceipt is not null
+                        || command.IdempotencyKey is not null || command.StatusEnrollment is not null)
+                        return new CommandProcessingResult(false, "command_identity_conflict", command.CorrelationId);
+
+                    var owner = actorProxyFactory.CreateActorProxy<IWorkloadRetryActor>(
+                        new ActorId(actorId), actorOptions.Value.AggregateActorTypeName);
+                    CommandProcessingResult retry = await RouteCatalogRemoteCall.InvokeAsync(
+                        () => owner.RetryWorkloadCommandAsync(envelope)).ConfigureAwait(false);
+                    stage?.Complete();
+                    return retry;
+                }
+
                 if (coordinationActorId is not null) {
                     ICoordinatedCommandActor coordinator = actorProxyFactory.CreateActorProxy<ICoordinatedCommandActor>(
                         new ActorId(coordinationActorId), CoordinatedCommandActor.ActorTypeName);

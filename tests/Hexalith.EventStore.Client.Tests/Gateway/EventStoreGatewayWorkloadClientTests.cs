@@ -16,6 +16,45 @@ namespace Hexalith.EventStore.Client.Tests.Gateway;
 
 public sealed class EventStoreGatewayWorkloadClientTests
 {
+    [Fact]
+    public async Task RetryUsesTheOriginalWorkloadRequestAndChecksTheSuccessorLineage()
+    {
+        const string logical = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const string successor = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        var original = new SubmitCommandRequest(logical, "tenant-a", "orders", "a", "confirm",
+            JsonSerializer.SerializeToElement(new { order = "a" }));
+        IEventStoreGatewayClient gateway = Substitute.For<IEventStoreGatewayClient>();
+        gateway.SubmitWorkloadCommandAsync(Arg.Any<SubmitCommandRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new SubmitCommandResponse(logical, MessageId: successor),
+                new SubmitCommandResponse(logical, MessageId: logical));
+        CancellationToken token = TestContext.Current.CancellationToken;
+        SubmitCommandResponse receipt = await gateway.RetryWorkloadCommandAsync(original, token);
+        await gateway.Received(1).SubmitWorkloadCommandAsync(Arg.Is<SubmitCommandRequest>(request =>
+            request.MessageId == logical && request.Extensions![WorkloadRetry.ExtensionKey] == WorkloadRetry.Retry), token);
+        var status = new CommandStatusQueryResponse(logical, nameof(CommandStatus.Completed),
+            (int)CommandStatus.Completed, MessageId: successor)
+        {
+            TenantId = original.Tenant, Domain = original.Domain, AggregateId = original.AggregateId,
+            EventCount = 1, CommittedEventSequence = 2,
+        };
+        receipt.ClassifyWorkloadResult(original, status).ShouldBe(WorkloadRetryOutcome.Committed);
+        receipt.ClassifyWorkloadResult(original, status with { CorrelationId = successor })
+            .ShouldBe(WorkloadRetryOutcome.Indeterminate);
+        var prior = new SubmitCommandResponse(logical, MessageId: logical);
+        CommandStatusQueryResponse noOp = status with { MessageId = logical, EventCount = 0, CommittedEventSequence = null };
+        prior.ClassifyWorkloadResult(original, noOp).ShouldBe(WorkloadRetryOutcome.Indeterminate);
+        prior.ClassifyWorkloadResult(original, noOp with
+        {
+            Status = nameof(CommandStatus.Rejected), StatusCode = (int)CommandStatus.Rejected, RejectionEventType = "denied",
+        }).ShouldBe(WorkloadRetryOutcome.Refused);
+        (prior with { ResultPayload = JsonSerializer.Deserialize<JsonElement>(WorkloadRetry.Retained) })
+            .ClassifyWorkloadResult(original, noOp).ShouldBe(WorkloadRetryOutcome.Eligible);
+        await Should.ThrowAsync<EventStoreGatewayException>(() => gateway.RetryWorkloadCommandAsync(original, token));
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Should.ThrowAsync<OperationCanceledException>(() => gateway.RetryWorkloadCommandAsync(original, canceled.Token));
+    }
+
     [Theory]
     [InlineData("platform:tenants", "tenants", "system", true)]
     [InlineData("platform:global-administrators", "global-administrators", "system", true)]

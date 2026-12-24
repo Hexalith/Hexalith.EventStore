@@ -36,6 +36,31 @@ namespace Hexalith.EventStore.Server.Tests.Controllers;
 public sealed class WorkloadGatewayControllerTests
 {
     [Fact]
+    public async Task ExplicitRetryRequiresTheBoundWorkloadAndOnlyTheVersionedOperation()
+    {
+        IMediator mediator = Substitute.For<IMediator>();
+        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+            .Returns(new SubmitCommandResult("original", MessageId: "successor"));
+        SubmitCommandRequest request = WorkloadRetry.Request(CommandRequest());
+        CommandsController controller = CommandController(mediator, "tenant-a", "operator-1");
+        CancellationToken token = TestContext.Current.CancellationToken;
+        (await controller.SubmitWorkload(request, token)).ShouldBeOfType<AcceptedResult>();
+        (await CommandController(mediator, "tenant-a").SubmitWorkload(request, token)).ShouldBeOfType<ForbidResult>();
+        (await controller.SubmitWorkload(request with { IdempotencyKey = "other" }, token)).ShouldBeOfType<ForbidResult>();
+        (await controller.SubmitWorkload(request with
+        {
+            Extensions = new() { [WorkloadRetry.ExtensionKey] = "retry-v2" },
+        }, token)).ShouldBeOfType<ForbidResult>();
+        (await controller.SubmitWorkload(request with
+        {
+            Extensions = new() { [WorkloadRetry.ExtensionKey] = WorkloadRetry.Retry, ["eligible"] = "true" },
+        }, token)).ShouldBeOfType<ForbidResult>();
+        await mediator.Received(1).Send(Arg.Is<SubmitCommand>(c => c.Extensions!.Count == 3
+            && c.Extensions[WorkloadRetry.ExtensionKey] == WorkloadRetry.Retry
+            && c.Extensions[EventStoreGatewayVerifiedOrigin.ActorExtensionKey] == "operator-1"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task WorkloadActorBindingReachesDeclaredIntentAndActorlessCallsReject()
     {
         var registry = new Hexalith.EventStore.Server.Commands.IdempotencyIntentAdapterRegistry(

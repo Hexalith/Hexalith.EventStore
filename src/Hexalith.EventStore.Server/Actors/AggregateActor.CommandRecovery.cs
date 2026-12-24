@@ -185,7 +185,8 @@ public partial class AggregateActor
             {
                 ReportRecoveryRetention(command.MessageId, "advisory_cached_result_conflict");
             }
-            else if (cached is { Accepted: true, EventCount: > 0, ErrorMessage: null,
+            else if ((cached.EventCount > 0 || cached.RetryEvidence?.Matches(command, cached) == true)
+                && cached is { Accepted: true, ErrorMessage: null,
                          RejectionEventType: null, FailureReason: null, ResultPayloadWithheld: false }
                 && string.Equals(command.CorrelationId, cached.CorrelationId, StringComparison.Ordinal))
             {
