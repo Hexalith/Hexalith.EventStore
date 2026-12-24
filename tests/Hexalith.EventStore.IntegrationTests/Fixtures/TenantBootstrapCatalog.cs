@@ -20,8 +20,8 @@ internal static class TenantBootstrapCatalog
         var gateway = builder.CreateResourceBuilder<ProjectResource>("eventstore");
         var tenants = builder.CreateResourceBuilder<ProjectResource>("tenants");
         var api = builder.CreateResourceBuilder<ProjectResource>("tenants-api");
-        var signingKey = builder.CreateResourceBuilder<ParameterResource>("local-auth-signing-key");
-        api.WithEnvironment("EventStore__Authentication__SigningKey", signingKey)
+        api.WithEnvironment("EventStore__Authentication__SigningKey",
+                builder.CreateResourceBuilder<ParameterResource>("local-auth-signing-key"))
             .WithEnvironment("EventStore__DomainService__AppId", "tenants-api");
 
         // Match the owner AppHost. Only Tenants gets the per-run signing key for the delegated command.
