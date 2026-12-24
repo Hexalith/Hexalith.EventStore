@@ -29,6 +29,12 @@ public record CommandEnvelope(
     [property: DataMember] string? CausationId,
     string UserId,
     Dictionary<string, string>? Extensions) {
+    /// <summary>Opaque status address suffix for a restricted execution. Omitted on ordinary commands.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [DataMember(EmitDefaultValue = false)]
+    [System.Text.Json.Serialization.JsonInclude]
+    internal string? StatusVersion { get; init; }
+
     // Eagerly validate identity components during normal construction.
     // DataContractSerializer bypasses constructors, so deserialized instances skip this —
     // which is correct since the data was already validated when originally constructed.

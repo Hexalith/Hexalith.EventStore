@@ -97,8 +97,8 @@ public partial class CommandRouter : ICommandRouter {
                     ICoordinatedCommandActor coordinator = actorProxyFactory.CreateActorProxy<ICoordinatedCommandActor>(
                         new ActorId(coordinationActorId), CoordinatedCommandActor.ActorTypeName);
                     CommandProcessingResult result = command.HumanAuthorityReceipt is null
-                        ? await RouteCatalogRemoteCall.InvokeAsync(() => coordinator.ProcessCommandAsync(envelope)).ConfigureAwait(false)
-                        : await RouteCatalogRemoteCall.InvokeAsync(() => coordinator.ProcessAuthorizedCommandAsync(new AuthorizedCommandEnvelope(envelope, command.HumanAuthorityReceipt))).ConfigureAwait(false);
+                        ? await RouteCatalogRemoteCall.InvokeAsync(() => { RestrictedGatewayCounters.Dispatch(identity); return coordinator.ProcessCommandAsync(envelope); }).ConfigureAwait(false)
+                        : await RouteCatalogRemoteCall.InvokeAsync(() => { RestrictedGatewayCounters.Dispatch(identity); return coordinator.ProcessAuthorizedCommandAsync(new AuthorizedCommandEnvelope(envelope, command.HumanAuthorityReceipt)); }).ConfigureAwait(false);
                     stage?.Complete();
                     return result;
                 }
@@ -108,8 +108,8 @@ public partial class CommandRouter : ICommandRouter {
                     actorOptions.Value.AggregateActorTypeName);
 
                 CommandProcessingResult processingResult = command.HumanAuthorityReceipt is null
-                    ? await RouteCatalogRemoteCall.InvokeAsync(() => proxy.ProcessCommandAsync(envelope)).ConfigureAwait(false)
-                    : await RouteCatalogRemoteCall.InvokeAsync(() => proxy.ProcessAuthorizedCommandAsync(new AuthorizedCommandEnvelope(envelope, command.HumanAuthorityReceipt))).ConfigureAwait(false);
+                    ? await RouteCatalogRemoteCall.InvokeAsync(() => { RestrictedGatewayCounters.Dispatch(identity); return proxy.ProcessCommandAsync(envelope); }).ConfigureAwait(false)
+                    : await RouteCatalogRemoteCall.InvokeAsync(() => { RestrictedGatewayCounters.Dispatch(identity); return proxy.ProcessAuthorizedCommandAsync(new AuthorizedCommandEnvelope(envelope, command.HumanAuthorityReceipt)); }).ConfigureAwait(false);
                 stage?.Complete();
                 return processingResult;
             }
@@ -177,7 +177,7 @@ public partial class CommandRouter : ICommandRouter {
                 {
                     ICoordinatedCommandActor coordinator = actorProxyFactory.CreateActorProxy<ICoordinatedCommandActor>(
                         new ActorId(coordinationActorId), CoordinatedCommandActor.ActorTypeName);
-                    CommandProcessingResult result = await RouteCatalogRemoteCall.InvokeAsync(() => coordinator.ProcessFencedCommandAsync(request)).ConfigureAwait(false);
+                    CommandProcessingResult result = await RouteCatalogRemoteCall.InvokeAsync(() => { RestrictedGatewayCounters.Dispatch(identity); return coordinator.ProcessFencedCommandAsync(request); }).ConfigureAwait(false);
                     rpcStage?.Complete();
                     return result;
                 }
@@ -185,7 +185,7 @@ public partial class CommandRouter : ICommandRouter {
                 IAggregateActor proxy = actorProxyFactory.CreateActorProxy<IAggregateActor>(
                     new ActorId(actorId),
                     actorOptions.Value.AggregateActorTypeName);
-                CommandProcessingResult processingResult = await RouteCatalogRemoteCall.InvokeAsync(() => proxy.ProcessFencedCommandAsync(request)).ConfigureAwait(false);
+                CommandProcessingResult processingResult = await RouteCatalogRemoteCall.InvokeAsync(() => { RestrictedGatewayCounters.Dispatch(identity); return proxy.ProcessFencedCommandAsync(request); }).ConfigureAwait(false);
                 rpcStage?.Complete();
                 return processingResult;
             }
@@ -244,7 +244,10 @@ public partial class CommandRouter : ICommandRouter {
             IAggregateActor proxy = actorProxyFactory.CreateActorProxy<IAggregateActor>(
                 new ActorId(identity.ActorId),
                 actorOptions.Value.AggregateActorTypeName);
-            var request = new FencedCommandEnvelope(command.ToCommandEnvelope(), executionContext);
+            var request = new FencedCommandEnvelope(command.ToCommandEnvelope(), executionContext)
+            {
+                ReceiptOnly = command.StatusEnrollment is not null,
+            };
             using var rpcStage = diagnostics?.Start(DispatchStageName.ReconciliationRpc, CancellationToken.None);
             IdempotencyCheckResult result = await RouteCatalogRemoteCall.InvokeAsync(() => proxy.ReconcileFencedCommandAsync(request)).ConfigureAwait(false);
             rpcStage?.Complete();

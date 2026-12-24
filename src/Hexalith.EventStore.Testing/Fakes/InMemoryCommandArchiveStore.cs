@@ -32,6 +32,18 @@ public sealed class InMemoryCommandArchiveStore : ICommandArchiveStore {
     }
 
     /// <inheritdoc/>
+    public Task<CommandStatusOwnership?> WriteOwnedCommandAsync(ArchivedCommand command, Guid archiveId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        cancellationToken.ThrowIfCancellationRequested();
+        DateTimeOffset expiry = DateTimeOffset.UtcNow.AddSeconds(TtlSeconds);
+        var owner = CommandStatusOwnership.Create(command, command.Tenant, command.MessageId!, expiry, archiveId);
+        if (owner is not null)
+            _store[CommandArchiveConstants.BuildKey(owner.Tenant, owner.MessageId)] = (command, expiry, archiveId);
+        return Task.FromResult(owner);
+    }
+
+    /// <inheritdoc/>
     public Task<CommandStatusOwnership?> ReadStatusOwnershipAsync(
         string tenantId, string messageId, CancellationToken cancellationToken = default)
     {

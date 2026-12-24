@@ -10,6 +10,7 @@ using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.Server.Actors;
+using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Diagnostics;
 using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Authentication;
@@ -291,7 +292,15 @@ public sealed partial class StreamsController(
                     return StatusCode(StatusCodes.Status503ServiceUnavailable);
                 streamMetadata = new(native.Exists, native.CurrentSequence);
             }
-            else streamMetadata = await actor.GetStreamMetadataAsync().ConfigureAwait(false);
+            else
+            {
+                if (RestrictedGatewayCounters.Current is { } counters)
+                {
+                    counters.Target = identity.ActorId;
+                    Interlocked.Increment(ref counters.StreamMetadata);
+                }
+                streamMetadata = await actor.GetStreamMetadataAsync().ConfigureAwait(false);
+            }
             if (!streamMetadata.Exists) {
                 return ProblemWithReason(
                     StatusCodes.Status404NotFound,
@@ -331,9 +340,12 @@ public sealed partial class StreamsController(
                     if (range is null || range.ReasonCode is not null) return StatusCode(StatusCodes.Status503ServiceUnavailable);
                     pageEvents = range.Events;
                 }
-                else pageEvents = await actor
-                    .ReadEventsRangeAsync(request.FromSequence, request.ToSequence, request.PageSize + 1)
-                    .ConfigureAwait(false);
+                else
+                {
+                    if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.StreamPages);
+                    pageEvents = await actor.ReadEventsRangeAsync(request.FromSequence, request.ToSequence, request.PageSize + 1)
+                        .ConfigureAwait(false);
+                }
             }
             catch (ActorMethodInvocationException ex) when (
                 ex.InnerException is InvalidOperationException invalidOp

@@ -51,6 +51,7 @@ public class DaprCommandStatusStore(
             metadata: metadata,
             cancellationToken: cancellationToken), cancellationToken).ConfigureAwait(false);
 
+        if (messageId.Contains(":version:", StringComparison.Ordinal)) return;
         logger.LogDebug(
             "Command status written: MessageId={MessageId}, TenantId={TenantId}, Status={Status}",
             messageId,
@@ -105,6 +106,7 @@ public class DaprCommandStatusStore(
             saved = false;
         }
 
+        if (messageId.Contains(":version:", StringComparison.Ordinal)) return saved;
         if (saved)
         {
             logger.LogDebug(
@@ -139,6 +141,19 @@ public class DaprCommandStatusStore(
     }
 
     /// <inheritdoc/>
+    public async Task<CommandStatusObservation> ObserveOwnedStatusAsync(CommandStatusOwnership owner, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        if (!options.Value.RestrictedArchives || !owner.Authorizes(owner.Enrollment, owner.Tenant, owner.MessageId))
+            return CommandStatusObservation.ReadFailed();
+
+        var observation = await ObserveStatusAsync(owner.Tenant, CommandStatusOwnership.StatusAddress(owner.MessageId, owner.Version),
+            cancellationToken).ConfigureAwait(false);
+        return observation.Record is not null && !owner.Matches(observation.Record)
+            ? CommandStatusObservation.ReadFailed() : observation;
+    }
+
+    /// <inheritdoc/>
     public async Task<CommandStatusObservation> ObserveStatusAsync(
         string tenantId,
         string messageId,
@@ -153,6 +168,7 @@ public class DaprCommandStatusStore(
 
         try
         {
+            if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Status);
             (CommandStatusRecord? record, string? etag) = await daprClient.GetStateAndETagAsync<CommandStatusRecord>(
                 opts.StateStoreName,
                 key,
@@ -162,6 +178,7 @@ public class DaprCommandStatusStore(
             {
                 if (!string.IsNullOrEmpty(etag))
                 {
+                    if (opts.RestrictedArchives) return CommandStatusObservation.ReadFailed();
                     logger.LogWarning(
                         "Inconsistent command status observation for {MessageId}: null record returned with non-empty ETag. Returning non-definitive observation.",
                         messageId);
@@ -179,6 +196,7 @@ public class DaprCommandStatusStore(
         }
         catch (Exception ex)
         {
+            if (opts.RestrictedArchives) return CommandStatusObservation.ReadFailed();
             logger.LogWarning(
                 ex,
                 "Failed to read command status for {MessageId}. Returning non-definitive observation.",

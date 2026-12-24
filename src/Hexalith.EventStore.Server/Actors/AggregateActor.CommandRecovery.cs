@@ -204,7 +204,7 @@ public partial class AggregateActor
                 }
 
                 CommandStatusObservation? observation = await definitiveStatusStore
-                    .ObserveStatusAsync(actorIdentity.TenantId, command.MessageId).ConfigureAwait(false);
+                    .ObserveStatusAsync(actorIdentity.TenantId, CommandStatusOwnership.StatusAddress(command.MessageId, command.StatusVersion)).ConfigureAwait(false);
                 if (observation is not { IsDefinitive: true })
                 {
                     ReportRecoveryRetention(command.MessageId, "advisory_status_read_failed");
@@ -286,7 +286,7 @@ public partial class AggregateActor
         try
         {
             bool written = await conditionalStatusStore
-                .TryWriteStatusAsync(actorIdentity.TenantId, command.MessageId, repairRecord, expectedETag)
+                .TryWriteStatusAsync(actorIdentity.TenantId, CommandStatusOwnership.StatusAddress(command.MessageId, command.StatusVersion), repairRecord, expectedETag)
                 .ConfigureAwait(false);
             if (!written)
             {
@@ -336,7 +336,7 @@ public partial class AggregateActor
 
         try
         {
-            await commandStatusStore.WriteStatusAsync(intent.TenantId, intent.MessageId, intent.Status)
+            await commandStatusStore.WriteStatusAsync(intent.TenantId, CommandStatusOwnership.StatusAddress(intent.MessageId, intent.StatusVersion), intent.Status)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)

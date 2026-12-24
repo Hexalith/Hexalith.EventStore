@@ -210,4 +210,48 @@ public class DaprCommandArchiveStoreTests {
         // Assert
         result.ShouldBeNull();
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task InterruptedTransactionExposesOneCompleteState(int step)
+    {
+        var state = new RestrictedArchiveState { InterruptAt = step };
+        var command = CreateTestCommand() with { MessageId = "id", CorrelationId = "trace", StatusEnrollment = Guid.NewGuid() };
+        var token = TestContext.Current.CancellationToken;
+        await Should.ThrowAsync<IOException>(() => state.Archive.WriteCommandAsync(command.Tenant, "id", command, token));
+        state.Keys.Length.ShouldBe(step == 3 ? 2 : 0);
+        state.InterruptAt = 0;
+        if (step != 3) await state.Archive.WriteCommandAsync(command.Tenant, "id", command, token);
+        var owner = (await state.Archive.ReadStatusOwnershipAsync(command.Tenant, "id", token)).ShouldNotBeNull();
+        (await state.Archive.ReadOwnedCommandAsync(owner, token)).ShouldNotBeNull().Payload.ShouldBe(command.Payload);
+        state.InterruptAt = step;
+        await Should.ThrowAsync<IOException>(() => state.Archive.WriteCommandAsync(command.Tenant, "id",
+            command with { StatusEnrollment = null, Payload = [8] }, token));
+        (await state.Archive.ReadStatusOwnershipAsync(command.Tenant, "id", token)).ShouldBe(step == 3 ? null : owner);
+        (await state.Archive.ReadCommandAsync(command.Tenant, "id", token)).ShouldNotBeNull().Payload
+            .ShouldBe(step == 3 ? new byte[] { 8 } : command.Payload);
+    }
+
+    [Fact]
+    public async Task SupersededVersionsAndReceiptHaveIndependentExpiry()
+    {
+        var state = new RestrictedArchiveState();
+        var command = CreateTestCommand() with { MessageId = "id", CorrelationId = "trace", StatusEnrollment = Guid.NewGuid() };
+        var token = TestContext.Current.CancellationToken;
+        var first = (await state.Archive.WriteOwnedCommandAsync(command, Guid.NewGuid(), token)).ShouldNotBeNull();
+        state.Now = 10;
+        var second = (await state.Archive.WriteOwnedCommandAsync(command, Guid.NewGuid(), token)).ShouldNotBeNull();
+        first.Version.ShouldNotBe(second.Version);
+        state.Keys.Length.ShouldBe(3);
+        state.Now = 20;
+        state.Keys.Length.ShouldBe(2);
+        (await state.Archive.ReadOwnedCommandAsync(first, token)).ShouldBeNull();
+        (await state.Archive.ReadStatusOwnershipAsync(command.Tenant, "id", token)).ShouldBe(second);
+        (await state.Archive.ReadOwnedCommandAsync(second, token)).ShouldNotBeNull();
+        state.Now = 30;
+        state.Keys.ShouldBeEmpty();
+        (await state.Archive.ReadStatusOwnershipAsync(command.Tenant, "id", token)).ShouldBeNull();
+    }
 }

@@ -1,6 +1,9 @@
 using System.Text.Json;
 
+using Dapr.Actors.Client;
+
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Server.Commands;
@@ -46,6 +49,27 @@ public sealed class RestrictedHumanGateway
         _streams = [.. streams];
     }
 
+    private RestrictedGatewayObservation? _observation;
+
+    /// <summary>
+    /// Opts a dedicated host into one bounded start. Use only a protected run selection and an
+    /// independent operator authenticator that verifies the current authorization on every read.
+    /// </summary>
+    public RestrictedGatewayObservation EnableObservation(RestrictedGatewayRun run, int start,
+        IEnumerable<RestrictedGatewayCase> cases, IActorProxyFactory actors)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(cases);
+        ArgumentNullException.ThrowIfNull(actors);
+        var selection = new RestrictedGatewayObservation(this, run, start, cases,
+            [.. _streams.Select(s => new AggregateIdentity(_tenant, s.Domain, s.Aggregate).ActorId)], actors);
+        if (Interlocked.CompareExchange(ref _observation, selection, null) is not null)
+            throw new InvalidOperationException("Observation already selected.");
+        run.Begin(start, Enrollment, _subject, selection);
+        return selection;
+    }
+
+    /// <summary>Protected enrollment of the current start.</summary>
     internal Guid Enrollment { get; }
 
     /// <summary>Constrain the default human bearer after normal signature and provenance validation.</summary>
@@ -118,19 +142,20 @@ public sealed class RestrictedHumanGateway
         && request is { Checkpoint: null, ContinuationToken: null, ProjectionName: null, RequireNativeProof: false }
         && _streams.Contains((request.Domain, request.AggregateId));
 
-    internal async Task<ArchivedCommand?> CorrespondingAsync(ICommandArchiveStore archive, string tenant,
-        string messageId, CancellationToken cancellationToken)
+    internal async Task<CommandStatusOwnership?> CorrespondingAsync(ICommandArchiveStore archive, string tenant,
+        string messageId, CancellationToken cancellationToken, CommandStatusOwnership? expected = null, byte[]? payload = null)
     {
         if (tenant != _tenant) return null;
         try
         {
             var owner = await archive.ReadStatusOwnershipAsync(tenant, messageId, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            if (owner is null || !owner.Authorizes(Enrollment, tenant, messageId)
+            if (owner is null || expected is not null && owner != expected || !owner.Authorizes(Enrollment, tenant, messageId)
                 || !_address(owner.Domain, owner.AggregateId, owner.CommandType)) return null;
 
             var accepted = await archive.ReadOwnedCommandAsync(owner, cancellationToken).ConfigureAwait(false);
-            if (accepted is null || owner != CommandStatusOwnership.Create(accepted, tenant, messageId, owner.ExpiresAt, owner.ArchiveId))
+            if (accepted is null || payload is not null && !accepted.Payload.AsSpan().SequenceEqual(payload)
+                || owner != CommandStatusOwnership.Create(accepted, tenant, messageId, owner.ExpiresAt, owner.ArchiveId))
                 return null;
 
             using var document = JsonDocument.Parse(accepted.Payload);
@@ -138,9 +163,13 @@ public sealed class RestrictedHumanGateway
                 || owner != await archive.ReadStatusOwnershipAsync(tenant, messageId, cancellationToken).ConfigureAwait(false)
                 || owner.ExpiresAt <= DateTimeOffset.UtcNow) return null;
             cancellationToken.ThrowIfCancellationRequested();
-            return accepted;
+            return owner;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception) { return null; }
+        catch (Exception)
+        {
+            if (RestrictedGatewayCounters.Current is { } counters) counters.Unavailable = true;
+            return null;
+        }
     }
 }

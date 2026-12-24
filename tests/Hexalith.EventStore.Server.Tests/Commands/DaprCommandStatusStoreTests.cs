@@ -528,4 +528,29 @@ public class DaprCommandStatusStoreTests {
         new CommandStatusObservation(CommandStatusObservationOutcome.NotFound, null, "etag-1").IsDefinitive.ShouldBeFalse();
         new CommandStatusObservation(CommandStatusObservationOutcome.ReadFailed, record).IsDefinitive.ShouldBeFalse();
     }
+
+    [Fact]
+    public async Task StrongVersionedStatusCannotAliasOrdinaryOrAnotherExecution()
+    {
+        var state = new RestrictedArchiveState();
+        var token = TestContext.Current.CancellationToken;
+        var owner = new CommandStatusOwnership(Guid.NewGuid(), "tenant", "id", "orders", "first", "Place",
+            "trace", DateTimeOffset.UtcNow.AddMinutes(2), Guid.NewGuid()) { SchemaVersion = 1 };
+        var status = new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow,
+            "first", 3, null, null, null, "id", "trace") { Domain = "orders" };
+        string address = CommandStatusOwnership.StatusAddress("id", owner.Version);
+        await state.Status.WriteStatusAsync("tenant", address, status, token);
+        await state.Status.WriteStatusAsync("tenant", "id", status with { EventCount = 99 }, token);
+        (await state.Status.ObserveOwnedStatusAsync(owner, token)).Record.ShouldBe(status);
+        (await state.Status.ObserveOwnedStatusAsync(owner with { Enrollment = Guid.NewGuid() }, token)).Record.ShouldBeNull();
+        (await state.Status.ObserveOwnedStatusAsync(owner with { ArchiveId = Guid.NewGuid() }, token)).Record.ShouldBeNull();
+        (await state.Status.ObserveOwnedStatusAsync(owner with { SchemaVersion = 0 }, token)).IsDefinitive.ShouldBeFalse();
+        (await state.Status.ObserveOwnedStatusAsync(owner with { ExpiresAt = DateTimeOffset.UtcNow }, token)).IsDefinitive.ShouldBeFalse();
+        state.Reads.Count.ShouldBe(3);
+        state.Reads.ShouldNotContain("tenant:id:status");
+        state.BeforeFetch = _ => throw new IOException("unavailable");
+        (await state.Status.ObserveOwnedStatusAsync(owner, token)).Outcome.ShouldBe(CommandStatusObservationOutcome.ReadFailed);
+        state.Now = 20;
+        state.Keys.ShouldBeEmpty();
+    }
 }

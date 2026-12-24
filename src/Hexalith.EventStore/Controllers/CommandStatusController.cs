@@ -151,22 +151,31 @@ public class CommandStatusController : ControllerBase {
                     requestCorrelationId);
             }
 
-            ArchivedCommand? accepted = null;
+            _ = activity?.SetTag(EventStoreActivitySource.TagTenantId, storageTenant);
+            CommandStatusRecord? record;
             if (HttpContext.Features.Get<RestrictedHumanGateway>() is { } restriction)
             {
-                accepted = await restriction.CorrespondingAsync(HttpContext.RequestServices.GetRequiredService<ICommandArchiveStore>(),
-                    storageTenant, messageId, cancellationToken).ConfigureAwait(false);
-                if (accepted is null) return Forbid();
+                var archive = HttpContext.RequestServices.GetRequiredService<ICommandArchiveStore>();
+                var owner = await restriction.CorrespondingAsync(archive, storageTenant, messageId, cancellationToken).ConfigureAwait(false);
+                if (owner is null) return Forbid();
+                try
+                {
+                    var observation = await _statusStore.ObserveOwnedStatusAsync(owner, cancellationToken).ConfigureAwait(false);
+                    if (observation is not { IsDefinitive: true } || !owner.Matches(observation.Record)
+                        || !await owner.IsCurrentAsync(archive, cancellationToken).ConfigureAwait(false))
+                        return Forbid();
+                    if (RestrictedGatewayCounters.Current is { } counters) counters.PolledVersion = owner.Version;
+                    record = observation.Record;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception) { return Forbid(); }
             }
-
-            _ = activity?.SetTag(EventStoreActivitySource.TagTenantId, storageTenant);
-            CommandStatusRecord? record = await _statusStore
-                .ReadStatusAsync(storageTenant, messageId, cancellationToken)
-                .ConfigureAwait(false);
+            else
+            {
+                record = await _statusStore.ReadStatusAsync(storageTenant, messageId, cancellationToken).ConfigureAwait(false);
+            }
             if (record is not null
                 && string.Equals(record.MessageId, messageId, StringComparison.Ordinal)
-                && (accepted is null || accepted.Domain == record.Domain && accepted.AggregateId == record.AggregateId
-                    && accepted.CorrelationId == record.CorrelationId)
                 && StatusDomainAllowed(record.Domain, Request.Headers["X-Hexalith-Scope"].ToString()))
             {
                 return CreateStatusResult(storageTenant, messageId, record, activity);

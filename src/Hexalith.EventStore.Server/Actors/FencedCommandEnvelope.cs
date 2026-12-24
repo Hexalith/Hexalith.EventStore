@@ -28,6 +28,11 @@ public sealed record FencedCommandEnvelope(
         : this(Command, ExecutionContext)
         => this.HumanAuthorityReceipt = HumanAuthorityReceipt;
 
+    /// <summary>Restricts unknown-outcome inspection to the actor receipt, with no mutable status repair.</summary>
+    [DataMember(EmitDefaultValue = false)]
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool ReceiptOnly { get; init; }
+
     /// <summary>Gets the optional ephemeral signed human authority receipt.</summary>
     [DataMember]
     public string? HumanAuthorityReceipt { get; init; }

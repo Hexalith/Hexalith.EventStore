@@ -18,6 +18,9 @@ public record SubmitCommand(
     bool IsGlobalAdmin = false,
     string? IdempotencyKey = null) : IRequest<SubmitCommandResult>
 {
+    /// <summary>Server-selected status address that accompanies this execution to its actor.</summary>
+    internal string? StatusVersion { get; init; }
+
     /// <summary>Gateway enrollment for the status archive only. Never supplied by a caller or replay.</summary>
     [System.Runtime.Serialization.IgnoreDataMember]
     [System.Text.Json.Serialization.JsonIgnore]

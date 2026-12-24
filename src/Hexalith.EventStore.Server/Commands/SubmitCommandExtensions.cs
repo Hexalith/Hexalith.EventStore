@@ -56,6 +56,6 @@ public static class SubmitCommandExtensions {
             CorrelationId: command.CorrelationId,
             CausationId: command.MessageId,
             UserId: command.UserId,
-            Extensions: extensions.Count > 0 ? extensions : null);
+            Extensions: extensions.Count > 0 ? extensions : null) { StatusVersion = command.StatusVersion };
     }
 }

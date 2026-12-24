@@ -2289,6 +2289,7 @@ public class EventDrainRecoveryTests {
             .ConfigureAwait(true);
         CommandStatusRecord afterAttempt1 = (await statuses.ReadStatusAsync("test-tenant", messageId).ConfigureAwait(true)).ShouldNotBeNull();
         afterAttempt1.Status.ShouldBe(CommandStatus.PublishFailed);
+        afterAttempt1.Domain.ShouldBe("test-domain");
         afterAttempt1.DrainAttemptCount.ShouldBe(1);
 
         await actor.ReceiveReminderAsync(UnpublishedEventsRecord.GetReminderName(messageId), [], TimeSpan.Zero, TimeSpan.Zero)

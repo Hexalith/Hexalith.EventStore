@@ -38,4 +38,10 @@ public record PipelineState(
     string? MessageId = null,
     string? CausationId = null,
     long? StartSequence = null,
-    long? EndSequence = null);
+    long? EndSequence = null)
+{
+    /// <summary>Opaque status address suffix for a restricted execution. Omitted on ordinary commands.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? StatusVersion { get; init; }
+
+}

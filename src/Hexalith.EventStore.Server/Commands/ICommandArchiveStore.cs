@@ -24,6 +24,10 @@ public interface ICommandArchiveStore {
         string messageId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Commits the payload and receipt for the server-generated execution version in one transaction.</summary>
+    Task<CommandStatusOwnership?> WriteOwnedCommandAsync(ArchivedCommand command, Guid archiveId, CancellationToken cancellationToken = default)
+        => Task.FromResult<CommandStatusOwnership?>(null);
+
     /// <summary>Reads only the immutable version authorized by a protected receipt. Never use a mutable fallback.</summary>
     Task<ArchivedCommand?> ReadOwnedCommandAsync(CommandStatusOwnership owner, CancellationToken cancellationToken = default)
         => Task.FromResult<ArchivedCommand?>(null);

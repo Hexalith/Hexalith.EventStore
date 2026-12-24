@@ -30,6 +30,18 @@ public record CommandProcessingResult(
     [property: DataMember] string? FailureReason = null,
     [property: DataMember] bool ResultPayloadWithheld = false)
 {
+    /// <summary>Original actor execution version. Legacy and ordinary receipts have none.</summary>
+    [DataMember(EmitDefaultValue = false)]
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? StatusVersion { get; init; }
+
+    /// <summary>A duplicate must never mint ownership for a pre-existing, unowned execution.</summary>
+    [DataMember(EmitDefaultValue = false)]
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool ExistingExecution { get; init; }
+
     /// <summary>The owner authenticated a pre-processing refusal. No domain effects or terminal receipt were staged.</summary>
     [DataMember(EmitDefaultValue = false)]
     public bool AdmissionDeferredBeforeProcessing { get; init; }

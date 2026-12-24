@@ -15,6 +15,10 @@ public interface ICommandStatusStore {
         CommandStatusRecord status,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Observes the exact enrolled execution. Unversioned providers cannot establish ownership.</summary>
+    Task<CommandStatusObservation> ObserveOwnedStatusAsync(CommandStatusOwnership owner, CancellationToken cancellationToken = default)
+        => Task.FromResult(CommandStatusObservation.ReadFailed());
+
     /// <summary>
     /// Reads a command status record from the state store.
     /// Returns null if the key does not exist or has expired.

@@ -318,6 +318,10 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                 {
                     throw;
                 }
+                catch (Exception) when (request.StatusEnrollment is not null)
+                {
+                    return result;
+                }
                 catch (Exception exception)
                 {
                     logger.LogError(
@@ -360,6 +364,8 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                         if (!await TryRefreshReconciledStatusAsync(executionRequest, reconciledResult, cancellationToken)
                                 .ConfigureAwait(false))
                         {
+                            if (request.StatusEnrollment is not null)
+                                return result with { AcceptanceConfirmed = true };
                             throw AdmissionFailure(
                                 request.CorrelationId,
                                 "idempotency_reconciliation_unavailable",
@@ -382,6 +388,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                         cancellationToken).ConfigureAwait(false);
                 }
 
+                if (request.StatusEnrollment is not null) return result;
                 throw AdmissionFailure(
                     request.CorrelationId,
                     "idempotency_outcome_unknown",
@@ -394,11 +401,29 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
 
             string diagnosticMessageId = admissionSession is null ? request.MessageId : "protected";
 
+            Guid? newArchiveId = null;
             CommandProcessingResult processingResult;
+            bool dispatchStarted = false;
             bool sideEffectBoundaryCrossed = false;
             bool executionBegan = false;
             try
             {
+                if (request.StatusEnrollment is { } enrollment)
+                {
+                    // A fresh actor call gets its own unguessable status address. No receipt is
+                    // published until acceptance. Existing executions can only reuse their own version.
+                    var prior = await archiveStore.ReadStatusOwnershipAsync(request.Tenant, executionMessageId, cancellationToken)
+                        .ConfigureAwait(false);
+                    var binding = CommandStatusOwnership.Create(executionRequest.ToArchivedCommand(), request.Tenant,
+                        executionMessageId, prior?.ExpiresAt ?? DateTimeOffset.MaxValue, prior?.ArchiveId ?? Guid.NewGuid());
+                    if (binding is null || !binding.Authorizes(enrollment, request.Tenant, executionMessageId)
+                        || prior is not null && (binding != prior || !await MatchesArchiveAsync(prior, executionRequest, cancellationToken).ConfigureAwait(false)))
+                        throw new CommandIdentityConflictException(executionMessageId, request.CorrelationId, request.Tenant);
+
+                    executionRequest = executionRequest with { StatusVersion = binding.Version };
+                    if (prior is null) newArchiveId = binding.ArchiveId;
+                }
+
                 IdempotencyExecutionContext? executionContext = null;
                 if (admissionSession is not null && idempotencyAdmissionCoordinator is not null)
                 {
@@ -424,6 +449,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                     activationStage?.Complete();
                 }
 
+                dispatchStarted = true;
                 if (executionContext is null)
                 {
                     using var routingStage = diagnostics?.Start(DispatchStageName.Routing);
@@ -458,7 +484,13 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                         ? IdempotencyAdmissionState.UnknownProviderOutcome
                         : IdempotencyAdmissionState.Recoverable,
                     logger, diagnostics).ConfigureAwait(false);
+                if (dispatchStarted && request.StatusEnrollment is not null && !cancellationToken.IsCancellationRequested)
+                    return result;
                 throw;
+            }
+            catch (Exception) when (dispatchStarted && request.StatusEnrollment is not null && !cancellationToken.IsCancellationRequested)
+            {
+                return result;
             }
 
             if (processingResult is { AdmissionDeferredBeforeProcessing: true, Accepted: false, EventCount: 0, RejectionEventType: null })
@@ -503,7 +535,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
 
             bool coordinatedConflict = !processingResult.Accepted
                 && string.Equals(processingResult.ErrorMessage, "coordinated_source_conflict", StringComparison.Ordinal);
-            if (coordinatedConflict)
+            if (coordinatedConflict && request.StatusEnrollment is null)
             {
                 try
                 {
@@ -526,68 +558,85 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                 }
             }
 
+            CommandStatusOwnership? confirmedOwner = null;
             CommandStatusRecord? observedStatus = null;
             bool statusReadSucceeded = false;
             CommandStatusRecord? finalStatus = null;
             ResultPayloadOmissionReason? omissionReason = null;
             try {
-                try {
-                using var statusReadStage = diagnostics?.Start(DispatchStageName.StatusRead);
-                observedStatus = await statusStore
-                    .ReadStatusAsync(request.Tenant, executionMessageId, cancellationToken)
-                    .ConfigureAwait(false);
-                statusReadStage?.Complete();
-                statusReadSucceeded = true;
-
-                if (observedStatus is not null
-                    && !string.Equals(observedStatus.MessageId, executionMessageId, StringComparison.Ordinal)) {
-                    throw new CommandIdentityConflictException(
-                        executionMessageId,
-                        request.CorrelationId,
-                        request.Tenant);
+                ArchivedCommand? archived = null;
+                bool archiveReadSucceeded = false;
+                if (request.StatusEnrollment is not null)
+                {
+                    if (processingResult.Accepted)
+                    {
+                        await ValidateExecutionFenceAsync(idempotencyAdmissionCoordinator, admissionSession,
+                            executionRequest, cancellationToken).ConfigureAwait(false);
+                        if (processingResult.StatusVersion == executionRequest.StatusVersion
+                            && (newArchiveId is null || !processingResult.ExistingExecution))
+                            (confirmedOwner, observedStatus) = await ObserveExecutionAsync(executionRequest, newArchiveId,
+                                cancellationToken).ConfigureAwait(false);
+                        omissionReason = GetResultPayloadOmissionReason(executionRequest, observedStatus);
+                    }
                 }
-            }
-            catch (OperationCanceledException) {
-                throw;
-            }
-            catch (CommandIdentityConflictException) {
-                throw;
-            }
-            catch (Exception ex) {
-                Log.StatusReadForTrackingFailed(logger, ex, request.CorrelationId, request.Tenant);
-            }
+                else
+                {
+                    try {
+                        using var statusReadStage = diagnostics?.Start(DispatchStageName.StatusRead);
+                        observedStatus = await statusStore
+                            .ReadStatusAsync(request.Tenant, executionMessageId, cancellationToken)
+                            .ConfigureAwait(false);
+                        statusReadStage?.Complete();
+                        statusReadSucceeded = true;
 
-            omissionReason = GetResultPayloadOmissionReason(executionRequest, observedStatus);
+                        if (observedStatus is not null
+                            && !string.Equals(observedStatus.MessageId, executionMessageId, StringComparison.Ordinal)) {
+                            throw new CommandIdentityConflictException(
+                                executionMessageId,
+                                request.CorrelationId,
+                                request.Tenant);
+                        }
+                    }
+                    catch (OperationCanceledException) {
+                        throw;
+                    }
+                    catch (CommandIdentityConflictException) {
+                        throw;
+                    }
+                    catch (Exception ex) {
+                        Log.StatusReadForTrackingFailed(logger, ex, request.CorrelationId, request.Tenant);
+                    }
 
-            ArchivedCommand? archived = null;
-            bool archiveReadSucceeded = false;
-            try {
-                using var archiveReadStage = diagnostics?.Start(DispatchStageName.ArchiveRead);
-                archived = await archiveStore
-                    .ReadCommandAsync(request.Tenant, executionMessageId, cancellationToken)
-                    .ConfigureAwait(false);
-                archiveReadStage?.Complete();
-                archiveReadSucceeded = true;
-                if (archived is not null
-                    && (!string.Equals(archived.MessageId, executionMessageId, StringComparison.Ordinal)
-                        || !string.Equals(archived.CommandType, request.CommandType, StringComparison.Ordinal))) {
-                    throw new CommandIdentityConflictException(
-                        executionMessageId,
-                        request.CorrelationId,
-                        request.Tenant);
+                    omissionReason = GetResultPayloadOmissionReason(executionRequest, observedStatus);
+
+                    try {
+                        using var archiveReadStage = diagnostics?.Start(DispatchStageName.ArchiveRead);
+                        archived = await archiveStore
+                            .ReadCommandAsync(request.Tenant, executionMessageId, cancellationToken)
+                            .ConfigureAwait(false);
+                        archiveReadStage?.Complete();
+                        archiveReadSucceeded = true;
+                        if (archived is not null
+                            && (!string.Equals(archived.MessageId, executionMessageId, StringComparison.Ordinal)
+                                || !string.Equals(archived.CommandType, request.CommandType, StringComparison.Ordinal))) {
+                            throw new CommandIdentityConflictException(
+                                executionMessageId,
+                                request.CorrelationId,
+                                request.Tenant);
+                        }
+                    }
+                    catch (OperationCanceledException) {
+                        throw;
+                    }
+                    catch (CommandIdentityConflictException) {
+                        throw;
+                    }
+                    catch (Exception ex) {
+                        Log.ArchiveWriteFailed(logger, ex, request.CorrelationId, request.Tenant);
+                    }
                 }
-            }
-            catch (OperationCanceledException) {
-                throw;
-            }
-            catch (CommandIdentityConflictException) {
-                throw;
-            }
-            catch (Exception ex) {
-                Log.ArchiveWriteFailed(logger, ex, request.CorrelationId, request.Tenant);
-            }
 
-            bool needsStatusWrite = !coordinatedConflict && statusReadSucceeded
+            bool needsStatusWrite = request.StatusEnrollment is null && !coordinatedConflict && statusReadSucceeded
                 && observedStatus is null
                 && processingResult.ResultPayload is null;
             bool needsArchiveWrite = archiveReadSucceeded && archived is null;
@@ -817,6 +866,8 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
             }
 
             return result with {
+                AcceptanceConfirmed = request.StatusEnrollment is not null && processingResult.Accepted,
+                Ownership = confirmedOwner,
                 ResultPayload = resultPayload,
                 ResultPayloadOmissionReason = resultPayload is null ? omissionReason : null,
             };
@@ -876,13 +927,66 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
         return true;
     }
 
+    private async Task<bool> MatchesArchiveAsync(CommandStatusOwnership owner, SubmitCommand execution, CancellationToken token)
+    {
+        var archived = await archiveStore.ReadOwnedCommandAsync(owner, token).ConfigureAwait(false);
+        return archived is not null && owner == CommandStatusOwnership.Create(archived, execution.Tenant, execution.MessageId,
+                owner.ExpiresAt, owner.ArchiveId) && archived.Payload.AsSpan().SequenceEqual(execution.Payload)
+            && await owner.IsCurrentAsync(archiveStore, token).ConfigureAwait(false);
+    }
+
+    private async Task<(CommandStatusOwnership? Owner, CommandStatusRecord? Status)> ObserveExecutionAsync(
+        SubmitCommand execution, Guid? newArchiveId, CancellationToken token)
+    {
+        if (execution.StatusVersion is null) return default;
+        try
+        {
+            ArchivedCommand command = execution.ToArchivedCommand();
+            var owner = newArchiveId is { } version
+                ? await archiveStore.WriteOwnedCommandAsync(command, version, token).ConfigureAwait(false)
+                : await archiveStore.ReadStatusOwnershipAsync(execution.Tenant, execution.MessageId, token).ConfigureAwait(false);
+            if (owner is null || !owner.Authorizes(execution.StatusEnrollment!.Value, execution.Tenant, execution.MessageId)
+                || owner != CommandStatusOwnership.Create(command, execution.Tenant, execution.MessageId, owner.ExpiresAt, owner.ArchiveId)
+                || execution.StatusVersion != owner.Version
+                || !await MatchesArchiveAsync(owner, execution, token).ConfigureAwait(false))
+                return default;
+
+            var observation = await statusStore.ObserveOwnedStatusAsync(owner, token).ConfigureAwait(false);
+            if (newArchiveId is not null && observation is { IsDefinitive: true, Outcome: CommandStatusObservationOutcome.NotFound }
+                && statusStore is IConditionalCommandStatusStore conditional)
+            {
+                // Never overwrite an actor's concurrent completion or infer absence from a failed read.
+                var received = new CommandStatusRecord(CommandStatus.Received, DateTimeOffset.UtcNow, owner.AggregateId,
+                    null, null, null, null, owner.MessageId, owner.CorrelationId) { Domain = owner.Domain };
+                _ = await conditional.TryWriteStatusAsync(owner.Tenant, CommandStatusOwnership.StatusAddress(owner.MessageId, owner.Version),
+                    received, null, token).ConfigureAwait(false);
+                observation = await statusStore.ObserveOwnedStatusAsync(owner, token).ConfigureAwait(false);
+            }
+
+            if (observation is { IsDefinitive: true } && owner.Matches(observation.Record)
+                && await owner.IsCurrentAsync(archiveStore, token).ConfigureAwait(false))
+                return (owner, observation.Record);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            // Advisory failure after confirmed acceptance. Do not retry, expose provider details or use an ordinary key.
+        }
+        return default;
+    }
+
     private async Task<bool> TryRefreshReconciledStatusAsync(
         SubmitCommand execution, CommandProcessingResult result, CancellationToken cancellationToken)
     {
         try
         {
-            CommandStatusRecord? status = await statusStore
-                .ReadStatusAsync(execution.Tenant, execution.MessageId, cancellationToken).ConfigureAwait(false);
+            CommandStatusOwnership? owner = null;
+            CommandStatusRecord? status;
+            if (execution.StatusEnrollment is not null)
+                (owner, status) = await ObserveExecutionAsync(execution with { StatusVersion = result.StatusVersion },
+                    null, cancellationToken).ConfigureAwait(false);
+            else
+                status = await statusStore.ReadStatusAsync(execution.Tenant, execution.MessageId, cancellationToken).ConfigureAwait(false);
             if (status is not { Status: CommandStatus.Completed }
                 || status.MessageId != execution.MessageId
                 || status.CorrelationId != execution.CorrelationId
@@ -893,9 +997,9 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                 return false;
             }
 
-            await statusStore.WriteStatusAsync(execution.Tenant, execution.MessageId, status, cancellationToken)
-                .ConfigureAwait(false);
-            return true;
+            await statusStore.WriteStatusAsync(execution.Tenant,
+                CommandStatusOwnership.StatusAddress(execution.MessageId, owner?.Version), status, cancellationToken).ConfigureAwait(false);
+            return owner is null || await owner.IsCurrentAsync(archiveStore, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -938,6 +1042,18 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
 
         string? payload = replay.ResultPayloadWithheld ? null : replay.ResultPayload;
         ResultPayloadOmissionReason? omissionReason = null;
+        if (request.StatusEnrollment is not null)
+        {
+            SubmitCommand execution = request with { MessageId = messageId, CorrelationId = session.ExecutionCorrelationId ?? string.Empty, StatusVersion = replay.StatusVersion };
+            var (owner, status) = await ObserveExecutionAsync(execution, null, cancellationToken).ConfigureAwait(false);
+            return new SubmitCommandResult(request.CorrelationId, owner is null ? null : payload, messageId)
+            {
+                AcceptanceConfirmed = true,
+                Ownership = owner,
+                ResultPayloadOmissionReason = payload is null ? GetResultPayloadOmissionReason(execution, status) : null,
+            };
+        }
+
         if (payload is null && !string.IsNullOrWhiteSpace(session.ExecutionCorrelationId))
         {
             using var statusDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

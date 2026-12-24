@@ -362,14 +362,19 @@ public class CommandsController(
         string statusKey = result.MessageId ?? command.MessageId;
         if (restriction is not null)
         {
-            // Dispatch already succeeded. Do not imply that retrying is safe or advertise a
-            // status location when advisory archival failed or replay belongs to another decision.
-            var accepted = await restriction.CorrespondingAsync(HttpContext.RequestServices.GetRequiredService<ICommandArchiveStore>(),
-                command.Tenant, statusKey, cancellationToken).ConfigureAwait(false);
-            if (accepted is null || accepted.Domain != command.Domain || accepted.AggregateId != command.AggregateId
-                || accepted.CommandType != command.CommandType || !accepted.Payload.AsSpan().SequenceEqual(command.Payload)
-                || command.IdempotencyKey is null && accepted.CorrelationId != command.CorrelationId)
+            if (!result.AcceptanceConfirmed)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { outcome = "outcome-unknown" });
+
+            // Only the handler can confirm both the execution identity (including replay)
+            // and its versioned status. Recheck that exact receipt before publishing a poll URL.
+            var owner = result.Ownership;
+            if (owner is null || owner.Domain != command.Domain || owner.AggregateId != command.AggregateId
+                || owner.CommandType != command.CommandType || !owner.Authorizes(restriction.Enrollment, command.Tenant, statusKey)
+                || command.IdempotencyKey is null && owner.CorrelationId != command.CorrelationId
+                || owner != await restriction.CorrespondingAsync(HttpContext.RequestServices.GetRequiredService<ICommandArchiveStore>(),
+                    command.Tenant, statusKey, cancellationToken, owner, command.Payload).ConfigureAwait(false))
                 return Accepted(new { outcome = "accepted-status-unavailable" });
+            if (RestrictedGatewayCounters.Current is { } counters) counters.AdvertisedVersion = owner.Version;
         }
         string statusPath = workloadOnly && !platformScope
             ? $"/api/v1/commands/status/workload/{Uri.EscapeDataString(request.Tenant)}/{Uri.EscapeDataString(statusKey)}"

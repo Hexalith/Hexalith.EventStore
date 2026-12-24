@@ -75,11 +75,12 @@ public sealed class CoordinatedCommandActor(
         if (executionContext is not null)
         {
             IdempotencyCheckResult priorTarget = await target.ReconcileFencedCommandAsync(
-                new FencedCommandEnvelope(command, executionContext)).ConfigureAwait(false);
+                new FencedCommandEnvelope(command, executionContext) { ReceiptOnly = command.StatusVersion is not null }).ConfigureAwait(false);
             if (priorTarget.Outcome is IdempotencyCheckOutcome.ExactTerminalDuplicate
                 or IdempotencyCheckOutcome.RetryableRecoverable)
             {
-                return priorTarget.Result ?? throw new InvalidOperationException("A terminal target outcome has no result.");
+                var existing = priorTarget.Result ?? throw new InvalidOperationException("A terminal target outcome has no result.");
+                return command.StatusVersion is null ? existing : existing with { ExistingExecution = true };
             }
 
             if (priorTarget.Outcome != IdempotencyCheckOutcome.Miss)

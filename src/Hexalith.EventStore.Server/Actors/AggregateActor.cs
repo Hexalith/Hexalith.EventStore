@@ -494,7 +494,7 @@ public partial class AggregateActor(
         IdempotencyCheckResult inspection = await checker
             .InspectAsync(CreateCommandProcessingIdentity(request.Command))
             .ConfigureAwait(false);
-        if (inspection.Outcome == IdempotencyCheckOutcome.ExactTerminalDuplicate
+        if (!request.ReceiptOnly && inspection.Outcome == IdempotencyCheckOutcome.ExactTerminalDuplicate
             && inspection.Result is { } cached
             && string.Equals(request.Command.CorrelationId, cached.CorrelationId, StringComparison.Ordinal))
         {
@@ -947,6 +947,9 @@ public partial class AggregateActor(
                         Host.Id);
                     _ = (activity?.SetStatus(ActivityStatusCode.Ok));
                     _ = (processActivity?.SetStatus(ActivityStatusCode.Ok));
+                    if (command.StatusVersion is not null)
+                        return cached with { ExistingExecution = true };
+
                     if (idempotencyCheck.Outcome == IdempotencyCheckOutcome.ExactTerminalDuplicate)
                     {
                         await RepairMatchingTerminalAdvisoryAsync(command, cached).ConfigureAwait(false);
@@ -1024,9 +1027,11 @@ public partial class AggregateActor(
                     if (exactIdentity && committedCheckpoint)
                     {
                         _ = (activity?.SetStatus(ActivityStatusCode.Ok));
-                        return await ResumeFromEventsStoredAsync(
-                            command, causationId, existingPipeline, idempotencyChecker, stateMachine,
-                            pipelineKeyPrefix, processActivity, startTicks).ConfigureAwait(false);
+                        // Recover the original status address even if the submitting process lost its receipt.
+                        var resumed = await ResumeFromEventsStoredAsync(
+                            command with { StatusVersion = existingPipeline.StatusVersion }, causationId, existingPipeline,
+                            idempotencyChecker, stateMachine, pipelineKeyPrefix, processActivity, startTicks).ConfigureAwait(false);
+                        return command.StatusVersion is null ? resumed : resumed with { ExistingExecution = true };
                     }
 
                     if (!exactIdentity && committedCheckpoint)
@@ -1288,7 +1293,7 @@ public partial class AggregateActor(
                     RejectionEventType: null,
                     ResultPayload: null,
                     MessageId: commandIdentity.MessageId,
-                    CausationId: commandIdentity.CausationId);
+                    CausationId: commandIdentity.CausationId) { StatusVersion = command.StatusVersion };
                 admissionMutationStarted = true;
                 await stateMachine.CheckpointAsync(pipelineKeyPrefix, pipelineState).ConfigureAwait(false);
                 admissionSaveAttempted = true;
@@ -1855,7 +1860,7 @@ public partial class AggregateActor(
                                 MessageId: commandIdentity.MessageId,
                                 CausationId: commandIdentity.CausationId,
                                 StartSequence: persistResult.NewSequenceNumber - domainResult.Events.Count + 1,
-                                EndSequence: persistResult.NewSequenceNumber);
+                                EndSequence: persistResult.NewSequenceNumber) { StatusVersion = command.StatusVersion };
                             await stateMachine.CheckpointAsync(pipelineKeyPrefix, eventsStoredState).ConfigureAwait(false);
 
                             // One actor-scoped opaque token proves which complete atomic event batch
@@ -2028,7 +2033,7 @@ public partial class AggregateActor(
                         MessageId: commandIdentity.MessageId,
                         CausationId: commandIdentity.CausationId,
                         StartSequence: persistResult.NewSequenceNumber - domainResult.Events.Count + 1,
-                        EndSequence: persistResult.NewSequenceNumber);
+                        EndSequence: persistResult.NewSequenceNumber) { StatusVersion = command.StatusVersion };
                     LogStageTransition(CommandStatus.EventsPublished, command, causationId, startTicks);
                     await WriteAdvisoryStatusAsync(command, CommandStatus.EventsPublished).ConfigureAwait(false);
 
@@ -2069,7 +2074,7 @@ public partial class AggregateActor(
                         MessageId: commandIdentity.MessageId,
                         CausationId: commandIdentity.CausationId,
                         StartSequence: persistResult.NewSequenceNumber - domainResult.Events.Count + 1,
-                        EndSequence: persistResult.NewSequenceNumber);
+                        EndSequence: persistResult.NewSequenceNumber) { StatusVersion = command.StatusVersion };
                     await stateMachine.CheckpointAsync(pipelineKeyPrefix, publishFailedState).ConfigureAwait(false);
 
                     // Cleanup pipeline and commit atomically
@@ -2080,7 +2085,7 @@ public partial class AggregateActor(
                         command.CorrelationId,
                         domainResult.Events.Count,
                         publishResult.FailureReason,
-                        rejectionEventType);
+                        rejectionEventType) with { StatusVersion = command.StatusVersion };
 
                     await RecordIdempotencyAsync(
                         idempotencyChecker,
@@ -2104,6 +2109,7 @@ public partial class AggregateActor(
                         CausationId: commandIdentity.CausationId)
                     {
                         RejectionEventType = rejectionEventType,
+                        StatusVersion = command.StatusVersion,
                     };
                     PipelineState originalRecoveryPipeline = eventsStoredState
                         ?? throw new InvalidOperationException("EventsStored checkpoint was not established.");
@@ -3485,7 +3491,7 @@ public partial class AggregateActor(
                     {
                         Domain = identity.Domain,
                         CommittedEventSequence = record.IsRejection ? null : record.EndSequence,
-                    });
+                    }) { StatusVersion = record.StatusVersion };
                 TerminalAdvisoryRepairIndex? expectedAdvisoryIndex = null;
                 // Success: remove record, decrement backpressure counter, unregister reminder, update advisory status.
                 // The try region starts before the first mutation so a staging failure cannot hitchhike
@@ -3854,7 +3860,7 @@ public partial class AggregateActor(
         try {
             await commandStatusStore.WriteStatusAsync(
                 identity.TenantId,
-                statusKey,
+                CommandStatusOwnership.StatusAddress(statusKey, record.StatusVersion),
                 new CommandStatusRecord(
                     status,
                     DateTimeOffset.UtcNow,
@@ -3867,7 +3873,7 @@ public partial class AggregateActor(
                     CorrelationId: record.CorrelationId,
                     Retryable: retryable,
                     RecoveryReasonCode: recoveryReasonCode,
-                    DrainAttemptCount: attemptCount)).ConfigureAwait(false);
+                    DrainAttemptCount: attemptCount) { Domain = identity.Domain }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) {
             throw;
@@ -4869,6 +4875,7 @@ public partial class AggregateActor(
             CausationId: stalePipeline.CausationId)
         {
             RejectionEventType = stalePipeline.RejectionEventType,
+            StatusVersion = stalePipeline.StatusVersion,
         };
 
         _ = await StoreDrainRecordAndRegisterReminderAsync(staleMessageId, unpublishedRecord)
@@ -4974,7 +4981,7 @@ public partial class AggregateActor(
                 MessageId: existingPipeline.MessageId,
                 CausationId: existingPipeline.CausationId,
                 StartSequence: existingPipeline.StartSequence,
-                EndSequence: existingPipeline.EndSequence);
+                EndSequence: existingPipeline.EndSequence) { StatusVersion = existingPipeline.StatusVersion };
 
             LogStageTransition(CommandStatus.EventsPublished, command, causationId, startTicks);
             await WriteAdvisoryStatusAsync(command, CommandStatus.EventsPublished).ConfigureAwait(false);
@@ -5061,7 +5068,7 @@ public partial class AggregateActor(
             command.CorrelationId,
             existingPipeline.EventCount ?? 0,
             failureReason,
-            existingPipeline.RejectionEventType);
+            existingPipeline.RejectionEventType) with { StatusVersion = existingPipeline.StatusVersion };
         int eventCount = existingPipeline.EventCount ?? 0;
         bool shouldRegisterReminder = false;
         bool recoveryEntryTracked = false;
@@ -5086,7 +5093,7 @@ public partial class AggregateActor(
             MessageId: existingPipeline.MessageId,
             CausationId: existingPipeline.CausationId,
             StartSequence: existingPipeline.StartSequence,
-            EndSequence: existingPipeline.EndSequence);
+            EndSequence: existingPipeline.EndSequence) { StatusVersion = existingPipeline.StatusVersion };
         await stateMachine.CheckpointAsync(pipelineKeyPrefix, publishFailedState).ConfigureAwait(false);
 
         await stateMachine.CleanupPipelineAsync(pipelineKeyPrefix, command.CorrelationId)
@@ -5163,6 +5170,7 @@ public partial class AggregateActor(
                     CausationId: resumeIdentity.CausationId)
                 {
                     RejectionEventType = drainRejectionEventType,
+                    StatusVersion = existingPipeline.StatusVersion,
                 };
                 recoveryEntryTracked = await StoreDrainRecordAndRegisterReminderAsync(
                     drainTrackingId,
@@ -7151,7 +7159,7 @@ public partial class AggregateActor(
             ResultPayload: resultPayload,
             RejectionEventType: rejectionEventType,
             FailureReason: accepted ? null : "DomainRejected",
-            ResultPayloadWithheld: !accepted);
+            ResultPayloadWithheld: !accepted) { StatusVersion = command.StatusVersion };
 
         CommandStatus terminalStatus = accepted ? CommandStatus.Completed : CommandStatus.Rejected;
         var terminalAdvisory = new TerminalAdvisoryIntent(command.TenantId, command.Domain, command.AggregateId,
@@ -7166,7 +7174,7 @@ public partial class AggregateActor(
                 CommittedEventSequence = accepted && rangeProofVerified
                     && HasVerifiedCommandRange(command, expectedPreCommitPipeline, eventCount)
                         ? expectedPreCommitPipeline.EndSequence : null,
-            });
+            }) { StatusVersion = command.StatusVersion };
         TerminalAdvisoryRepairIndex? expectedAdvisoryIndex = null;
         UnpublishedPublicationIndex? expectedPublicationIndex = null;
         bool terminalSaveAttempted = false;
@@ -7329,7 +7337,7 @@ public partial class AggregateActor(
         try {
             await commandStatusStore.WriteStatusAsync(
                 command.TenantId,
-                command.MessageId,
+                CommandStatusOwnership.StatusAddress(command.MessageId, command.StatusVersion),
                 new CommandStatusRecord(
                     status,
                     DateTimeOffset.UtcNow,

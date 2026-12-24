@@ -100,6 +100,15 @@ public sealed class InMemoryCommandStatusStore : IConditionalCommandStatusStore
     }
 
     /// <inheritdoc/>
+    public Task<CommandStatusObservation> ObserveOwnedStatusAsync(CommandStatusOwnership owner, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        return owner.Authorizes(owner.Enrollment, owner.Tenant, owner.MessageId)
+            ? ObserveStatusAsync(owner.Tenant, CommandStatusOwnership.StatusAddress(owner.MessageId, owner.Version), cancellationToken)
+            : Task.FromResult(CommandStatusObservation.ReadFailed());
+    }
+
+    /// <inheritdoc/>
     public Task<CommandStatusObservation> ObserveStatusAsync(
         string tenantId,
         string messageId,

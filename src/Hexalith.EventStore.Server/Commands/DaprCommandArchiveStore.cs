@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
@@ -42,21 +41,9 @@ public class DaprCommandArchiveStore(
 
         if (command.StatusEnrollment is not null)
         {
-            var owner = CommandStatusOwnership.Create(command, tenantId, messageId,
-                DateTimeOffset.UtcNow.AddSeconds(opts.TtlSeconds), Guid.NewGuid());
-            if (!opts.RestrictedArchives || owner is null || !owner.Authorizes(owner.Enrollment, tenantId, messageId))
+            if (command.Tenant != tenantId || command.MessageId != messageId)
                 throw new InvalidOperationException("Invalid restricted command archive.");
-
-            // One commit and TTL for both values. A provider without transactions must not
-            // produce a standalone receipt or fall back to a payload-only write.
-            await RouteCatalogRemoteCall.InvokeAsync(() => daprClient.ExecuteStateTransactionAsync(
-                opts.StateStoreName,
-                [
-                    new StateTransactionRequest(VersionKey(owner), JsonSerializer.SerializeToUtf8Bytes(command, daprClient.JsonSerializerOptions),
-                        StateOperationType.Upsert, metadata: metadata),
-                    new StateTransactionRequest(key + ":status-owner", JsonSerializer.SerializeToUtf8Bytes(owner, daprClient.JsonSerializerOptions),
-                        StateOperationType.Upsert, metadata: metadata),
-                ], cancellationToken: cancellationToken), cancellationToken).ConfigureAwait(false);
+            _ = await WriteOwnedCommandAsync(command, Guid.NewGuid(), cancellationToken).ConfigureAwait(false);
         }
         else if (opts.RestrictedArchives)
         {
@@ -93,18 +80,45 @@ public class DaprCommandArchiveStore(
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
         string key = CommandArchiveConstants.BuildKey(tenantId, messageId) + ":status-owner";
+        if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Metadata);
         return await daprClient.GetStateAsync<CommandStatusOwnership>(
             options.Value.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
-    // Bind the lookup address to every admission field. A changed receipt cannot select
-    // another enrollment's payload even if it retains that version number.
-    private static string VersionKey(CommandStatusOwnership owner)
+    /// <inheritdoc/>
+    public async Task<CommandStatusOwnership?> WriteOwnedCommandAsync(ArchivedCommand command, Guid archiveId,
+        CancellationToken cancellationToken = default)
     {
-        byte[] address = JsonSerializer.SerializeToUtf8Bytes(new[] { owner.Enrollment.ToString("N"), owner.Domain,
-            owner.AggregateId, owner.CommandType, owner.CorrelationId, owner.ArchiveId.ToString("N") });
-        return CommandArchiveConstants.BuildKey(owner.Tenant, owner.MessageId) + ":version:" + Convert.ToHexString(SHA256.HashData(address));
+        ArgumentNullException.ThrowIfNull(command);
+        string tenantId = command.Tenant;
+        string messageId = command.MessageId ?? throw new InvalidOperationException("Missing execution.");
+        var opts = options.Value;
+        string key = CommandArchiveConstants.BuildKey(tenantId, messageId);
+        var metadata = new Dictionary<string, string>
+        {
+            ["ttlInSeconds"] = opts.TtlSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
+        var owner = CommandStatusOwnership.Create(command, tenantId, messageId,
+            DateTimeOffset.UtcNow.AddSeconds(opts.TtlSeconds), archiveId);
+        if (!opts.RestrictedArchives || owner is null || !owner.Authorizes(owner.Enrollment, tenantId, messageId))
+            throw new InvalidOperationException("Invalid restricted command archive.");
+
+        // One commit and TTL for both values. A provider without transactions must not
+        // produce a standalone receipt or fall back to a payload-only write.
+        await RouteCatalogRemoteCall.InvokeAsync(() => daprClient.ExecuteStateTransactionAsync(
+            opts.StateStoreName,
+            [
+                new StateTransactionRequest(VersionKey(owner), JsonSerializer.SerializeToUtf8Bytes(command, daprClient.JsonSerializerOptions),
+                    StateOperationType.Upsert, metadata: metadata),
+                new StateTransactionRequest(key + ":status-owner", JsonSerializer.SerializeToUtf8Bytes(owner, daprClient.JsonSerializerOptions),
+                    StateOperationType.Upsert, metadata: metadata),
+            ], cancellationToken: cancellationToken), cancellationToken).ConfigureAwait(false);
+        return owner;
     }
+
+    /// <summary>Returns the immutable payload address for the admitted execution.</summary>
+    internal static string VersionKey(CommandStatusOwnership owner)
+        => CommandArchiveConstants.BuildKey(owner.Tenant, owner.MessageId) + ":version:" + owner.Version;
 
     /// <inheritdoc/>
     public async Task<ArchivedCommand?> ReadOwnedCommandAsync(CommandStatusOwnership owner, CancellationToken cancellationToken = default)
@@ -112,6 +126,7 @@ public class DaprCommandArchiveStore(
         ArgumentNullException.ThrowIfNull(owner);
         if (!options.Value.RestrictedArchives || !owner.Authorizes(owner.Enrollment, owner.Tenant, owner.MessageId))
             return null;
+        if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Payload);
         var command = await daprClient.GetStateAsync<ArchivedCommand>(options.Value.StateStoreName,
             VersionKey(owner), ConsistencyMode.Strong, cancellationToken: cancellationToken).ConfigureAwait(false);
         return command is not null && owner == CommandStatusOwnership.Create(command, owner.Tenant, owner.MessageId,
@@ -135,15 +150,21 @@ public class DaprCommandArchiveStore(
             // lookup into a definitely absent archive that a later submission could overwrite.
             var owner = await ReadStatusOwnershipAsync(tenantId, messageId, cancellationToken).ConfigureAwait(false);
             if (owner is null)
+            {
+                if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Payload);
                 return await daprClient.GetStateAsync<ArchivedCommand>(opts.StateStoreName, key,
                     ConsistencyMode.Strong, cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
             if (owner.Tenant != tenantId || owner.MessageId != messageId)
                 throw new InvalidOperationException("Invalid restricted command archive.");
-            return await ReadOwnedCommandAsync(owner, cancellationToken).ConfigureAwait(false)
-                ?? throw new InvalidOperationException("Unavailable restricted command archive.");
+            var command = await ReadOwnedCommandAsync(owner, cancellationToken).ConfigureAwait(false);
+            if (command is null || !await owner.IsCurrentAsync(this, cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException("Unavailable restricted command archive.");
+            return command;
         }
 
         try {
+            if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Payload);
             return await daprClient.GetStateAsync<ArchivedCommand>(
                 opts.StateStoreName,
                 key,

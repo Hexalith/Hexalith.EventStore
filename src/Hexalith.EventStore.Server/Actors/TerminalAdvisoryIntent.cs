@@ -27,6 +27,10 @@ internal sealed record TerminalAdvisoryIntent(
     long? EndSequence,
     CommandStatusRecord Status)
 {
+    /// <summary>Opaque status address suffix for a restricted execution. Omitted on ordinary commands.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? StatusVersion { get; init; }
+
     /// <summary>Returns the actor-state key for this command's pending advisory.</summary>
     internal static string GetStateKey(string messageId) => $"terminal-advisory:{messageId}";
 

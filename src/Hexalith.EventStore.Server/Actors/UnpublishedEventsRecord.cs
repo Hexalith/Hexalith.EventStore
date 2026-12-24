@@ -50,6 +50,10 @@ public record UnpublishedEventsRecord(
     bool DeadLettered = false,
     DateTimeOffset? ReminderArmedAt = null,
     string? CausationId = null) {
+    /// <summary>Opaque status address suffix for a restricted execution. Omitted on ordinary commands.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? StatusVersion { get; init; }
+
     /// <summary>Preserves the twelve-member constructor used by already compiled publication-recovery callers.</summary>
     [OverloadResolutionPriority(1)]
     public UnpublishedEventsRecord(
