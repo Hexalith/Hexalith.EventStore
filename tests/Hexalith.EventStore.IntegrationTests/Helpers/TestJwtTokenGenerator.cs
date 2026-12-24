@@ -31,7 +31,8 @@ public static class TestJwtTokenGenerator {
         string? role = null,
         string algorithm = SecurityAlgorithms.HmacSha256Signature,
         string? surface = null,
-        bool useCanonicalGrants = false) {
+        bool useCanonicalGrants = false,
+        bool globalAdministrator = false) {
         var claims = new List<Claim>
         {
             new("sub", subject),
@@ -57,6 +58,10 @@ public static class TestJwtTokenGenerator {
                 claims.AddRange(permissions.Select(permission => new Claim("eventstore:permission", permission)));
             else
                 claims.Add(new Claim("permissions", JsonSerializer.Serialize(permissions)));
+        }
+
+        if (globalAdministrator) {
+            claims.Add(new Claim("global_admin", "true", ClaimValueTypes.Boolean));
         }
 
         if (role is not null) {

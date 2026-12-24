@@ -117,12 +117,29 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
     /// <summary>Replaces only fixture-model infrastructure; retained component ACLs and authentication remain authoritative.</summary>
     internal void Configure(IDistributedApplicationTestingBuilder builder, bool includePubSubSubscriber = false)
     {
+        string store = ConfigureTransport(builder, includePubSubSubscriber, tenants: false);
+        ComposeCatalog(builder, store, includePubSubSubscriber);
+    }
+
+    /// <summary>Starts a separate gateway, Tenants and generated API cohort on the same isolated transport.</summary>
+    internal string ConfigureTenantBootstrap(IDistributedApplicationTestingBuilder builder)
+    {
+        string store = ConfigureTransport(builder, includePubSubSubscriber: false, tenants: true);
+        _catalog = TenantBootstrapCatalog.Compose(builder, store, CatalogOptions());
+        string receipt = Path.Combine(_catalog.Directory, "tenants.bootstrap.json");
+        builder.CreateResourceBuilder<ProjectResource>("tenants")
+            .WithEnvironment("Tenants__BootstrapBoundWorkloadReceiptPath", receipt);
+        return receipt;
+    }
+
+    private string ConfigureTransport(IDistributedApplicationTestingBuilder builder, bool includePubSubSubscriber, bool tenants)
+    {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Private authentication transport requires Linux.");
         DevelopmentRouteCatalogTransport transport = _transport ?? throw new InvalidOperationException("Private transport has not started.");
-        // This dedicated authentication cohort exercises gateway + Counter with the real Keycloak IdP.
-        // Other fixed adapter lanes continue to cover Admin, UI and the complete AppHost model.
-        foreach (ProjectResource ancillary in builder.Resources.OfType<ProjectResource>().Where(project => project.Name is not ("eventstore" or "sample")
-            && (!includePubSubSubscriber || project.Name != ProofSubscriber)).ToArray())
+        string[] retained = tenants ? ["eventstore", "tenants", "tenants-api"]
+            : includePubSubSubscriber ? ["eventstore", "sample", ProofSubscriber] : ["eventstore", "sample"];
+        foreach (ProjectResource ancillary in builder.Resources.OfType<ProjectResource>()
+            .Where(project => !retained.Contains(project.Name, StringComparer.Ordinal)).ToArray())
             builder.Resources.Remove(ancillary);
         if (builder.Resources.OfType<ContainerResource>().SingleOrDefault(resource => resource.Name == "security") is { } security)
         {
@@ -138,6 +155,8 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
         string components = _directory.CreateSubdirectory("components").FullName;
         foreach (IDaprComponentResource component in builder.Resources.OfType<IDaprComponentResource>().ToArray())
         {
+            // Keep the AppHost-staged OpenBao endpoint, private token path and scope intact.
+            if (component.Type == "secretstores.hashicorp.vault") continue;
             string sourceName = component.Name switch
             {
                 "subscriber-proof-state" => "statestore-subscriber-proof",
@@ -167,9 +186,16 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
                 new DaprComponentOptions { LocalPath = path }).Resource;
             replacements.Add(component, replacement);
         }
-        string subscriberResources = _directory.CreateSubdirectory("subscriber-resources").FullName;
+        string isolatedResources = _directory.CreateSubdirectory("isolated-resources").FullName;
         if (includePubSubSubscriber)
-            File.Copy(Path.Combine(builder.AppHostDirectory, "DaprComponents", "resiliency.yaml"), Path.Combine(subscriberResources, "resiliency.yaml"));
+            File.Copy(Path.Combine(builder.AppHostDirectory, "DaprComponents", "resiliency.yaml"), Path.Combine(isolatedResources, "resiliency.yaml"));
+        // Stage only the owner's service invocation policy. Do not mount the other AppHost components.
+        if (tenants)
+        {
+            string projectPath = builder.CreateResourceBuilder<ProjectResource>("tenants").Resource.GetProjectMetadata().ProjectPath;
+            string policy = Path.Combine(Path.GetDirectoryName(projectPath)!, "..", "Hexalith.Tenants.AppHost", "DaprComponents", "resiliency.yaml");
+            File.Copy(policy, Path.Combine(isolatedResources, "resiliency.yaml"));
+        }
         var certificatePassword = builder.AddParameter("private-auth-https-" + Guid.NewGuid().ToString("N"), () => _certificate.Password, secret: true);
         int eventstorePort = OwnedAuthenticationContainer.CandidatePort();
         foreach (ProjectResource project in builder.Resources.OfType<ProjectResource>().ToArray())
@@ -199,7 +225,7 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
                 }
                 DaprSidecarOptionsAnnotation options = sidecar.Annotations.OfType<DaprSidecarOptionsAnnotation>().Single();
                 string configuration = options.Options.Config is { } receiverPolicy ? File.ReadAllText(receiverPolicy)
-                    : project.Name is ProofSubscriber or ProofOperations ? ProofSubscriberPolicy
+                    : project.Name is ProofSubscriber or ProofOperations or "tenants-api" ? ClosedReceiverPolicy
                     : throw new InvalidOperationException("Private authentication requires a receiver policy.");
                 configuration = Regex.Replace(configuration, @"(?m)(^[ \t]*defaultAction:[ \t]*)allow\b", "${1}deny");
                 // mDNS resolves fixed application IDs outside this topology. Keep discovery
@@ -219,12 +245,12 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
                     PlacementHostAddress = transport.PlacementAddress,
                     SchedulerHostAddress = transport.SchedulerAddress,
                     LogLevel = "warn",
-                    ResourcesPaths = project.Name == ProofSubscriber ? [subscriberResources] : options.Options.ResourcesPaths,
+                    ResourcesPaths = project.Name is ProofSubscriber or "tenants" or "tenants-api" ? [isolatedResources] : options.Options.ResourcesPaths,
                 });
             }
             builder.CreateResourceBuilder(project).WithEventStoreDevelopmentRouteCatalogTransport(transport);
         }
-        ComposeCatalog(builder, Path.Combine(components, "statestore.yaml"), includePubSubSubscriber);
+        return Path.Combine(components, "statestore.yaml");
     }
 
     private static void AddProofOperations(IDistributedApplicationTestingBuilder builder)
@@ -265,11 +291,11 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
             .WithEnvironment("Authentication__JwtBearer__SigningKey", signingKey);
     }
 
-    private const string ProofSubscriberPolicy = """
+    private const string ClosedReceiverPolicy = """
         apiVersion: dapr.io/v1alpha1
         kind: Configuration
         metadata:
-          name: subscriber-proof-isolated
+          name: private-receiver
         spec:
           accessControl:
             defaultAction: deny
@@ -338,13 +364,14 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
             },
         };
 
+    private DevelopmentRouteCatalogCompositionOptions CatalogOptions() => new(
+            Path.Combine(_directory.FullName, "custody"), "authentication-routing", "authentication-routing", "run-key",
+            new Dictionary<string, string> { ["run-key"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) }, "run-secret-map");
+
     private void ComposeCatalog(IDistributedApplicationTestingBuilder builder, string stateStorePath, bool includePubSubSubscriber)
     {
         var gateway = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>().Single(project => project.Name == "eventstore"));
         var sample = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>().Single(project => project.Name == "sample"));
-        var options = new DevelopmentRouteCatalogCompositionOptions(
-            Path.Combine(_directory.FullName, "custody"), "authentication-routing", "authentication-routing", "run-key",
-            new Dictionary<string, string> { ["run-key"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) }, "run-secret-map");
         DevelopmentRouteCatalogInvocation[] calls = EventStoreDomainServiceRoutes.Operational
             .Select(route => new DevelopmentRouteCatalogInvocation(gateway, route.Route, ["POST"]))
             .Append(new DevelopmentRouteCatalogInvocation(gateway, "/health", ["GET"])).ToArray();
@@ -365,7 +392,7 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
             [new(sample, typeof(Hexalith.EventStore.Sample.Counter.SampleCatalog).Assembly,
                 typeof(Hexalith.EventStore.Sample.Counter.CounterAggregate).Assembly)],
             receivers,
-            stateStorePath, options);
+            stateStorePath, CatalogOptions());
         if (includePubSubSubscriber)
         {
             var subscriber = receivers.Single(receiver => receiver.Project.Resource.Name == ProofSubscriber).Project;

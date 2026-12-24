@@ -21,13 +21,18 @@ public sealed class ProjectionDeliveryWriterProtocolTestLeaseTests(PrivateAuthen
             AbortOnConnectFail = false,
             AllowAdmin = false,
         }).ConfigureAwait(true);
-        IDatabase database = redis.GetDatabase();
+        // Observe the two databases independently of the lease's own selection.
+        IDatabase actors = redis.GetDatabase(0);
+        IDatabase database = redis.GetDatabase(1);
         bool markerExisted = await database.KeyExistsAsync(MarkerKey).ConfigureAwait(true);
         HashEntry[] originalState = await database.HashGetAllAsync(MarkerKey).ConfigureAwait(true);
         TimeSpan? originalExpiry = await database.KeyTimeToLiveAsync(MarkerKey).ConfigureAwait(true);
         var lease = new ProjectionDeliveryWriterProtocolTestLease(RedisEndpoint);
 
         try {
+            await actors.StringSetAsync(MarkerKey, "actor-state");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
             using var client = new HttpClient(new WriterProtocolTestCutoverHandler(database, sourceCommit)) {
                 BaseAddress = new Uri("https://eventstore.test"),
             };
@@ -36,8 +41,9 @@ public sealed class ProjectionDeliveryWriterProtocolTestLeaseTests(PrivateAuthen
                 "admin-token",
                 sourceCommit,
                 "fixture-test-backup",
-                TestContext.Current.CancellationToken).ConfigureAwait(true);
+                timeout.Token).ConfigureAwait(true);
 
+            (await actors.StringGetAsync(MarkerKey)).ToString().ShouldBe("actor-state");
             RedisValue activated = await database.HashGetAsync(MarkerKey, "data").ConfigureAwait(true);
             activated.ToString().ShouldContain(sourceCommit);
 
@@ -62,6 +68,7 @@ public sealed class ProjectionDeliveryWriterProtocolTestLeaseTests(PrivateAuthen
                 await lease.RestoreAsync().ConfigureAwait(true);
             }
             finally {
+                await actors.KeyDeleteAsync(MarkerKey);
                 await redis.CloseAsync(allowCommandsToComplete: true).ConfigureAwait(true);
             }
         }
@@ -70,14 +77,16 @@ public sealed class ProjectionDeliveryWriterProtocolTestLeaseTests(PrivateAuthen
     [Fact]
     public async Task ActivateAsync_ForeignLease_PreservesForeignMarkerAndLease() {
         using var redis = await ConnectionMultiplexer.ConnectAsync(RedisEndpoint);
-        IDatabase database = redis.GetDatabase();
+        IDatabase database = redis.GetDatabase(1);
         const string lockKey = "projection-delivery-writer-protocol:test-isolation-lock";
         string owner = Guid.NewGuid().ToString("N");
         await database.HashSetAsync(MarkerKey, "data", "foreign-marker");
         (await database.LockTakeAsync(lockKey, owner, TimeSpan.FromMinutes(1))).ShouldBeTrue();
         var lease = new ProjectionDeliveryWriterProtocolTestLease(RedisEndpoint);
         try {
-            using var client = new HttpClient { BaseAddress = new Uri("https://eventstore.test") };
+            using var client = new HttpClient(new WriterProtocolTestCutoverHandler(database, "0123456789abcdef0123456789abcdef01234567", HttpStatusCode.Unauthorized)) {
+                BaseAddress = new Uri("https://eventstore.test"),
+            };
             await Should.ThrowAsync<InvalidOperationException>(() => lease.ActivateAsync(client,
                 "admin-token", "0123456789abcdef0123456789abcdef01234567", "test-backup", TestContext.Current.CancellationToken));
             await lease.RestoreAsync();
@@ -93,7 +102,7 @@ public sealed class ProjectionDeliveryWriterProtocolTestLeaseTests(PrivateAuthen
     [Fact]
     public async Task ActivateAsync_FailedActivation_RestoresSnapshotAndReleasesLease() {
         using var redis = await ConnectionMultiplexer.ConnectAsync(RedisEndpoint);
-        IDatabase database = redis.GetDatabase();
+        IDatabase database = redis.GetDatabase(1);
         await database.HashSetAsync(MarkerKey, "data", "previous-marker");
         var lease = new ProjectionDeliveryWriterProtocolTestLease(RedisEndpoint);
         try {

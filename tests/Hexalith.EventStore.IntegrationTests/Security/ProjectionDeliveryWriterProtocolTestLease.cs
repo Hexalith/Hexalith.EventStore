@@ -14,6 +14,8 @@ namespace Hexalith.EventStore.IntegrationTests.Security;
 internal sealed class ProjectionDeliveryWriterProtocolTestLease {
     private const string HealthCheckName = "projection-delivery-writer-protocol";
     private const string IsolationLockKey = "projection-delivery-writer-protocol:test-isolation-lock";
+    // The AppHost stores projection checkpoints in operational-statestore. DB 0 belongs to actors.
+    private const int OperationalDatabase = 1;
     private const string MarkerKey = "projection-delivery-writer-protocol";
     private readonly string _redisEndpoint;
     private const int SchemaVersion = 1;
@@ -88,7 +90,7 @@ internal sealed class ProjectionDeliveryWriterProtocolTestLease {
         ArgumentException.ThrowIfNullOrWhiteSpace(backupReference);
 
         using IConnectionMultiplexer redis = await ConnectRedisAsync().ConfigureAwait(false);
-        IDatabase database = redis.GetDatabase();
+        IDatabase database = redis.GetDatabase(OperationalDatabase);
         await IsolateMarkerAsync(database, sourceCommit, cancellationToken).ConfigureAwait(false);
         string lastDiagnostic = "No activation attempt completed.";
 
@@ -182,7 +184,7 @@ internal sealed class ProjectionDeliveryWriterProtocolTestLease {
         }
 
         using IConnectionMultiplexer redis = await ConnectRedisAsync().ConfigureAwait(false);
-        IDatabase database = redis.GetDatabase();
+        IDatabase database = redis.GetDatabase(OperationalDatabase);
         string lockToken = _lockToken
             ?? throw new InvalidOperationException("The writer-protocol marker isolation lease is missing.");
         bool leaseExtended = await database.LockExtendAsync(IsolationLockKey, lockToken, s_lockLease)
