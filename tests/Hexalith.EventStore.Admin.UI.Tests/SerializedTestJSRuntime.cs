@@ -13,7 +13,19 @@ internal sealed class SerializedTestJSRuntime(IJSRuntime runtime) : IJSRuntime
 
     /// <inheritdoc/>
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
-        => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+    {
+        try
+        {
+            lock (_gate)
+            {
+                return runtime.InvokeAsync<TValue>(identifier, args);
+            }
+        }
+        catch (JSException exception)
+        {
+            return ValueTask.FromException<TValue>(exception);
+        }
+    }
 
     /// <inheritdoc/>
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
