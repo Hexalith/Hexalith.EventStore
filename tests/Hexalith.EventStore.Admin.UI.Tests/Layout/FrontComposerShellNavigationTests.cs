@@ -78,15 +78,15 @@ public class FrontComposerShellNavigationTests : AdminUITestContext {
 
         await cut.InvokeAsync(() => pageTabs.Instance.ActiveTabIdChanged.InvokeAsync(AdminRouteManifest.TopologyTabId));
         navigation.Uri.ShouldEndWith("/dapr");
-        cut.WaitForAssertion(() => cut.FindComponent<FcPageTabs>().Instance.ActiveTabId.ShouldBe(AdminRouteManifest.TopologyTabId));
+        await cut.WaitForAssertionAsync(() => cut.FindComponent<FcPageTabs>().Instance.ActiveTabId.ShouldBe(AdminRouteManifest.TopologyTabId));
 
         await cut.InvokeAsync(() => pageTabs.Instance.ActiveTabIdChanged.InvokeAsync(AdminRouteManifest.DeferredTabId));
         navigation.Uri.ShouldEndWith("/deferred");
-        cut.WaitForAssertion(() => cut.FindComponent<FcPageTabs>().Instance.ActiveTabId.ShouldBe(AdminRouteManifest.DeferredTabId));
+        await cut.WaitForAssertionAsync(() => cut.FindComponent<FcPageTabs>().Instance.ActiveTabId.ShouldBe(AdminRouteManifest.DeferredTabId));
 
         // Simulate browser back navigation to /dapr/actors
         await cut.InvokeAsync(() => navigation.NavigateTo("/dapr/actors"));
-        cut.WaitForAssertion(() => cut.FindComponent<FcPageTabs>().Instance.ActiveTabId.ShouldBe(AdminRouteManifest.TopologyTabId));
+        await cut.WaitForAssertionAsync(() => cut.FindComponent<FcPageTabs>().Instance.ActiveTabId.ShouldBe(AdminRouteManifest.TopologyTabId));
     }
 
     [Fact]
@@ -226,7 +226,7 @@ public class FrontComposerShellNavigationTests : AdminUITestContext {
 
         transitionTcs.SetResult(new AuthenticationState(authenticatedUser));
 
-        cut.WaitForAssertion(() => {
+        await cut.WaitForAssertionAsync(() => {
             scopeBoundary.IsCurrent.ShouldBeTrue();
             accessor.TenantId.ShouldBe("tenant-async");
             accessor.UserId.ShouldBe("async-operator-42");
