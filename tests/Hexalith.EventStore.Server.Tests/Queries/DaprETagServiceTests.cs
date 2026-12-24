@@ -21,6 +21,7 @@ using Shouldly;
 
 namespace Hexalith.EventStore.Server.Tests.Queries;
 
+[Collection("DaprProxyTimeouts")]
 public class DaprETagServiceTests {
     [Fact]
     public async Task GetCurrentETagAsync_StalledProxyRequestFailsOpenAtConfiguredTimeout() {
