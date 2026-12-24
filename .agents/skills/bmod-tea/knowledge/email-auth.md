@@ -218,9 +218,12 @@ export const test = base.extend<EmailAuthFixture>({
       const isAuthenticated = await page.getByTestId('user-menu').isVisible({ timeout: 2000 });
 
       if (isAuthenticated) {
-        console.log(`✅ Reusing cached session for ${testEmail}`);
-        await use({ email: testEmail, token: 'cached' });
-        return;
+        const cached = await page.evaluate(() => localStorage.getItem('authToken'));
+        if (cached) {
+          console.log(`✅ Reusing cached session for ${testEmail}`);
+          await use({ email: testEmail, token: cached });
+          return;
+        }
       }
     } catch (error) {
       console.log(`📧 No cached session, requesting magic link for ${testEmail}`);

@@ -251,11 +251,17 @@ const payment = interceptNetworkCall({ url: '**/api/payment/**', fulfillResponse
 ```typescript
 import { test as base } from '@playwright/test';
 
+function getTestUserPassword(): string {
+  const value = process.env.TEST_USER_PASSWORD;
+  if (!value) throw new Error('Set TEST_USER_PASSWORD for the seeded test account');
+  return value;
+}
+
 export const test = base.extend({
   authenticatedUser: async ({ page }, use) => {
     await page.goto('/login');
     await page.getByLabel('Email').fill('test@example.com');
-    await page.getByLabel('Password').fill('password');
+    await page.getByLabel('Password').fill(getTestUserPassword());
     await page.getByRole('button', { name: 'Sign in' }).click();
     await page.waitForURL('/dashboard');
 
@@ -264,7 +270,7 @@ export const test = base.extend({
 
   authToken: async ({ request }, use) => {
     const response = await request.post('/api/auth/login', {
-      data: { email: 'test@example.com', password: 'password' },
+      data: { email: 'test@example.com', password: getTestUserPassword() },
     });
     const { token } = await response.json();
 

@@ -296,9 +296,9 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
     def install(skills_dir: Path) -> str:
-        token = CANARY_PREFIX + uuid.uuid4().hex[:8]
-        write_synthetic_skill(skills_dir, skill_name, description, token, disabled)
-        return token
+        canary = CANARY_PREFIX + uuid.uuid4().hex[:8]
+        write_synthetic_skill(skills_dir, skill_name, description, canary, disabled)
+        return canary
 
     if not args.quiet:
         print(f"[run_triggers] harness: {' '.join(harness['command'])}", file=sys.stderr)
