@@ -125,6 +125,23 @@ public sealed class PlaywrightFixture : IAsyncLifetime
         return (context, page);
     }
 
+    // MainLayout registers shortcuts before FrontComposer finishes initializing its own
+    // keyboard interop, navigation tracking and storage. Wait for both before sending input.
+    internal static async Task WaitForInteractiveShellAsync(IPage page, float timeout)
+    {
+        await page.WaitForFunctionAsync(
+            """
+            () => window.hexalithAdmin?._shortcutHandlers?.size > 0
+                && document.querySelector('[data-fc-interactive="true"]') !== null
+            """,
+            options: new PageWaitForFunctionOptions { Timeout = timeout });
+    }
+
+    // A Blazor route can commit between Playwright's URL check and its navigation
+    // event subscription. Assert the current address even if the event already fired.
+    internal Task ExpectRouteAsync(IPage page, string path, float timeout) =>
+        Assertions.Expect(page).ToHaveURLAsync(BaseUrl + path, new PageAssertionsToHaveURLOptions { Timeout = timeout });
+
     public async ValueTask DisposeAsync()
     {
         if (_browser is not null)

@@ -72,9 +72,9 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
             {
                 await page.GotoAsync("/types");
                 await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
-                await WaitForInteractiveHydrationAsync(page);
+                await PlaywrightFixture.WaitForInteractiveShellAsync(page, 5000);
                 await page.Locator(selector).ClickAsync();
-                await page.WaitForURLAsync($"**{target}", new PageWaitForURLOptions { Timeout = (float)_navTimeout.TotalMilliseconds });
+                await _fixture.ExpectRouteAsync(page, target, (float)_navTimeout.TotalMilliseconds);
             }
 
             errors.ShouldBeEmpty(
@@ -95,18 +95,14 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
             await page.GotoAsync(startingUrl);
             await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
             await page.WaitForSelectorAsync("h1:has-text('Type Catalog')");
-            await WaitForInteractiveHydrationAsync(page);
+            await PlaywrightFixture.WaitForInteractiveShellAsync(page, 5000);
 
             foreach ((string target, string selector) in _navigationTargets)
             {
                 await page.Locator(selector).ClickAsync();
 
                 // URL transition.
-                await page.WaitForURLAsync(
-                    $"**{target}",
-                    new PageWaitForURLOptions { Timeout = (float)_navTimeout.TotalMilliseconds });
-                page.Url.ShouldContain(target,
-                    customMessage: $"DW5 AC#2: URL did not transition to {target} from {startingUrl}.");
+                await _fixture.ExpectRouteAsync(page, target, (float)_navTimeout.TotalMilliseconds);
 
                 // Visible page transition — the Type Catalog H1 MUST disappear.
                 ILocator typeCatalogH1 = page.Locator("h1:has-text('Type Catalog')");
@@ -119,15 +115,8 @@ public class Dw5TypeCatalogNavigationBrowserAtddTests
                 // Re-arm for next iteration: navigate back to the starting URL.
                 await page.GotoAsync(startingUrl);
                 await page.WaitForSelectorAsync("h1:has-text('Type Catalog')");
-                await WaitForInteractiveHydrationAsync(page);
+                await PlaywrightFixture.WaitForInteractiveShellAsync(page, 5000);
             }
         }
-    }
-
-    private static async Task WaitForInteractiveHydrationAsync(IPage page)
-    {
-        await page.WaitForFunctionAsync(
-            "() => window.hexalithAdmin?._shortcutHandlers?.size > 0",
-            options: new PageWaitForFunctionOptions { Timeout = 5000 });
     }
 }

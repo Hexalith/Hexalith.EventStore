@@ -45,20 +45,13 @@ public class Dw5SidebarShortcutBrowserAtddTests
             await page.SetViewportSizeAsync(1440, 900);
             await page.GotoAsync("/");
             await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
-            await WaitForShortcutRegistrationAsync(page);
+            await PlaywrightFixture.WaitForInteractiveShellAsync(page, (float)_shortcutTimeout.TotalMilliseconds);
 
-            ILocator rail = page.Locator("[data-testid='fc-navigation-rail']").First;
-            string? initialClass = await rail.GetAttributeAsync("class");
-
+            await ExpectRailWidthAsync(page, "72");
             for (int i = 0; i < 5; i++)
             {
                 await page.Keyboard.PressAsync("Control+b");
-                await page.WaitForFunctionAsync(
-                    "(args) => document.querySelector('[data-testid=\"fc-navigation-rail\"]')?.className !== args.previousClass",
-                    new { previousClass = initialClass },
-                    new PageWaitForFunctionOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
-
-                initialClass = await rail.GetAttributeAsync("class");
+                await ExpectRailWidthAsync(page, i % 2 == 0 ? "48" : "72");
             }
 
             errors.ShouldBeEmpty(
@@ -80,33 +73,15 @@ public class Dw5SidebarShortcutBrowserAtddTests
             await page.SetViewportSizeAsync(1440, 900);
             await page.GotoAsync("/");
             await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
-            await WaitForShortcutRegistrationAsync(page);
+            await PlaywrightFixture.WaitForInteractiveShellAsync(page, (float)_shortcutTimeout.TotalMilliseconds);
 
-            ILocator rail = page.Locator("[data-testid='fc-navigation-rail']").First;
-            string? initialWidth = await rail.GetAttributeAsync("data-rail-width");
-
+            await ExpectRailWidthAsync(page, "72");
             await page.Keyboard.PressAsync("Control+b");
-            await page.WaitForFunctionAsync(
-                "(args) => document.querySelector('[data-testid=\"fc-navigation-rail\"]')?.getAttribute('data-rail-width') !== args.previousWidth",
-                new { previousWidth = initialWidth },
-                new PageWaitForFunctionOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
-
-            string? toggledWidth = await rail.GetAttributeAsync("data-rail-width");
-            toggledWidth.ShouldNotBeNullOrWhiteSpace();
-            toggledWidth.ShouldNotBe(initialWidth);
+            await ExpectRailWidthAsync(page, "48");
 
             await page.ReloadAsync();
-            await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
-            await WaitForShortcutRegistrationAsync(page);
-
-            await page.WaitForFunctionAsync(
-                "(args) => document.querySelector('[data-testid=\"fc-navigation-rail\"]')?.getAttribute('data-rail-width') === args.expectedWidth",
-                new { expectedWidth = toggledWidth },
-                new PageWaitForFunctionOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
-
-            string? restoredWidth = await page.Locator("[data-testid='fc-navigation-rail']").First.GetAttributeAsync("data-rail-width");
-            restoredWidth.ShouldBe(toggledWidth,
-                customMessage: "DW5 AC#6: rail width toggled via Ctrl+B must persist across page reload.");
+            await PlaywrightFixture.WaitForInteractiveShellAsync(page, (float)_shortcutTimeout.TotalMilliseconds);
+            await ExpectRailWidthAsync(page, "48");
         }
     }
 
@@ -124,7 +99,7 @@ public class Dw5SidebarShortcutBrowserAtddTests
             await page.SetViewportSizeAsync(1440, 900);
             await page.GotoAsync("/");
             await page.WaitForSelectorAsync("[data-testid='fc-navigation-rail']");
-            await WaitForShortcutRegistrationAsync(page);
+            await PlaywrightFixture.WaitForInteractiveShellAsync(page, (float)_shortcutTimeout.TotalMilliseconds);
 
             // Exercise Ctrl+B first.
             await page.Keyboard.PressAsync("Control+b");
@@ -157,10 +132,9 @@ public class Dw5SidebarShortcutBrowserAtddTests
         }
     }
 
-    private static async Task WaitForShortcutRegistrationAsync(IPage page)
-    {
-        await page.WaitForFunctionAsync(
-            "() => window.hexalithAdmin?._shortcutHandlers?.size > 0",
-            options: new PageWaitForFunctionOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
-    }
+    private static Task ExpectRailWidthAsync(IPage page, string width) =>
+        Assertions.Expect(page.Locator("[data-testid='fc-navigation-rail']")).ToHaveAttributeAsync(
+            "data-rail-width",
+            width,
+            new LocatorAssertionsToHaveAttributeOptions { Timeout = (float)_shortcutTimeout.TotalMilliseconds });
 }

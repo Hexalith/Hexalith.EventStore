@@ -65,20 +65,12 @@ public class BrowserSmokeTests
         await using (context)
         {
             await page.GotoAsync("/");
-            await page.WaitForSelectorAsync("[data-testid='admin-dashboard-tabs']");
-            // FluentTabs navigation is handled by Blazor InteractiveServer; wait for circuit hydration
-            // (MainLayout.OnAfterRenderAsync registers shortcuts once interactive) before clicking.
-            await page.WaitForFunctionAsync(
-                "() => window.hexalithAdmin?._shortcutHandlers?.size > 0",
-                options: new PageWaitForFunctionOptions { Timeout = 5000 });
+            await PlaywrightFixture.WaitForInteractiveShellAsync(page, 5000);
 
             // Click the Commands tab
             await page.Locator("[data-testid='admin-dashboard-tabs'] fluent-tab#commands").ClickAsync();
 
-            // Wait for the (event-driven, Blazor Server) URL commit before asserting —
-            // a synchronous Url check here races the navigation.
-            await page.WaitForURLAsync("**/commands", new PageWaitForURLOptions { Timeout = 5000 });
-            page.Url.ShouldContain("/commands");
+            await _fixture.ExpectRouteAsync(page, "/commands", 5000);
         }
     }
 
