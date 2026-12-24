@@ -16,6 +16,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.FluentUI.AspNetCore.Components;
+using Microsoft.JSInterop;
 
 using NSubstitute;
 
@@ -53,6 +54,7 @@ public class AdminUITestContext : BunitContext {
         _ = JSInterop.SetupVoid("hexalithAdmin.unregisterViewportListener", _ => true).SetVoidResult();
         _ = JSInterop.SetupVoid("hexalithAdmin.focusCommandPaletteSearch", _ => true).SetVoidResult();
         JSInterop.Mode = JSRuntimeMode.Loose;
+        _ = Services.AddSingleton<IJSRuntime>(new SerializedTestJSRuntime(JSInterop.JSRuntime));
 
         // Mock authentication state provider
         AuthenticationStateProvider authStateProvider = Substitute.For<AuthenticationStateProvider>();
