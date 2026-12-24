@@ -42,6 +42,34 @@ public class TenantsPageTests : AdminUITestContext {
             NullLogger<AdminBackupApiClient>.Instance));
     }
 
+    /// <summary>Confirms the handler itself refuses invalid values even if the disabled button is bypassed.</summary>
+    [Theory]
+    [InlineData("system", true)]
+    [InlineData("SyStEm", true)]
+    [InlineData(" system", false)]
+    [InlineData("systеm", false)]
+    [InlineData("%73ystem", false)]
+    public async Task ProvisioningInvalidTargetNeverCallsApi(string identifier, bool reserved)
+    {
+        SetupTenants([]);
+        var cut = Render<Tenants>();
+        cut.WaitForAssertion(() => cut.Markup.ShouldContain("No tenants"));
+        cut.Find("#tenant-create-button").Click();
+        SetPrivateField(cut.Instance, "_createTenantId", identifier);
+        SetPrivateField(cut.Instance, "_createName", "Example");
+        cut.Render();
+        await cut.InvokeAsync(() => InvokePrivateAsync(cut.Instance, "OnCreateTenantConfirm"));
+
+        _ = _mockTenantApi.DidNotReceive().CreateTenantAsync(Arg.Any<CreateTenantRequest>(), Arg.Any<CancellationToken>());
+        cut.Find("#tenant-create-id-error").TextContent.Contains("This tenant ID cannot be used.", StringComparison.Ordinal)
+            .ShouldBe(reserved);
+        cut.Find("#tenant-create-id").GetAttribute("aria-invalid").ShouldBe("true");
+        cut.Find("#tenant-create-id").GetAttribute("aria-describedby").ShouldBe("tenant-create-id-error");
+        JSInterop.Invocations.ShouldContain(call => call.Identifier == "hexalithAdmin.focusElementById"
+            && Equals(call.Arguments[0], "tenant-create-id"));
+        Services.GetRequiredService<TestToastService>().LastOptions.ShouldBeNull();
+    }
+
     // ===== Merge-blocking tests (5.1-5.16) =====
 
     [Fact]
@@ -221,8 +249,11 @@ public class TenantsPageTests : AdminUITestContext {
         cut.Markup.ShouldContain("Create Tenant");
     }
 
-    [Fact]
-    public async Task TenantsPage_CreateDialog_SubmitsCreateTenantRequest() {
+    [Theory]
+    [InlineData("acme-corp", "acme-corp")]
+    [InlineData("System-1", "system-1")]
+    [InlineData("systemic", "systemic")]
+    public async Task TenantsPage_CreateDialog_SubmitsCreateTenantRequest(string input, string target) {
         // Arrange (AC: 5)
         SetupTenants([CreateTenant("t-1", "Existing", TenantStatusType.Active)]);
         _ = _mockTenantApi.CreateTenantAsync(Arg.Any<CreateTenantRequest>(), Arg.Any<CancellationToken>())
@@ -239,14 +270,16 @@ public class TenantsPageTests : AdminUITestContext {
 
         // Verify dialog opened with single-step fields
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("Tenant ID"), TimeSpan.FromSeconds(2));
-        SetPrivateField(cut.Instance, "_createTenantId", "acme-corp");
+        SetPrivateField(cut.Instance, "_createTenantId", input);
         SetPrivateField(cut.Instance, "_createName", "Acme Corp");
         SetPrivateField(cut.Instance, "_createDescription", "Primary tenant");
+        cut.Render();
+        cut.Find("[data-confirmation-fact=target]").TextContent.ShouldContain(target, Case.Sensitive);
 
         await cut.InvokeAsync(() => InvokePrivateAsync(cut.Instance, "OnCreateTenantConfirm"));
 
         cut.WaitForAssertion(() => _ = _mockTenantApi.Received(1).CreateTenantAsync(
-                Arg.Is<CreateTenantRequest>(request => request != null && request.TenantId == "acme-corp"
+                Arg.Is<CreateTenantRequest>(request => request != null && request.TenantId == target
                     && request.Name == "Acme Corp"
                     && request.Description == "Primary tenant"),
                 Arg.Any<CancellationToken>()), TimeSpan.FromSeconds(2));
@@ -256,7 +289,7 @@ public class TenantsPageTests : AdminUITestContext {
             Arg.Any<string>(),
             Arg.Any<string>(),
             Arg.Any<CancellationToken>());
-        AssertAcceptedToast("Create request accepted for tenant acme-corp");
+        AssertAcceptedToast($"Create request accepted for tenant {target}");
     }
 
     [Fact]

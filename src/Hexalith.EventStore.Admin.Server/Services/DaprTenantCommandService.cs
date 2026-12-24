@@ -99,10 +99,15 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
         CreateTenantRequest request,
         CancellationToken ct = default) {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.ValidateTenantId(out string tenantId) is { } failure)
+        {
+            return failure;
+        }
+
         return await SubmitCommandAsync(
-            request.TenantId,
+            tenantId,
             nameof(CreateTenant),
-            new CreateTenant(request.TenantId, request.Name, request.Description),
+            new CreateTenant(tenantId, request.Name, request.Description),
             ct).ConfigureAwait(false);
     }
 
@@ -211,7 +216,7 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
 
             object commandBody = new {
                 messageId = UniqueIdHelper.GenerateSortableUniqueStringId(),
-                tenant = TenantIdentity.DefaultTenantId,
+                tenant = payload is CreateTenant ? TenantPlatformScopes.Tenants : TenantIdentity.DefaultTenantId,
                 domain = TenantIdentity.Domain,
                 aggregateId,
                 commandType,

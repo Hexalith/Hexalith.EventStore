@@ -315,6 +315,36 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
         document.RootElement.TryGetProperty("instance", out _).ShouldBeFalse();
     }
 
+    /// <summary>Returns a single safe field error only for unambiguous reserved identifiers.</summary>
+    [Theory]
+    [InlineData("""{"tenantId":"system","name":"Example"}""", 400)]
+    [InlineData("""{"TenantId":"SyStEm","name":"Example"}""", 400)]
+    [InlineData("""{"tenant\u0049d":"s\u0079stem","name":"Example"}""", 400)]
+    [InlineData("""{"tenantId":"system","TenantId":"systemic","name":"Example"}""", 403)]
+    [InlineData("""{"tenantId":"systemic","tenant\u0049d":"system","name":"Example"}""", 403)]
+    [InlineData("""{"tenantId":"system ","name":"Example"}""", 403)]
+    [InlineData("""{"tenantId":"system\n","name":"Example"}""", 403)]
+    [InlineData("""{"tenantId":"systеm","name":"Example"}""", 403)]
+    [InlineData("""{"tenantId":"%73ystem","name":"Example"}""", 403)]
+    public async Task ProvisioningRefusalPrecedesSubmission(string body, int expected)
+    {
+        SetClaims(new Claim("global_admin", "true", ClaimValueTypes.Boolean));
+        using var content = new StringContent(body, Encoding.UTF8, "application/json");
+        using var response = await _client.PostAsync("/api/v1/admin/tenants", content);
+
+        ((int)response.StatusCode).ShouldBe(expected);
+        _host.GetService<ITenantCommandService>().ReceivedCalls().ShouldBeEmpty();
+        string json = await response.Content.ReadAsStringAsync();
+        json.ShouldNotContain("system", Case.Insensitive);
+        if (expected == 400)
+        {
+            using var problem = JsonDocument.Parse(json);
+            problem.RootElement.GetProperty("code").GetString().ShouldBe("tenant-id-reserved");
+            problem.RootElement.GetProperty("errors").GetProperty("tenantId")[0].GetString()
+                .ShouldBe("This tenant ID cannot be used.");
+        }
+    }
+
     private void SetClaims(params Claim[] claims) =>
         _client.DefaultRequestHeaders.Authorization = AdminTestBearer.Header(claims);
 

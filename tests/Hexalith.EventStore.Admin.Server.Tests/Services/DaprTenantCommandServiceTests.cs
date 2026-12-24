@@ -48,6 +48,42 @@ public class DaprTenantCommandServiceTests {
         return (service, handler);
     }
 
+    /// <summary>Refuses invalid managed identifiers before constructing a Dapr invocation.</summary>
+    [Theory]
+    [InlineData("system", "tenant-id-reserved")]
+    [InlineData("SyStEm", "tenant-id-reserved")]
+    [InlineData(" system", "invalid-request")]
+    [InlineData("system\n", "invalid-request")]
+    [InlineData("ſystem", "invalid-request")]
+    public async Task ProvisioningRefusesInvalidTarget(string identifier, string code)
+    {
+        var dapr = Substitute.For<DaprClient>();
+        var (service, handler) = CreateService(dapr);
+        AdminOperationResult result = await service.CreateTenantAsync(new(identifier, "Example", null));
+
+        result.Success.ShouldBeFalse();
+        result.ErrorCode.ShouldBe(code);
+        handler.RequestCount.ShouldBe(0);
+        dapr.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    /// <summary>Selects the public platform scope and sends the canonical managed target.</summary>
+    [Theory]
+    [InlineData("System-1", "system-1")]
+    [InlineData("systemic", "systemic")]
+    public async Task ProvisioningUsesPlatformScope(string identifier, string canonical)
+    {
+        var (service, handler) = CreateService();
+        handler.SetupEmptyResponse(HttpStatusCode.Accepted);
+        (await service.CreateTenantAsync(new(identifier, "Example", null))).Success.ShouldBeTrue();
+
+        using var document = JsonDocument.Parse(handler.LastRequestBody!);
+        JsonElement command = document.RootElement;
+        command.GetProperty("tenant").GetString().ShouldBe("platform:tenants");
+        command.GetProperty("aggregateId").GetString().ShouldBe(canonical);
+        command.GetProperty("payload").GetProperty("TenantId").GetString().ShouldBe(canonical);
+    }
+
     // === CreateTenantAsync ===
 
     [Fact]

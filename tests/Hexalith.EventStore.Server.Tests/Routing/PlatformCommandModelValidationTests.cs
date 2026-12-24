@@ -5,6 +5,10 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 
+using Dapr.Client;
+
+using Hexalith.EventStore.Admin.Server.Configuration;
+using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Client.Routing;
 using Hexalith.EventStore.Contracts.Commands;
@@ -27,6 +31,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
@@ -41,6 +47,10 @@ public sealed class PlatformCommandModelValidationTests
     [Theory]
     [InlineData("bootstrap", 403)]
     [InlineData("public-create", 202)]
+    [InlineData("admin-create", 202)]
+    [InlineData("duplicate-aggregate", 400)]
+    [InlineData("duplicate-payload", 400)]
+    [InlineData("reserved-create", 400)]
     [InlineData("missing-permission", 403)]
     [InlineData("wrong-scope", 403)]
     [InlineData("unknown-scope", 403)]
@@ -140,14 +150,45 @@ public sealed class PlatformCommandModelValidationTests
             SigningCredentials = new(new SymmetricSecurityKey(signing), SecurityAlgorithms.HmacSha256), Subject = new ClaimsIdentity(claims),
         });
         if (scenario != "missing-credential") client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        if (scenario == "admin-create")
+        {
+            var http = Substitute.For<IHttpClientFactory>();
+            http.CreateClient(Arg.Any<string>()).Returns(client);
+            var auth = Substitute.For<IAdminAuthContext>();
+            auth.GetToken().Returns(bearer);
+            using var dapr = Substitute.For<DaprClient>();
+            dapr.CreateInvokeMethodRequest(Arg.Any<HttpMethod>(), Arg.Any<string>(), Arg.Any<string>())
+                .Returns(new HttpRequestMessage(HttpMethod.Post, "/api/v1/commands"));
+            var service = new DaprTenantCommandService(dapr, http, Options.Create(new AdminServerOptions()), auth,
+                NullLogger<DaprTenantCommandService>.Instance);
+            var result = await service.CreateTenantAsync(new("System-1", "Example", null), TestContext.Current.CancellationToken);
+            result.Success.ShouldBeTrue();
+            effects.ShouldBe(1);
+            leases.ShouldBe(0);
+            captured.ShouldNotBeNull().Tenant.ShouldBe("system");
+            captured.AggregateId.ShouldBe("system-1");
+            return;
+        }
+
+        string target = scenario == "reserved-create" ? "SyStEm" : "systemic";
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/commands")
         {
             Content = JsonContent.Create(new SubmitCommandRequest("01JAAAAAAAAAAAAAAAAAAAAAAA", scope,
-                bootstrap ? "global-administrators" : "tenants", bootstrap ? "global-administrators" : "managed-tenant",
+                bootstrap ? "global-administrators" : "tenants", bootstrap ? "global-administrators" : target,
                 bootstrap ? "BootstrapGlobalAdmin" : "CreateTenant", bootstrap
                     ? JsonSerializer.SerializeToElement(new { userId = "administrator" })
-                    : JsonSerializer.SerializeToElement(new { tenantId = "managed-tenant", name = "component" }))),
+                    : JsonSerializer.SerializeToElement(new { tenantId = target, name = "component" }))),
         };
+        if (scenario is "duplicate-aggregate" or "duplicate-payload")
+        {
+            using var content = request.Content;
+            string json = await content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            string duplicate = scenario == "duplicate-aggregate"
+                ? "\"AggregateId\":\"system\","
+                : "\"payload\":{\"tenantId\":\"system\"},";
+            request.Content = new StringContent(json.Insert(1, duplicate), Encoding.UTF8, "application/json");
+        }
+
         if (scope != "system") request.Headers.Add("X-Hexalith-Scope", scope);
         if (scenario == "mixed-scopes") request.Headers.Add("X-Hexalith-Tenant", "tenant-a");
         using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);

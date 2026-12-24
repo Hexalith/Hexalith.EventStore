@@ -5,6 +5,7 @@
 @using Hexalith.EventStore.Admin.UI.Components.Shared
 @using Hexalith.EventStore.Admin.UI.Services
 @using Hexalith.EventStore.Admin.UI.Services.Exceptions
+@using Hexalith.EventStore.Contracts.Identity
 
 @implements IAsyncDisposable
 
@@ -242,20 +243,23 @@
                 <h3 style="margin: 0;">Create Tenant</h3>
             </TitleTemplate>
             <ChildContent>
-                <ConfirmationFacts Target="@Text["TenantTarget", _createTenantId ?? string.Empty]"
+                <ConfirmationFacts Target="@Text["TenantTarget", CreationTarget]"
                                    Impact="@Text["TenantCreateImpact"]"
                                    RequiredPermission="@Text["PermissionAdmin"]" />
                 <FluentTextInput @bind-Value="_createTenantId"
+                                 @bind-Value:after="ResetTenantFocus"
+                                 Id="tenant-create-id"
+                                 OnFocusOut="OnTenantIdFocusOutAsync"
+                                 aria-invalid="@(TenantIdError is null ? "false" : "true")"
+                                 aria-describedby="@(TenantIdError is null ? null : "tenant-create-id-error")"
                                  Immediate="true"
                                  Label="Tenant ID" Required="true"
                                  Placeholder="e.g. acme-corp"
                                  Style="width: 100%; margin-bottom: 12px;"
                                  aria-label="Tenant ID" />
-                @if (!string.IsNullOrEmpty(_createTenantId) && !IsValidTenantId(_createTenantId))
+                @if (TenantIdError is string error)
                 {
-                    <p style="color: var(--hexalith-status-error); font-size: 13px; margin: 0 0 8px;">
-                        Tenant ID must be lowercase alphanumeric with hyphens only.
-                    </p>
+                    <FluentText Id="tenant-create-id-error" Color="Color.Error" role="alert">@error</FluentText>
                 }
                 <FluentTextInput @bind-Value="_createName"
                                  Immediate="true"
@@ -452,8 +456,6 @@
 }
 
 @code {
-    private static readonly System.Text.RegularExpressions.Regex TenantIdRegex = new(@"^[a-z0-9]+(-[a-z0-9]+)*$", System.Text.RegularExpressions.RegexOptions.Compiled);
-
     // ---- Data state ----
     private IReadOnlyList<TenantSummary>? _tenants;
     private IReadOnlyList<TenantSummary> _filteredTenants = [];
@@ -485,6 +487,7 @@
     private bool _pendingShowCreate;
     private FluentDialog? _createDialog;
     private string? _createTenantId;
+    private bool _tenantFocusReturned;
     private string? _createName;
     private string? _createDescription;
 
@@ -782,6 +785,7 @@
     {
         if (_isAnyDialogOpen) { return; }
         _createTenantId = string.Empty;
+        ResetTenantFocus();
         _createName = string.Empty;
         _createDescription = string.Empty;
         _initiatorId = "tenant-create-button";
@@ -801,14 +805,35 @@
     }
 
     private bool IsCreateFormValid()
-        => !string.IsNullOrWhiteSpace(_createTenantId) && IsValidTenantId(_createTenantId) && !string.IsNullOrWhiteSpace(_createName);
+        => TenantProvisioningGuard.Validate(_createTenantId, out _) is null && !string.IsNullOrWhiteSpace(_createName);
 
-    private static bool IsValidTenantId(string? id)
-        => !string.IsNullOrWhiteSpace(id) && TenantIdRegex.IsMatch(id);
+    private string CreationTarget => TenantProvisioningGuard.Validate(_createTenantId, out string id) is null
+        ? id : _createTenantId ?? string.Empty;
+
+    private string? TenantIdError => string.IsNullOrEmpty(_createTenantId) ? null
+        : TenantProvisioningGuard.Validate(_createTenantId, out _) switch
+        {
+            TenantProvisioningGuard.ReservedCode => TenantProvisioningGuard.Message,
+            TenantProvisioningGuard.InvalidCode => "Use 1–64 letters (A–Z), digits or hyphens. Start and end with a letter or digit.",
+            _ => null,
+        };
+
+    private void ResetTenantFocus() => _tenantFocusReturned = false;
+
+    private async Task OnTenantIdFocusOutAsync()
+    {
+        // Return focus once per edit so keyboard users can still tab to Cancel.
+        if (!_tenantFocusReturned && TenantProvisioningGuard.Validate(_createTenantId, out _) == TenantProvisioningGuard.ReservedCode)
+        {
+            _tenantFocusReturned = true;
+            await FocusService.RestoreAsync("tenant-create-id");
+        }
+    }
 
     private async Task OnCreateTenantConfirm()
     {
-        string confirmationTarget = Text["TenantTarget", _createTenantId ?? string.Empty];
+        if (_isOperating) { return; }
+        string confirmationTarget = Text["TenantTarget", CreationTarget];
         if (!ConfirmationFacts.IsExactAndSupportSafe(confirmationTarget))
         {
             await ToastService.ShowErrorAsync(Text["ConfirmationUnsafeTarget"]).ConfigureAwait(false);
@@ -816,6 +841,13 @@
             return;
         }
 
+        if (TenantProvisioningGuard.Validate(_createTenantId, out string tenantId) is not null)
+        {
+            await FocusService.RestoreAsync("tenant-create-id");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_createName)) { return; }
         _isOperating = true;
         StateHasChanged();
         _operationCts?.Cancel();
@@ -829,7 +861,7 @@
             {
                 string? description = string.IsNullOrWhiteSpace(_createDescription) ? null : _createDescription.Trim();
                 createResult = await TenantApi.CreateTenantAsync(
-                    new CreateTenantRequest(_createTenantId!.Trim(), _createName!.Trim(), description),
+                    new CreateTenantRequest(tenantId, _createName.Trim(), description),
                     _operationCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -862,13 +894,13 @@
 
             if (createResult?.Success != true)
             {
-                await ToastService.ShowErrorAsync(createResult?.Message ?? "Failed to create tenant.").ConfigureAwait(false);
+                await ToastService.ShowErrorAsync("Failed to create tenant.").ConfigureAwait(false);
                 return;
             }
 
             try
             {
-                await ToastService.ShowSuccessAsync($"Create request accepted for tenant {_createTenantId}; refresh to confirm completion.").ConfigureAwait(false);
+                await ToastService.ShowSuccessAsync($"Create request accepted for tenant {tenantId}; refresh to confirm completion.").ConfigureAwait(false);
                 if (_createDialog is not null)
                 {
                     await _createDialog.HideAsync().ConfigureAwait(false);

@@ -17,6 +17,20 @@ public class AdminTenantApiClientTests {
         return new AdminTenantApiClient(factory, NullLogger<AdminTenantApiClient>.Instance);
     }
 
+    /// <summary>Rejects invalid identifiers without opening an HTTP client.</summary>
+    [Theory]
+    [InlineData("system", "tenant-id-reserved")]
+    [InlineData("SYSTEM", "tenant-id-reserved")]
+    [InlineData(" system", "invalid-request")]
+    public async Task ProvisioningStopsBeforeTransport(string id, string code)
+    {
+        var factory = Substitute.For<IHttpClientFactory>();
+        var client = new AdminTenantApiClient(factory, NullLogger<AdminTenantApiClient>.Instance);
+        var failure = await client.CreateTenantAsync(new(id, "Example", null));
+        failure.ShouldNotBeNull().ErrorCode.ShouldBe(code);
+        factory.ReceivedCalls().ShouldBeEmpty();
+    }
+
     // === ListTenantsAsync ===
 
     [Fact]

@@ -108,6 +108,13 @@ public class AdminTenantApiClient(
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The operation result.</returns>
     public virtual async Task<AdminOperationResult?> CreateTenantAsync(CreateTenantRequest request, CancellationToken ct = default) {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.ValidateTenantId(out string tenantId) is { } failure)
+        {
+            return failure;
+        }
+
+        request = request with { TenantId = tenantId };
         HttpClient client = httpClientFactory.CreateClient("AdminApi");
         const string url = "api/v1/admin/tenants";
         try {

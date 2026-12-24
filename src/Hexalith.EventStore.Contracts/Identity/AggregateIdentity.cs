@@ -118,6 +118,9 @@ public record AggregateIdentity {
         }
     }
 
+    internal static bool IsValidAggregateId(string? value)
+        => value is { Length: > 0 and <= 256 } && !ContainsInvalidCharacters(value) && _aggregateIdRegex.IsMatch(value);
+
     private static void ValidateAggregateId(string value) {
         const string parameterName = "aggregateId";
 

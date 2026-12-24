@@ -85,6 +85,36 @@ public sealed class PlatformScopeGrantPreflightTests
         mediator.ReceivedCalls().ShouldBeEmpty();
     }
 
+    /// <summary>Validates the managed target separately from the authorized storage partition.</summary>
+    [Theory]
+    [InlineData("CreateTenant", "system", """{"tenantId":"system"}""", "tenant-id-reserved")]
+    [InlineData("create-tenant", "SYSTEM", """{"TenantId":"SYSTEM"}""", "tenant-id-reserved")]
+    [InlineData("Hexalith.Tenants.Contracts.Commands.CreateTenant, Hexalith.Tenants.Contracts", "SyStEm", "{}", "tenant-id-reserved")]
+    [InlineData("CreateTenant", "systemic", """{"tenantId":"system"}""", "tenant-id-reserved")]
+    [InlineData("CreateTenant", "systemic", """{"tenantId":"system","TenantId":"systemic"}""", "invalid-request")]
+    public async Task ProvisioningRejectsBeforeCatalog(string type, string target, string json, string code)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        var mediator = Substitute.For<IMediator>();
+        var commands = new CommandsController(mediator, new ExtensionMetadataSanitizer(Options.Create(new ExtensionMetadataOptions())),
+            NullLogger<CommandsController>.Instance, catalogAuthority: authority)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "admin"), new Claim("eventstore:permission", "tenants:create")], "test")),
+            } },
+        };
+        var request = new SubmitCommandRequest("01JAAAAAAAAAAAAAAAAAAAAAAA", "platform:tenants", "tenants", target,
+            type, JsonSerializer.Deserialize<JsonElement>(json));
+        var result = await commands.Submit(request, TestContext.Current.CancellationToken);
+
+        var refusal = result.ShouldBeAssignableTo<ObjectResult>();
+        refusal.StatusCode.ShouldBe(400);
+        refusal.Value.ShouldBeOfType<ValidationProblemDetails>().Extensions["code"].ShouldBe(code);
+        authority.ReceivedCalls().ShouldBeEmpty();
+        mediator.ReceivedCalls().ShouldBeEmpty();
+    }
+
     private static Task<IActionResult> SubmitAsync(bool query, HttpContext http, IRouteCatalogAuthority authority, IMediator mediator)
     {
         if (query)

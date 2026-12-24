@@ -4,8 +4,10 @@ using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
 using Hexalith.EventStore.Admin.Server.Controllers;
 using Hexalith.EventStore.Admin.Server.Models;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Contracts.Security;
+using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -58,8 +60,21 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
         else if (HasBodyTenant(action))
         {
             if (AdminRequestScope.HasTenantQuery(http.Request) || context.RouteData.Values.ContainsKey("tenantId")
-                || !await HasUnambiguousBodyTenantAsync(http.Request, action).ConfigureAwait(false)
-                || !SetCanonicalBodyTenant(context))
+                || http.Request.Headers.ContainsKey(AdminRequestScope.TenantHeader)
+                || !await HasUnambiguousBodyTenantAsync(http.Request, action).ConfigureAwait(false))
+            {
+                Deny(context);
+                return;
+            }
+
+            if (context.ActionArguments.TryGetValue("request", out object? body) && body is CreateTenantRequest create
+                && TenantProvisioningGuard.Validate(create.TenantId, out _) == TenantProvisioningGuard.ReservedCode)
+            {
+                context.Result = TenantProvisioningProblem.Create(TenantProvisioningGuard.ReservedCode);
+                return;
+            }
+
+            if (!SetCanonicalBodyTenant(context))
             {
                 Deny(context);
                 return;
@@ -124,7 +139,7 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
 
             return TryGetSingleProperty(value, "tenantId", out JsonElement tenant) && tenant.ValueKind == JsonValueKind.String;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return false;
         }

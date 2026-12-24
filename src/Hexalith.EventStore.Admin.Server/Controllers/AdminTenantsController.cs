@@ -6,6 +6,8 @@ using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Services;
+using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -99,6 +101,7 @@ public class AdminTenantsController(
     /// Creates a new tenant.
     /// </summary>
     [HttpPost]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
     [ServiceFilter(typeof(AdminTenantAuthorizationFilter), Order = -2001)]
     [Authorize(Policy = AdminAuthorizationPolicies.Admin)]
     [RequestSizeLimit(AdminRequestSizeLimits.OrdinaryJsonBody)]
@@ -109,10 +112,14 @@ public class AdminTenantsController(
         [FromBody] CreateTenantRequest request,
         CancellationToken ct = default) {
         ArgumentNullException.ThrowIfNull(request);
+        if (TenantProvisioningGuard.Validate(request.TenantId, out string tenantId) is string code)
+        {
+            return TenantProvisioningProblem.Create(code);
+        }
 
         try {
             AdminOperationResult result = await tenantCommandService
-                .CreateTenantAsync(request, ct)
+                .CreateTenantAsync(request with { TenantId = tenantId }, ct)
                 .ConfigureAwait(false);
             return result.Success
                 ? Accepted(result)

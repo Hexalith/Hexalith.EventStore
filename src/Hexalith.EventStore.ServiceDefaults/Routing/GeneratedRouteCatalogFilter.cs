@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Reflection;
+using System.Text;
+using System.Text.Json;
 
+using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Rest;
@@ -9,12 +12,57 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Microsoft.Net.Http.Headers;
 
 namespace Hexalith.EventStore.ServiceDefaults.Routing;
 
 /// <summary>Validates generated-host declarations under one committed lease before gateway effects.</summary>
-public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority, Microsoft.Extensions.Logging.ILogger<GeneratedRouteCatalogFilter>? logger = null) : IAsyncActionFilter
+public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority, Microsoft.Extensions.Logging.ILogger<GeneratedRouteCatalogFilter>? logger = null) : IAsyncActionFilter, IAsyncResourceFilter
 {
+    /// <inheritdoc/>
+    public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(next);
+        if (context.ActionDescriptor.EndpointMetadata.OfType<RouteCatalogEndpointAttribute>().SingleOrDefault() is { } metadata
+            && IsTenantCreation(metadata))
+        {
+            // Typed MVC binding otherwise loses duplicate keys, including escaped and case-varied names.
+            HttpRequest request = context.HttpContext.Request;
+            request.EnableBuffering();
+            try
+            {
+                // MVC accepts both UTF-8 and UTF-16LE. Inspect the decoded names without replacing the binder's stream.
+                using Stream? utf8 = MediaTypeHeaderValue.TryParse(request.ContentType, out var type)
+                    && type.Encoding?.CodePage == Encoding.Unicode.CodePage
+                    ? Encoding.CreateTranscodingStream(request.Body, Encoding.Unicode, Encoding.UTF8, leaveOpen: true)
+                    : null;
+                using var body = await JsonDocument.ParseAsync(utf8 ?? request.Body, cancellationToken: context.HttpContext.RequestAborted)
+                    .ConfigureAwait(false);
+                if (body.RootElement.ValueKind != JsonValueKind.Object || body.RootElement.EnumerateObject().Count(
+                    p => string.Equals(p.Name, TenantProvisioningGuard.Field, StringComparison.OrdinalIgnoreCase)) != 1)
+                {
+                    context.Result = TenantProvisioningProblem.Create(TenantProvisioningGuard.InvalidCode);
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                context.Result = TenantProvisioningProblem.Create(TenantProvisioningGuard.InvalidCode);
+                return;
+            }
+            finally
+            {
+                request.Body.Position = 0;
+            }
+        }
+
+        await next().ConfigureAwait(false);
+    }
+
+    private static bool IsTenantCreation(RouteCatalogEndpointAttribute metadata)
+        => metadata.Kind == "command" && metadata.ContractType.FullName == "Hexalith.Tenants.Contracts.Commands.CreateTenant";
+
     /// <inheritdoc/>
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
@@ -30,6 +78,19 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
             context.Result = scopeFailure;
             return;
         }
+
+        if (IsTenantCreation(metadata))
+        {
+            string? routeId = context.RouteData.Values[TenantProvisioningGuard.Field] as string;
+            context.ActionArguments.TryGetValue("body", out object? body);
+            string? bodyId = (body as ICommandContract)?.AggregateId;
+            if (TenantProvisioningGuard.ValidateAddress(routeId, bodyId) is string code)
+            {
+                context.Result = TenantProvisioningProblem.Create(code);
+                return;
+            }
+        }
+
         RouteCatalogDispatchLease? lease = null;
         try
         {

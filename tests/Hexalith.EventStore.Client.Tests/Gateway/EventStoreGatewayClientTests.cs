@@ -15,6 +15,28 @@ using Shouldly;
 namespace Hexalith.EventStore.Client.Tests.Gateway;
 
 public class EventStoreGatewayClientTests {
+    /// <summary>Refuses reserved managed targets before any gateway transport or workload assertion.</summary>
+    [Theory]
+    [InlineData("human", "system")]
+    [InlineData("workload", "SYSTEM")]
+    [InlineData("bound", "SyStEm")]
+    public async Task ProvisioningFailsLocally(string transport, string id)
+    {
+        using HttpClient http = CreateClient(_ => throw new InvalidOperationException("Unexpected transport."));
+        var client = new EventStoreGatewayClient(http, Options.Create(new EventStoreGatewayClientOptions()));
+        var request = new SubmitCommandRequest("example", "platform:tenants", "tenants", id,
+            "CreateTenant", JsonSerializer.SerializeToElement(new { TenantId = id }));
+        var failure = await Should.ThrowAsync<EventStoreGatewayException>(() => transport switch
+        {
+            "workload" => client.SubmitWorkloadCommandAsync(request),
+            "bound" => client.SubmitBoundWorkloadCommandAsync(new(request, "admin"), "proof"),
+            _ => client.SubmitCommandAsync(request),
+        });
+        failure.StatusCode.ShouldBe(400);
+        failure.Code.ShouldBe("tenant-id-reserved");
+        failure.Errors["tenantId"].ShouldBe("This tenant ID cannot be used.");
+    }
+
     [Fact]
     public async Task GetCommandStatusAsync_LegacyImplementationWithoutStatusSupportFailsClosed() {
         IEventStoreGatewayClient client = new LegacyGatewayClient();

@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
 
 using Hexalith.EventStore.Contracts.Rest;
 using Hexalith.EventStore.Contracts.Routing;
@@ -99,6 +101,79 @@ public sealed class GeneratedCatalogScopePreflightTests
 
         await authority.Received(1).AcquireAsync(Arg.Any<CancellationToken>());
         context.Result.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(503);
+    }
+
+    /// <summary>Checks the managed target before a generated Tenants action acquires a catalog lease.</summary>
+    [Theory]
+    [InlineData("system", "system", "tenant-id-reserved")]
+    [InlineData("SyStEm", "SyStEm", "tenant-id-reserved")]
+    [InlineData("system-1", "system", "tenant-id-reserved")]
+    [InlineData("system", "systemic", "tenant-id-reserved")]
+    [InlineData("system-1", "System-1", "invalid-request")]
+    [InlineData(" system", " system", "invalid-request")]
+    [InlineData("system-1", "system-1", null)]
+    [InlineData("systemic", "systemic", null)]
+    public async Task ProvisioningValidatesManagedTarget(string id, string bodyId, string? code)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<RouteCatalogDispatchLease>(new RouteCatalogUnavailableException("Unavailable")));
+        var context = CreateContext(RestTenantSource.Platform, "valid");
+        context.ActionDescriptor.EndpointMetadata = [new RouteCatalogEndpointAttribute(
+            typeof(Hexalith.Tenants.Contracts.Commands.CreateTenant), "command") { TenantSource = RestTenantSource.Platform }];
+        context.RouteData.Values["tenantId"] = id;
+        context.ActionArguments["body"] = new Hexalith.Tenants.Contracts.Commands.CreateTenant(bodyId, "Example", null);
+
+        var filter = new GeneratedRouteCatalogFilter(authority);
+        using var input = new MemoryStream(Encoding.Unicode.GetBytes(JsonSerializer.Serialize(new { tenantId = bodyId })));
+        context.HttpContext.Request.ContentType = "application/json; charset=utf-16";
+        context.HttpContext.Request.Body = input;
+        var resource = new ResourceExecutingContext(context, [], []);
+        await filter.OnResourceExecutionAsync(resource, () =>
+        {
+            input.Position.ShouldBe(0);
+            return Task.FromResult(new ResourceExecutedContext(context, []));
+        });
+        resource.Result.ShouldBeNull();
+        await filter.OnActionExecutionAsync(context,
+            () => throw new InvalidOperationException("The generated action must not run."));
+        if (code is not null)
+        {
+            var refusal = context.Result.ShouldBeAssignableTo<ObjectResult>();
+            refusal.StatusCode.ShouldBe(400);
+            refusal.Value.ShouldBeOfType<ValidationProblemDetails>().Extensions["code"].ShouldBe(code);
+            authority.ReceivedCalls().ShouldBeEmpty();
+        }
+        else
+        {
+            context.Result.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(503);
+            await authority.Received(1).AcquireAsync(Arg.Any<CancellationToken>());
+        }
+    }
+
+    /// <summary>MVC must not collapse duplicate tenant fields before provisioning validation.</summary>
+    [Theory]
+    [InlineData("""{"tenantId":"system","TenantId":"systemic"}""")]
+    [InlineData("""{"tenantId":"system","tenant\u0049d":"systemic"}""")]
+    [InlineData("""{"\ud800":"ignored","tenantId":"systemic"}""")]
+    [InlineData("""{"tenantId":"system","TenantId":"systemic"}""", true)]
+    public async Task ProvisioningRejectsAmbiguousBodyBeforeBinding(string json, bool unicode = false)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        var context = CreateContext(RestTenantSource.Platform, "valid");
+        context.ActionDescriptor.EndpointMetadata = [new RouteCatalogEndpointAttribute(
+            typeof(Hexalith.Tenants.Contracts.Commands.CreateTenant), "command") { TenantSource = RestTenantSource.Platform }];
+        Encoding encoding = unicode ? Encoding.Unicode : Encoding.UTF8;
+        context.HttpContext.Request.ContentType = "application/json; charset=" + encoding.WebName;
+        using var input = new MemoryStream(encoding.GetBytes(json));
+        context.HttpContext.Request.Body = input;
+        var resource = new ResourceExecutingContext(context, [], []);
+        await new GeneratedRouteCatalogFilter(authority).OnResourceExecutionAsync(resource,
+            () => throw new InvalidOperationException("The generated action must not run."));
+        resource.Result.ShouldBeOfType<BadRequestObjectResult>().Value.ShouldBeOfType<ValidationProblemDetails>()
+            .Extensions["code"].ShouldBe("invalid-request");
+        authority.ReceivedCalls().ShouldBeEmpty();
     }
 
     private static ActionExecutingContext CreateContext(RestTenantSource source, string scenario)

@@ -131,6 +131,7 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
     public async Task<SubmitCommandResponse> SubmitWorkloadCommandAsync(
         SubmitCommandRequest request, CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(request);
+        ValidateProvisioning(request);
         using HttpResponseMessage response = await SendWorkloadAsync(
             HttpMethod.Post, _options.WorkloadCommandPath, request,
             EventStoreGatewayWorkloadOperations.CommandSubmit, request.Tenant, cancellationToken).ConfigureAwait(false);
@@ -152,6 +153,7 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
         ArgumentNullException.ThrowIfNull(request.Command);
         ArgumentException.ThrowIfNullOrWhiteSpace(proof);
         if (proof.Length > 8192) { throw new ArgumentOutOfRangeException(nameof(proof)); }
+        ValidateProvisioning(request.Command);
         using HttpResponseMessage response = await SendWorkloadAsync(
             HttpMethod.Post, _options.BoundWorkloadCommandPath, request,
             EventStoreGatewayWorkloadOperations.CommandSubmit, request.Command.Tenant, cancellationToken,
@@ -425,6 +427,15 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
                 || parsed is CommandStatus.Rejected or CommandStatus.PublishFailed);
     }
 
+    private static void ValidateProvisioning(SubmitCommandRequest request)
+    {
+        if (TenantProvisioningGuard.ValidateCommand(request) is string code)
+        {
+            throw new EventStoreGatewayException(400, "Invalid tenant ID", code: code,
+                errors: new Dictionary<string, string> { [TenantProvisioningGuard.Field] = TenantProvisioningGuard.Message });
+        }
+    }
+
     /// <inheritdoc />
     public async Task<SubmitCommandResponse> SubmitCommandAsync(
         SubmitCommandRequest request,
@@ -434,6 +445,7 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
             return await SubmitWorkloadCommandAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
+        ValidateProvisioning(request);
         using HttpResponseMessage response = await SendTranslatingAsync(
             () => _httpClient.PostAsJsonAsync(CreateRelativeUri(_options.CommandPath), request, JsonOptions, cancellationToken),
             cancellationToken).ConfigureAwait(false);

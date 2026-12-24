@@ -155,6 +155,11 @@ public class CommandsController(
              || !platformScope && !grants.Contains(request.Tenant)))
             return Forbid();
 
+        if (TenantProvisioningGuard.ValidateCommand(request) is string failure)
+        {
+            return TenantProvisioningProblem.Create(failure);
+        }
+
         RouteCatalogDispatchLease? platformLease = null;
         if (platformScope)
         {

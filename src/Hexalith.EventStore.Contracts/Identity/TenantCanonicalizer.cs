@@ -13,15 +13,21 @@ public static class TenantCanonicalizer
     /// <param name="canonicalTenant">The lowercase tenant when the input is valid.</param>
     /// <returns>Whether the identifier satisfies the AD-27 public tenant contract.</returns>
     public static bool TryCanonicalize(string? value, out string canonicalTenant)
+        => TryCanonicalize(value, out canonicalTenant, out _);
+
+    /// <summary>Distinguishes the reserved partition from malformed input without returning either as a tenant.</summary>
+    internal static bool TryCanonicalize(string? value, out string canonicalTenant, out bool reserved)
     {
         canonicalTenant = string.Empty;
+        reserved = false;
         if (value is null or { Length: < 1 or > 64 } || !Ascii.IsValid(value))
         {
             return false;
         }
 
         string candidate = value.ToLowerInvariant();
-        if (candidate == ReservedStorageTenant || !IsAlphanumeric(candidate[0]) || !IsAlphanumeric(candidate[^1]))
+        reserved = candidate == ReservedStorageTenant;
+        if (reserved || !IsAlphanumeric(candidate[0]) || !IsAlphanumeric(candidate[^1]))
         {
             return false;
         }

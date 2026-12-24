@@ -8,6 +8,7 @@ using Hexalith.EventStore.Authentication;
 using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Commands;
 using Hexalith.EventStore.Configuration;
+using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.Filters;
 using Hexalith.EventStore.Indexes;
@@ -528,6 +529,14 @@ public static class EventStoreServiceCollectionExtensions {
         _ = services.AddValidatorsFromAssemblyContaining<SubmitCommandRequestValidator>();
 
         _ = services.AddControllers(options => options.Filters.Add<ValidateModelFilter>());
+        _ = services.PostConfigure<JsonOptions>(options =>
+        {
+            // Keep the host's naming and converters. Apply strict binding only to gateway command envelopes.
+            JsonSerializerOptions json = options.JsonSerializerOptions;
+            var strict = new JsonSerializerOptions(json) { AllowDuplicateProperties = false };
+            json.Converters.Add(new CommandEnvelopeConverter<SubmitCommandRequest>(strict));
+            json.Converters.Add(new CommandEnvelopeConverter<BoundWorkloadCommandRequest>(strict));
+        });
 
         _ = services.Configure<ApiBehaviorOptions>(options => options.InvalidModelStateResponseFactory = context => {
             string correlationId = context.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString() ?? "unknown";

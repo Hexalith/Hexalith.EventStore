@@ -29,6 +29,23 @@ public class ReplayControllerTests {
     private readonly InMemoryCommandCorrelationIndex _correlationIndex = new();
     private readonly IMediator _mediator = Substitute.For<IMediator>();
 
+    /// <summary>A failed archive cannot bypass the managed creation guard on replay.</summary>
+    [Fact]
+    public async Task ReservedCreationArchiveCannotBeSubmittedAgain()
+    {
+        const string id = "archived-create";
+        var archive = new ArchivedCommand("tenant-a", "tenants", "SYSTEM", "CreateTenant",
+            """{"tenantId":"SYSTEM"}"""u8.ToArray(), null, DateTimeOffset.UtcNow);
+        await _archiveStore.WriteCommandAsync("tenant-a", id, archive, CancellationToken.None);
+        await _statusStore.WriteStatusAsync("tenant-a", id,
+            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, "SYSTEM", null, null, null, null),
+            CancellationToken.None);
+        var result = await CreateController().Replay(id, CancellationToken.None);
+        result.ShouldBeOfType<BadRequestObjectResult>().Value.ShouldBeOfType<ValidationProblemDetails>()
+            .Extensions["code"].ShouldBe("tenant-id-reserved");
+        _mediator.ReceivedCalls().ShouldBeEmpty();
+    }
+
     private ReplayController CreateController(ClaimsPrincipal? user = null) {
         var controller = new ReplayController(
             _archiveStore,

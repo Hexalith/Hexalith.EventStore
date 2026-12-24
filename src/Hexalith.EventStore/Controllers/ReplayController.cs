@@ -247,6 +247,11 @@ public class ReplayController(
                     return Forbid();
             }
 
+            if (TenantProvisioningGuard.ValidateReplay(archivedCommand) is string failure)
+            {
+                return TenantProvisioningProblem.Create(failure);
+            }
+
             // Generate a new correlation ID for replay tracking (R2-A7: ULID, not GUID)
             string replayCorrelationId = UniqueIdHelper.GenerateSortableUniqueStringId();
 
