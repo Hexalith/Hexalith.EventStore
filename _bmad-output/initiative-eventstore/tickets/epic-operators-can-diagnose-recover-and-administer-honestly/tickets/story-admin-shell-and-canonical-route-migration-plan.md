@@ -3,7 +3,7 @@ title: 'Admin Shell And Canonical Route Migration'
 type: feature
 ticket: 14
 created: '2026-12-20'
-status: built
+status: done
 baseline_revision: 'cb6cbff5d500877441a0c81dfa14101547162496'
 route: full
 route_source: auto
@@ -117,6 +117,14 @@ context:
 - **Single `Ctrl+K` command palette owner:** Supplying `HeaderEnd` on `FrontComposerShell` omits `FcPaletteTriggerButton`; unregister or bypass FrontComposer's built-in `Ctrl+K` handler so EventStore's role-filtered `CommandPalette.razor` is the sole `Ctrl+K` owner.
 
 ## Verification
+
+### 2026-12-24 acceptance
+
+- Maintainer `jpiquot` merged [PR #468](https://github.com/Hexalith/Hexalith.EventStore/pull/468) into `main` at `2026-12-20T21:33:16Z` (`067aa78766a077120c96bb849e79007da7950072`) and the E2E stability follow-up [PR #470](https://github.com/Hexalith/Hexalith.EventStore/pull/470) into `main` at `2026-12-24T06:34:40Z` (`a2c841876f635b069ee5c39b80ec82fef6d529ef`). The merged revision `a2c841876f635b069ee5c39b80ec82fef6d529ef` and tested PR #470 head `99005753d38deec980ee04b458b414b673b202b2` have identical Git trees.
+- [PR #470 build and tests](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51022632218/job/157526273496) passed (`SUCCESS`) on `99005753d38deec980ee04b458b414b673b202b2`, including the CI/CD guard, Release build, unit tests, and Stage 4 integration/E2E tests.
+- `python3 references/Hexalith.Builds/check.py` passed on `99005753d38deec980ee04b458b414b673b202b2` with 22,325 tests passed, 0 failed, and 60 pre-existing skipped across 21 projects; `Hexalith.EventStore.Admin.UI.E2E` (Release) passed with 51 passed, 0 failed, and 2 pre-existing DW5 skips (53 total).
+
+### 2026-12-20 local build verification
 
 **Commands:**
 - `dotnet build Hexalith.EventStore.slnx -c Release -m:1` -- expected: 0 warnings, 0 errors (package mode, FrontComposer 6.6.0 from Builds catalog).
