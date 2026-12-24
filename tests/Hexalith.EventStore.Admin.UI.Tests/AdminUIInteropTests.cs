@@ -15,10 +15,17 @@ public sealed class AdminUIInteropTests : AdminUITestContext
         const int count = 128;
         await Parallel.ForEachAsync(Enumerable.Range(0, count), TestContext.Current.CancellationToken, async (i, token) =>
         {
-            int width = i % 2 == 0
-                ? await runtime.InvokeAsync<int>(identifier, [i])
-                : await runtime.InvokeAsync<int>(identifier, token, [i]);
-            width.ShouldBe(1920);
+            try
+            {
+                int width = i % 2 == 0
+                    ? await runtime.InvokeAsync<int>(identifier, [i])
+                    : await runtime.InvokeAsync<int>(identifier, token, [i]);
+                width.ShouldBe(1920);
+            }
+            catch (JSException exception)
+            {
+                throw new InvalidOperationException($"Viewport invocation {i} failed.", exception);
+            }
         });
 
         JSInterop.Invocations.Where(call => call.Identifier == identifier)
