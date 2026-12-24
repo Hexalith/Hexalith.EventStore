@@ -128,12 +128,31 @@ public sealed class ReminderDiscoveryOwnershipTests
             foreach (ReminderTarget healthy in indexed.Skip(1)) harness.ItemState(ReminderTestHarness.ActorId(healthy)).ShouldNotBeNull();
             harness.Status.Snapshot().IncompleteScans.ShouldBeGreaterThan(0);
             release.TrySetResult();
-            await finished.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            // The registrar signals from its finally block. The abandoned worker still owns
+            // the actor until the provider and cancellation continuations have both finished.
+            using var recovery = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await finished.Task.WaitAsync(recovery.Token);
+            while (true)
+            {
+                try
+                {
+                    await ProcessReadDeadline.RunConvergenceAsync(
+                        harness.CreateIndex().AdmissionScope, ReminderTestHarness.ActorId(indexed[0]),
+                        _ => Task.FromResult(true), harness.Options.CatalogOperationTimeout, recovery.Token);
+                    break;
+                }
+                catch (ProcessReadAdmissionException)
+                {
+                    await Task.Delay(10, recovery.Token);
+                }
+            }
+
             for (int pass = 0; pass < 12 && harness.Status.Snapshot().IncompleteScans > 0; pass++)
             {
                 using var reconciler = Reconstructed();
                 await reconciler.RunPassAsync(CancellationToken.None);
             }
+            blockedCalls.ShouldBeGreaterThan(1);
             harness.Status.Snapshot().IncompleteScans.ShouldBe(0);
         }
         finally { release.TrySetResult(); }
