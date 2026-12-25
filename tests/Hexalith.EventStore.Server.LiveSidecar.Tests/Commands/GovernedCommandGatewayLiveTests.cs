@@ -60,6 +60,7 @@ public sealed class GovernedCommandGatewayLiveTests(PathC1PostgresqlLiveFixture 
             {
                 ["Authentication:JwtBearer:Issuer"] = issuer,
                 ["Authentication:JwtBearer:Audience"] = "unused-human-audience",
+                ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                 ["Authentication:JwtBearer:SigningKey"] = signingKey,
                 ["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "true",
                 ["Authentication:DaprInternal:Audience"] = workloadAudience,

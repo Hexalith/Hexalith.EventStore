@@ -75,6 +75,7 @@ public sealed class HttpHostSecurityTests
             [DaprAppChannelToken.ConfigurationKey] = "story514-sdk-channel",
             ["EventStore:DomainService:AppId"] = "sample",
             ["Authentication:JwtBearer:Issuer"] = "story514", ["Authentication:JwtBearer:Audience"] = "sample",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = "__HEXALITH_TEST_SIGNING_KEY_PLACEHOLDER__",
         });
         builder.AddEventStoreDomainService(typeof(WidgetAggregate).Assembly);

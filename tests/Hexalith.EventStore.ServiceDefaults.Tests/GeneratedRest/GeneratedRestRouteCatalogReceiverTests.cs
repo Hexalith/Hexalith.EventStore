@@ -35,10 +35,44 @@ namespace Hexalith.EventStore.ServiceDefaults.Tests.GeneratedRest;
 /// <summary>Real HTTP, JWT and SDK generated-filter proofs; distributed activation has its independent authority suite.</summary>
 public sealed class GeneratedRestRouteCatalogReceiverTests
 {
+    [Theory]
+    [InlineData("Production", true)]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    public async Task GeneratedReceiverRejectsInvalidSigningModeBeforeServing(string environment, bool allow)
+    {
+        WebApplicationBuilder builder = CreateReceiver(environment, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddControllers().AddApplicationPart(typeof(GeneratedRestProbeController).Assembly);
+        builder.Configuration["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = allow.ToString();
+        await using WebApplication app = builder.Build();
+        Exception? failure = await Record.ExceptionAsync(() => app.StartAsync(TestContext.Current.CancellationToken));
+        failure.ShouldNotBeNull().ToString().ShouldContain(environment == "Production" ? "forbidden in Production" : "Development-only");
+    }
+
+    private static WebApplicationBuilder CreateReceiver(string environment, string key)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
+        builder.Configuration["Authentication:JwtBearer:Issuer"] = "generated-rest-fixture";
+        builder.Configuration["Authentication:JwtBearer:Audience"] = "generated-rest-fixture";
+        builder.Configuration["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256";
+        builder.Configuration["Authentication:JwtBearer:SigningKey"] = key;
+        builder.Configuration["Authentication:JwtBearer:RequireHttpsMetadata"] = "false";
+        builder.Configuration["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "true";
+        builder.Services.AddEventStoreHttpHostSecurity();
+        builder.Services.AddEventStoreHumanBearer();
+        builder.Services.AddAuthentication().AddEventStoreWorkloadScheme(RouteCatalogEndpointExtensions.WorkloadScheme, "Authentication:RouteCatalogWorkload",
+            (options, _) => { options.Audience = "generated-rest-fixture"; options.AllowedCallers = ["eventstore"]; });
+        builder.Services.AddEventStoreWorkloadPolicies(RouteCatalogEndpointExtensions.WorkloadScheme,
+            [EventStoreOperationIdentifiers.RouteCatalogRead, EventStoreOperationIdentifiers.RouteCatalogActivate]);
+        return builder;
+    }
+
     /// <summary>Admits the lawful parameterized human read and refuses credential, policy and neighboring-handler alternatives before effects.</summary>
     [Theory]
     [InlineData("valid", 200)]
     [InlineData("anonymous", 401)]
+    [InlineData("wrong-algorithm", 401)]
     [InlineData("agent", 403)]
     [InlineData("service", 403)]
     [InlineData("missing-surface", 403)]
@@ -68,26 +102,15 @@ public sealed class GeneratedRestRouteCatalogReceiverTests
         string channel = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         try
         {
-            WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
-            builder.Logging.ClearProviders(); builder.WebHost.UseUrls("http://127.0.0.1:0");
+            WebApplicationBuilder builder = CreateReceiver(Environments.Development, key);
+            builder.Logging.ClearProviders();
+            if (scenario == "valid")
+            {
+                builder.Logging.AddSimpleConsole().AddFilter((category, _) => category == typeof(JwtHostInventory).FullName);
+            }
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Configuration["EventStore:RouteCatalog:DevelopmentBootstrap:Directory"] = directory;
             builder.Configuration[DaprAppChannelToken.ConfigurationKey] = channel;
-            builder.Configuration["Authentication:JwtBearer:Issuer"] = "generated-rest-fixture";
-            builder.Configuration["Authentication:JwtBearer:Audience"] = "generated-rest-fixture";
-            builder.Configuration["Authentication:JwtBearer:SigningKey"] = key;
-            builder.Configuration["Authentication:JwtBearer:RequireHttpsMetadata"] = "false";
-            builder.Configuration["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "true";
-            builder.Services.AddEventStoreHttpHostSecurity();
-            builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options => options.TokenValidationParameters = new()
-            {
-                ValidateIssuer = true, ValidIssuer = "generated-rest-fixture", ValidateAudience = true, ValidAudience = "generated-rest-fixture",
-                ValidateIssuerSigningKey = true, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
-                ValidateLifetime = true, ClockSkew = TimeSpan.Zero,
-            });
-            builder.Services.AddAuthentication().AddEventStoreWorkloadScheme(RouteCatalogEndpointExtensions.WorkloadScheme, "Authentication:RouteCatalogWorkload",
-                (options, _) => { options.Audience = "generated-rest-fixture"; options.AllowedCallers = ["eventstore"]; });
-            builder.Services.AddEventStoreWorkloadPolicies(RouteCatalogEndpointExtensions.WorkloadScheme,
-                [EventStoreOperationIdentifiers.RouteCatalogRead, EventStoreOperationIdentifiers.RouteCatalogActivate]);
             builder.Services.AddSingleton<GeneratedRestRouteCatalogReceiver>();
             builder.Services.AddSingleton<GeneratedRestProbeState>();
             builder.Services.AddHealthChecks();
@@ -110,6 +133,10 @@ public sealed class GeneratedRestRouteCatalogReceiverTests
             await app.StartAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
             var receiver = app.Services.GetRequiredService<GeneratedRestRouteCatalogReceiver>();
             receiver.Observe().GeneratedRest.ShouldHaveSingleItem().DeclarationDigest.ShouldBe(RouteCatalogCodec.ComputeDeclarationDigest(declaration));
+            if (scenario == "valid")
+            {
+                await JwtHostConformance.CheckHumanAsync(app.Services, "generated-rest-fixture", "generated-rest-fixture", key);
+            }
             if (scenario is "metadata-change" or "filter-change" or "policy-replacement")
             {
                 RouteEndpoint selected = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>().Single(endpoint => endpoint.RoutePattern.RawText?.TrimStart('/') == "api/probe/{tenantId}");
@@ -125,7 +152,8 @@ public sealed class GeneratedRestRouteCatalogReceiverTests
                 List<Claim> claims = [new("sub", "generated-user"), new("eventstore:tenant", "tenant-one")];
                 if (scenario != "missing-surface") claims.Add(new("eventstore:surface", scenario is "agent" or "service" ? scenario : scenario == "unknown-surface" ? "other" : "ui"));
                 if (scenario == "duplicate-surface") claims.Add(new("eventstore:surface", "ui"));
-                var jwt = new JwtSecurityToken("generated-rest-fixture", "generated-rest-fixture", claims, expires: DateTime.UtcNow.AddMinutes(2), signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)), SecurityAlgorithms.HmacSha256));
+                var jwt = new JwtSecurityToken("generated-rest-fixture", "generated-rest-fixture", claims, expires: DateTime.UtcNow.AddMinutes(2), signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
+                    scenario == "wrong-algorithm" ? SecurityAlgorithms.HmacSha512 : SecurityAlgorithms.HmacSha256));
                 client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", new JwtSecurityTokenHandler().WriteToken(jwt));
             }
             if (scenario == "mixed-workload") client.DefaultRequestHeaders.Add(EventStoreWorkloadAuthenticationDefaults.AssertionHeaderName, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));

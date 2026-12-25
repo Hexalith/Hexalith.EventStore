@@ -185,6 +185,7 @@ public sealed partial class RouteCatalogHostedLiveTests
                 {
                     ["DAPR_HTTP_ENDPOINT"] = sidecars[index].HttpEndpoint, ["APP_API_TOKEN"] = channelTokens[index],
                     ["Authentication:JwtBearer:Issuer"] = "catalog-fixture", ["Authentication:JwtBearer:Audience"] = "catalog-human",
+                    ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                     ["Authentication:JwtBearer:SigningKey"] = signingKey,
                     ["Authentication:RouteCatalogWorkload:Audience"] = names[index], ["Authentication:RouteCatalogWorkload:AllowedCallers:0"] = names[index],
                     ["Authentication:Workload:Audience"] = names[index], ["Authentication:Workload:AllowedCallers:0"] = names[index],

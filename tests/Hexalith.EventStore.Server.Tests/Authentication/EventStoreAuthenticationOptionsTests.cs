@@ -59,6 +59,7 @@ public class EventStoreAuthenticationOptionsTests {
     public void Validate_ShortSigningKey_Fails() {
         // Arrange (5.4.3 — rejects SigningKey < 32 bytes)
         var options = new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(8)),
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -93,6 +94,7 @@ public class EventStoreAuthenticationOptionsTests {
     public void Validate_SigningKeyOnly_Succeeds() {
         // Arrange (5.4.5 — accepts SigningKey-only config with valid length in Development)
         var options = new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -142,6 +144,7 @@ public class EventStoreAuthenticationOptionsTests {
         // Arrange — the symmetric dev-key path must be rejected outside Development
         var validator = new ValidateEventStoreAuthenticationOptions(CreateEnvironment(Environments.Production));
         var options = new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -160,6 +163,7 @@ public class EventStoreAuthenticationOptionsTests {
         // Arrange — Production never permits the legacy symmetric override
         var validator = new ValidateEventStoreAuthenticationOptions(CreateEnvironment(Environments.Production));
         var options = new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -179,6 +183,7 @@ public class EventStoreAuthenticationOptionsTests {
         var logger = new RecordingLogger<ValidateEventStoreAuthenticationOptions>();
         var validator = new ValidateEventStoreAuthenticationOptions(CreateEnvironment(Environments.Staging), logger);
         var options = new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -196,6 +201,7 @@ public class EventStoreAuthenticationOptionsTests {
     public void Validate_SigningKeyOnly_StagingWithoutOverride_Fails() {
         var validator = new ValidateEventStoreAuthenticationOptions(CreateEnvironment(Environments.Staging));
         var options = new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -212,6 +218,7 @@ public class EventStoreAuthenticationOptionsTests {
     public void Validate_AuthorityAndSigningKey_Fails() {
         var options = new EventStoreAuthenticationOptions {
             Authority = "https://login.example.com",
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",

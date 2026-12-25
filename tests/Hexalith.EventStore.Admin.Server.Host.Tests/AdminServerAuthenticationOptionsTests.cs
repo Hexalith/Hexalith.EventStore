@@ -28,6 +28,7 @@ public class AdminServerAuthenticationOptionsTests {
     public void Validate_SigningKeyOnlyInDevelopment_Succeeds() {
         var validator = new ValidateAdminServerAuthenticationOptions(CreateEnvironment(Environments.Development));
         var options = new AdminServerAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -42,6 +43,7 @@ public class AdminServerAuthenticationOptionsTests {
     public void Validate_SigningKeyOnlyOutsideDevelopment_Fails() {
         var validator = new ValidateAdminServerAuthenticationOptions(CreateEnvironment(Environments.Production));
         var options = new AdminServerAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",
@@ -57,6 +59,7 @@ public class AdminServerAuthenticationOptionsTests {
     public void Validate_SigningKeyOnlyInProductionWithOverride_Fails() {
         var validator = new ValidateAdminServerAuthenticationOptions(CreateEnvironment(Environments.Production));
         var options = new AdminServerAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_signingKey,
             Issuer = "test-issuer",
             Audience = "test-audience",

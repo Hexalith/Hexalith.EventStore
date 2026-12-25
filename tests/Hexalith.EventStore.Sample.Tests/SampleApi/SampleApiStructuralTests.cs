@@ -111,7 +111,7 @@ public sealed class SampleApiStructuralTests
         string programText = File.ReadAllText(Path.Combine(sampleApiRoot, "Program.cs"));
         programText.ShouldContain("builder.Services.AddControllers();");
         programText.ShouldContain("builder.Services.AddHttpContextAccessor();");
-        programText.ShouldContain("builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)");
+        programText.ShouldContain("builder.Services.AddEventStoreHumanBearer()");
         programText.ShouldContain("builder.Services.AddEventStoreHttpHostSecurity();");
         programText.ShouldContain("options.BaseAddress = new Uri(daprHttpEndpoint)");
         programText.ShouldContain(".AddHttpMessageHandler<InboundBearerForwardingHandler>()");

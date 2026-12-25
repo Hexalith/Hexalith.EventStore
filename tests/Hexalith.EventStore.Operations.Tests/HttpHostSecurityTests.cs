@@ -147,6 +147,7 @@ public sealed partial class HttpHostSecurityTests
     {
         await using WebApplicationFactory<Program> factory = Factory(Substitute.For<IDeadLetterDrainActor>());
         using HttpClient client = factory.CreateClient();
+        await JwtHostConformance.CheckHumanAsync(factory.Services, "story514", "operations", Key);
         var endpoints = factory.Services.GetServices<EndpointDataSource>().SelectMany(static source => source.Endpoints);
         (await EventStoreHttpEndpointInventory.ValidateAsync(endpoints, factory.Services).ConfigureAwait(true)).ShouldBeEmpty();
         using HttpResponseMessage alive = await client.GetAsync("/alive", TestContext.Current.CancellationToken).ConfigureAwait(true);
@@ -528,6 +529,13 @@ public sealed partial class HttpHostSecurityTests
         return request;
     }
 
+    [Fact]
+    public async Task InvalidSigningPosturesPreventOperatorHostStartup()
+    {
+        await using var factory = Factory(Substitute.For<IDeadLetterDrainActor>());
+        await JwtHostStartupConformance.CheckAsync(factory, "Authentication:JwtBearer");
+    }
+
     private static WebApplicationFactory<Program> Factory(IDeadLetterDrainActor actor, int maxActionItems = 100, bool isolatedRecovery = false,
         IActorProxyFactory? proxies = null, string? additionalDomain = null)
         => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -543,6 +551,7 @@ public sealed partial class HttpHostSecurityTests
                 ["Authentication:JwtBearer:Authority"] = null,
                 ["Authentication:JwtBearer:Issuer"] = "story514",
                 ["Authentication:JwtBearer:Audience"] = "operations",
+                ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                 ["Authentication:JwtBearer:SigningKey"] = Key,
                 ["EventStoreOperations:IsolatedSubscriberRecovery"] = isolatedRecovery.ToString(),
                 ["EventStoreOperations:MaxActionItems"] = maxActionItems.ToString(System.Globalization.CultureInfo.InvariantCulture),

@@ -14,8 +14,22 @@ namespace Hexalith.EventStore.Admin.UI.Tests;
 /// </summary>
 public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> {
     private readonly WebApplicationFactory<Program> _factory;
+    private static readonly string TestKey = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
 
-    public HostBootstrapTests(WebApplicationFactory<Program> factory) => _factory = factory;
+    public HostBootstrapTests(WebApplicationFactory<Program> factory) => _factory = (factory ?? throw new ArgumentNullException(nameof(factory))).WithWebHostBuilder(builder => {
+        _ = builder.UseSetting("EventStore:Authentication:Issuer", "https://localhost/dev-issuer");
+        _ = builder.UseSetting("EventStore:Authentication:Audience", "eventstore-admin");
+        _ = builder.UseSetting("EventStore:Authentication:AllowedAlgorithms:0", "HS256");
+        _ = builder.UseSetting("EventStore:Authentication:SigningKey", TestKey);
+        _ = builder.UseSetting("EventStore:Authentication:Subject", "host-bootstrap-operator");
+        _ = builder.UseSetting("EventStore:Authentication:Tenants:0", "acme");
+        _ = builder.UseSetting("EventStore:Authentication:Domains:0", "orders");
+        _ = builder.UseSetting("EventStore:Authentication:Permissions:0", "command:submit");
+    });
+
+    [Fact]
+    public Task InvalidSigningPosturesPreventUiStartup()
+        => JwtHostStartupConformance.CheckAsync(_factory, "EventStore:Authentication");
 
     [Fact]
     public async Task BlazorServerHost_BootstrapsWithoutErrors() {
@@ -23,6 +37,12 @@ public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> 
             builder.UseSetting("DAPR_HTTP_PORT", "3500"));
         HttpClient client = factory.CreateClient();
 
+        await JwtHostConformance.CheckHumanAsync(factory.Services, "https://localhost/dev-issuer", "eventstore-admin", TestKey);
+        using var invalid = new HttpRequestMessage(HttpMethod.Get, "https://localhost/");
+        invalid.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Guid.NewGuid().ToString("N"));
+        using var browser = factory.CreateClient();
+        using HttpResponseMessage refused = await browser.SendAsync(invalid, TestContext.Current.CancellationToken);
+        refused.StatusCode.ShouldBe(System.Net.HttpStatusCode.Unauthorized);
         HttpResponseMessage response = await client.GetAsync("/");
 
         response.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
@@ -85,17 +105,8 @@ public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> 
     public async Task UnknownAndRemovedShellRoutes_RenderSupportSafeNotFoundStateWithoutRawPathEcho(
         string path,
         string? forbiddenEcho) {
-        string devSigningKey = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
-        WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder => {
-            _ = builder.UseSetting("DAPR_HTTP_PORT", "3500");
-            _ = builder.UseSetting("EventStore:Authentication:Issuer", "https://localhost/dev-issuer");
-            _ = builder.UseSetting("EventStore:Authentication:Audience", "eventstore-admin");
-            _ = builder.UseSetting("EventStore:Authentication:SigningKey", devSigningKey);
-            _ = builder.UseSetting("EventStore:Authentication:Subject", "host-bootstrap-operator");
-            _ = builder.UseSetting("EventStore:Authentication:Tenants:0", "acme");
-            _ = builder.UseSetting("EventStore:Authentication:Domains:0", "orders");
-            _ = builder.UseSetting("EventStore:Authentication:Permissions:0", "command:submit");
-        });
+        WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("DAPR_HTTP_PORT", "3500"));
         HttpClient client = factory.CreateClient();
 
         HttpResponseMessage response = await client.GetAsync(path);

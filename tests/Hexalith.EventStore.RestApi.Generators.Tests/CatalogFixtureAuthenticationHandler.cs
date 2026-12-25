@@ -1,21 +1,42 @@
-using System.Security.Claims;
-using System.Text.Encodings.Web;
+using System.Security.Cryptography;
+using System.Text;
 
-using Microsoft.AspNetCore.Authentication;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 
 namespace Hexalith.EventStore.RestApi.Generators.Tests;
 
-/// <summary>Supplies an explicit authenticated scheme only to the isolated generated-action catalog fixture.</summary>
-/// <param name="options">The fixture scheme options.</param>
-/// <param name="logger">The fixture logger factory.</param>
-/// <param name="encoder">The URL encoder.</param>
-internal sealed class CatalogFixtureAuthenticationHandler(IOptionsMonitor<AuthenticationSchemeOptions> options,
-    ILoggerFactory logger, UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+/// <summary>Real JWT authentication for the generated controller's Kestrel fixtures.</summary>
+internal static class CatalogFixtureAuthenticationHandler
 {
-    /// <inheritdoc />
-    protected override Task<AuthenticateResult> HandleAuthenticateAsync() => Task.FromResult(AuthenticateResult.Success(
-        new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(
-            [new("sub", "test-user"), new("eventstore:tenant", "tenant-a")], Scheme.Name)), Scheme.Name)));
+    internal static readonly string Key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
+
+    internal static WebApplicationBuilder CreateBuilder(string environment = "Development")
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
+        builder.Logging.ClearProviders().AddSimpleConsole().AddFilter((category, _) => category == typeof(JwtHostInventory).FullName);
+        builder.Configuration["Authentication:JwtBearer:Issuer"] = "catalog-test";
+        builder.Configuration["Authentication:JwtBearer:Audience"] = "generated";
+        builder.Configuration["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256";
+        builder.Configuration["Authentication:JwtBearer:SigningKey"] = Key;
+        builder.Services.AddEventStoreHumanBearer();
+        builder.Services.AddEventStoreWorkloadPolicies(EventStoreWorkloadAuthenticationDefaults.WorkloadScheme, []);
+        builder.Services.AddAuthorization(options => options.AddPolicy(EventStoreHttpHostSecurityExtensions.HumanPolicy,
+            EventStoreHttpHostSecurityExtensions.CreateHumanPolicy()));
+        return builder;
+    }
+
+    internal static string Token(string audience = "generated") => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+    {
+        Issuer = "catalog-test",
+        Audience = audience,
+        Expires = DateTime.UtcNow.AddMinutes(2),
+        Claims = new Dictionary<string, object> { ["sub"] = "test-user", ["eventstore:tenant"] = "tenant-a" },
+        SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)), SecurityAlgorithms.HmacSha256),
+    });
 }

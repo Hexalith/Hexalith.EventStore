@@ -12,4 +12,8 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../../src/Hexalith.EventStore.ServiceDefaults/Authentication/JwtHosts.json" Link="JwtHosts.json" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="../Shared/JwtHostConformance.cs" Link="Authentication/JwtHostConformance.cs" />
+  </ItemGroup>
 </Project>

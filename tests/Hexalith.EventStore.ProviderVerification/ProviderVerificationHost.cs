@@ -75,6 +75,7 @@ internal sealed class ProviderVerificationHost : IAsyncDisposable
         {
             ["Authentication:JwtBearer:Issuer"] = "provider-verification",
             ["Authentication:JwtBearer:Audience"] = "provider-verification",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
             ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             ["EventStore:OpenApi:Enabled"] = "false",

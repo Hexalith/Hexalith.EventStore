@@ -136,6 +136,8 @@ public sealed class ProductionAuthorityAuthenticationTests
             AllowAutoRedirect = false,
             BaseAddress = new Uri("https://localhost"),
         });
+        factory.Services.GetRequiredService<Hexalith.EventStore.ServiceDefaults.Authentication.JwtHostInventory>()
+            .Report["Bearer/human-bearer"].ShouldMatch("^[a-f0-9]{64}/[a-f0-9]{64}$");
         ConfigureStaticAuthority(factory.Services, signingKey);
 
         using (var validRequest = CreateRequest(CreateRsaToken(signingKey, AuthorityIssuer, AdditionalAudience)))

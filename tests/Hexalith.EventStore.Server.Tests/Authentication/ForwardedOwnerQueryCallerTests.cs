@@ -63,6 +63,7 @@ public sealed class ForwardedOwnerQueryCallerTests
         {
             Issuer = Issuer,
             Audience = HumanAudience,
+            AllowedAlgorithms = ["HS256"],
             SigningKey = signingKey,
         }));
         builder.Services.AddSingleton<IConfigureOptions<JwtBearerOptions>, ConfigureJwtBearerOptions>();

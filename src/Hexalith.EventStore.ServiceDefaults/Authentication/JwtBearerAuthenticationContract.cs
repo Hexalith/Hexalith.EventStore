@@ -16,7 +16,7 @@ public static partial class JwtBearerAuthenticationContract
     /// <summary>The existing human permission claim. Platform admission requires an exact declared permission; enforcement belongs to the consuming boundary.</summary>
     public const string HumanPermissionClaimType = "eventstore:permission";
 
-    private static readonly HashSet<string> SupportedAsymmetricAlgorithms = new(StringComparer.Ordinal)
+    private static HashSet<string> SupportedAsymmetricAlgorithms { get; } = new(StringComparer.Ordinal)
     {
         SecurityAlgorithms.RsaSha256,
         SecurityAlgorithms.RsaSha384,
@@ -112,12 +112,12 @@ public static partial class JwtBearerAuthenticationContract
             return ValidateOptionsResult.Success;
         }
 
-        if (options.AllowedAlgorithms is null
+        if (options.AllowedAlgorithms is not { Length: > 0 }
             || options.AllowedAlgorithms.Any(static algorithm =>
             !string.Equals(algorithm?.Trim(), SecurityAlgorithms.HmacSha256, StringComparison.Ordinal)))
         {
             return ValidateOptionsResult.Fail(
-                $"{sectionName}:AllowedAlgorithms may contain only HS256 in symmetric mode.");
+                $"{sectionName}:AllowedAlgorithms must explicitly contain only HS256 in symmetric mode.");
         }
 
         if (Encoding.UTF8.GetByteCount(options.SigningKey!) < 32)
@@ -158,8 +158,15 @@ public static partial class JwtBearerAuthenticationContract
 
         bool useAuthority = !string.IsNullOrWhiteSpace(source.Authority);
         string[] audiences = ResolveAudiences(source);
+        if (!useAuthority && (source.AllowedAlgorithms is not { Length: > 0 }
+            || source.AllowedAlgorithms.Any(static item => item?.Trim() != SecurityAlgorithms.HmacSha256)))
+        {
+            throw new ArgumentException("Symmetric validation requires an explicit HS256 allowlist.", nameof(source));
+        }
 
+        string issuer = source.Issuer.Trim();
         target.MapInboundClaims = false;
+        target.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync;
         target.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
@@ -169,7 +176,9 @@ public static partial class JwtBearerAuthenticationContract
             RequireExpirationTime = true,
             RequireSignedTokens = true,
             ClockSkew = TimeSpan.FromMinutes(1),
-            ValidIssuer = source.Issuer.Trim(),
+            ValidIssuer = issuer,
+            IssuerValidator = (value, _, _) => value == issuer ? value : throw new SecurityTokenInvalidIssuerException(),
+            IgnoreTrailingSlashWhenValidatingAudience = false,
             ValidAudiences = [.. audiences],
             ValidAlgorithms = useAuthority
                 ? [.. ResolveAuthorityAlgorithms(source)]
@@ -180,6 +189,7 @@ public static partial class JwtBearerAuthenticationContract
         {
             target.Authority = source.Authority!.Trim();
             target.RequireHttpsMetadata = source.RequireHttpsMetadata;
+            Remember(target, source);
             return;
         }
 
@@ -187,6 +197,7 @@ public static partial class JwtBearerAuthenticationContract
         target.RequireHttpsMetadata = source.RequireHttpsMetadata;
         target.TokenValidationParameters.IssuerSigningKey =
             new SymmetricSecurityKey(Encoding.UTF8.GetBytes(source.SigningKey!));
+        Remember(target, source);
     }
 
     /// <summary>

@@ -130,6 +130,7 @@ public class SampleApiCatalogReadinessTests
             ["DOTNET_ENVIRONMENT"] = "Development", ["ASPNETCORE_ENVIRONMENT"] = "Development",
             ["ASPNETCORE_URLS"] = "http://127.0.0.1:0", ["DAPR_HTTP_ENDPOINT"] = "http://127.0.0.1:3500",
             ["Authentication__JwtBearer__Issuer"] = "sample-api-catalog", ["Authentication__JwtBearer__Audience"] = "sample-api",
+            ["Authentication__JwtBearer__AllowedAlgorithms__0"] = "HS256",
             ["Authentication__JwtBearer__SigningKey"] = Key, ["Authentication__JwtBearer__RequireHttpsMetadata"] = "false",
             ["EventStore__DomainService__AppId"] = "sample-api-session-one", ["APP_API_TOKEN"] = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)),
             ["EventStore__RouteCatalog__DevelopmentBootstrap__Directory"] = directory,
@@ -177,6 +178,7 @@ public class SampleApiCatalogReadinessTests
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Authentication:JwtBearer:Authority"] = null, ["Authentication:JwtBearer:Issuer"] = "sample-api-catalog",
+                ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                 ["Authentication:JwtBearer:Audience"] = "sample-api", ["Authentication:JwtBearer:SigningKey"] = Key,
                 ["DAPR_HTTP_ENDPOINT"] = "http://127.0.0.1:3500",
             }));

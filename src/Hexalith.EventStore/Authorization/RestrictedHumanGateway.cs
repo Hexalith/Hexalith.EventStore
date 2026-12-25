@@ -86,6 +86,8 @@ public sealed class RestrictedHumanGateway
             options.SaveToken = false;
             options.IncludeErrorDetails = false;
             var validate = options.Events.OnTokenValidated;
+            if (validate != HumanClaimsNormalization.OnHumanTokenValidatedAsync && options.TokenValidationParameters.ValidIssuer is not null)
+                throw new InvalidOperationException("Restricted access requires shared human validation.");
             options.Events.OnTokenValidated = async context =>
             {
                 await validate(context).ConfigureAwait(false);
@@ -97,6 +99,7 @@ public sealed class RestrictedHumanGateway
 
                 context.HttpContext.Features.Set(this);
             };
+            JwtBearerAuthenticationContract.RegisterHumanPolicy(options, "restricted-human");
         });
     }
 

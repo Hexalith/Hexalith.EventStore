@@ -212,6 +212,8 @@ public sealed class SampleApiHostMiddlewareTests
                 _ = builder.ConfigureAppConfiguration((_, configuration) =>
                     configuration.AddInMemoryCollection(new Dictionary<string, string?>
                     {
+                        ["Authentication:RouteCatalogWorkload:Audience"] = "sample-api",
+                        ["Authentication:RouteCatalogWorkload:AllowedCallers:0"] = "eventstore",
                         ["Authentication:JwtBearer:Authority"] = authorityIssuer,
                         ["Authentication:JwtBearer:Issuer"] = authorityIssuer,
                         ["Authentication:JwtBearer:Audience"] = Audience,
@@ -286,6 +288,7 @@ public sealed class SampleApiHostMiddlewareTests
                         ["Authentication:JwtBearer:Authority"] = string.Empty,
                         ["Authentication:JwtBearer:Issuer"] = Issuer,
                         ["Authentication:JwtBearer:Audience"] = Audience,
+                        ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                         ["Authentication:JwtBearer:SigningKey"] = signingKey,
                         ["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "true",
                         ["DAPR_HTTP_ENDPOINT"] = "http://localhost:3500",
@@ -375,6 +378,7 @@ public sealed class SampleApiHostMiddlewareTests
             ["DAPR_HTTP_ENDPOINT"] = "http://localhost:3500",
             ["Authentication:JwtBearer:Issuer"] = Issuer,
             ["Authentication:JwtBearer:Audience"] = Audience,
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = s_signingKey,
         });
 

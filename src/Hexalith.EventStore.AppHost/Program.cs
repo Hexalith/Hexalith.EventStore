@@ -686,6 +686,7 @@ static void ConfigureLocalTokenIssuer(
         .WithEnvironment("EventStore__Authentication__Authority", string.Empty)
         .WithEnvironment("EventStore__Authentication__Issuer", "hexalith-dev")
         .WithEnvironment("EventStore__Authentication__Audience", HexalithEventStoreSecurityOptions.DefaultAudience)
+        .WithEnvironment("EventStore__Authentication__AllowedAlgorithms__0", "HS256")
         .WithEnvironment("EventStore__Authentication__SigningKey", signingKey)
         .WithEnvironment("EventStore__Authentication__Subject", subject)
         .WithEnvironment("EventStore__Authentication__Tenants__0", "tenant-a")

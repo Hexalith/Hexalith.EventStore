@@ -25,7 +25,6 @@ using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Client.Tests.Projections;
 
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -81,6 +80,7 @@ internal sealed class TechnicalHttpCatalogFixture : IAsyncDisposable
         builder.Configuration["Authentication:JwtBearer:Issuer"] = "technical-fixture";
         builder.Configuration["Authentication:JwtBearer:Audience"] = "technical-fixture";
         builder.Configuration["Authentication:JwtBearer:SigningKey"] = _key;
+        builder.Configuration["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256";
         builder.Configuration["Authentication:JwtBearer:RequireHttpsMetadata"] = "false";
         builder.Configuration["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "true";
         builder.Services.AddAdminApi(builder.Configuration);
@@ -106,14 +106,7 @@ internal sealed class TechnicalHttpCatalogFixture : IAsyncDisposable
             foreach (string name in new[] { AdminAuthorizationPolicies.ReadOnly, AdminAuthorizationPolicies.Operator, AdminAuthorizationPolicies.Admin })
                 options.AddPolicy(name, new AuthorizationPolicyBuilder(options.GetPolicy(name)!).Combine(EventStoreHttpHostSecurityExtensions.CreateHumanPolicy()).Build());
         });
-        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options => {
-            options.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync;
-            options.TokenValidationParameters = new()
-        {
-            ValidateIssuer = true, ValidIssuer = "technical-fixture", ValidateAudience = true, ValidAudience = "technical-fixture",
-            ValidateIssuerSigningKey = true, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_key)), ValidateLifetime = true, ClockSkew = TimeSpan.Zero,
-        };
-        });
+        builder.Services.AddEventStoreHumanBearer();
         builder.Services.AddAuthentication().AddEventStoreWorkloadScheme(RouteCatalogEndpointExtensions.WorkloadScheme, "Authentication:RouteCatalogWorkload",
             (options, _) => { options.Audience = "technical-fixture"; options.AllowedCallers = ["eventstore"]; });
         builder.Services.AddEventStoreWorkloadPolicies(RouteCatalogEndpointExtensions.WorkloadScheme, [EventStoreOperationIdentifiers.RouteCatalogRead, EventStoreOperationIdentifiers.RouteCatalogActivate]);
@@ -124,7 +117,6 @@ internal sealed class TechnicalHttpCatalogFixture : IAsyncDisposable
                 "Authentication:Workload", (options, _) => { options.Audience = "technical-fixture"; options.AllowedCallers = ["eventstore-admin-server"]; });
             builder.Services.AddEventStoreWorkloadPolicies(Hexalith.EventStore.Authentication.DaprInternalAuthenticationOptions.SchemeName, [EventStoreOperationIdentifiers.GatewayCommandSubmit, EventStoreOperationIdentifiers.GatewayCommandStatus, EventStoreOperationIdentifiers.GatewayStreamRead, EventStoreOperationIdentifiers.GatewayNativeSourceScan, EventStoreOperationIdentifiers.TrustedEffect]);
             builder.Services.AddTransient<Hexalith.EventStore.Validation.ExtensionMetadataSanitizer>();
-            builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options => options.MapInboundClaims = false);
         }
         builder.Services.AddSingleton<IRouteCatalogAuthority>(Catalog.Authorities[0]);
         builder.Services.AddSingleton<TechnicalHttpRouteCatalogReceiver>();
@@ -210,7 +202,7 @@ internal sealed class TechnicalHttpCatalogFixture : IAsyncDisposable
 
     public void ConfigureWorkloadReceiver(Microsoft.Extensions.Configuration.IConfiguration configuration)
     {
-        foreach (string key in new[] { "Issuer", "Audience", "SigningKey", "RequireHttpsMetadata", "AllowInsecureSymmetricKey" })
+        foreach (string key in new[] { "Issuer", "Audience", "SigningKey", "AllowedAlgorithms:0", "RequireHttpsMetadata", "AllowInsecureSymmetricKey" })
             configuration["Authentication:JwtBearer:" + key] = App.Configuration["Authentication:JwtBearer:" + key];
         configuration[DaprAppChannelToken.ConfigurationKey] = _channel;
     }

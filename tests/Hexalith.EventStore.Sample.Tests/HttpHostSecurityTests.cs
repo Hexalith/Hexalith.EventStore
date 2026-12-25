@@ -1,3 +1,4 @@
+extern alias BlazorUI;
 extern alias SampleApi;
 using System.Net;
 using System.Net.Http.Headers;
@@ -25,6 +26,35 @@ public sealed class HttpHostSecurityTests
 {
     private const string Key = "story514-sample-api-signing-key-at-least-32-bytes";
 
+    [Fact]
+    public async Task InvalidSigningPosturesPreventBothPublicHostsStarting()
+    {
+        await using var ui = new WebApplicationFactory<BlazorUI::Hexalith.EventStore.Sample.BlazorUI.Services.EventStoreApiAuthorizationHandler>();
+        await JwtHostStartupConformance.CheckAsync(ui, "EventStore:Authentication");
+        await using var api = new WebApplicationFactory<SampleApi::Program>();
+        await JwtHostStartupConformance.CheckAsync(api, "Authentication:JwtBearer");
+    }
+
+    [Fact]
+    public async Task BlazorUiValidatesInboundCredentials()
+    {
+        string key = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
+        await using var factory = new WebApplicationFactory<BlazorUI::Hexalith.EventStore.Sample.BlazorUI.Services.EventStoreApiAuthorizationHandler>()
+            .WithWebHostBuilder(builder => builder.UseEnvironment("Development")
+                .UseSetting("DAPR_HTTP_PORT", "3500")
+                .UseSetting("EventStore:Authentication:Issuer", "sample-issuer")
+                .UseSetting("EventStore:Authentication:Audience", "sample-ui")
+                .UseSetting("EventStore:Authentication:Subject", "sample-user")
+                .UseSetting("EventStore:Authentication:AllowedAlgorithms:0", "HS256")
+                .UseSetting("EventStore:Authentication:SigningKey", key));
+        await JwtHostConformance.CheckHumanAsync(factory.Services, "sample-issuer", "sample-ui", key);
+        using var invalid = new HttpRequestMessage(HttpMethod.Get, "https://localhost/");
+        invalid.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Guid.NewGuid().ToString("N"));
+        using var browser = factory.CreateClient();
+        using HttpResponseMessage refused = await browser.SendAsync(invalid, TestContext.Current.CancellationToken);
+        refused.StatusCode.ShouldBe(System.Net.HttpStatusCode.Unauthorized);
+    }
+
     /// <summary>Verifies generated Api Only Admits Human Bearers.</summary>
     [Theory]
     [InlineData("anonymous", HttpStatusCode.Unauthorized)]
@@ -44,11 +74,13 @@ public sealed class HttpHostSecurityTests
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Authentication:JwtBearer:Authority"] = null, ["Authentication:JwtBearer:Issuer"] = "story514",
+                ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                 ["Authentication:JwtBearer:Audience"] = "sample-api", ["Authentication:JwtBearer:SigningKey"] = Key,
             }));
             builder.ConfigureTestServices(services => { services.AddSampleApiCommittedCatalog(); services.RemoveAll<IEventStoreGatewayClient>(); services.AddSingleton<IEventStoreGatewayClient>(gateway); });
         });
         using HttpClient client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        if (credential == "human") await JwtHostConformance.CheckHumanAsync(factory.Services, "story514", "sample-api", Key);
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/tenant-a/counter/counter-1");
         if (credential is "human" or "workload" or "mixed") request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {

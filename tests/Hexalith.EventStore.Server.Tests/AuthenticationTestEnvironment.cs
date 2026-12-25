@@ -23,6 +23,7 @@ internal static class AuthenticationTestEnvironment
         Environment.SetEnvironmentVariable("Authentication__JwtBearer__Authority", string.Empty);
         Environment.SetEnvironmentVariable("Authentication__JwtBearer__Issuer", "hexalith-dev");
         Environment.SetEnvironmentVariable("Authentication__JwtBearer__Audience", "hexalith-eventstore");
+        Environment.SetEnvironmentVariable("Authentication__JwtBearer__AllowedAlgorithms__0", "HS256");
         Environment.SetEnvironmentVariable("Authentication__JwtBearer__SigningKey", SigningKey);
         Environment.SetEnvironmentVariable("Authentication__JwtBearer__RequireHttpsMetadata", "false");
     }

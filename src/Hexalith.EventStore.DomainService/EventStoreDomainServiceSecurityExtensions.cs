@@ -74,6 +74,8 @@ public static class EventStoreDomainServiceSecurityExtensions
 
         _ = services.AddSingleton<EventStoreDomainServiceEndpointSource>();
         _ = services.AddEventStoreHttpHostSecurity();
+        _ = services.AddSingleton(new JwtResourceReceiver(EventStoreWorkloadAuthenticationDefaults.WorkloadScheme));
+        _ = services.AddEventStoreJwtInventory();
         _ = services
             .AddAuthentication()
             .AddEventStoreWorkloadScheme(

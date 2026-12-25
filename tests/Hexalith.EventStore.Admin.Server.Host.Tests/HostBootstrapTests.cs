@@ -401,6 +401,8 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
             AllowAutoRedirect = false,
             BaseAddress = new Uri("https://localhost"),
         });
+        factory.Services.GetRequiredService<Hexalith.EventStore.ServiceDefaults.Authentication.JwtHostInventory>()
+            .Report["Bearer/human-bearer"].ShouldMatch("^[a-f0-9]{64}/[a-f0-9]{64}$");
         ConfigureStaticAuthority(factory.Services, authorityIssuer, signingKey);
 
         using (var validRequest = CreateAuthorityRequest(

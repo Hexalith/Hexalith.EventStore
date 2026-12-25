@@ -21,6 +21,9 @@ public class SampleCatalogHostTests
     {
         await using WebApplicationFactory<CounterAggregate> factory = Factory();
         using HttpClient client = factory.CreateClient();
+        JwtHostInventory inventory = factory.Services.GetRequiredService<JwtHostInventory>();
+        inventory.Report["EventStoreWorkload/workload-assertion"].ShouldMatch("^[a-f0-9]{64}/[a-f0-9]{64}$");
+        inventory.Report["EventStoreWorkload/resource-bound-delegation"].ShouldMatch("^[a-f0-9]{64}/[a-f0-9]{64}$");
         IDomainProjectionHandler[] handlers = factory.Services.GetServices<IDomainProjectionHandler>().ToArray();
         AssertLegacyInventory(handlers, [SampleCatalog.Projection]);
         factory.Services.GetRequiredService<DiscoveryResult>().Projections.ShouldBeEmpty();
@@ -64,6 +67,7 @@ public class SampleCatalogHostTests
         .UseSetting(DaprAppChannelToken.ConfigurationKey, "sample-catalog-channel")
         .UseSetting("Authentication:JwtBearer:Issuer", "catalog-test")
         .UseSetting("Authentication:JwtBearer:Audience", "sample")
+        .UseSetting("Authentication:JwtBearer:AllowedAlgorithms:0", "HS256")
         .UseSetting("Authentication:JwtBearer:SigningKey", Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)))
         .UseSetting("Authentication:JwtBearer:RequireHttpsMetadata", "false"));
 }

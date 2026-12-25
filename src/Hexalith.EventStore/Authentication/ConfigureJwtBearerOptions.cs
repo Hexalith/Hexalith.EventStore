@@ -44,6 +44,10 @@ public class ConfigureJwtBearerOptions(
             {
                 TenantHistoryBearer.Configure(options, history);
             }
+            else
+            {
+                JwtBearerAuthenticationContract.DisableOptionalReceiver(options);
+            }
             return;
         }
 
@@ -56,8 +60,13 @@ public class ConfigureJwtBearerOptions(
                 JwtBearerAuthenticationContract.Configure(options, authOptions.Value with { Audience = audience, ValidAudiences = [] });
                 options.Events = new ForwardedOwnerQueryJwtBearerEvents(
                     loggerFactory.CreateLogger<ForwardedOwnerQueryJwtBearerEvents>());
+                JwtBearerAuthenticationContract.RegisterHumanPolicy(options, "forwarded-owner");
                 options.SaveToken = false;
                 options.IncludeErrorDetails = false;
+            }
+            else
+            {
+                JwtBearerAuthenticationContract.DisableOptionalReceiver(options);
             }
             return;
         }

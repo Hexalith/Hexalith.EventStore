@@ -120,6 +120,7 @@ public sealed class SignalRDaprDistributionNode : IAsyncDisposable
         application.Environment["Authentication__JwtBearer__Authority"] = string.Empty;
         application.Environment["Authentication__JwtBearer__Issuer"] = Helpers.TestJwtTokenGenerator.Issuer;
         application.Environment["Authentication__JwtBearer__Audience"] = Helpers.TestJwtTokenGenerator.Audience;
+        application.Environment["Authentication__JwtBearer__AllowedAlgorithms__0"] = "HS256";
         application.Environment["Authentication__JwtBearer__SigningKey"] = Helpers.TestJwtTokenGenerator.SigningKey;
         application.Environment["Authentication__JwtBearer__RequireHttpsMetadata"] = "false";
         application.Environment["Authentication__JwtBearer__AllowInsecureSymmetricKey"] = "true";

@@ -25,4 +25,8 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="../Shared/JwtHostStartupConformance.cs" Link="Authentication/JwtHostStartupConformance.cs" />
+    <Compile Include="../Shared/JwtHostConformance.cs" Link="Authentication/JwtHostConformance.cs" />
+  </ItemGroup>
 </Project>

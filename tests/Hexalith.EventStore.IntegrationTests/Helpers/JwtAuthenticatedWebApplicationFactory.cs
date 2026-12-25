@@ -50,6 +50,7 @@ public class JwtAuthenticatedWebApplicationFactory : WebApplicationFactory<Event
         _ = builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?> {
             ["Authentication:JwtBearer:Issuer"] = TestJwtTokenGenerator.Issuer,
             ["Authentication:JwtBearer:Audience"] = TestJwtTokenGenerator.Audience,
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = TestJwtTokenGenerator.SigningKey,
             ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             // H16: High rate limit to prevent existing tests from hitting rate limits

@@ -4,9 +4,6 @@ using Hexalith.EventStore.ServiceDefaults;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.Extensions.Options;
-
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
@@ -21,13 +18,7 @@ builder.Services.AddEventStoreRouteCatalog(builder.Configuration);
 builder.Services.AddSampleDevelopmentCatalog(builder.Configuration);
 
 // Inbound JWT validation for the generated [Authorize] controllers — external callers present a bearer.
-builder.Services
-    .AddOptions<JwtBearerAuthenticationOptions>()
-    .BindConfiguration("Authentication:JwtBearer")
-    .ValidateOnStart();
-builder.Services.AddSingleton<IValidateOptions<JwtBearerAuthenticationOptions>, ValidateJwtBearerAuthenticationOptions>();
-builder.Services.AddSingleton<IConfigureOptions<JwtBearerOptions>, ConfigureJwtBearerAuthenticationOptions>();
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+builder.Services.AddEventStoreHumanBearer();
 builder.Services.AddEventStoreHttpHostSecurity();
 
 // Outbound path to the EventStore gateway via this app's DAPR sidecar. The caller's validated bearer is

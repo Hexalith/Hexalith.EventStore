@@ -20,12 +20,7 @@ internal static class OperationsHttpSecurityExtensions
     /// <summary>Registers the shared human JWT contract and the channel-bound relay policies.</summary>
     internal static IServiceCollection AddOperationsHttpSecurity(this IServiceCollection services)
     {
-        services.AddOptions<JwtBearerAuthenticationOptions>()
-            .BindConfiguration(EventStoreWorkloadAuthenticationDefaults.JwtContractSection).ValidateOnStart();
-        services.AddSingleton<IValidateOptions<JwtBearerAuthenticationOptions>, ValidateJwtBearerAuthenticationOptions>();
-        services.AddSingleton<IConfigureOptions<JwtBearerOptions>, ConfigureJwtBearerAuthenticationOptions>();
-        services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
-            options.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync);
+        services.AddEventStoreHumanBearer();
         services.AddEventStoreHttpHostSecurity();
         services.AddAuthorization(options =>
         {

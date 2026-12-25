@@ -7,6 +7,7 @@ using Hexalith.EventStore.Admin.UI.Routing;
 using Hexalith.EventStore.Admin.UI.Services;
 using Hexalith.EventStore.SignalR;
 using Hexalith.EventStore.ServiceDefaults;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.FrontComposer.Contracts;
 using Hexalith.FrontComposer.Contracts.Rendering;
 using Hexalith.FrontComposer.Shell.Extensions;
@@ -46,8 +47,7 @@ public static class AdminUIServiceExtensions {
         _ = builder.Services.AddFluentUIComponents();
 
         // Authentication & authorization
-        _ = builder.Services.AddAuthentication("Bearer")
-            .AddJwtBearer();
+        _ = builder.Services.AddEventStoreHumanBearer("EventStore:Authentication");
         _ = builder.Services.AddAuthorization();
         _ = builder.Services.AddCascadingAuthenticationState();
         _ = builder.Services.AddScoped<DevelopmentAdminRoleState>();
@@ -232,7 +232,7 @@ public static class AdminUIServiceExtensions {
 
         _ = app.MapStaticAssets();
 
-        _ = app.UseAuthentication();
+        _ = app.UseEventStoreUiBearer();
         _ = app.UseAuthorization();
 
         _ = app.MapRazorComponents<Hexalith.EventStore.Admin.UI.Components.App>()
