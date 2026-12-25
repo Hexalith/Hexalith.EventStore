@@ -203,17 +203,26 @@ public sealed class AzureIdentityDiagnosticPolicyTests
     [InlineData("extra-body")]
     [InlineData("other-body-only")]
     [InlineData("wrong-version")]
+    [InlineData("previous-version")]
+    [InlineData("wrong-patch")]
     [InlineData("bad-time")]
     [InlineData("pii-enabled")]
     [InlineData("client-in-correlation")]
+    [InlineData("client-in-previous-correlation")]
     [InlineData("prohibited-correlation")]
     public void PinnedMsalEnvelopeNeverExemptsBodyIdentities(string mutation)
     {
         string selected = Guid.NewGuid().ToString("D"), correlation = Guid.NewGuid().ToString("D"), other = Guid.NewGuid().ToString("D");
         string body = mutation == "extra-body" ? selected + " " + other : mutation == "other-body-only" ? other : selected;
-        if (mutation == "client-in-correlation") correlation = selected;
-        string message = "False MSAL 4.92.0.0 MSAL.NetCore .NET10 Linux [2026-11-03 13:00:00Z - " + correlation + "] " + body;
-        if (mutation == "wrong-version") message = message.Replace("4.92.0.0", "4.93.0.0", StringComparison.Ordinal);
+        if (mutation is "client-in-correlation" or "client-in-previous-correlation") correlation = selected;
+        string version = mutation switch
+        {
+            "previous-version" or "client-in-previous-correlation" => "4.92.0.0",
+            "wrong-version" => "4.93.0.0",
+            "wrong-patch" => "4.94.1.0",
+            _ => "4.94.0.0",
+        };
+        string message = $"False MSAL {version} MSAL.NetCore .NET11 Linux [2026-12-25 13:00:00Z - {correlation}] {body}";
         if (mutation == "bad-time") message = message.Replace("13:00:00Z", "99:00:00Z", StringComparison.Ordinal);
         if (mutation == "pii-enabled") message = "True" + message[5..];
         var record = new AzureDiagnosticRecord("EventSource", "Azure-Identity", "LogMsalAlways", 24, [message], selected);

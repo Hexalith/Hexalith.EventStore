@@ -1,5 +1,5 @@
 schema_version: 1
-updated: '2026-12-06'
+updated: '2026-12-25'
 status: partial-unresolved
 conformance_status: partial-unresolved
 policy: fixture-policy
@@ -21,7 +21,7 @@ accepted_exceptions:
       - src/SyntheticAdapter/BoundedAdapter.cs
     allowed_package:
       id: Microsoft.AspNetCore.SignalR.StackExchangeRedis
-      version: '11.0.0'
+      version: '11.0.1'
       version_pin: references/Hexalith.Builds/Props/Directory.Packages.props
     isolated_adapter: Isolated synthetic adapter scoped strictly to src/SyntheticAdapter.
     credential_boundary: No embedded secrets; configuration-injected only.
