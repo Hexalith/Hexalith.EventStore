@@ -283,7 +283,6 @@ class Qualification:
                         "DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE": "false",
                         "Authentication__JwtBearer__Issuer": "admission-qualification",
                         "Authentication__JwtBearer__Audience": "hexalith-eventstore",
-                        "Authentication__JwtBearer__AllowedAlgorithms__0": "HS256",
                         "Authentication__JwtBearer__SigningKey": self.signing_key,
                         "Authentication__JwtBearer__RequireHttpsMetadata": "false",
                         "Authentication__JwtBearer__AllowInsecureSymmetricKey": "true",

@@ -33,6 +33,9 @@ public sealed class ActorCallbackAdmissionProcessTests
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+        // The qualification hosts sign with HS256. Keep this setting local to the child process
+        // and preserve the exact runner bytes recorded by the versioned Dapr profiles.
+        start.Environment["Authentication__JwtBearer__AllowedAlgorithms__0"] = "HS256";
         start.ArgumentList.Add("-B");
         string? selected = Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_RUNTIME_PROFILE");
         DevelopmentRouteCatalogRuntimeProfile? selectedProfile = null;
