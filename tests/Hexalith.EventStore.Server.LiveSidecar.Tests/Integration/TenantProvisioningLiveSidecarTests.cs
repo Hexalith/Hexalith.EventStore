@@ -1,13 +1,26 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 
+using Dapr.Actors.Client;
 using Dapr.Client;
 
+using Hexalith.EventStore.Authorization;
+using Hexalith.EventStore.Client.Routing;
+using Hexalith.EventStore.Contracts.Authorization;
+using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Contracts.Results;
+using Hexalith.EventStore.Contracts.Routing;
+using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
+using Hexalith.EventStore.ServiceDefaults.Routing;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+using NSubstitute;
 
 using Shouldly;
 
@@ -26,8 +39,25 @@ public sealed class TenantProvisioningLiveSidecarTests
         var ct = TestContext.Current.CancellationToken;
         await using var fixture = new DaprTestContainerFixture();
         await fixture.InitializeAsync();
+        fixture.DomainServiceInvoker.SetupResponse("create-tenant", DomainResult.NoOp());
         var state = fixture.Services.GetRequiredService<DaprClient>();
-        await using var owner = new ActivityOwnerFactory(state);
+        IRouteCatalogAuthority authority = CreateTenantsAuthority(fixture.AppId);
+        ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
+        _ = tenantValidator.ValidateAsync(Arg.Any<ClaimsPrincipal>(), "system", Arg.Any<CancellationToken>(), Arg.Any<string?>())
+            .Returns(TenantValidationResult.Allowed);
+        IRbacValidator rbacValidator = Substitute.For<IRbacValidator>();
+        _ = rbacValidator.ValidateAsync(Arg.Any<ClaimsPrincipal>(), "system", "tenants", Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>(), Arg.Any<string?>())
+            .Returns(RbacValidationResult.Allowed);
+        var proxyFactory = new ActorProxyFactory(new ActorProxyOptions { HttpEndpoint = fixture.DaprHttpEndpoint });
+        await using var owner = new ActivityOwnerFactory(state, services =>
+        {
+            services.Configure<EventStoreActorOptions>(options => options.AggregateActorTypeName = fixture.AggregateActorTypeName);
+            services.Replace(ServiceDescriptor.Singleton<IActorProxyFactory>(proxyFactory));
+            services.Replace(ServiceDescriptor.Singleton(authority));
+            services.Replace(ServiceDescriptor.Scoped(_ => tenantValidator));
+            services.Replace(ServiceDescriptor.Scoped(_ => rbacValidator));
+        });
+        owner.Settings["EventStore:Projections:WorkersEnabled"] = "false";
         await using var adminHost = new ProvisioningAdminFactory(state, owner.Settings);
         using var admin = adminHost.CreateClient();
         using var gateway = owner.CreateClient();
@@ -52,7 +82,7 @@ public sealed class TenantProvisioningLiveSidecarTests
         }
 
         const string path = "/api/v1/admin/tenants";
-        // Positive control proves the production service and the observation point are connected.
+        // Positive Admin control proves the compatibility service and observation store are connected.
         using var accepted = await admin.PostAsJsonAsync(path, new { tenantId = "System-1", name = "Example" }, ct);
         accepted.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         var receipt = await state.GetStateAsync<JsonElement>("statestore", "provisioning-receipt", cancellationToken: ct);
@@ -67,19 +97,90 @@ public sealed class TenantProvisioningLiveSidecarTests
             using var refused = await admin.PostAsJsonAsync(path, payload, ct);
             await AssertRefusalAsync(refused, ct);
             (await SnapshotAsync()).ShouldBe(before);
-            using var direct = await gateway.PostAsJsonAsync("/api/v1/commands", new
+
+            foreach (string commandType in new[] { "create-tenant", "create-synthetic-tenant" })
             {
-                messageId = "01JAAAAAAAAAAAAAAAAAAAAAAA", tenant = "platform:tenants", domain = "tenants",
-                aggregateId = id, commandType = "create-tenant", payload,
-            }, ct);
-            await AssertRefusalAsync(direct, ct);
-            fixture.DomainServiceInvoker.Invocations.ShouldBeEmpty();
-            fixture.CommandStatusStore.GetStatusCount().ShouldBe(0);
-            fixture.EventPublisher.PublishCalls.ShouldBeEmpty();
-            fixture.EventPublisher.GetPublishedTopics().ShouldBeEmpty();
-            fixture.DeadLetterPublisher.AssertNoDeadLetters();
-            (await SnapshotAsync()).ShouldBe(before);
+                using var direct = await gateway.PostAsJsonAsync("/api/v1/commands", new
+                {
+                    messageId = "01JAAAAAAAAAAAAAAAAAAAAAAA",
+                    tenant = "platform:tenants",
+                    domain = "tenants",
+                    aggregateId = id,
+                    commandType,
+                    payload,
+                }, ct);
+                await AssertRefusalAsync(direct, ct);
+                fixture.DomainServiceInvoker.Invocations.ShouldBeEmpty();
+                fixture.CommandStatusStore.GetStatusCount().ShouldBe(0);
+                fixture.EventPublisher.PublishCalls.ShouldBeEmpty();
+                fixture.EventPublisher.GetPublishedTopics().ShouldBeEmpty();
+                fixture.DeadLetterPublisher.AssertNoDeadLetters();
+                (await SnapshotAsync()).ShouldBe(before);
+            }
         }
+
+        // Positive direct-gateway control on the same wired host proves a valid neighbor reaches
+        // the live mediator, actor, fixture fakes, and durable Redis store.
+        using var acceptedDirect = await gateway.PostAsJsonAsync("/api/v1/commands", new
+        {
+            messageId = "01JAAAAAAAAAAAAAAAAAAAAA01",
+            tenant = "platform:tenants",
+            domain = "tenants",
+            aggregateId = "system-1",
+            commandType = "create-tenant",
+            payload = new { tenantId = "system-1", name = "Example" },
+        }, ct);
+        acceptedDirect.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        fixture.DomainServiceInvoker.Invocations.Count.ShouldBe(1);
+        fixture.CommandStatusStore.GetStatusCount().ShouldBeGreaterThan(0);
+        string[] after = await SnapshotAsync();
+        after.ShouldNotBe(before);
+        after.ShouldContain(entry => entry.Contains("system:tenants:system-1", StringComparison.Ordinal));
+        after.ShouldContain(entry => entry.Contains("system:01JAAAAAAAAAAAAAAAAAAAAA01:command", StringComparison.Ordinal));
+        after.ShouldContain(entry => entry.Contains("system:01JAAAAAAAAAAAAAAAAAAAAA01:status", StringComparison.Ordinal));
+    }
+
+    private static IRouteCatalogAuthority CreateTenantsAuthority(string appId)
+    {
+        CommandIntentDeclaration[] commands =
+        [
+            new(new("tenants-create-tenant", "command", "tenants", "create-tenant", null, "v1", 1,
+                    "workload", EventStoreOperationIdentifiers.DomainServiceProcess,
+                    new("platform:tenants", "tenants:create"), [],
+                    new("Hexalith.Tenants.Contracts.Commands.CreateTenant", "clr-short-name-v1",
+                        ["create-tenant", "CreateTenant"], "domain-service", null, [])),
+                "hexalith:tenants:create-tenant:intent-v1", "tenants:create-tenant", "tenants:create-tenant:policy-v1",
+                new("hexalith:tenants:create-tenant:descriptor-v1", 1, [new("target", "string")]),
+                IdempotencyReplayRetentionTier.Mutation, false),
+            new(new("tenants-create-synthetic-tenant", "command", "tenants", "create-synthetic-tenant", null, "v1", 1,
+                    "workload", EventStoreOperationIdentifiers.DomainServiceProcess,
+                    new("platform:tenants", "tenants:create"), [],
+                    new("Hexalith.Tenants.Contracts.Commands.CreateSyntheticTenant", "clr-short-name-v1",
+                        ["create-synthetic-tenant", "CreateSyntheticTenant"], "domain-service", null, [])),
+                "hexalith:tenants:create-synthetic-tenant:intent-v1", "tenants:create-synthetic-tenant",
+                "tenants:create-synthetic-tenant:policy-v1",
+                new("hexalith:tenants:create-synthetic-tenant:descriptor-v1", 1, [new("target", "string")]),
+                IdempotencyReplayRetentionTier.Mutation, false),
+        ];
+        RouteContractDeclaration[] declarations = [.. commands.Select(command => command.Route)];
+        RouteCatalogEntry[] routes =
+        [
+            .. declarations.Select(declaration => new RouteCatalogEntry(
+                declaration.RouteId, 1, RouteCatalogCodec.ComputeDeclarationDigest(declaration), appId, "process",
+                "v1", "workload", declaration.Operation, false, "system")),
+        ];
+        IdempotencyCatalogEntry[] idempotency =
+        [
+            .. commands.Select(command => DevelopmentIdempotencyBindings.Bind(command, 1, appId)),
+        ];
+        RouteCatalogEnvelope envelope = RouteCatalogCodec.Seal(new(
+            2, 1, "Development", false, declarations, routes, idempotency, string.Empty, string.Empty));
+        var snapshot = new CommittedRouteCatalogSnapshot(
+            RouteCatalogCodec.Encode(envelope), RouteCatalogCodec.ComputeRootDigest(envelope), 1, localAppId: appId);
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        _ = authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult(new RouteCatalogDispatchLease(snapshot, static () => Task.CompletedTask)));
+        return authority;
     }
 
     private static async Task AssertRefusalAsync(HttpResponseMessage response, CancellationToken ct)

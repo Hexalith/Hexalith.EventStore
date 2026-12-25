@@ -27,34 +27,8 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         if (context.ActionDescriptor.EndpointMetadata.OfType<RouteCatalogEndpointAttribute>().SingleOrDefault() is { } metadata
             && IsTenantCreation(metadata))
         {
-            // Typed MVC binding otherwise loses duplicate keys, including escaped and case-varied names.
-            HttpRequest request = context.HttpContext.Request;
-            request.EnableBuffering();
-            try
-            {
-                // MVC accepts both UTF-8 and UTF-16LE. Inspect the decoded names without replacing the binder's stream.
-                using Stream? utf8 = MediaTypeHeaderValue.TryParse(request.ContentType, out var type)
-                    && type.Encoding?.CodePage == Encoding.Unicode.CodePage
-                    ? Encoding.CreateTranscodingStream(request.Body, Encoding.Unicode, Encoding.UTF8, leaveOpen: true)
-                    : null;
-                using var body = await JsonDocument.ParseAsync(utf8 ?? request.Body, cancellationToken: context.HttpContext.RequestAborted)
-                    .ConfigureAwait(false);
-                if (body.RootElement.ValueKind != JsonValueKind.Object || body.RootElement.EnumerateObject().Count(
-                    p => string.Equals(p.Name, TenantProvisioningGuard.Field, StringComparison.OrdinalIgnoreCase)) != 1)
-                {
-                    context.Result = TenantProvisioningProblem.Create(TenantProvisioningGuard.InvalidCode);
-                    return;
-                }
-            }
-            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
-            {
-                context.Result = TenantProvisioningProblem.Create(TenantProvisioningGuard.InvalidCode);
-                return;
-            }
-            finally
-            {
-                request.Body.Position = 0;
-            }
+            // Enable buffering here so OnActionExecutionAsync can inspect raw JSON after scope authorization.
+            context.HttpContext.Request.EnableBuffering();
         }
 
         await next().ConfigureAwait(false);
@@ -62,6 +36,73 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
 
     private static bool IsTenantCreation(RouteCatalogEndpointAttribute metadata)
         => metadata.Kind == "command" && metadata.ContractType.FullName == "Hexalith.Tenants.Contracts.Commands.CreateTenant";
+
+    private static async Task<string?> ValidateCreationTargetAsync(ActionExecutingContext context, string? routeId)
+    {
+        if (TenantProvisioningGuard.Validate(routeId, out _) == TenantProvisioningGuard.ReservedCode)
+        {
+            return TenantProvisioningGuard.ReservedCode;
+        }
+
+        HttpRequest request = context.HttpContext.Request;
+        if (!request.Body.CanSeek)
+        {
+            return TenantProvisioningGuard.InvalidCode;
+        }
+
+        request.Body.Position = 0;
+        try
+        {
+            // MVC accepts both UTF-8 and UTF-16LE. Inspect the decoded names without replacing the binder's stream.
+            using Stream? utf8 = MediaTypeHeaderValue.TryParse(request.ContentType, out MediaTypeHeaderValue? type)
+                && type.Encoding?.CodePage == Encoding.Unicode.CodePage
+                ? Encoding.CreateTranscodingStream(request.Body, Encoding.Unicode, Encoding.UTF8, leaveOpen: true)
+                : null;
+            using JsonDocument body = await JsonDocument.ParseAsync(utf8 ?? request.Body, cancellationToken: context.HttpContext.RequestAborted)
+                .ConfigureAwait(false);
+            if (body.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return TenantProvisioningGuard.InvalidCode;
+            }
+
+            JsonElement id = default;
+            foreach (JsonProperty property in body.RootElement.EnumerateObject())
+            {
+                if (string.Equals(property.Name, TenantProvisioningGuard.Field, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (id.ValueKind != JsonValueKind.Undefined)
+                    {
+                        return TenantProvisioningGuard.InvalidCode;
+                    }
+
+                    id = property.Value;
+                }
+            }
+
+            if (id.ValueKind != JsonValueKind.String)
+            {
+                return TenantProvisioningGuard.InvalidCode;
+            }
+
+            string? bodyId = id.GetString();
+            if (context.ActionArguments.TryGetValue("body", out object? bound)
+                && bound is ICommandContract contract
+                && !string.Equals(contract.AggregateId, bodyId, StringComparison.Ordinal))
+            {
+                return TenantProvisioningGuard.InvalidCode;
+            }
+
+            return TenantProvisioningGuard.ValidateAddress(routeId, bodyId);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return TenantProvisioningGuard.InvalidCode;
+        }
+        finally
+        {
+            request.Body.Position = 0;
+        }
+    }
 
     /// <inheritdoc/>
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
@@ -82,9 +123,7 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         if (IsTenantCreation(metadata))
         {
             string? routeId = context.RouteData.Values[TenantProvisioningGuard.Field] as string;
-            context.ActionArguments.TryGetValue("body", out object? body);
-            string? bodyId = (body as ICommandContract)?.AggregateId;
-            if (TenantProvisioningGuard.ValidateAddress(routeId, bodyId) is string code)
+            if (await ValidateCreationTargetAsync(context, routeId).ConfigureAwait(false) is string code)
             {
                 context.Result = TenantProvisioningProblem.Create(code);
                 return;

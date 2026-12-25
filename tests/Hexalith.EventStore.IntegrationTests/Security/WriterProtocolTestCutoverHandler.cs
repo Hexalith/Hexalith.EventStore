@@ -7,9 +7,15 @@ namespace Hexalith.EventStore.IntegrationTests.Security;
 
 /// <summary>Models the production HTTP boundary in private Redis ownership tests.</summary>
 internal sealed class WriterProtocolTestCutoverHandler(IDatabase database, string sourceCommit, HttpStatusCode activationStatus = HttpStatusCode.OK) : HttpMessageHandler {
+    private int _requestCount;
+
+    /// <summary>Gets the number of HTTP requests observed by this test handler.</summary>
+    internal int RequestCount => Volatile.Read(ref _requestCount);
+
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken) {
+        _ = Interlocked.Increment(ref _requestCount);
         if (request.Method == HttpMethod.Get
             && string.Equals(request.RequestUri?.AbsolutePath, "/health", StringComparison.Ordinal)) {
             return JsonResponse(

@@ -25,10 +25,11 @@ public static class TenantProvisioningGuard
         => TenantCanonicalizer.TryCanonicalize(value, out canonical, out bool reserved)
             ? null : reserved ? ReservedCode : InvalidCode;
 
-    /// <summary>Recognizes the Tenants creation contract and its cataloged CLR discriminator aliases.</summary>
+    /// <summary>Recognizes the Tenants creation contracts and their cataloged CLR discriminator aliases.</summary>
     private static bool IsCreation(string? domain, string? commandType)
         => domain == "tenants" && commandType is not null
-            && CommandDiscriminatorCompatibility.LookupKey(commandType) is "create-tenant" or "CreateTenant";
+            && CommandDiscriminatorCompatibility.LookupKey(commandType)
+                is "create-tenant" or "CreateTenant" or "create-synthetic-tenant" or "CreateSyntheticTenant";
 
     /// <summary>Checks both the authoritative aggregate address and the serialized managed identifier.</summary>
     public static string? ValidateCommand(SubmitCommandRequest request)

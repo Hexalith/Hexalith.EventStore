@@ -31,6 +31,33 @@ public class AdminTenantApiClientTests {
         factory.ReceivedCalls().ShouldBeEmpty();
     }
 
+    /// <summary>Canonicalizes valid mixed-case tenant identifiers before sending the HTTP request.</summary>
+    [Fact]
+    public async Task CreateTenantAsync_CanonicalizesMixedCaseTenantIdBeforeSending()
+    {
+        string? capturedBody = null;
+        using var handler = new MockHttpMessageHandler(async (request, ct) =>
+        {
+            request.Method.ShouldBe(HttpMethod.Post);
+            request.RequestUri!.AbsolutePath.ShouldBe("/api/v1/admin/tenants");
+            capturedBody = await request.Content!.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.Accepted)
+            {
+                Content = new StringContent(
+                    """{"success":true,"operationId":"op-1","message":"Accepted."}""",
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+            };
+        });
+        using var httpClient = new HttpClient(handler) { BaseAddress = new Uri("https://admin.local/") };
+        AdminTenantApiClient client = CreateClient(httpClient);
+
+        AdminOperationResult? result = await client.CreateTenantAsync(new("System-1", "Example", null));
+
+        result.ShouldNotBeNull().Success.ShouldBeTrue();
+        capturedBody.ShouldNotBeNull().ShouldContain("\"tenantId\":\"system-1\"");
+    }
+
     // === ListTenantsAsync ===
 
     [Fact]

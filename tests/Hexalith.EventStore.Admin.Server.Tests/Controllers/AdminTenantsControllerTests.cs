@@ -172,6 +172,34 @@ public class AdminTenantsControllerTests {
         objectResult.StatusCode.ShouldBe(StatusCodes.Status400BadRequest);
     }
 
+    [Theory]
+    [InlineData("system", "tenant-id-reserved")]
+    [InlineData("SYSTEM", "tenant-id-reserved")]
+    [InlineData("SyStEm", "tenant-id-reserved")]
+    [InlineData(" system", "invalid-request")]
+    public async Task CreateTenant_RejectsReservedOrInvalidTenantIdDirectly(string tenantId, string expectedCode) {
+        IActionResult result = await _sut.CreateTenantAsync(new CreateTenantRequest(tenantId, "Example", null));
+
+        BadRequestObjectResult badRequest = result.ShouldBeOfType<BadRequestObjectResult>();
+        ValidationProblemDetails problem = badRequest.Value.ShouldBeOfType<ValidationProblemDetails>();
+        problem.Extensions["code"].ShouldBe(expectedCode);
+        problem.Errors["tenantId"].ShouldContain("This tenant ID cannot be used.");
+        _commandService.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task CreateTenant_CanonicalizesValidMixedCaseTenantIdBeforeDelegating() {
+        _ = _commandService.CreateTenantAsync(Arg.Any<CreateTenantRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(true, "op-1", "Accepted.", null));
+
+        IActionResult result = await _sut.CreateTenantAsync(new CreateTenantRequest("System-1", "Example", null));
+
+        _ = result.ShouldBeOfType<AcceptedResult>();
+        _ = await _commandService.Received(1).CreateTenantAsync(
+            Arg.Is<CreateTenantRequest>(r => r.TenantId == "system-1" && r.Name == "Example"),
+            Arg.Any<CancellationToken>());
+    }
+
     private static ClaimsPrincipal CreatePrincipal(string adminRole) {
         var claims = new List<Claim> { new(AdminClaimTypes.AdminRole, adminRole) };
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth"));

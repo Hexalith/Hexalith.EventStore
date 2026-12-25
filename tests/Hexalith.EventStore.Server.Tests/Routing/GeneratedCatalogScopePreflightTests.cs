@@ -12,6 +12,9 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 using NSubstitute;
 
@@ -153,26 +156,98 @@ public sealed class GeneratedCatalogScopePreflightTests
 
     /// <summary>MVC must not collapse duplicate tenant fields before provisioning validation.</summary>
     [Theory]
-    [InlineData("""{"tenantId":"system","TenantId":"systemic"}""")]
-    [InlineData("""{"tenantId":"system","tenant\u0049d":"systemic"}""")]
-    [InlineData("""{"\ud800":"ignored","tenantId":"systemic"}""")]
-    [InlineData("""{"tenantId":"system","TenantId":"systemic"}""", true)]
-    public async Task ProvisioningRejectsAmbiguousBodyBeforeBinding(string json, bool unicode = false)
+    [InlineData("systemic", """{"tenantId":"system","TenantId":"systemic"}""", "invalid-request", false)]
+    [InlineData("systemic", """{"tenantId":"system","tenant\u0049d":"systemic"}""", "invalid-request", false)]
+    [InlineData("systemic", """{"\ud800":"ignored","tenantId":"systemic"}""", "invalid-request", false)]
+    [InlineData("systemic", """{"tenantId":"system","TenantId":"systemic"}""", "invalid-request", true)]
+    [InlineData("system", """{}""", "tenant-id-reserved", false)]
+    [InlineData("system", """{"tenantId":"system","TenantId":"system"}""", "tenant-id-reserved", false)]
+    public async Task ProvisioningRejectsAmbiguousBodyBeforeBinding(string routeId, string json, string expectedCode, bool unicode = false)
     {
         ArgumentNullException.ThrowIfNull(json);
         var authority = Substitute.For<IRouteCatalogAuthority>();
         var context = CreateContext(RestTenantSource.Platform, "valid");
         context.ActionDescriptor.EndpointMetadata = [new RouteCatalogEndpointAttribute(
             typeof(Hexalith.Tenants.Contracts.Commands.CreateTenant), "command") { TenantSource = RestTenantSource.Platform }];
+        context.RouteData.Values["tenantId"] = routeId;
         Encoding encoding = unicode ? Encoding.Unicode : Encoding.UTF8;
         context.HttpContext.Request.ContentType = "application/json; charset=" + encoding.WebName;
         using var input = new MemoryStream(encoding.GetBytes(json));
         context.HttpContext.Request.Body = input;
+        var filter = new GeneratedRouteCatalogFilter(authority);
         var resource = new ResourceExecutingContext(context, [], []);
-        await new GeneratedRouteCatalogFilter(authority).OnResourceExecutionAsync(resource,
+        await filter.OnResourceExecutionAsync(resource, () => Task.FromResult(new ResourceExecutedContext(context, [])));
+        resource.Result.ShouldBeNull();
+        await filter.OnActionExecutionAsync(context,
             () => throw new InvalidOperationException("The generated action must not run."));
-        resource.Result.ShouldBeOfType<BadRequestObjectResult>().Value.ShouldBeOfType<ValidationProblemDetails>()
-            .Extensions["code"].ShouldBe("invalid-request");
+        context.Result.ShouldBeOfType<BadRequestObjectResult>().Value.ShouldBeOfType<ValidationProblemDetails>()
+            .Extensions["code"].ShouldBe(expectedCode);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    /// <summary>Scope and grant checks precede body-shape inspection on generated provisioning routes.</summary>
+    [Theory]
+    [InlineData("reserved-grant", """{}""", 403)]
+    [InlineData("reserved-grant", """{"tenantId":"acme","TenantId":"acme"}""", 403)]
+    [InlineData("missing", """{}""", 400)]
+    public async Task ProvisioningChecksScopeBeforeBodyShape(string scenario, string json, int expectedStatus)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        var context = CreateContext(RestTenantSource.Platform, scenario);
+        context.ActionDescriptor.EndpointMetadata = [new RouteCatalogEndpointAttribute(
+            typeof(Hexalith.Tenants.Contracts.Commands.CreateTenant), "command") { TenantSource = RestTenantSource.Platform }];
+        context.RouteData.Values["tenantId"] = "acme";
+        context.HttpContext.Request.ContentType = "application/json; charset=utf-8";
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        context.HttpContext.Request.Body = input;
+        var filter = new GeneratedRouteCatalogFilter(authority);
+        var resource = new ResourceExecutingContext(context, [], []);
+        await filter.OnResourceExecutionAsync(resource, () => Task.FromResult(new ResourceExecutedContext(context, [])));
+        resource.Result.ShouldBeNull();
+        await filter.OnActionExecutionAsync(context,
+            () => throw new InvalidOperationException("The generated action must not run."));
+        ObjectResult result = context.Result.ShouldBeOfType<ObjectResult>();
+        result.StatusCode.ShouldBe(expectedStatus);
+        result.Value.ShouldBeOfType<ProblemDetails>().Status.ShouldBe(expectedStatus);
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    /// <summary>Route catalog filter registration runs before ApiController ModelStateInvalidFilter.</summary>
+    [Fact]
+    public void RouteCatalogFilterRegistersBeforeModelStateInvalidFilter()
+    {
+        var services = new ServiceCollection();
+        var config = new ConfigurationBuilder().Build();
+        services.AddEventStoreRouteCatalog(config);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        MvcOptions mvc = provider.GetRequiredService<IOptions<MvcOptions>>().Value;
+        ServiceFilterAttribute filter = mvc.Filters.OfType<ServiceFilterAttribute>()
+            .Single(f => f.ServiceType == typeof(GeneratedRouteCatalogFilter));
+        filter.Order.ShouldBeLessThan(-2000);
+    }
+
+    /// <summary>Incomplete CreateTenant payloads with a reserved tenant ID still return tenant-id-reserved when model binding fails.</summary>
+    [Theory]
+    [InlineData("system", """{"tenantId":"system"}""")]
+    [InlineData("system-1", """{"tenantId":"system"}""")]
+    public async Task ProvisioningRejectsReservedTargetEvenWithoutBoundBody(string routeId, string json)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        var context = CreateContext(RestTenantSource.Platform, "valid");
+        context.ActionDescriptor.EndpointMetadata = [new RouteCatalogEndpointAttribute(
+            typeof(Hexalith.Tenants.Contracts.Commands.CreateTenant), "command") { TenantSource = RestTenantSource.Platform }];
+        context.RouteData.Values["tenantId"] = routeId;
+        context.ModelState.AddModelError("Name", "The Name field is required.");
+        context.HttpContext.Request.ContentType = "application/json; charset=utf-8";
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        context.HttpContext.Request.Body = input;
+        var filter = new GeneratedRouteCatalogFilter(authority);
+        var resource = new ResourceExecutingContext(context, [], []);
+        await filter.OnResourceExecutionAsync(resource, () => Task.FromResult(new ResourceExecutedContext(context, [])));
+        await filter.OnActionExecutionAsync(context,
+            () => throw new InvalidOperationException("The generated action must not run."));
+        context.Result.ShouldBeOfType<BadRequestObjectResult>().Value.ShouldBeOfType<ValidationProblemDetails>()
+            .Extensions["code"].ShouldBe("tenant-id-reserved");
         authority.ReceivedCalls().ShouldBeEmpty();
     }
 

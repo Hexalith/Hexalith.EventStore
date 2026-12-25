@@ -90,6 +90,9 @@ public sealed class PlatformScopeGrantPreflightTests
     [InlineData("CreateTenant", "system", """{"tenantId":"system"}""", "tenant-id-reserved")]
     [InlineData("create-tenant", "SYSTEM", """{"TenantId":"SYSTEM"}""", "tenant-id-reserved")]
     [InlineData("Hexalith.Tenants.Contracts.Commands.CreateTenant, Hexalith.Tenants.Contracts", "SyStEm", "{}", "tenant-id-reserved")]
+    [InlineData("CreateSyntheticTenant", "system", """{"tenantId":"system"}""", "tenant-id-reserved")]
+    [InlineData("create-synthetic-tenant", "SYSTEM", """{"TenantId":"SYSTEM"}""", "tenant-id-reserved")]
+    [InlineData("Hexalith.Tenants.Contracts.Commands.CreateSyntheticTenant, Hexalith.Tenants.Contracts", "SyStEm", "{}", "tenant-id-reserved")]
     [InlineData("CreateTenant", "systemic", """{"tenantId":"system"}""", "tenant-id-reserved")]
     [InlineData("CreateTenant", "systemic", """{"tenantId":"system","TenantId":"systemic"}""", "invalid-request")]
     public async Task ProvisioningRejectsBeforeCatalog(string type, string target, string json, string code)

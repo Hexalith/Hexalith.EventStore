@@ -317,19 +317,23 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
 
     /// <summary>Returns a single safe field error only for unambiguous reserved identifiers.</summary>
     [Theory]
-    [InlineData("""{"tenantId":"system","name":"Example"}""", 400)]
-    [InlineData("""{"TenantId":"SyStEm","name":"Example"}""", 400)]
-    [InlineData("""{"tenant\u0049d":"s\u0079stem","name":"Example"}""", 400)]
-    [InlineData("""{"tenantId":"system","TenantId":"systemic","name":"Example"}""", 403)]
-    [InlineData("""{"tenantId":"systemic","tenant\u0049d":"system","name":"Example"}""", 403)]
-    [InlineData("""{"tenantId":"system ","name":"Example"}""", 403)]
-    [InlineData("""{"tenantId":"system\n","name":"Example"}""", 403)]
-    [InlineData("""{"tenantId":"systеm","name":"Example"}""", 403)]
-    [InlineData("""{"tenantId":"%73ystem","name":"Example"}""", 403)]
-    public async Task ProvisioningRefusalPrecedesSubmission(string body, int expected)
+    [InlineData("""{"tenantId":"system","name":"Example"}""", 400, false)]
+    [InlineData("""{"TenantId":"SyStEm","name":"Example"}""", 400, false)]
+    [InlineData("""{"tenant\u0049d":"s\u0079stem","name":"Example"}""", 400, false)]
+    [InlineData("""{"tenantId":"system","name":"Example"}""", 400, true)]
+    [InlineData("""{"TenantId":"SyStEm","name":"Example"}""", 400, true)]
+    [InlineData("""{"tenantId":"system","TenantId":"systemic","name":"Example"}""", 403, false)]
+    [InlineData("""{"tenantId":"system","TenantId":"systemic","name":"Example"}""", 403, true)]
+    [InlineData("""{"tenantId":"systemic","tenant\u0049d":"system","name":"Example"}""", 403, false)]
+    [InlineData("""{"tenantId":"system ","name":"Example"}""", 403, false)]
+    [InlineData("""{"tenantId":"system\n","name":"Example"}""", 403, false)]
+    [InlineData("""{"tenantId":"systеm","name":"Example"}""", 403, false)]
+    [InlineData("""{"tenantId":"%73ystem","name":"Example"}""", 403, false)]
+    public async Task ProvisioningRefusalPrecedesSubmission(string body, int expected, bool unicode)
     {
         SetClaims(new Claim("global_admin", "true", ClaimValueTypes.Boolean));
-        using var content = new StringContent(body, Encoding.UTF8, "application/json");
+        Encoding encoding = unicode ? Encoding.Unicode : Encoding.UTF8;
+        using var content = new StringContent(body, encoding, "application/json");
         using var response = await _client.PostAsync("/api/v1/admin/tenants", content);
 
         ((int)response.StatusCode).ShouldBe(expected);
@@ -343,6 +347,24 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
             problem.RootElement.GetProperty("errors").GetProperty("tenantId")[0].GetString()
                 .ShouldBe("This tenant ID cannot be used.");
         }
+    }
+
+    /// <summary>Admits valid UTF-16LE neighbor provisioning requests with canonicalized tenant IDs.</summary>
+    [Fact]
+    public async Task ProvisioningAdmitsValidUtf16Neighbor()
+    {
+        ITenantCommandService tenantCommandService = _host.GetService<ITenantCommandService>();
+        _ = tenantCommandService
+            .CreateTenantAsync(Arg.Any<CreateTenantRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(true, "op-utf16", "Accepted.", null));
+        SetClaims(new Claim("global_admin", "true", ClaimValueTypes.Boolean));
+        using var content = new StringContent("""{"tenantId":"System-1","name":"Example"}""", Encoding.Unicode, "application/json");
+        using var response = await _client.PostAsync("/api/v1/admin/tenants", content);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        _ = await tenantCommandService.Received(1).CreateTenantAsync(
+            Arg.Is<CreateTenantRequest>(r => r.TenantId == "system-1" && r.Name == "Example"),
+            Arg.Any<CancellationToken>());
     }
 
     private void SetClaims(params Claim[] claims) =>

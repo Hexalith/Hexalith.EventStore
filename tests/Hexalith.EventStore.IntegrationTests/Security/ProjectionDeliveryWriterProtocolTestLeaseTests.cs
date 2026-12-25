@@ -84,11 +84,14 @@ public sealed class ProjectionDeliveryWriterProtocolTestLeaseTests(PrivateAuthen
         (await database.LockTakeAsync(lockKey, owner, TimeSpan.FromMinutes(1))).ShouldBeTrue();
         var lease = new ProjectionDeliveryWriterProtocolTestLease(RedisEndpoint);
         try {
-            using var client = new HttpClient(new WriterProtocolTestCutoverHandler(database, "0123456789abcdef0123456789abcdef01234567", HttpStatusCode.Unauthorized)) {
+            using var handler = new WriterProtocolTestCutoverHandler(database, "0123456789abcdef0123456789abcdef01234567");
+            using var client = new HttpClient(handler) {
                 BaseAddress = new Uri("https://eventstore.test"),
             };
-            await Should.ThrowAsync<InvalidOperationException>(() => lease.ActivateAsync(client,
+            InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() => lease.ActivateAsync(client,
                 "admin-token", "0123456789abcdef0123456789abcdef01234567", "test-backup", TestContext.Current.CancellationToken));
+            exception.Message.ShouldContain("Another topology owns");
+            handler.RequestCount.ShouldBe(0);
             await lease.RestoreAsync();
             (await database.HashGetAsync(MarkerKey, "data")).ToString().ShouldBe("foreign-marker");
             (await database.StringGetAsync(lockKey)).ToString().ShouldBe(owner);

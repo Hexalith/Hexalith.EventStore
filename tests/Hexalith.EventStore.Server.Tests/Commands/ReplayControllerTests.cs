@@ -30,11 +30,13 @@ public class ReplayControllerTests {
     private readonly IMediator _mediator = Substitute.For<IMediator>();
 
     /// <summary>A failed archive cannot bypass the managed creation guard on replay.</summary>
-    [Fact]
-    public async Task ReservedCreationArchiveCannotBeSubmittedAgain()
+    [Theory]
+    [InlineData("CreateTenant")]
+    [InlineData("create-synthetic-tenant")]
+    public async Task ReservedCreationArchiveCannotBeSubmittedAgain(string commandType)
     {
-        const string id = "archived-create";
-        var archive = new ArchivedCommand("tenant-a", "tenants", "SYSTEM", "CreateTenant",
+        string id = "archived-create-" + commandType;
+        var archive = new ArchivedCommand("tenant-a", "tenants", "SYSTEM", commandType,
             """{"tenantId":"SYSTEM"}"""u8.ToArray(), null, DateTimeOffset.UtcNow);
         await _archiveStore.WriteCommandAsync("tenant-a", id, archive, CancellationToken.None);
         await _statusStore.WriteStatusAsync("tenant-a", id,

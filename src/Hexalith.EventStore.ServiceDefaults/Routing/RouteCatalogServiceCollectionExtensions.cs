@@ -85,7 +85,8 @@ public static class RouteCatalogServiceCollectionExtensions
         });
         services.TryAddSingleton<RouteCatalogInvocationScope>();
         services.TryAddScoped<GeneratedRouteCatalogFilter>();
-        services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(mvc => mvc.Filters.AddService<GeneratedRouteCatalogFilter>());
+        // Run before ApiController's ModelStateInvalidFilter (Order = -2000) so scope and reserved-tenant preflight take precedence.
+        services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(mvc => mvc.Filters.AddService<GeneratedRouteCatalogFilter>(-2001));
         services.AddAuthentication()
             .AddEventStoreSidecarChannelScheme()
             .AddEventStoreWorkloadScheme(RouteCatalogEndpointExtensions.WorkloadScheme, "Authentication:RouteCatalogWorkload");

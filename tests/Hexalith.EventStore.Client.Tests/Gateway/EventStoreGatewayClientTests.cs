@@ -17,15 +17,18 @@ namespace Hexalith.EventStore.Client.Tests.Gateway;
 public class EventStoreGatewayClientTests {
     /// <summary>Refuses reserved managed targets before any gateway transport or workload assertion.</summary>
     [Theory]
-    [InlineData("human", "system")]
-    [InlineData("workload", "SYSTEM")]
-    [InlineData("bound", "SyStEm")]
-    public async Task ProvisioningFailsLocally(string transport, string id)
+    [InlineData("human", "system", "CreateTenant")]
+    [InlineData("workload", "SYSTEM", "CreateTenant")]
+    [InlineData("bound", "SyStEm", "CreateTenant")]
+    [InlineData("human", "system", "create-synthetic-tenant")]
+    [InlineData("workload", "SYSTEM", "CreateSyntheticTenant")]
+    [InlineData("bound", "SyStEm", "create-synthetic-tenant")]
+    public async Task ProvisioningFailsLocally(string transport, string id, string commandType)
     {
         using HttpClient http = CreateClient(_ => throw new InvalidOperationException("Unexpected transport."));
         var client = new EventStoreGatewayClient(http, Options.Create(new EventStoreGatewayClientOptions()));
         var request = new SubmitCommandRequest("example", "platform:tenants", "tenants", id,
-            "CreateTenant", JsonSerializer.SerializeToElement(new { TenantId = id }));
+            commandType, JsonSerializer.SerializeToElement(new { TenantId = id }));
         var failure = await Should.ThrowAsync<EventStoreGatewayException>(() => transport switch
         {
             "workload" => client.SubmitWorkloadCommandAsync(request),

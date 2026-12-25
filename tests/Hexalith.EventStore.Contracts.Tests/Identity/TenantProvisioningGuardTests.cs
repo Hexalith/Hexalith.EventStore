@@ -42,14 +42,19 @@ public sealed class TenantProvisioningGuardTests
 
     /// <summary>Preserves the owner aggregate grammar and rejects ambiguous or undecodable payloads.</summary>
     [Theory]
-    [InlineData("team.blue", """{"tenantId":"team.blue"}""", null)]
-    [InlineData("sales_eu", """{"TenantId":"sales_eu"}""", null)]
-    [InlineData("Acme", """{"tenantId":"acme"}""", "invalid-request")]
-    [InlineData("acme", """{"tenantId":"\ud800"}""", "invalid-request")]
-    [InlineData("acme", """{"\ud800":"a","tenantId":"acme"}""", "invalid-request")]
-    public void ManagedAddressMustMatchExactPayload(string address, string body, string? code)
+    [InlineData("CreateTenant", "team.blue", """{"tenantId":"team.blue"}""", null)]
+    [InlineData("CreateTenant", "sales_eu", """{"TenantId":"sales_eu"}""", null)]
+    [InlineData("CreateTenant", "Acme", """{"tenantId":"acme"}""", "invalid-request")]
+    [InlineData("CreateTenant", "acme", """{"tenantId":"\ud800"}""", "invalid-request")]
+    [InlineData("CreateTenant", "acme", """{"\ud800":"a","tenantId":"acme"}""", "invalid-request")]
+    [InlineData("create-synthetic-tenant", "system", """{"tenantId":"system"}""", "tenant-id-reserved")]
+    [InlineData("CreateSyntheticTenant", "SYSTEM", """{"TenantId":"SYSTEM"}""", "tenant-id-reserved")]
+    [InlineData("Hexalith.Tenants.Contracts.Commands.CreateSyntheticTenant, Hexalith.Tenants.Contracts", "SyStEm", """{"tenantId":"SyStEm"}""", "tenant-id-reserved")]
+    [InlineData("create-synthetic-tenant", "system-1", """{"tenantId":"system-1"}""", null)]
+    [InlineData("CreateSyntheticTenant", "systemic", """{"tenantId":"systemic"}""", null)]
+    public void ManagedAddressMustMatchExactPayload(string commandType, string address, string body, string? code)
     {
-        var request = new SubmitCommandRequest("example", "platform:tenants", "tenants", address, "CreateTenant",
+        var request = new SubmitCommandRequest("example", "platform:tenants", "tenants", address, commandType,
             JsonSerializer.Deserialize<JsonElement>(body));
         TenantProvisioningGuard.ValidateCommand(request).ShouldBe(code);
     }

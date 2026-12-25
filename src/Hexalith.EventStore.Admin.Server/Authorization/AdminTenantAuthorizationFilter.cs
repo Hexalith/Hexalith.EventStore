@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
@@ -13,6 +14,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
+using Microsoft.Net.Http.Headers;
 
 namespace Hexalith.EventStore.Admin.Server.Authorization;
 
@@ -128,7 +130,12 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
         request.Body.Position = 0;
         try
         {
-            using JsonDocument document = await JsonDocument.ParseAsync(request.Body, cancellationToken: request.HttpContext.RequestAborted)
+            // MVC accepts both UTF-8 and UTF-16LE. Inspect the decoded names without replacing the binder's stream.
+            using Stream? utf8 = MediaTypeHeaderValue.TryParse(request.ContentType, out MediaTypeHeaderValue? type)
+                && type.Encoding?.CodePage == Encoding.Unicode.CodePage
+                ? Encoding.CreateTranscodingStream(request.Body, Encoding.Unicode, Encoding.UTF8, leaveOpen: true)
+                : null;
+            using JsonDocument document = await JsonDocument.ParseAsync(utf8 ?? request.Body, cancellationToken: request.HttpContext.RequestAborted)
                 .ConfigureAwait(false);
             JsonElement value = document.RootElement;
             if (action.MethodInfo.Name == nameof(AdminBackupsController.SubmitCryptoShreddingWorkflow)
