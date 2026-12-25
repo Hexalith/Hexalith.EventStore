@@ -147,6 +147,19 @@ window.hexalithAdmin = {
         }
     },
 
+    // Fluent's focused input is in a shadow root and cannot resolve the host's aria-describedby ID.
+    setInputError: function (elementId, error) {
+        const input = document.getElementById(elementId)?.shadowRoot?.querySelector("input");
+        if (!input) return;
+        if (error) {
+            input.setAttribute("aria-invalid", "true");
+            input.setAttribute("aria-description", error);
+        } else {
+            input.removeAttribute("aria-invalid");
+            input.removeAttribute("aria-description");
+        }
+    },
+
     // Theme color-scheme helpers for v5 migration
     // Sets data-theme attribute (triggers project CSS custom property recalc via [data-theme] selectors)
     // AND color-scheme property (triggers FluentUI v5 web component repaint).

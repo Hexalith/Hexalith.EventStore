@@ -11,9 +11,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 using NSubstitute;
@@ -248,6 +250,38 @@ public sealed class GeneratedCatalogScopePreflightTests
             () => throw new InvalidOperationException("The generated action must not run."));
         context.Result.ShouldBeOfType<BadRequestObjectResult>().Value.ShouldBeOfType<ValidationProblemDetails>()
             .Extensions["code"].ShouldBe("tenant-id-reserved");
+        authority.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    /// <summary>Invalid models keep the host's validation response even when the catalog is unavailable.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvalidModelPreservesMvcResponseBeforeCatalogAcquisition(bool provisioning)
+    {
+        var authority = Substitute.For<IRouteCatalogAuthority>();
+        authority.AcquireAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromException<RouteCatalogDispatchLease>(new RouteCatalogUnavailableException("Unavailable")));
+        var context = CreateContext(provisioning ? RestTenantSource.Platform : RestTenantSource.Route, "valid");
+        using var input = new MemoryStream("""{"tenantId":"system-1"}"""u8.ToArray());
+        if (provisioning)
+        {
+            context.ActionDescriptor.EndpointMetadata = [new RouteCatalogEndpointAttribute(
+                typeof(Hexalith.Tenants.Contracts.Commands.CreateTenant), "command") { TenantSource = RestTenantSource.Platform }];
+            context.RouteData.Values["tenantId"] = "system-1";
+            context.HttpContext.Request.ContentType = "application/json";
+            context.HttpContext.Request.Body = input;
+        }
+
+        context.ModelState.AddModelError("Name", "The Name field is required.");
+        var refusal = new BadRequestObjectResult(new ValidationProblemDetails(context.ModelState));
+        context.Filters.Add(new ModelStateInvalidFilter(
+            new ApiBehaviorOptions { InvalidModelStateResponseFactory = _ => refusal }, NullLogger.Instance));
+
+        await new GeneratedRouteCatalogFilter(authority).OnActionExecutionAsync(context,
+            () => throw new InvalidOperationException("The generated action must not run."));
+
+        context.Result.ShouldBeSameAs(refusal);
         authority.ReceivedCalls().ShouldBeEmpty();
     }
 

@@ -3,7 +3,9 @@ title: "Reserved System Tenant Provisioning Guard"
 ticket: 10
 status: built
 interactive: false
-review: "high"
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_model: "session model"
 baseline_revision: "17e7a970f1768c7d8d3765ad693722419127ff46"
 ---
@@ -143,3 +145,43 @@ Level: `medium` | Mode: `change` (`sharded`, 16 clusters, `7bfef891e..7642e92e5`
 #### Rejected
 
 None.
+
+## Review Triage Log
+
+### 2026-12-25 quick review
+
+The baseline diff includes the separate workload retry and concurrent, uncommitted realm admission work. See the [five deferred findings](../../../deferred-work-5-10.md). The patch and checks below use the provisioning implementation at `3678848dcc226053f0bf27465cb0466167d3abcc` as their base.
+
+| Finding | Verdict | Route and evidence |
+| --- | --- | --- |
+| AC4 · generated MVC response | medium | Patch. The order of the catalog filter puts acquisition before MVC can report a missing name. Preserve the configured validation response after scope and managed ID checks. |
+| AC6 · focused textbox | medium | Patch. The Chromium test checks only the host. Fluent renders a separate shadow input and its template does not forward these validation attributes. Check the focused control and correction. |
+| AC3 · durable evidence | medium | Patch. The live test exercises the Admin receiver and direct gateway with persisted snapshots. Extend the hosted bootstrap check to the generated API. SignalR, broker and deployment consumers are downstream of dispatch and are not independently observed. |
+| AC7 · scope of evidence | medium | Patch the generated positive control with the same hosted check. Reject the broader coverage claim for the other changes. The pinned owner contracts have no run lifecycle command and workload retry belongs to separate work. |
+| Run lifecycle stream range | high | Defer. The uncommitted realm reader requests the exclusive lower bound 1 and expects events 1 and 2. The source increments before its first read. |
+| Realm projection | high | Defer. The concurrent registration creates a projection with position −1. Configured human admission requires a current grant and no producer in the reviewed host calls Rebuild or Apply. |
+| Workload successor recovery | high | Defer. The retry checks the predecessor sequence before loading the pipeline on a receipt miss. The successor event batch advances that sequence before terminal receipt persistence. |
+| Workload refusal effects | medium | Defer. SubmitCommandHandler calls EnsureAsync before routing. The activation ledger advances even if the actor subsequently refuses a mismatched predecessor. |
+| Workload type layout | low | Defer. WorkloadRetryOutcome and UnavailableResult share their source files with other types in the separate workload change. |
+
+## Verification
+
+### 2026-12-25 review fixes
+
+Verified the story patch against `3678848dcc226053f0bf27465cb0466167d3abcc` in disposable copies. The six changed source and test files matched between Debug and Release. Concurrent realm admission changes in the shared checkout, including other edits in `GeneratedRouteCatalogFilter.cs`, are outside these results. The local verification commands, per-run counts, source hashes and isolated patch are in `artifacts/story-5-10-review-1225/` (`verification.txt`, `reviewed-sources.sha256`, `story-5-10-review.patch`).
+
+- AC4. Both new cases failed before the patch. The generated filter now invokes the host's MVC validation filter for invalid models after checking scope and reserved IDs, before acquiring the catalog. The four focused server classes passed 120/120 in each configuration. Five additional MVC and catalog classes passed 94/94 in Debug.
+- AC6. Chromium reported an empty accessible description on the focused input before the patch. The Fluent shadow input now receives the same validation message and invalid state as the host. Chromium verified error announcement metadata, focus, disabled confirmation and correction in both configurations. The Admin page and client passed 88/88 in Debug.
+- AC3 and AC7. Two independent Debug runs of `TenantBootstrapHealthTests` passed. The generated Tenants endpoint returned HTTP 400 with `tenant-id-reserved` on `tenantId` for `system` and `SyStEm`. Both refusals preserved all keys and value digests in the private Redis actor, operational and Tenants databases. The same endpoint returned HTTP 202 for `system-1` and the first event appeared in the previously empty stream. The Admin and direct gateway sidecar test passed in both configurations. Admission and isolation passed 16/16 in Debug.
+
+Ran `dotnet build Hexalith.EventStore.slnx -c Release -m:4 -p:UseSharedCompilation=false` with zero warnings and errors. The following Release results use `dotnet tests/<project>/bin/Release/net11.0/<project>.dll` with the class selections recorded in the local log.
+
+| Release selection | Passed | Failed | Declared skips |
+| --- | ---: | ---: | ---: |
+| Admin abstractions, CLI, MCP, server host and server | 2456 | 0 | 21 |
+| Admin UI and browser suites | 1363 | 0 | 2 |
+| Service defaults and REST generator suites | 565 | 0 | 0 |
+| Contracts guard, gateway client, sample controllers and domain service selections | 248 | 0 | 0 |
+| Focused server and live sidecar | 121 | 0 | 0 |
+
+The table counts the browser provisioning case once. The wider test inventory and independent downstream consumers were not all exercised. Hosted CI and maintainer approval for this patch remain outstanding.

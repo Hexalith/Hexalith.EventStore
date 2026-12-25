@@ -130,6 +130,14 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
             }
         }
 
+        // Scope and reserved IDs take precedence. Leave other binding errors to the
+        // host's configured ApiController response before acquiring a catalog lease.
+        if (!context.ModelState.IsValid && context.Filters.OfType<ModelStateInvalidFilter>().FirstOrDefault() is { } validation)
+        {
+            validation.OnActionExecuting(context);
+            return;
+        }
+
         RouteCatalogDispatchLease? lease = null;
         try
         {

@@ -14,6 +14,7 @@
 @inject INotificationService ToastService
 @inject IStringLocalizer<AdminResources> Text
 @inject InitiatorFocusService FocusService
+@inject IJSRuntime JSRuntime
 
 <PageTitle>Tenants - Event Store Admin</PageTitle>
 
@@ -516,6 +517,7 @@
     private TenantUser? _changeRoleTarget;
     private string _changeRoleNewRole = "TenantReader";
     private string? _initiatorId;
+    private string? _renderedTenantIdError;
 
     private bool _isAnyDialogOpen =>
         _showCreateDialog || _showDisableDialog || _showEnableDialog
@@ -537,6 +539,24 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        string? error = _showCreateDialog ? TenantIdError : null;
+        if (_renderedTenantIdError != error)
+        {
+            _renderedTenantIdError = error;
+            if (_showCreateDialog)
+            {
+                try
+                {
+                    await JSRuntime.InvokeVoidAsync("hexalithAdmin.setInputError", "tenant-create-id", error);
+                }
+                catch (JSDisconnectedException)
+                {
+                    // Retry the association if the dialog renders again after reconnecting.
+                    _renderedTenantIdError = null;
+                }
+            }
+        }
+
         if (_pendingShowCreate && _createDialog is not null)
         {
             await _createDialog.ShowAsync().ConfigureAwait(false);

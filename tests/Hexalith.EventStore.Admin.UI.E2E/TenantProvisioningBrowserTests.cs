@@ -32,11 +32,15 @@ public sealed class TenantProvisioningBrowserTests(PlaywrightFixture fixture)
                 await Assertions.Expect(field).ToHaveAttributeAsync("aria-invalid", "true");
                 await Assertions.Expect(field).ToHaveAttributeAsync("aria-describedby", "tenant-create-id-error");
                 await Assertions.Expect(input).ToBeFocusedAsync();
+                await Assertions.Expect(input).ToHaveAccessibleDescriptionAsync("This tenant ID cannot be used.");
+                await Assertions.Expect(input).ToHaveAttributeAsync("aria-invalid", "true");
                 await Assertions.Expect(confirm).ToHaveAttributeAsync("disabled", new System.Text.RegularExpressions.Regex(".*"));
             }
 
             await input.FillAsync("system-1");
             await Assertions.Expect(dialog.Locator("#tenant-create-id-error")).ToHaveCountAsync(0);
+            await Assertions.Expect(input).ToHaveAccessibleDescriptionAsync("");
+            await Assertions.Expect(input).Not.ToHaveAttributeAsync("aria-invalid", "true");
             await Assertions.Expect(confirm).Not.ToHaveAttributeAsync("disabled", new System.Text.RegularExpressions.Regex(".*"));
             await input.PressAsync("Tab");
             await Assertions.Expect(input).Not.ToBeFocusedAsync();

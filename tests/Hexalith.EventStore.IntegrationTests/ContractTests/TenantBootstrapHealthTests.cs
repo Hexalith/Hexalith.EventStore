@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 using Aspire.Hosting;
@@ -11,6 +12,8 @@ using Hexalith.EventStore.IntegrationTests.Fixtures;
 using Hexalith.EventStore.IntegrationTests.Helpers;
 using Hexalith.EventStore.IntegrationTests.Security;
 using Shouldly;
+using StackExchange.Redis;
+using CommandStatus = Hexalith.EventStore.Contracts.Commands.CommandStatus;
 
 namespace Hexalith.EventStore.IntegrationTests.ContractTests;
 
@@ -51,10 +54,66 @@ public class TenantBootstrapHealthTests
             using HttpClient tenantsApi = infrastructure.CreateClient(app.GetEndpoint("tenants-api", "https"));
             var (messageId, correlationId) = await ReadBootstrapAttemptAsync(receipt, administrator, infrastructure, startup.Token);
             await VerifyBootstrapAsync(messageId, correlationId, administrator, eventStore, tenantsApi, testCancellation);
+            using HttpClient provisioning = infrastructure.CreateClient(app.GetEndpoint("tenants-api", "https"));
+            await VerifyGeneratedProvisioningAsync(provisioning, administrator, infrastructure.RedisEndpoint, testCancellation);
         }
         finally
         {
             await lease.RestoreAsync();
+        }
+    }
+
+    private static async Task VerifyGeneratedProvisioningAsync(HttpClient client, string administrator,
+        string redisEndpoint, CancellationToken testCancellation)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testCancellation);
+        deadline.CancelAfter(s_observationWindow);
+        CancellationToken ct = deadline.Token;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestJwtTokenGenerator.GenerateToken(
+            subject: administrator, surface: "ui", permissions: ["tenants:create"], useCanonicalGrants: true, globalAdministrator: true));
+        client.DefaultRequestHeaders.Add("X-Hexalith-Scope", "platform:tenants");
+        using var redis = await ConnectionMultiplexer.ConnectAsync(redisEndpoint);
+        IServer server = redis.GetServer(redis.GetEndPoints().Single());
+
+        async Task<string[]> SnapshotAsync()
+        {
+            // Compare actor, operational and Tenants read-model stores without printing values on failure.
+            var entries = new List<string>();
+            foreach (int database in new[] { 0, 1, 2 })
+            {
+                await foreach (RedisKey key in server.KeysAsync(database).WithCancellation(ct))
+                {
+                    byte[] data = (await redis.GetDatabase(database).KeyDumpAsync(key)).ShouldNotBeNull();
+                    entries.Add($"{database}:{key}:{Convert.ToHexString(SHA256.HashData(data))}");
+                }
+            }
+
+            return entries.Order(StringComparer.Ordinal).ToArray();
+        }
+
+        Task<HttpResponseMessage> CreateAsync(string id) => client.PostAsJsonAsync(
+            $"/api/tenants/{id}", new { tenantId = id, name = "Example", description = "Provisioning check" }, ct);
+
+        string[] before = await SnapshotAsync();
+        before.ShouldContain(entry => entry.Contains("global-administrators", StringComparison.Ordinal));
+        foreach (string id in new[] { "system", "SyStEm" })
+        {
+            using HttpResponseMessage refused = await CreateAsync(id);
+            refused.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            JsonElement problem = await refused.Content.ReadFromJsonAsync<JsonElement>(ct);
+            problem.GetProperty("code").GetString().ShouldBe("tenant-id-reserved");
+            problem.GetProperty("errors").GetProperty("tenantId")[0].GetString().ShouldBe("This tenant ID cannot be used.");
+            (await SnapshotAsync()).ShouldBe(before);
+        }
+
+        const string eventKey = "eventstore||AggregateActor||system:tenants:system-1||system:tenants:system-1:events:1";
+        IDatabase actors = redis.GetDatabase(0);
+        (await actors.KeyExistsAsync(eventKey)).ShouldBeFalse();
+        using HttpResponseMessage accepted = await CreateAsync("system-1");
+        accepted.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        while (!await actors.KeyExistsAsync(eventKey))
+        {
+            await Task.Delay(s_pollInterval, ct);
         }
     }
 
