@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 
 using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
@@ -17,16 +18,16 @@ public sealed class JwtTrustedEffectDelegationVerifier(IOptionsMonitor<JwtBearer
     : ITrustedEffectDelegationVerifier
 {
     /// <summary>Gets the required delegation audience.</summary>
-    public const string Audience = "eventstore-gateway";
+    public const string Audience = JwtBearerAuthenticationContract.EffectAudience;
 
     /// <summary>Gets the maximum accepted delegation token size in bytes.</summary>
     public const int MaximumTokenSizeInBytes = 16_384;
 
     /// <summary>Gets the maximum accepted delegation lifetime, measured as <c>exp</c> minus <c>iat</c>.</summary>
-    public static readonly TimeSpan MaximumLifetime = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan MaximumLifetime = JwtBearerAuthenticationContract.EffectLifetime;
 
     /// <summary>Gets the symmetric clock skew applied to <c>exp</c> and <c>iat</c>.</summary>
-    public static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan ClockSkew = JwtBearerAuthenticationContract.EffectSkew;
 
     /// <inheritdoc/>
     public async Task VerifyAsync(
@@ -61,6 +62,7 @@ public sealed class JwtTrustedEffectDelegationVerifier(IOptionsMonitor<JwtBearer
         if (!(jwt.Header.Alg.StartsWith("RS", StringComparison.Ordinal)
                 || jwt.Header.Alg.StartsWith("PS", StringComparison.Ordinal)
                 || jwt.Header.Alg.StartsWith("ES", StringComparison.Ordinal))
+            || principal.Claims.Any(static claim => JwtBearerAuthenticationContract.IsHumanGrant(claim.Type))
             || !jwt.Payload.ContainsKey("iat")
             || jwt.Payload.IssuedAt > DateTime.UtcNow.Add(ClockSkew)
             || jwt.ValidTo - jwt.Payload.IssuedAt > MaximumLifetime)
@@ -112,25 +114,8 @@ public sealed class JwtTrustedEffectDelegationVerifier(IOptionsMonitor<JwtBearer
     {
         BaseConfiguration configuration = await options.ConfigurationManager!
             .GetConfigurationAsync(cancellationToken).ConfigureAwait(false);
-        if (configuration.SigningKeys.Count == 0
-            || configuration.SigningKeys.Any(static key => key is SymmetricSecurityKey))
-        {
-            throw new InvalidOperationException("Delegation authority has no safe asymmetric signing keys.");
-        }
-
-        TokenValidationParameters parameters = options.TokenValidationParameters.Clone();
-        parameters.ValidateIssuer = true;
-        parameters.ValidIssuer = configuration.Issuer;
-        parameters.ValidateAudience = true;
-        parameters.ValidAudience = Audience;
-        parameters.ValidAudiences = null;
-        parameters.RequireSignedTokens = true;
-        parameters.RequireExpirationTime = true;
-        parameters.ValidateLifetime = true;
-        parameters.ValidateIssuerSigningKey = true;
-        parameters.IssuerSigningKeys = configuration.SigningKeys;
-        parameters.IssuerSigningKey = null;
-        parameters.ClockSkew = ClockSkew;
+        TokenValidationParameters parameters = JwtBearerAuthenticationContract.CreateResourceValidationParameters(
+            options, configuration, Audience, trustedEffect: true);
 
         var handler = new JwtSecurityTokenHandler
         {

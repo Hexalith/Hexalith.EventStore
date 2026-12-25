@@ -81,7 +81,7 @@ evaluated_universe:
   linked_compile_boundaries:
     - project: src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
       source_pattern: '../Hexalith.EventStore/**/*.cs'
-      observed_linked_count: 147
+      observed_linked_count: 166
       significant_linked_paths:
         - src/Hexalith.EventStore/SignalRHub/SignalRServiceCollectionExtensions.cs
         - src/Hexalith.EventStore/SignalRHub/SignalROptions.cs
@@ -768,7 +768,7 @@ operations:
     guarantees:
       - Opt-in AddStackExchangeRedis only when EventStore:SignalR:BackplaneRedisConnectionString or EVENTSTORE_SIGNALR_REDIS is set
       - Fail-open hints only; zero Dapr fallback; zero production eligibility
-      - Strict package pin Microsoft.AspNetCore.SignalR.StackExchangeRedis 11.0.1 (Builds v6.24.0 candidate)
+      - Strict package pin Microsoft.AspNetCore.SignalR.StackExchangeRedis 11.0.1 refreshed by 2026-12-25 owner decision (single-maintainer-attested)
     dapr_api_or_component: Microsoft.AspNetCore.SignalR.StackExchangeRedis 11.0.1 (accepted-scoped-exception, Development/test only)
     profiles:
       development-apphost: accepted-scoped-exception
@@ -776,7 +776,7 @@ operations:
     disposition: accepted-scoped-exception
     owner: SignalR transport owner (project owner)
     owner_story: 2-13-dapr-notification-distribution-qualification
-    qualification_evidence: Owner decision 2026-10-25 plus 2026-12-06 pin refresh (10.0.13 -> 11.0.0, single-maintainer-attested) recorded in docs/architecture/dapr-infrastructure-exceptions.yaml.
+    qualification_evidence: Owner decision 2026-10-25 plus 2026-12-06 and 2026-12-25 pin changes (10.0.13 -> 11.0.0 -> 11.0.1, single-maintainer-attested) recorded in docs/architecture/dapr-infrastructure-exceptions.yaml.
     review_removal_trigger: Matches docs/architecture/dapr-infrastructure-exceptions.yaml#signalr-replica-distribution.
 
   - row_id: exc-payload-azure-keyvault
@@ -788,7 +788,7 @@ operations:
     provenance: direct-source
     guarantees:
       - Non-packable isolated companion; KeyClient.GetKeyAsync and owned Azure.Core pipeline POSTs to /keys/{name}/{version}/wrapkey and /unwrapkey (API 2025-07-01)
-      - Strict package pins Azure.Core 1.65.1, Azure.Identity 1.21.0, Azure.Security.KeyVault.Keys 4.11.0 (Builds v6.24.0 candidate)
+      - Strict package pins Azure.Core 1.65.1, Azure.Identity 1.21.0, Azure.Security.KeyVault.Keys 4.11.0 (2026-12-25 owner decision)
       - Zero Azure SDK dependencies enter Contracts, PayloadProtection engine, or Server; Azure custody and live conformance remain unproven
     dapr_api_or_component: Azure.Core 1.65.1 + Azure.Identity 1.21.0 + Azure.Security.KeyVault.Keys 4.11.0 (accepted-scoped-exception, deferred/non-packable)
     profiles:
@@ -797,7 +797,7 @@ operations:
     disposition: accepted-scoped-exception
     owner: EventStore payload owner with Architecture, Security, Operations, Release and Test owners
     owner_story: 8-6-azure-key-vault-production-adapter-conformance
-    qualification_evidence: Owner decision 2026-11-03 (preserving historical SHA-256 digests) plus 2026-12-06 Azure.Core pin refresh (1.64.0 -> 1.65.0, single-maintainer-attested); live Azure conformance remains unauthorized.
+    qualification_evidence: Owner decision 2026-11-03 (preserving historical SHA-256 digests) with Azure.Core changes on 2026-12-06 and 2026-12-25 (1.64.0 -> 1.65.0 -> 1.65.1) and Azure.Security.KeyVault.Keys 4.10.2 -> 4.11.0 on 2026-12-25 (single-maintainer-attested). Live Azure conformance remains unauthorized.
     review_removal_trigger: Matches docs/architecture/dapr-infrastructure-exceptions.yaml#payload-production-key-operations.
 
   - row_id: exc-postgresql-append-write-once-trigger
@@ -1122,7 +1122,7 @@ actor_state_matrix:
 evidence_boundaries:
   proven_by_repository_today:
     - Closed 74-project (64 slnx, 14 release packages) Debug/source and Release/package MSBuild evaluation graph
-    - Linked Compile source inputs (Gateway 146 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
+    - Linked Compile source inputs (Gateway 166 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
     - RestApi.Generators emitted-controller transport surface (IEventStoreGatewayClient only)
     - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink 62ebf2f5dee1d18e635d7d32b521728482bdb7f0
     - Complete 20-actor-type and 5-out-of-band actor-state reader/writer handoff matrix plus AppHost-vs-deploy/dapr/ discrepancies

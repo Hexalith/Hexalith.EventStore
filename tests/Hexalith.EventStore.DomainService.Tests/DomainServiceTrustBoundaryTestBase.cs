@@ -183,8 +183,6 @@ public abstract class DomainServiceTrustBoundaryTestBase
         {
             [EventStoreWorkloadAuthenticationDefaults.CallerClaimType] = caller,
             [EventStoreWorkloadAuthenticationDefaults.OperationClaimType] = operations.ToArray(),
-            ["global_admin"] = "true",
-            ["eventstore:tenant"] = "tenant-a",
         };
         foreach (KeyValuePair<string, object> claim in extraClaims ?? new Dictionary<string, object>())
         {

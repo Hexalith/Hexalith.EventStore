@@ -162,11 +162,11 @@ public sealed class DeterministicTopologyDriftTests
     }
 
     /// <summary>
-    /// Verifies the pinned release without waivers and requires the precise, still-unapproved
+    /// Verifies the pinned release and requires the unadjusted comparison to show the precise
     /// difference from the working manifest. Retire this gap when Platform takes the new release.
     /// </summary>
     [Fact]
-    public void PlatformDescriptor_MatchesPinnedRelease_AndReportsOnlyMissingMemoriesRead()
+    public void PlatformDescriptor_ReadOnlyComparison_MatchesSharedBindingsAndBoundsPre57Deltas()
     {
         TopologyProjection repoManifest = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
         TopologyProjection platformDescriptor = PlatformDescriptorTopologyProjector.ProjectPlatformDescriptor();
@@ -204,20 +204,13 @@ public sealed class DeterministicTopologyDriftTests
         current.UnapprovedFindings.ShouldHaveSingleItem().ShouldBe(
             new TopologyDriftFinding("platform-descriptor", key, "aclRule", key, "<missing>"));
 
-        // The released rules plus the one new, deny-by-default rule must reconstruct the owner manifest.
-        var read = new AclRuleTopologyEntry(
-            "eventstore", "manifest-interface", "deny", "manifest-logical", "memories",
-            "deny", "manifest-logical", "manifest-logical", "/api/v1/streams/read/workload", "POST", "allow");
-        read.RuleKey.ShouldBe(key);
-        platformDescriptor.AclRules.ShouldNotContain(rule => rule.RuleKey == key);
-        TopologyProjection candidate = platformDescriptor with { AclRules = [.. platformDescriptor.AclRules, read] };
         IReadOnlyList<BoundedTopologyException> approved = ApprovedTopologyExceptionCatalog.GetPlatformDescriptorVsManifestExceptions();
-        approved.ShouldBeEmpty();
-        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(repoManifest, candidate, approved, rejectPlaceholders: true);
+        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(repoManifest, platformDescriptor, approved, rejectPlaceholders: true);
 
         result.IsMatch.ShouldBeTrue(result.FormatUnapprovedReport());
         result.UnusedExceptions.ShouldBeEmpty(
             $"Stale Platform bounded exceptions detected: {string.Join(", ", result.UnusedExceptions.Select(static e => e.ExceptionId))}");
+        result.MatchedExceptionFindings.ShouldHaveSingleItem().MatchedExceptionId.ShouldBe("PLAT-004");
     }
 
     /// <summary>

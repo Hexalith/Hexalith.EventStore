@@ -31,6 +31,7 @@ namespace Hexalith.EventStore.Controllers;
 [ApiController]
 [Route("api/v1/commands")]
 [Consumes("application/json")]
+[JsonCommandBody]
 [Tags("Commands")]
 public class CommandsController(
     IMediator mediator,

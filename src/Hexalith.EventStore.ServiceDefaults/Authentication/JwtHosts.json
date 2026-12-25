@@ -1,0 +1,25 @@
+{
+  "version": "1",
+  "contract": "3cd84175ff202acf2be451b0f6b6ecd1a6569a3859960b5ad16eb755b5e767ed",
+  "profiles": {
+    "human-bearer": "204d58cf6fe84b8ed86754649c66c2dffd4c9265d95f78d7c2ef006d32fb6cc5",
+    "workload-assertion": "7b5fb5150b3affc620b3bf85bf48dfa2c28572a246dcc876c3c47e66b1d37a56",
+    "resource-bound-delegation": "b938723fc320e9a42b30f0dc63282f9fb80125ce6946f0ed61720951a976b480"
+  },
+  "hosts": {
+    "Hexalith.EventStore": ["human-bearer", "workload-assertion", "resource-bound-delegation"],
+    "Hexalith.EventStore.Admin.Server.Host": ["human-bearer"],
+    "Hexalith.EventStore.Admin.UI": ["human-bearer"],
+    "Hexalith.EventStore.Operations": ["human-bearer"],
+    "Hexalith.EventStore.Sample": ["workload-assertion", "resource-bound-delegation"],
+    "Hexalith.EventStore.Sample.Api": ["human-bearer", "workload-assertion"],
+    "Hexalith.EventStore.Sample.BlazorUI": ["human-bearer"],
+    "Hexalith.Tenants": ["human-bearer", "workload-assertion", "resource-bound-delegation"],
+    "Hexalith.Tenants.Api": ["human-bearer"],
+    "Hexalith.Tenants.UI": ["human-bearer"],
+    "Hexalith.Tenants.Sample": ["human-bearer"],
+    "Hexalith.EventStore.ServiceDefaults.Tests": ["human-bearer", "workload-assertion"],
+    "Hexalith.EventStore.Server.Tests": ["human-bearer"],
+    "Hexalith.EventStore.RestApi.Generators.Tests": ["human-bearer"]
+  }
+}

@@ -18,6 +18,9 @@ builder.Services.AddHealthChecks()
     .AddEventStoreDaprHealthChecks()
     .AddEventStoreAppChannelTokenHealthCheck();
 builder.Services.AddEventStore();
+builder.Services.AddSingleton(new JwtResourceReceiver(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerDefaults.AuthenticationScheme));
+builder.Services.AddSingleton(new JwtResourceReceiver(Hexalith.EventStore.Authentication.DaprInternalAuthenticationOptions.SchemeName));
+builder.Services.AddEventStoreJwtInventory();
 builder.Services.AddEventStoreServer(builder.Configuration);
 builder.Services.AddEventStoreDomainQueryRouting();
 if (!string.IsNullOrEmpty(builder.Configuration["EventStore:RouteCatalog:DevelopmentBootstrap:CatalogPath"]))

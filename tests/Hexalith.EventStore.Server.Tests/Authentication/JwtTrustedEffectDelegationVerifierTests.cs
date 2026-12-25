@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 
 using Hexalith.EventStore.Authentication;
 using Hexalith.EventStore.Contracts.Effects;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
@@ -35,6 +36,10 @@ public sealed class JwtTrustedEffectDelegationVerifierTests
         {
             ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(configuration),
         };
+        JwtBearerAuthenticationContract.Configure(options, new JwtBearerAuthenticationOptions
+        {
+            Issuer = Issuer, Authority = Issuer, Audience = "public-api", AllowedAlgorithms = ["RS256"],
+        });
         IOptionsMonitor<JwtBearerOptions> monitor = Substitute.For<IOptionsMonitor<JwtBearerOptions>>();
         _ = monitor.Get(JwtBearerDefaults.AuthenticationScheme).Returns(options);
         var verifier = new JwtTrustedEffectDelegationVerifier(monitor);
@@ -253,6 +258,10 @@ public sealed class JwtTrustedEffectDelegationVerifierTests
     private static IOptionsMonitor<JwtBearerOptions> Monitor(IConfigurationManager<OpenIdConnectConfiguration> manager)
     {
         var options = new JwtBearerOptions { ConfigurationManager = manager };
+        JwtBearerAuthenticationContract.Configure(options, new JwtBearerAuthenticationOptions
+        {
+            Issuer = Issuer, Authority = Issuer, Audience = "public-api", AllowedAlgorithms = ["RS256"],
+        });
         IOptionsMonitor<JwtBearerOptions> monitor = Substitute.For<IOptionsMonitor<JwtBearerOptions>>();
         _ = monitor.Get(JwtBearerDefaults.AuthenticationScheme).Returns(options);
         return monitor;

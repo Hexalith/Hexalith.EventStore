@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Reflection;
-using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 
@@ -10,13 +9,11 @@ using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Contracts.Routing;
 
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Hexalith.EventStore.RestApi.Generators.Tests;
@@ -231,13 +228,8 @@ public sealed partial class RestApiGeneratedControllerErrorSemanticsTests
         Assembly controllerAssembly,
         IEventStoreGatewayClient gatewayClient)
     {
-        WebApplicationBuilder builder = WebApplication.CreateBuilder();
-        builder.Logging.ClearProviders();
+        WebApplicationBuilder builder = CatalogFixtureAuthenticationHandler.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
-        builder.Services.AddAuthentication("fixture")
-            .AddScheme<AuthenticationSchemeOptions, CatalogFixtureAuthenticationHandler>("fixture", null);
-        builder.Services.AddAuthorization(options =>
-            options.AddPolicy("EventStoreHuman", policy => policy.AddAuthenticationSchemes("fixture").RequireAuthenticatedUser()));
         builder.Services.AddSingleton(gatewayClient);
         builder.Services.AddSingleton<ICommandStatusLocationBuilder>(new FakeCommandStatusLocationBuilder(null));
         builder.Services.AddControllers().AddApplicationPart(controllerAssembly);
@@ -245,13 +237,11 @@ public sealed partial class RestApiGeneratedControllerErrorSemanticsTests
         WebApplication app = builder.Build();
         app.Use(async (context, next) =>
         {
-            context.User = new ClaimsPrincipal(new ClaimsIdentity(
-                [new("sub", "test-user"), new("eventstore:tenant", "tenant-a")],
-                "fixture"));
             context.Items[RouteCatalogGeneratedAction.ValidatorKey] =
                 (Func<Type, string, string, bool>)((_, _, tenant) => tenant == "tenant-a");
             await next().ConfigureAwait(false);
         });
+        app.UseAuthentication();
         app.UseAuthorization();
         app.MapControllers();
         await app.StartAsync(TestContext.Current.CancellationToken).ConfigureAwait(false);
@@ -266,6 +256,7 @@ public sealed partial class RestApiGeneratedControllerErrorSemanticsTests
         var requestBuilder = new StringBuilder();
         requestBuilder.Append("GET /api/tenant-a/counter/counter-1 HTTP/1.1\r\n");
         requestBuilder.Append("Host: ").Append(baseAddress.Authority).Append("\r\n");
+        requestBuilder.Append("Authorization: Bearer ").Append(CatalogFixtureAuthenticationHandler.Token()).Append("\r\n");
         foreach (string field in ifNoneMatchHeaderFields)
         {
             requestBuilder.Append("If-None-Match: ").Append(field).Append("\r\n");

@@ -82,6 +82,7 @@ public sealed partial class CompleteCommandSourceTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:JwtBearer:Authority"] = "", ["Authentication:JwtBearer:Issuer"] = "component-issuer",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:Audience"] = "receiver", ["Authentication:JwtBearer:SigningKey"] = key,
             ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false", ["Authentication:Workload:Audience"] = "receiver",
             ["Authentication:Workload:AllowedCallers:0"] = "eventstore", ["APP_API_TOKEN"] = appChannelToken,

@@ -115,6 +115,7 @@ public sealed class OwnerCommandRefusalLiveSidecarTests(DaprTestContainerFixture
                 {
                     ["Authentication:JwtBearer:Issuer"] = "owner-refusal-test",
                     ["Authentication:JwtBearer:Audience"] = "owner-refusal-gateway",
+                    ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                     ["Authentication:JwtBearer:SigningKey"] = signingKey,
                     ["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "true",
                     ["EventStore:OwnerCommandRefusals:Domains:counter"] = RefusalCode,

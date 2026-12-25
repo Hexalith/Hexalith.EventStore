@@ -204,7 +204,9 @@ public sealed class AzureIdentityDiagnosticPolicyTests
     [InlineData("extra-body")]
     [InlineData("other-body-only")]
     [InlineData("wrong-version")]
-    [InlineData("retired-version")]
+    [InlineData("previous-version")]
+    [InlineData("wrong-patch")]
+    [InlineData("client-in-previous-correlation")]
     [InlineData("short-version")]
     [InlineData("empty-guid")]
     [InlineData("other-configured")]
@@ -227,7 +229,7 @@ public sealed class AzureIdentityDiagnosticPolicyTests
         string slot = mutation switch
         {
             "empty-guid" => Guid.Empty.ToString("D"),
-            "client-in-correlation" => selected,
+            "client-in-correlation" or "client-in-previous-correlation" => selected,
             "other-configured" => other,
             "malformed" => "invalid",
             "compact" => Guid.Parse(correlation).ToString("N"),
@@ -245,7 +247,8 @@ public sealed class AzureIdentityDiagnosticPolicyTests
         string version = mutation switch
         {
             "wrong-version" => "4.93.0.0",
-            "retired-version" => "4.92.0.0",
+            "previous-version" or "client-in-previous-correlation" => "4.92.0.0",
+            "wrong-patch" => "4.94.1.0",
             "short-version" => "4.94.0",
             _ => "4.94.0.0",
         };

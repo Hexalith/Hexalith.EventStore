@@ -17,6 +17,7 @@ internal static class AdminTestBearer
     {
         Issuer = "integration-test",
         Audience = "admin-integration",
+        AllowedAlgorithms = ["HS256"],
         SigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
     };
 

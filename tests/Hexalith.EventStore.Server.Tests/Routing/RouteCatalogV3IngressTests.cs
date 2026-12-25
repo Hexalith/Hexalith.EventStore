@@ -21,7 +21,6 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Validation;
 
 using MediatR;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -164,11 +163,12 @@ public class RouteCatalogV3IngressTests
         // This HTTP component host uses the production gateway registrations with a fake terminal;
         // unrelated Dapr workers are not part of this test's service graph.
         builder.Host.UseDefaultServiceProvider(options => options.ValidateOnBuild = false);
-        const string signingText = "schema-three-http-test-signing-key-0123456789abcdef";
+        string signingText = AuthenticationTestEnvironment.SigningKey;
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Authentication:JwtBearer:Issuer"] = "catalog-test", ["Authentication:JwtBearer:Audience"] = "catalog-test",
             ["Authentication:JwtBearer:SigningKey"] = signingText,
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
         });
         builder.Services.AddEventStore();
         builder.Services.RemoveAll<Microsoft.Extensions.Hosting.IHostedService>();
@@ -180,12 +180,7 @@ public class RouteCatalogV3IngressTests
         builder.Services.AddOptions<ExtensionMetadataOptions>(); builder.Services.AddSingleton<ExtensionMetadataSanitizer>();
         builder.Services.AddScoped<GeneratedRouteCatalogFilter>();
         byte[] signing = System.Text.Encoding.UTF8.GetBytes(signingText);
-        builder.Services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
-        {
-            options.MapInboundClaims = false;
-            options.TokenValidationParameters = new() { ValidateIssuer = true, ValidIssuer = "catalog-test", ValidateAudience = true,
-                ValidAudience = "catalog-test", ValidateLifetime = true, IssuerSigningKey = new SymmetricSecurityKey(signing) };
-        });
+        builder.Services.AddEventStoreJwtInventory();
         builder.Services.AddAuthorization(options => options.AddPolicy(EventStoreHttpHostSecurityExtensions.HumanPolicy, policy => policy.RequireAuthenticatedUser()));
         builder.Services.AddControllers(options => options.Filters.AddService<GeneratedRouteCatalogFilter>())
             .AddApplicationPart(typeof(Hexalith.EventStore.Controllers.CommandsController).Assembly).AddApplicationPart(typeof(CatalogGeneratedMvcProbeController).Assembly)
@@ -198,6 +193,7 @@ public class RouteCatalogV3IngressTests
             catch (RouteCatalogUnavailableException) { context.Response.StatusCode = 503; }
         });
         app.UseAuthentication(); app.UseAuthorization(); app.MapControllers(); await app.StartAsync();
+        app.Services.GetRequiredService<JwtHostInventory>().Report.ShouldContainKey("Bearer/human-bearer");
         using var client = app.GetTestClient();
         string Token(params string[] surfaces) => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {

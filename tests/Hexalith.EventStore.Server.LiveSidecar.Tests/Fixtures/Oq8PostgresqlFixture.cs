@@ -934,6 +934,7 @@ public sealed class Oq8PostgresqlFixture : IAsyncLifetime
     {
         environment["Authentication__JwtBearer__Issuer"] = AuthenticationIssuer;
         environment["Authentication__JwtBearer__Audience"] = AuthenticationAudience;
+        environment["Authentication__JwtBearer__AllowedAlgorithms__0"] = "HS256";
         environment["Authentication__JwtBearer__SigningKey"] = AuthenticationSigningKey;
         environment["Authentication__JwtBearer__RequireHttpsMetadata"] = "false";
         environment["Authentication__JwtBearer__AllowInsecureSymmetricKey"] = "true";
@@ -944,6 +945,7 @@ public sealed class Oq8PostgresqlFixture : IAsyncLifetime
     {
         environment["Authentication__JwtBearer__Issuer"] = AuthenticationIssuer;
         environment["Authentication__JwtBearer__Audience"] = AuthenticationAudience;
+        environment["Authentication__JwtBearer__AllowedAlgorithms__0"] = "HS256";
         environment["Authentication__JwtBearer__SigningKey"] = AuthenticationSigningKey;
         environment["Authentication__JwtBearer__RequireHttpsMetadata"] = "false";
         environment["Authentication__JwtBearer__AllowInsecureSymmetricKey"] = "true";

@@ -11,6 +11,7 @@ using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Pipeline;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.Testing.Fakes;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Tests.Shared;
@@ -72,6 +73,23 @@ public sealed class RestrictedHumanGatewayTests
             ((ClaimsIdentity)context.Principal!.Identity!).AddClaim(new("eventstore:surface", "ui"));
             (await policy.AuthorizeAsync(context)).ShouldBeFalse();
         }
+    }
+
+    [Fact]
+    public async Task DedicatedHostStartsWithSharedInventoryAndAdditionalRestriction()
+    {
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder(new Microsoft.AspNetCore.Builder.WebApplicationOptions
+        {
+            EnvironmentName = "Development", Args = ["--urls=http://127.0.0.1:0"],
+        });
+        builder.Configuration["Authentication:JwtBearer:Issuer"] = "dedicated";
+        builder.Configuration["Authentication:JwtBearer:Audience"] = "gateway";
+        builder.Configuration["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256";
+        builder.Services.AddEventStoreHumanBearer();
+        Policy().Register(builder.Services);
+        await using var app = builder.Build();
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        app.Services.GetRequiredService<JwtHostInventory>().Report.ShouldContainKey("Bearer/human-bearer");
     }
 
     [Fact]

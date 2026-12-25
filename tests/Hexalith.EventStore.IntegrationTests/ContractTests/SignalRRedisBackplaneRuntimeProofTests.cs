@@ -370,6 +370,7 @@ public sealed class SignalRRedisBackplaneRuntimeProofTests {
             startInfo.Environment["Authentication__JwtBearer__Authority"] = string.Empty;
             startInfo.Environment["Authentication__JwtBearer__Issuer"] = TestJwtTokenGenerator.Issuer;
             startInfo.Environment["Authentication__JwtBearer__Audience"] = TestJwtTokenGenerator.Audience;
+            startInfo.Environment["Authentication__JwtBearer__AllowedAlgorithms__0"] = "HS256";
             startInfo.Environment["Authentication__JwtBearer__SigningKey"] = TestJwtTokenGenerator.SigningKey;
             startInfo.Environment["Authentication__JwtBearer__RequireHttpsMetadata"] = "false";
             startInfo.Environment["EventStore__SignalR__Enabled"] = "true";

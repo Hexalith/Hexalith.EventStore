@@ -241,6 +241,7 @@ public sealed partial class HttpHostSecurityTests
             {
                 Issuer = "story514",
                 Audience = "story514",
+                AllowedAlgorithms = ["HS256"],
                 SigningKey = SigningKey,
             };
             JwtBearerAuthenticationContract.Configure(options, authenticationOptions);

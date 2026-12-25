@@ -23,9 +23,9 @@ accepted_exceptions:
       exact package pin Microsoft.AspNetCore.SignalR.StackExchangeRedis from 10.0.13
       to 11.0.0 for .NET 11 host alignment while preserving all allowed_paths,
       allowed_configuration, not_granted limits, and Development/test-only boundaries.
-      Enforced with strict evaluatedVersion == registerPin equality.
-      On 2026-12-25 the Administrator approved the Builds v6.24.0 refresh from
-      11.0.0 to 11.0.1 for local integration and validation only. Scope stays unchanged.
+      On 2026-12-25 the maintainer approved the exact pin change from 11.0.0 to
+      11.0.1 for the same Development/test scope. No production use or new fallback
+      is authorized. Enforced with strict evaluatedVersion == registerPin equality.
     retroactive: true
     retroactive_note: >-
       The backplane shipped before AD-34 was adopted. This decision accepts an existing
@@ -122,11 +122,10 @@ accepted_exceptions:
       exact package pin Azure.Core from 1.64.0 to 1.65.0 for Builds catalog alignment
       while preserving all existing allowed_paths, not_granted limits, historical
       SHA-256 digests, non-production boundaries, and unresolved Story 8.6 live-conformance
-      status. Enforced with strict evaluatedVersion == registerPin equality.
-      On 2026-12-25 the Administrator approved the Builds v6.24.0 refresh from
-      Azure.Core 1.65.0 to 1.65.1 and Azure.Security.KeyVault.Keys 4.10.2 to 4.11.0
-      for local integration and offline validation only. Azure.Identity, the service
-      API and the scope of the exception stay unchanged.
+      status. On 2026-12-25 the maintainer approved Azure.Core 1.65.0 to 1.65.1 and
+      Azure.Security.KeyVault.Keys 4.10.2 to 4.11.0 for the same isolated companion.
+      Azure.Identity remains at 1.21.0. All preceding restrictions and historical
+      digests remain in force. Enforced with strict evaluatedVersion == registerPin equality.
     normative_sha256: fcf861aa3ba5d723ca589a8ac8a2a31c54a972fe96a28ec71db69e560ecc2394
     correction_sha256: 360da00f91d3134054e4ec3f18c0b96921a36911a89d5935e7d59409634ca07e
     diagnostic_policy_sha256: a0a746aeab4de17c1b1b95cfa37fbf42a119e29af0c7354fe174d09512b389d9
@@ -136,11 +135,15 @@ accepted_exceptions:
       The interactive user in this Codex task approved the exact client-ID-only
       vendor-event exception on 2026-11-03; delegated Codex implementation,
       single-maintainer-attested, with no independent security-review claim.
-      On 2026-12-25 the Administrator approved the MSAL 4.94.0.0 event 24
-      correlation supplement for local implementation and offline validation only.
-      Supplemental SHA-256 4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb
-      is recorded in _bmad-output/implementation-artifacts/story-8-6-msal-4-94/owner-approval.json.
-      Package pins and live authority are outside this approval.
+      On 2026-12-25 the maintainer directed the compatibility fix for the
+      Microsoft.Identity.Client 4.94.0 formatter on main. Only the timestamped
+      request correlation field of the non-PII LogMsalAlways event 24 is
+      treated as correlation data. The selected-client-ID rule for events
+      24 and 26 and all other diagnostic restrictions remain unchanged.
+      The 4.94.0.0 event 24 supplement for local implementation and offline validation
+      has SHA-256 4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb.
+      See _bmad-output/implementation-artifacts/story-8-6-msal-4-94/owner-approval.json.
+      The supplement grants no live authority.
     operations:
       - current-or-exact-version-key-metadata
       - remote-exact-version-rsa-oaep-256-wrap-and-unwrap

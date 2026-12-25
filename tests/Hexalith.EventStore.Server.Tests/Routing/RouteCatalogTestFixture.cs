@@ -59,9 +59,8 @@ internal sealed class RouteCatalogTestFixture
 
     private static RouteCatalogEnvelope LoadFileEnvelope()
     {
-        DirectoryInfo? directory = new(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Hexalith.EventStore.slnx"))) directory = directory.Parent;
-        return RouteCatalogCodec.Decode(File.ReadAllBytes(Path.Combine(directory!.FullName, "deploy/dapr/eventstore-routing-catalog.json")));
+        string catalog = Path.Combine(AppContext.BaseDirectory, "Routing", "eventstore-routing-catalog.json");
+        return RouteCatalogCodec.Decode(File.ReadAllBytes(catalog));
     }
 
     private static IReadOnlyList<IdempotencyCatalogEntry> CaptureAdmission(bool compiledSchemaThree)

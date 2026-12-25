@@ -1,6 +1,7 @@
 using Hexalith.EventStore.Client.Registration;
 using Hexalith.EventStore.Sample.BlazorUI.Services;
 using Hexalith.EventStore.ServiceDefaults;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.SignalR;
 
@@ -17,9 +18,8 @@ builder.Services.AddRazorComponents()
 // Fluent UI v4 components
 builder.Services.AddFluentUIComponents();
 
-// Outbound bearer-token acquisition + attachment for calls to the protected EventStore gateway.
-// The UI host consumes EventStore through the platform gateway client; it exposes no REST endpoints
-// of its own, so no inbound authentication scheme is registered.
+// Validate inbound credentials independently of outbound token acquisition.
+builder.Services.AddEventStoreHumanBearer("EventStore:Authentication");
 builder.Services.AddSampleUiGatewayClient(builder.Configuration);
 builder.Services.AddEventStoreDevelopmentCallerCatalog(builder.Configuration, "sample-blazor-ui");
 
@@ -59,6 +59,7 @@ builder.Services.AddHostedService<SignalRClientStartup>();
 // submissions flow through this single typed gateway client — the UI hosts no generic command path.
 
 WebApplication app = builder.Build();
+app.UseEventStoreUiBearer();
 
 if (!app.Environment.IsDevelopment()) {
     _ = app.UseHsts();

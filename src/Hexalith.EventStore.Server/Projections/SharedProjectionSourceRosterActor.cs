@@ -155,7 +155,8 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
     private const string RootKey = "shared-source-roster-v1";
     private const int PartitionCount = 64;
     private const int MaxOwnersPerPartition = 1000;
-    private const int MaxOwners = 10_000;
+    /// <summary>Maximum distinct source owners admitted per tenant and domain.</summary>
+    internal const int MaxOwners = 10_000;
     private const int MaxPendingIntents = 1000;
 
     /// <summary>Gets the private registered actor type name.</summary>
@@ -177,10 +178,8 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         if (owners.Any(owner => owner is null || owner.TenantId != installation.Scope.TenantId
             || owner.Domain != installation.Scope.Domain) || owners.Distinct().Count() != owners.Length)
             return false;
-        string initialDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Join('\n', owners.OrderBy(owner => owner.ActorId, StringComparer.Ordinal)
-                .Select(owner => owner.ActorId)))));
-        SharedProjectionSourceRosterState? current = await ReadRootAsync().ConfigureAwait(false);
+        string initialDigest = SharedProjectionCoverageAuthority.OwnersDigest(owners);
+        SharedProjectionSourceRosterState? current = await ReadRootAsync(installation.Scope).ConfigureAwait(false);
         if (current is not null)
             return current.Revision == 1 && current.CoverageReceipt == installation.CoverageReceipt
                 && current.WriterEnforcementReceipt == installation.WriterEnforcementReceipt
@@ -210,7 +209,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             installation.IsCleanInstall, null, [], owners.Length, initialDigest,
             PageCount: pages.Count)).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        return await ReadRootAsync().ConfigureAwait(false) is not null
+        return await ReadRootAsync(installation.Scope).ConfigureAwait(false) is not null
             && await authority.AuthorizeInstallationAsync(installation).ConfigureAwait(false);
     }
 
@@ -222,7 +221,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (string.IsNullOrWhiteSpace(intentId) || intentId.Length > 256 || authority is null
             || !await authority.AuthorizeWriteAsync(scope, identity, intentId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root is null || root.CaptureOperationId is not null
             && (root.AppendFenceHeld || isErasure && !root.OwnersAccumulated)) return false;
         SharedProjectionWriteIntent? pending = root.PendingIntents.FirstOrDefault(item => item.IntentId == intentId);
@@ -268,7 +267,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             PageCount = Math.Max(root.PageCount, partition + 1)
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        SharedProjectionSourceRosterState? saved = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? saved = await ReadRootAsync(scope).ConfigureAwait(false);
         return saved?.PendingIntents.Any(item => item.IntentId == intentId && item.Identity == identity) == true
             && await ContainsOwnerAsync(identity, saved.PageCount).ConfigureAwait(false)
             && await authority.AuthorizeWriteAsync(scope, identity, intentId).ConfigureAwait(false);
@@ -282,7 +281,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (string.IsNullOrWhiteSpace(intentId) || authority is null
             || !await authority.AuthorizeWriteAsync(scope, identity, intentId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root is null) return false;
         SharedProjectionWriteIntent? pending = root.PendingIntents.FirstOrDefault(item => item.IntentId == intentId);
         if (pending is null) return true;
@@ -292,7 +291,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             PendingIntents = [.. root.PendingIntents.Where(item => item.IntentId != intentId)]
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        return (await ReadRootAsync().ConfigureAwait(false))?.PendingIntents.All(item => item.IntentId != intentId) == true;
+        return (await ReadRootAsync(scope).ConfigureAwait(false))?.PendingIntents.All(item => item.IntentId != intentId) == true;
     }
 
     /// <inheritdoc/>
@@ -302,7 +301,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (string.IsNullOrWhiteSpace(operationId) || authority is null
             || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return null;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root is null || root.CaptureOperationId is not null && root.CaptureOperationId != operationId) return null;
         return [.. root.PendingIntents.Select(static item =>
             new SharedProjectionSourcePendingWrite(item.IntentId, item.Identity))];
@@ -314,7 +313,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (string.IsNullOrWhiteSpace(operationId) || operationId.Length > 256 || authority is null
             || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return null;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root is null || root.CaptureOperationId is not null && root.CaptureOperationId != operationId) return null;
         if (root.CaptureOperationId == operationId)
             return root.PendingIntents.Count == 0 ? root.CaptureRevision : null;
@@ -326,7 +325,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             CaptureOwnerCount = root.OwnerCount, CapturePageCount = Math.Max(PartitionCount, root.PageCount)
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        SharedProjectionSourceRosterState? saved = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? saved = await ReadRootAsync(scope).ConfigureAwait(false);
         return saved?.CaptureOperationId == operationId && saved.PendingIntents.Count == 0
             && await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)
                 ? saved.CaptureRevision : null;
@@ -339,11 +338,11 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (partition < 0 || authority is null
             || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return null;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId != operationId || !root.AppendFenceHeld
             || root.PendingIntents.Count != 0 || partition >= root.CapturePageCount) return null;
         AggregateIdentity[] owners = await ReadPageContentsAsync(partition).ConfigureAwait(false);
-        return (await ReadRootAsync().ConfigureAwait(false))?.CaptureOperationId == operationId
+        return (await ReadRootAsync(scope).ConfigureAwait(false))?.CaptureOperationId == operationId
             ? new(root.CaptureRevision, owners) : null;
     }
 
@@ -355,7 +354,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         if (partition < 0 || owners is null || owners.Count > MaxOwnersPerPartition
             || authority is null || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false))
             return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId != operationId || !root.AppendFenceHeld || root.CaptureSealed
             || root.PendingIntents.Count != 0 || partition >= root.CapturePageCount) return false;
         AggregateIdentity[] roster = await ReadPageContentsAsync(partition).ConfigureAwait(false);
@@ -370,7 +369,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         SharedProjectionCapturedSourcePage? saved = await ReadCapturePageStateAsync(partition).ConfigureAwait(false);
         return saved?.CaptureRevision == root.CaptureRevision
             && saved.Owners.SequenceEqual(owners)
-            && (await ReadRootAsync().ConfigureAwait(false))?.CaptureOperationId == operationId;
+            && (await ReadRootAsync(scope).ConfigureAwait(false))?.CaptureOperationId == operationId;
     }
 
     /// <inheritdoc/>
@@ -381,7 +380,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         if (string.IsNullOrWhiteSpace(fingerprint) || string.IsNullOrWhiteSpace(projectionType)
             || string.IsNullOrWhiteSpace(catalogFingerprint) || authority is null
             || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId != operationId || !root.AppendFenceHeld) return false;
         if (root.CaptureSealed) return root.CaptureFingerprint == fingerprint
             && root.CaptureProjectionType == projectionType
@@ -401,7 +400,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             CaptureProjectionType = projectionType, CaptureCatalogFingerprint = catalogFingerprint
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        SharedProjectionSourceRosterState? saved = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? saved = await ReadRootAsync(scope).ConfigureAwait(false);
         return saved?.CaptureOperationId == operationId && saved.CaptureSealed
             && saved.CaptureFingerprint == fingerprint;
     }
@@ -412,13 +411,13 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (string.IsNullOrWhiteSpace(operationId) || authority is null
             || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId is null) return true;
         if (root.CaptureOperationId != operationId || root.CaptureSealed || !root.AppendFenceHeld) return false;
-        return await AbortUnsealedOrRejectedAsync(root).ConfigureAwait(false);
+        return await AbortUnsealedOrRejectedAsync(scope, root).ConfigureAwait(false);
     }
 
-    private async Task<bool> AbortUnsealedOrRejectedAsync(SharedProjectionSourceRosterState root,
+    private async Task<bool> AbortUnsealedOrRejectedAsync(SharedProjectionSourceScope scope, SharedProjectionSourceRosterState root,
         bool sealedRejected = false)
     {
         for (int partition = 0; partition < root.CapturePageCount; partition++)
@@ -438,7 +437,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             LastRejectedOperationId = sealedRejected ? root.CaptureOperationId : root.LastRejectedOperationId
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        return (await ReadRootAsync().ConfigureAwait(false))?.CaptureOperationId is null;
+        return (await ReadRootAsync(scope).ConfigureAwait(false))?.CaptureOperationId is null;
     }
 
     /// <inheritdoc/>
@@ -447,7 +446,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (authority is null || rebuildGateway is null
             || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId != operationId || !root.CaptureSealed || !root.AppendFenceHeld)
             return false;
         DomainSharedProjectionRebuildResponse? receipt = await ReadDurablePhaseAsync(root, scope, operationId)
@@ -462,7 +461,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         if (aborted.Phase != DomainSharedProjectionRebuildPhase.Aborted
             || aborted.Status is not (ProjectionDispatchStatus.Completed or ProjectionDispatchStatus.AlreadyCompleted))
             return false;
-        return await AbortUnsealedOrRejectedAsync(root, sealedRejected: true).ConfigureAwait(false);
+        return await AbortUnsealedOrRejectedAsync(scope, root, sealedRejected: true).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -471,7 +470,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
     {
         CheckScope(scope);
         if (authority is null || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return null;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root is null || root.CaptureOperationId != operationId && root.LastCompletedOperationId != operationId)
             return null;
         return new(root.CaptureRevision, root.CaptureSealed, root.AppendFenceHeld,
@@ -487,12 +486,12 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         CheckScope(scope);
         if (partition < 0 || authority is null
             || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return null;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId != operationId || !root.CaptureSealed && !root.AppendFenceHeld
             || partition >= root.CapturePageCount) return null;
         SharedProjectionCapturedSourcePage? page = await ReadCapturePageStateAsync(partition).ConfigureAwait(false);
         return page?.CaptureRevision == root.CaptureRevision
-            && (await ReadRootAsync().ConfigureAwait(false))?.CaptureOperationId == operationId ? page : null;
+            && (await ReadRootAsync(scope).ConfigureAwait(false))?.CaptureOperationId == operationId ? page : null;
     }
 
     /// <inheritdoc/>
@@ -500,7 +499,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
     {
         CheckScope(scope);
         if (authority is null || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId != operationId || !root.CaptureSealed) return false;
         DomainSharedProjectionRebuildResponse? receipt = await ReadDurablePhaseAsync(root, scope, operationId)
             .ConfigureAwait(false);
@@ -511,7 +510,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             Revision = checked(root.Revision + 1), AppendFenceHeld = false
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        return (await ReadRootAsync().ConfigureAwait(false)) is { CaptureOperationId: var operation,
+        return (await ReadRootAsync(scope).ConfigureAwait(false)) is { CaptureOperationId: var operation,
             AppendFenceHeld: false } && operation == operationId;
     }
 
@@ -520,7 +519,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
     {
         CheckScope(scope);
         if (authority is null || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId != operationId || !root.CaptureSealed || root.AppendFenceHeld) return false;
         DomainSharedProjectionRebuildResponse? receipt = await ReadDurablePhaseAsync(root, scope, operationId)
             .ConfigureAwait(false);
@@ -532,7 +531,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             Revision = checked(root.Revision + 1), OwnersAccumulated = true
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        return (await ReadRootAsync().ConfigureAwait(false)) is { CaptureOperationId: var operation,
+        return (await ReadRootAsync(scope).ConfigureAwait(false)) is { CaptureOperationId: var operation,
             OwnersAccumulated: true } && operation == operationId;
     }
 
@@ -541,7 +540,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
     {
         CheckScope(scope);
         if (authority is null || !await authority.AuthorizeCaptureAsync(scope, operationId).ConfigureAwait(false)) return false;
-        SharedProjectionSourceRosterState? root = await ReadRootAsync().ConfigureAwait(false);
+        SharedProjectionSourceRosterState? root = await ReadRootAsync(scope).ConfigureAwait(false);
         if (root?.CaptureOperationId is null) return root?.LastCompletedOperationId == operationId;
         if (root.CaptureOperationId != operationId || !root.OwnersAccumulated) return false;
         DomainSharedProjectionRebuildResponse? receipt = await ReadDurablePhaseAsync(root, scope, operationId)
@@ -558,7 +557,7 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
             CaptureOwnerCount = 0, CaptureProjectionType = null, CaptureCatalogFingerprint = null
         }).ConfigureAwait(false);
         await StateManager.SaveStateAsync().ConfigureAwait(false);
-        return (await ReadRootAsync().ConfigureAwait(false)) is { CaptureOperationId: null,
+        return (await ReadRootAsync(scope).ConfigureAwait(false)) is { CaptureOperationId: null,
             LastCompletedOperationId: var completed } && completed == operationId;
     }
 
@@ -585,10 +584,12 @@ public sealed class SharedProjectionSourceRosterActor(ActorHost host,
         if (Host.Id.GetId() != scope.ActorId) throw new ArgumentException("Source scope mismatch.", nameof(scope));
     }
 
-    private async Task<SharedProjectionSourceRosterState?> ReadRootAsync()
+    private async Task<SharedProjectionSourceRosterState?> ReadRootAsync(SharedProjectionSourceScope scope)
     {
         await StateManager.ClearCacheAsync().ConfigureAwait(false);
         var state = await StateManager.TryGetStateAsync<SharedProjectionSourceRosterState>(RootKey).ConfigureAwait(false);
+        if (state.HasValue && authority is SharedProjectionCoverageAuthority installed && !installed.Matches(scope, state.Value))
+            throw new InvalidOperationException("The installed source roster no longer matches the coverage receipts.");
         return state.HasValue ? state.Value : null;
     }
 

@@ -111,6 +111,7 @@ internal sealed class TechnicalAdminHost : IAsyncDisposable
             config["EventStore:DomainService:AppId"] = "admin-test";
             config["Authentication:JwtBearer:Issuer"] = "technical-admin";
             config["Authentication:JwtBearer:Audience"] = "admin-test";
+            config["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256";
             config["Authentication:JwtBearer:SigningKey"] = Key;
             config["Authentication:JwtBearer:RequireHttpsMetadata"] = "false";
             config["EventStore:Admin:OpenApi:Enabled"] = "false";
@@ -204,6 +205,7 @@ internal sealed class TechnicalAdminHost : IAsyncDisposable
             ["EventStore:DomainService:AppId"] = "domain-test", ["EventStore:DomainService:ServiceVersion"] = "v1",
             ["EventStore:DataProtection:PersistToStateStore"] = "false", ["APP_API_TOKEN"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
             ["Authentication:JwtBearer:Issuer"] = "technical-admin", ["Authentication:JwtBearer:Audience"] = "domain-test",
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = Key, ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             ["EventStore:RouteCatalog:DevelopmentBootstrap:HostId"] = "domain",
             ["EventStore:RouteCatalog:DevelopmentBootstrap:BindingVersion"] = "2",

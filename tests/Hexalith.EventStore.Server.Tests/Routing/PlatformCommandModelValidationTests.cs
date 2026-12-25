@@ -25,6 +25,7 @@ using MediatR;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -52,6 +53,7 @@ public sealed class PlatformCommandModelValidationTests
     [InlineData("duplicate-payload", 400)]
     [InlineData("reserved-create", 400)]
     [InlineData("missing-permission", 403)]
+    [InlineData("form-content", 401)] // Non-JSON requests hit the authenticated fallback in this host.
     [InlineData("wrong-scope", 403)]
     [InlineData("unknown-scope", 403)]
     [InlineData("mixed-scopes", 400)]
@@ -124,8 +126,10 @@ public sealed class PlatformCommandModelValidationTests
             };
         });
         await using var app = builder.Build();
+        var form = Substitute.For<IFormFeature>();
         app.Use(async (context, next) =>
         {
+            context.Features.Set(form);
             try { await next(context); }
             catch (CommandAuthorizationException) { context.Response.StatusCode = 403; }
         });
@@ -167,6 +171,7 @@ public sealed class PlatformCommandModelValidationTests
             leases.ShouldBe(0);
             captured.ShouldNotBeNull().Tenant.ShouldBe("system");
             captured.AggregateId.ShouldBe("system-1");
+            form.ReceivedCalls().ShouldBeEmpty();
             return;
         }
 
@@ -189,10 +194,12 @@ public sealed class PlatformCommandModelValidationTests
             request.Content = new StringContent(json.Insert(1, duplicate), Encoding.UTF8, "application/json");
         }
 
+        if (scenario == "form-content") request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/x-www-form-urlencoded");
         if (scope != "system") request.Headers.Add("X-Hexalith-Scope", scope);
         if (scenario == "mixed-scopes") request.Headers.Add("X-Hexalith-Tenant", "tenant-a");
         using HttpResponseMessage response = await client.SendAsync(request, TestContext.Current.CancellationToken);
         ((int)response.StatusCode).ShouldBe(expectedStatus);
+        form.ReceivedCalls().ShouldBeEmpty();
         effects.ShouldBe(scenario == "public-create" ? 1 : 0);
         leases.ShouldBe(0);
         if (captured is not null)

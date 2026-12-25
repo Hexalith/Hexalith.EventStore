@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
@@ -40,19 +41,17 @@ public sealed partial class JwtWorkloadAssertionIssuer
             // Bound assertions are validated before use. The receiver independently validates them again.
             OpenIdConnectConfiguration? metadata = await GetAuthorityMetadataAsync(contract, client, deadline.Token, requireSigningKeys: true).ConfigureAwait(false);
             if (metadata is null || metadata.SigningKeys.Count == 0) return null;
-            var parameters = new TokenValidationParameters
-            {
-                ValidateIssuer = true, ValidIssuer = contract.Issuer.Trim(), ValidateAudience = true, ValidAudience = request.Audience.Trim(),
-                ValidateIssuerSigningKey = true, IssuerSigningKeys = metadata.SigningKeys,
-                ValidAlgorithms = JwtBearerAuthenticationContract.ResolveAuthorityAlgorithms(contract),
-                ValidateLifetime = true, RequireExpirationTime = true, RequireSignedTokens = true, ClockSkew = TimeSpan.Zero,
-            };
+            var bearer = new JwtBearerOptions();
+            JwtBearerAuthenticationContract.Configure(bearer, contract);
+            TokenValidationParameters parameters = JwtBearerAuthenticationContract.CreateResourceValidationParameters(
+                bearer, metadata, request.Audience.Trim(), trustedEffect: false);
             var handler = new JsonWebTokenHandler { MapInboundClaims = false };
             TokenValidationResult validated = await handler.ValidateTokenAsync(token, parameters).ConfigureAwait(false);
             if (!validated.IsValid) return null;
             var parsed = new JsonWebToken(token);
             DateTimeOffset now = clock.GetUtcNow();
-            if (parsed.IssuedAt > now.UtcDateTime || parsed.ValidFrom > now.UtcDateTime || parsed.ValidTo <= now.UtcDateTime
+            if (parsed.Claims.Any(static claim => JwtBearerAuthenticationContract.IsHumanGrant(claim.Type))
+                || parsed.IssuedAt > now.UtcDateTime || parsed.ValidFrom > now.UtcDateTime || parsed.ValidTo <= now.UtcDateTime
                 || parsed.ValidTo - parsed.IssuedAt > TimeSpan.FromSeconds(WorkloadAuthorityOptions.MaximumLifetimeSeconds)) return null;
             string[] callers = [.. parsed.Claims.Where(claim => claim.Type == EventStoreWorkloadAuthenticationDefaults.CallerClaimType).Select(claim => claim.Value)];
             if (callers.Length != 1 || callers[0] != issuer.Workload) return null;

@@ -15,15 +15,15 @@ internal static class DomainProjectionNativeSourceAdmission
 {
     /// <summary>Admits only the original supplied native cut, leaving unsupported input unproven.</summary>
     internal static async Task<ProjectionRequest> VerifyAsync(IServiceProvider services, ProjectionRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, List<NativeSourceProof>? prefixProofs = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        try { return await VerifyCoreAsync(services, request, cancellationToken).ConfigureAwait(false); }
+        try { return await VerifyCoreAsync(services, request, cancellationToken, prefixProofs).ConfigureAwait(false); }
         catch (Exception) { cancellationToken.ThrowIfCancellationRequested(); throw; }
     }
 
     private static async Task<ProjectionRequest> VerifyCoreAsync(IServiceProvider services, ProjectionRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, List<NativeSourceProof>? prefixProofs)
     {
         if (request.NativeSourceProof is null)
         {
@@ -77,7 +77,10 @@ internal static class DomainProjectionNativeSourceAdmission
         // from the authenticated complete stream's raw digests instead of substituting its new head.
         NativeSourceProof cut = NativeSourceProofCodec.CreateSeed(identity, proof.SourceIncarnation);
         foreach (StreamReadEvent item in source.Events.Take(original.Events.Length))
+        {
             cut = NativeSourceProofCodec.ExtendDigest(cut, identity, item.SequenceNumber, item.MessageId, item.NativeEventDigest!);
+            prefixProofs?.Add(cut);
+        }
         if (cut != proof) throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
         if (source.Events.Take(original.Events.Length).Any(item => item.ProtectionMetadata is
             { State: not Hexalith.EventStore.Contracts.Security.PayloadProtectionState.Unprotected })) return original;

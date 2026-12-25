@@ -33,6 +33,26 @@ public static class ArchivedCommandExtensions {
     /// </summary>
     /// <exception cref="InvalidOperationException">Thrown when the archived command has missing critical fields.</exception>
     public static SubmitCommand ToSubmitCommand(this ArchivedCommand archived, string correlationId, string expectedTenant) {
+        archived.ValidateForReplay(correlationId, expectedTenant);
+        Dictionary<string, string>? replayExtensions = archived.Extensions?
+            .Where(extension => !extension.Key.Contains(':', StringComparison.Ordinal))
+            .ToDictionary(extension => extension.Key, extension => extension.Value, StringComparer.Ordinal);
+
+        return new SubmitCommand(
+            MessageId: UniqueIdHelper.GenerateSortableUniqueStringId(),
+            Tenant: archived.Tenant,
+            Domain: archived.Domain,
+            AggregateId: archived.AggregateId,
+            CommandType: archived.CommandType,
+            Payload: archived.Payload,
+            CorrelationId: correlationId,
+            UserId: "system",
+            Extensions: replayExtensions is { Count: > 0 } ? replayExtensions : null);
+    }
+
+    /// <summary>Checks stored replay fields without constructing a command or allocating a message ID.</summary>
+    internal static void ValidateForReplay(this ArchivedCommand archived, string correlationId, string expectedTenant)
+    {
         ArgumentNullException.ThrowIfNull(archived);
         ArgumentNullException.ThrowIfNull(correlationId);
         ArgumentNullException.ThrowIfNull(expectedTenant);
@@ -66,20 +86,5 @@ public static class ArchivedCommandExtensions {
             throw new InvalidOperationException(
                 $"Archived command for correlation '{correlationId}' has missing CommandType. The archive may be corrupted.");
         }
-
-        Dictionary<string, string>? replayExtensions = archived.Extensions?
-            .Where(extension => !extension.Key.Contains(':', StringComparison.Ordinal))
-            .ToDictionary(extension => extension.Key, extension => extension.Value, StringComparer.Ordinal);
-
-        return new SubmitCommand(
-            MessageId: UniqueIdHelper.GenerateSortableUniqueStringId(),
-            Tenant: archived.Tenant,
-            Domain: archived.Domain,
-            AggregateId: archived.AggregateId,
-            CommandType: archived.CommandType,
-            Payload: archived.Payload,
-            CorrelationId: correlationId,
-            UserId: "system",
-            Extensions: replayExtensions is { Count: > 0 } ? replayExtensions : null);
     }
 }

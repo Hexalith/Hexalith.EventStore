@@ -94,16 +94,18 @@ public static class WorkloadAssertionEvaluator
             return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.OperationMissing);
         }
 
+        if (validated.Claims.Any(static claim => JwtBearerAuthenticationContract.IsHumanGrant(claim.Type)))
+        {
+            return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.AssertionInvalid);
+        }
+
         if (schemeName == EventStoreWorkloadAuthenticationDefaults.AdminReadyScheme
             && (validated.FindAll("aud").Select(c => c.Value).ToArray() is not ["eventstore"]
                 || validated.FindAll(EventStoreWorkloadAuthenticationDefaults.OperationClaimType)
                     .Select(c => c.Value).ToArray() is not [EventStoreWorkloadOperations.AdminReady]
                 || expiresAt <= now.ToUnixTimeSeconds() || issuedAt > now.ToUnixTimeSeconds()
                 || validated.Claims.Any(c => c.Type.StartsWith(EventStoreWorkloadAuthenticationDefaults.BindingClaimPrefix, StringComparison.Ordinal)
-                    || c.Type is "global_admin" or "tenant_id" or "tenants" or "tid" or "domains" or "permissions"
-                        or "role" or "roles" or ClaimTypes.Role or HumanClaimsNormalization.AdminRoleClaimType
-                        or "authorization_details" or HumanClaimsNormalization.TenantClaimType or HumanClaimsNormalization.DomainClaimType
-                        or JwtBearerAuthenticationContract.HumanPermissionClaimType)))
+                    || c.Type == "authorization_details")))
         {
             return WorkloadAssertionEvaluation.Failure(WorkloadAuthenticationReasons.AssertionInvalid);
         }

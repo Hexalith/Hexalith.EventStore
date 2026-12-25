@@ -25,6 +25,7 @@ public class JwtLogCapturingFactory : WebApplicationFactory<EventStoreProgram> {
         _ = builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?> {
             ["Authentication:JwtBearer:Issuer"] = TestJwtTokenGenerator.Issuer,
             ["Authentication:JwtBearer:Audience"] = TestJwtTokenGenerator.Audience,
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = TestJwtTokenGenerator.SigningKey,
             ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
         }));

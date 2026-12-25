@@ -70,6 +70,7 @@ builder.Services
     .AddJwtBearer();
 
 builder.Services.AddEventStoreHttpHostSecurity();
+builder.Services.AddEventStoreJwtInventory();
 if (compatibility)
 {
     builder.Services.PostConfigure<AuthorizationOptions>(options =>

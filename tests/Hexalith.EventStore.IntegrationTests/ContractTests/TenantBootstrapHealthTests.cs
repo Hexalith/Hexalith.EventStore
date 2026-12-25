@@ -11,6 +11,7 @@ using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.IntegrationTests.Fixtures;
 using Hexalith.EventStore.IntegrationTests.Helpers;
 using Hexalith.EventStore.IntegrationTests.Security;
+using Hexalith.EventStore.Server.Commands;
 using Shouldly;
 using StackExchange.Redis;
 using CommandStatus = Hexalith.EventStore.Contracts.Commands.CommandStatus;
@@ -55,7 +56,8 @@ public class TenantBootstrapHealthTests
             var (messageId, correlationId) = await ReadBootstrapAttemptAsync(receipt, administrator, infrastructure, startup.Token);
             await VerifyBootstrapAsync(messageId, correlationId, administrator, eventStore, tenantsApi, testCancellation);
             using HttpClient provisioning = infrastructure.CreateClient(app.GetEndpoint("tenants-api", "https"));
-            await VerifyGeneratedProvisioningAsync(provisioning, administrator, infrastructure.RedisEndpoint, testCancellation);
+            await VerifyProvisioningAsync(provisioning, eventStore, administrator, infrastructure.RedisEndpoint,
+                app.GetEndpoint("eventstore-dapr-cli", "http"), testCancellation);
         }
         finally
         {
@@ -63,8 +65,8 @@ public class TenantBootstrapHealthTests
         }
     }
 
-    private static async Task VerifyGeneratedProvisioningAsync(HttpClient client, string administrator,
-        string redisEndpoint, CancellationToken testCancellation)
+    private static async Task VerifyProvisioningAsync(HttpClient client, HttpClient gateway, string administrator,
+        string redisEndpoint, Uri sidecarEndpoint, CancellationToken testCancellation)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(testCancellation);
         deadline.CancelAfter(s_observationWindow);
@@ -104,6 +106,40 @@ public class TenantBootstrapHealthTests
             problem.GetProperty("code").GetString().ShouldBe("tenant-id-reserved");
             problem.GetProperty("errors").GetProperty("tenantId")[0].GetString().ShouldBe("This tenant ID cannot be used.");
             (await SnapshotAsync()).ShouldBe(before);
+        }
+
+        // A historical refusal is replayable by status. Rejection must leave even the catalog lease counter untouched.
+        const string messageId = "archived-reserved-tenant";
+        const string correlationId = "historical-creation";
+        var now = DateTimeOffset.UtcNow;
+        var archive = new ArchivedCommand("system", "tenants", "SyStEm", "create-tenant",
+            """{"tenantId":"SyStEm","name":"Example"}"""u8.ToArray(), null, now, messageId, correlationId);
+        var status = new CommandStatusRecord(CommandStatus.Rejected, now, "SyStEm", null, null, null, null, messageId, correlationId);
+        var index = new CommandCorrelationIndexRecord([new("expired", now.AddMinutes(-1)), new(messageId, now.AddMinutes(5))], false);
+        using var sidecar = new HttpClient { BaseAddress = sidecarEndpoint };
+        using var seed = await sidecar.PostAsJsonAsync("/v1.0/state/operational-statestore", new object[]
+        {
+            new { key = CommandArchiveConstants.BuildKey("system", messageId), value = archive },
+            new { key = CommandStatusConstants.BuildKey("system", messageId), value = status },
+            new { key = CommandCorrelationIndexConstants.BuildKey("system", correlationId), value = index },
+        }, ct);
+        seed.EnsureSuccessStatusCode();
+        string[] beforeReplay = await SnapshotAsync();
+        beforeReplay.Count(entry => entry.Contains(messageId, StringComparison.Ordinal)).ShouldBe(2);
+        beforeReplay.ShouldContain(entry => entry.Contains(correlationId, StringComparison.Ordinal));
+        foreach (string key in new[] { messageId, correlationId })
+        {
+            using var replay = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/commands/replay/{key}");
+            replay.Headers.Authorization = new AuthenticationHeaderValue("Bearer", TestJwtTokenGenerator.GenerateToken(
+                subject: administrator, surface: "ui", permissions: ["tenants:read", "tenants:create"],
+                useCanonicalGrants: true, globalAdministrator: true));
+            replay.Headers.Add("X-Hexalith-Scope", "platform:tenants");
+            using var refusal = await gateway.SendAsync(replay, ct);
+            refusal.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            var replayProblem = await refusal.Content.ReadFromJsonAsync<JsonElement>(ct);
+            replayProblem.GetProperty("code").GetString().ShouldBe("tenant-id-reserved");
+            replayProblem.GetProperty("errors").GetProperty("tenantId")[0].GetString().ShouldBe("This tenant ID cannot be used.");
+            (await SnapshotAsync()).ShouldBe(beforeReplay);
         }
 
         const string eventKey = "eventstore||AggregateActor||system:tenants:system-1||system:tenants:system-1:events:1";

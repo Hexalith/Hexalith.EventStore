@@ -29,6 +29,7 @@ public class ConfigureJwtBearerOptionsTests {
 
     private static ConfigureJwtBearerOptions CreateConfigurer() {
         IOptions<EventStoreAuthenticationOptions> authOptions = Options.Create(new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_testSigningKey,
             Issuer = TestIssuer,
             Audience = TestAudience,
@@ -49,6 +50,7 @@ public class ConfigureJwtBearerOptionsTests {
     private static ConfigureJwtBearerOptions CreateDualConfigurer() {
         IOptions<EventStoreAuthenticationOptions> authOptions = Options.Create(new EventStoreAuthenticationOptions {
             Authority = TestAuthority,
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_testSigningKey,
             Issuer = TestIssuer,
             Audience = TestAudience,
@@ -71,6 +73,7 @@ public class ConfigureJwtBearerOptionsTests {
 
     private static ConfigureJwtBearerOptions CreateConfigurer(ILoggerFactory loggerFactory) {
         IOptions<EventStoreAuthenticationOptions> authOptions = Options.Create(new EventStoreAuthenticationOptions {
+            AllowedAlgorithms = ["HS256"],
             SigningKey = s_testSigningKey,
             Issuer = TestIssuer,
             Audience = TestAudience,

@@ -5,6 +5,7 @@
   <!-- Test-only immutable previous-peer binaries; never participate in the production dependency graph. -->
   <ItemGroup>
     <Compile Include="../Shared/HumanClaimsFixtures.cs" Link="Authentication/HumanClaimsFixtures.cs" />
+    <None Include="../../deploy/dapr/eventstore-routing-catalog.json" Link="Routing/eventstore-routing-catalog.json" CopyToOutputDirectory="Always" />
   </ItemGroup>
 
   <ItemGroup>

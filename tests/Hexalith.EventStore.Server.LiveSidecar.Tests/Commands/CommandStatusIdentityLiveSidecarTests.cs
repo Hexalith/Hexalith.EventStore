@@ -57,6 +57,7 @@ public sealed class CommandStatusIdentityLiveSidecarTests(DaprTestContainerFixtu
                 {
                     ["Authentication:JwtBearer:Issuer"] = issuer,
                     ["Authentication:JwtBearer:Audience"] = audience,
+                    ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                     ["Authentication:JwtBearer:SigningKey"] = signingKey,
                     ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
                 }));

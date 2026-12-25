@@ -273,8 +273,8 @@ public sealed class AdminActivityReplayTests
         }
         else
         {
-            // Independently replay the full 7.5.1 declaration. Only the exact later Memories
-            // operation is absent. Any additional change must still surface in the review.
+            // Reconstruct the released 7.5.1 expectation independently of the exception catalog.
+            // Require the complete new grant in the owner manifest and its absence on Platform.
             TopologyProjection manifest = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
             var read = new AclRuleTopologyEntry(
                 "eventstore", "manifest-interface", "deny", "manifest-logical", "memories",

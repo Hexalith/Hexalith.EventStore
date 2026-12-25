@@ -10,6 +10,7 @@ internal static class E2EAuthenticationSettings
         {
             ["EventStore:Authentication:Issuer"] = "hexalith-e2e",
             ["EventStore:Authentication:Audience"] = "hexalith-eventstore",
+            ["EventStore:Authentication:AllowedAlgorithms:0"] = "HS256",
             ["EventStore:Authentication:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
             ["EventStore:Authentication:Subject"] = "e2e-user",
             ["EventStore:Authentication:GlobalAdmin"] = "true",

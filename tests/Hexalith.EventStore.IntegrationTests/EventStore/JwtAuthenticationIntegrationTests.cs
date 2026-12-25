@@ -257,6 +257,7 @@ public class JwtAuthenticationIntegrationTests
                         ["Authentication:JwtBearer:Authority"] = string.Empty,
                         ["Authentication:JwtBearer:Issuer"] = "test-issuer",
                         ["Authentication:JwtBearer:Audience"] = "test-audience",
+                        ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
                         ["Authentication:JwtBearer:SigningKey"] = signingKey,
                         ["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = "true",
                     }));

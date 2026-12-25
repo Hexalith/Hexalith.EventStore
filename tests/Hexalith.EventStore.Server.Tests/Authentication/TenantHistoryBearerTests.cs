@@ -74,10 +74,12 @@ public sealed class TenantHistoryBearerTests
     {
         var options = Configure();
         var scheme = new AuthenticationScheme(TenantHistoryBearer.Scheme, null, typeof(JwtBearerHandler));
-        IEnumerable<Claim> claims = [new("azp", client), .. Enumerable.Repeat(new Claim("eventstore:permission", "tenants:read"), count)];
+        IEnumerable<Claim> claims = [new("sub", "reader"), new("azp", client), .. Enumerable.Repeat(new Claim("eventstore:permission", "tenants:read"), count)];
         var context = new TokenValidatedContext(new DefaultHttpContext(), scheme, options)
         {
             Principal = new ClaimsPrincipal(new ClaimsIdentity(claims, scheme.Name)),
+            SecurityToken = new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(
+                """{"alg":"RS256"}""", """{"sub":"reader","eventstore:permission":"tenants:read"}"""),
         };
         await options.Events.TokenValidated(context);
 

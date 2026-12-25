@@ -107,6 +107,7 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
             ["EventStore:DomainService:AppId"] = appId, ["EventStore:DomainService:ServiceVersion"] = "v1",
             ["EventStore:DataProtection:PersistToStateStore"] = "false",
             ["Authentication:JwtBearer:Issuer"] = JwtIssuer, ["Authentication:JwtBearer:Audience"] = appId,
+            ["Authentication:JwtBearer:AllowedAlgorithms:0"] = "HS256",
             ["Authentication:JwtBearer:SigningKey"] = signingKey, ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
             ["EventStore:RouteCatalog:DevelopmentBootstrap:Directory"] = directory, ["EventStore:RouteCatalog:DevelopmentBootstrap:HostId"] = "native",
             ["EventStore:RouteCatalog:DevelopmentBootstrap:ReceiverProfile"] = RouteCatalogTechnicalHttpPolicy.FenceVersion,

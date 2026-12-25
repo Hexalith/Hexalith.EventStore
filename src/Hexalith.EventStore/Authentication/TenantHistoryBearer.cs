@@ -71,11 +71,6 @@ internal static class TenantHistoryBearer
             Audience = audience,
             AllowedAlgorithms = [SecurityAlgorithms.RsaSha256],
         });
-        string issuer = options.TokenValidationParameters.ValidIssuer;
-        // Do not accept a different issuer advertised by a misconfigured discovery document.
-        options.TokenValidationParameters.IssuerValidator = (value, _, _) =>
-            string.Equals(value, issuer, StringComparison.Ordinal) ? value : throw new SecurityTokenInvalidIssuerException();
-        options.TokenValidationParameters.IgnoreTrailingSlashWhenValidatingAudience = false;
         options.SaveToken = false;
         options.IncludeErrorDetails = false;
         options.Events.OnTokenValidated = context =>
@@ -86,9 +81,11 @@ internal static class TenantHistoryBearer
                     .Count(claim => claim.Value == "tenants:read") != 1)
             {
                 context.Fail("Tenants history requires the configured client and its exact read permission.");
+                return Task.CompletedTask;
             }
 
-            return Task.CompletedTask;
+            return HumanClaimsNormalization.OnHumanTokenValidatedAsync(context);
         };
+        JwtBearerAuthenticationContract.RegisterHumanPolicy(options, "tenant-history:" + client);
     }
 }

@@ -265,6 +265,7 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
             .WithEnvironment("EventStore__SubscriberDelivery__MaximumDeliveryAge", "00:10:00")
             .WithEnvironment("Authentication__JwtBearer__Issuer", TestJwtTokenGenerator.Issuer)
             .WithEnvironment("Authentication__JwtBearer__Audience", TestJwtTokenGenerator.Audience)
+            .WithEnvironment("Authentication__JwtBearer__AllowedAlgorithms__0", "HS256")
             .WithEnvironment("Authentication__JwtBearer__SigningKey", signingKey);
 
         var state = builder.CreateResourceBuilder(builder.Resources.OfType<IDaprComponentResource>().Single(component => component.Name == "statestore"));
@@ -288,6 +289,7 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
             .WithEnvironment("EventStoreOperations__ReplayReminderPeriodSeconds", "2")
             .WithEnvironment("Authentication__JwtBearer__Issuer", TestJwtTokenGenerator.Issuer)
             .WithEnvironment("Authentication__JwtBearer__Audience", TestJwtTokenGenerator.Audience)
+            .WithEnvironment("Authentication__JwtBearer__AllowedAlgorithms__0", "HS256")
             .WithEnvironment("Authentication__JwtBearer__SigningKey", signingKey);
     }
 

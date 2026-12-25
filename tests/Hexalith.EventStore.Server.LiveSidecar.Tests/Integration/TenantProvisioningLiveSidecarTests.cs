@@ -26,6 +26,8 @@ using Shouldly;
 
 using StackExchange.Redis;
 
+using CommandStatus = Hexalith.EventStore.Contracts.Commands.CommandStatus;
+
 namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 
 /// <summary>Verifies that refused provisioning leaves all fixture state, including the dispatch receipt, unchanged.</summary>
@@ -132,7 +134,8 @@ public sealed class TenantProvisioningLiveSidecarTests
         }, ct);
         acceptedDirect.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         fixture.DomainServiceInvoker.Invocations.Count.ShouldBe(1);
-        fixture.CommandStatusStore.GetStatusCount().ShouldBeGreaterThan(0);
+        var completed = await fixture.CommandStatusStore.ReadStatusAsync("system", "01JAAAAAAAAAAAAAAAAAAAAA01", ct);
+        completed.ShouldNotBeNull().Status.ShouldBe(CommandStatus.Completed);
         string[] after = await SnapshotAsync();
         after.ShouldNotBe(before);
         after.ShouldContain(entry => entry.Contains("system:tenants:system-1", StringComparison.Ordinal));

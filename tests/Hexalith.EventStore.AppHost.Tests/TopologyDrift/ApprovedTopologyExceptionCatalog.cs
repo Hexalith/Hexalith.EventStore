@@ -471,9 +471,21 @@ internal static class ApprovedTopologyExceptionCatalog
     /// (<c>references/Hexalith.Platform/.../Declarations/eventstore.json</c>) against
     /// <c>module/hexalith.module-manifest.v2.json</c>.
     /// </summary>
-    /// <returns>No waivers. The read-only declaration must match the pinned release.</returns>
+    /// <returns>The single operation absent from the pinned EventStore 7.5.1 declaration.</returns>
     public static IReadOnlyList<BoundedTopologyException> GetPlatformDescriptorVsManifestExceptions()
-        => [];
+        =>
+        [
+            new BoundedTopologyException(
+                ExceptionId: "PLAT-004",
+                Owner: "Hexalith Platform composition owner",
+                Rationale: "EventStore 7.5.1 predates the Memories bound stream read. Retire on Platform declaration refresh.",
+                Source: PlatformDescriptorTopologyProjector.PlatformSourceName,
+                Resource: "eventstore<-memories:POST:/api/v1/streams/read/workload",
+                Field: "aclRule",
+                Expected: "eventstore<-memories:POST:/api/v1/streams/read/workload",
+                Observed: "<missing>",
+                ClosureStory: "5.7"),
+        ];
 
     /// <summary>
     /// Gets the bounded pre-5.7 exceptions bridging legacy <c>deploy/dapr/*</c> examples

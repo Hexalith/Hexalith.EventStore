@@ -1,6 +1,10 @@
 using System.Net;
 
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
+
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -17,6 +21,22 @@ namespace Hexalith.EventStore.Server.Tests.Routing;
 public sealed class CatalogGeneratedMvcTests
 {
     [Theory]
+    [InlineData("Production", true)]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    public async Task GeneratedReceiverRejectsInvalidSigningModeBeforeServing(string environment, bool allow)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
+        builder.WebHost.UseTestServer();
+        builder.Services.AddEventStoreHumanBearer();
+        builder.Services.AddControllers().AddApplicationPart(typeof(CatalogGeneratedMvcProbeController).Assembly);
+        builder.Configuration["Authentication:JwtBearer:AllowInsecureSymmetricKey"] = allow.ToString();
+        await using WebApplication app = builder.Build();
+        Exception? failure = await Record.ExceptionAsync(() => app.StartAsync(TestContext.Current.CancellationToken));
+        failure.ShouldNotBeNull().ToString().ShouldContain(environment == "Production" ? "forbidden in Production" : "Development-only");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task GeneratedTenantRefusalEmitsBoundedDiagnosticBeforeDownstreamEffects(bool mismatch)
@@ -31,14 +51,17 @@ public sealed class CatalogGeneratedMvcTests
         var authority = Substitute.For<IRouteCatalogAuthority>();
         authority.AcquireAsync(Arg.Any<CancellationToken>()).Returns(_ => new RouteCatalogDispatchLease(snapshot, () => Task.CompletedTask));
         using var capture = new CatalogRefusalLogCapture();
-        var builder = WebApplication.CreateBuilder(); builder.Logging.ClearProviders(); builder.Logging.AddProvider(capture); builder.WebHost.UseTestServer();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" }); builder.Logging.ClearProviders(); builder.Logging.AddProvider(capture); builder.WebHost.UseTestServer();
         var counter = new CatalogGeneratedEffectCounter(); builder.Services.AddSingleton(counter); builder.Services.AddSingleton(authority);
+        builder.Logging.AddSimpleConsole();
+        builder.Services.AddEventStoreHumanBearer();
+        builder.Services.AddAuthorization();
         builder.Services.AddScoped<GeneratedRouteCatalogFilter>();
         builder.Services.AddControllers(options => options.Filters.AddService<GeneratedRouteCatalogFilter>())
             .AddApplicationPart(typeof(CatalogGeneratedMvcProbeController).Assembly)
             .ConfigureApplicationPartManager(parts => parts.FeatureProviders.Add(new CatalogGeneratedMvcFeature()));
-        await using var app = builder.Build(); app.MapControllers(); await app.StartAsync();
-        using var client = app.GetTestClient(); using var response = await client.GetAsync("/catalog-generated-probe/valid");
+        await using var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.MapControllers().RequireAuthorization(); await app.StartAsync();
+        using var client = AuthenticatedClient(app); using var response = await client.GetAsync("/catalog-generated-probe/valid");
         response.StatusCode.ShouldBe(mismatch ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
         counter.Effects.ShouldBe(mismatch ? 0 : 1);
         var refusals = capture.Messages.Where(message => message.StartsWith("Route catalog refusal:", StringComparison.Ordinal)).ToArray();
@@ -68,21 +91,41 @@ public sealed class CatalogGeneratedMvcTests
             outstanding++;
             return new RouteCatalogDispatchLease(snapshot, () => { outstanding--; return Task.CompletedTask; });
         });
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development", Args = [] });
         builder.Logging.ClearProviders(); builder.WebHost.UseTestServer();
         builder.Services.AddSingleton(authority);
+        builder.Logging.AddSimpleConsole();
+        builder.Services.AddEventStoreHumanBearer();
+        builder.Services.AddAuthorization();
         builder.Services.AddScoped<GeneratedRouteCatalogFilter>();
         builder.Services.AddControllers(options => options.Filters.AddService<GeneratedRouteCatalogFilter>())
             .AddApplicationPart(typeof(CatalogGeneratedMvcProbeController).Assembly)
             .ConfigureApplicationPartManager(parts => parts.FeatureProviders.Add(new CatalogGeneratedMvcFeature()));
         await using var app = builder.Build();
-        app.MapControllers();
+        app.UseAuthentication(); app.UseAuthorization(); app.MapControllers().RequireAuthorization();
         await app.StartAsync(TestContext.Current.CancellationToken);
-        using var client = app.GetTestClient();
+        using var client = AuthenticatedClient(app);
         using var response = await client.GetAsync("/catalog-generated-probe/" + action, TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(expected);
         if (content is not null) (await response.Content.ReadAsStringAsync()).ShouldContain(content);
         outstanding.ShouldBe(0);
         await authority.Received(1).AcquireAsync(Arg.Any<CancellationToken>());
+    }
+
+    private static HttpClient AuthenticatedClient(WebApplication app)
+    {
+        app.Services.GetRequiredService<JwtHostInventory>().Report.ShouldContainKey("Bearer/human-bearer");
+        string token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "hexalith-dev",
+            Audience = "hexalith-eventstore",
+            Expires = DateTime.UtcNow.AddMinutes(2),
+            Claims = new Dictionary<string, object> { ["sub"] = "reader", ["eventstore:tenant"] = "tenant-a" },
+            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(
+                System.Text.Encoding.UTF8.GetBytes(AuthenticationTestEnvironment.SigningKey)), SecurityAlgorithms.HmacSha256),
+        });
+        var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        return client;
     }
 }

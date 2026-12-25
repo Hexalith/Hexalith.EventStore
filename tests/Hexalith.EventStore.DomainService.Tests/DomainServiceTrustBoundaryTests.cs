@@ -453,10 +453,31 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
             .ShouldBe(expectedFlag, verdicts);
     }
 
-    /// <summary>
-    /// Story 5.5 (P-9): an assertion that also carries <c>sub</c>, <c>global_admin</c>, roles, tenant, domain, and
-    /// permission claims authenticates as the minimal workload principal only: none of those claims survive.
-    /// </summary>
+    /// <summary>Human grants are forbidden even when a workload has a valid signature and operation.</summary>
+    [Theory]
+    [InlineData("role")]
+    [InlineData("roles")]
+    [InlineData(System.Security.Claims.ClaimTypes.Role)]
+    [InlineData("eventstore:admin-role")]
+    [InlineData("global_admin")]
+    [InlineData("is_global_admin")]
+    [InlineData("eventstore:tenant")]
+    [InlineData("tenants")]
+    [InlineData("eventstore:domain")]
+    [InlineData("eventstore:permission")]
+    public async Task WorkloadPrincipal_RejectsHumanGrants(string claim)
+    {
+        await using WebApplication app = await StartAsync(beforeSdk: application =>
+            application.MapPost("/probe/principal", () => Results.Ok())
+                .RequireAuthorization(EventStoreDomainServicePolicies.AnyWorkload));
+        using HttpRequestMessage request = JsonPost("/probe/principal", "{}");
+        AddInternalHeaders(request, Assertion([EventStoreWorkloadOperations.DomainServiceQuery],
+            extraClaims: new Dictionary<string, object> { [claim] = "administrator" }), [ChannelToken]);
+        using HttpResponseMessage response = await app.GetTestClient().SendAsync(request, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    /// <summary>Names and subjects never supply human authority to a workload.</summary>
     [Fact]
     public async Task WorkloadPrincipal_IsRebuiltMinimal()
     {
@@ -476,12 +497,6 @@ public sealed class DomainServiceTrustBoundaryTests(DomainServiceTrustBoundarySh
                 extraClaims: new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     ["sub"] = "human-administrator",
-                    ["role"] = "Admin",
-                    ["roles"] = new[] { "global-admin", "tenant-admin" },
-                    [System.Security.Claims.ClaimTypes.Role] = "Admin",
-                    ["eventstore:domain"] = "widget",
-                    ["eventstore:permission"] = "command:submit",
-                    ["is_global_admin"] = "true",
                     ["name"] = "Mallory",
                 }),
             [ChannelToken]);
