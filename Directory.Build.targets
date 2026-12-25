@@ -24,10 +24,21 @@
     </ItemGroup>
   </Target>
 
-  <!-- Preserve FrontComposerRoot=false when the SDK promotes FrontComposer project references
-       into downstream projects (e.g. Admin.UI.Tests, AppHost) during local source-mode builds. -->
+  <!-- Only an unmapped source build embeds FrontComposer as a non-root project.
+       The verified mapper owns both direct and SDK-promoted references. -->
+  <PropertyGroup Condition="'$(HexalithFrontComposerFromSource)' == 'true' and '$(HexalithFrontComposerRoot)' != ''
+                            and '$(HexalithSourceMappingHash)' == '' and '$(HexalithSourceMappingMode)' != 'source'
+                            and '$(HEXALITH_SOURCE_MAPPING_HASH)' == '' and '$(HEXALITH_SOURCE_MAPPING_PATH)' == ''">
+    <_EventStoreEmbedFrontComposer>true</_EventStoreEmbedFrontComposer>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_EventStoreEmbedFrontComposer)' == 'true'">
+    <ProjectReference Update="$(HexalithFrontComposerRoot)/src/Hexalith.FrontComposer.*/Hexalith.FrontComposer.*.csproj">
+      <AdditionalProperties Condition="!$([System.String]::Copy(';%(ProjectReference.AdditionalProperties);').Contains(';FrontComposerRoot='))">%(ProjectReference.AdditionalProperties);FrontComposerRoot=false</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+
   <Target Name="PreserveFrontComposerNonRootOnPromotedSources" AfterTargets="IncludeTransitiveProjectReferences"
-          Condition="'$(HexalithFrontComposerFromSource)' == 'true' and '$(HexalithFrontComposerRoot)' != ''">
+          Condition="'$(_EventStoreEmbedFrontComposer)' == 'true'">
     <PropertyGroup>
       <_EventStoreSelectedFrontComposerSourceRoot>$([MSBuild]::NormalizeDirectory('$(HexalithFrontComposerRoot)'))</_EventStoreSelectedFrontComposerSourceRoot>
     </PropertyGroup>
