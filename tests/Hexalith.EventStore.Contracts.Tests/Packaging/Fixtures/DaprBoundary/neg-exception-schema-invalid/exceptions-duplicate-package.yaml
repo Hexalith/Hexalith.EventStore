@@ -14,7 +14,7 @@ accepted_exceptions:
     allowed_paths: [src/ValidDaprService/ValidDaprService.csproj]
     allowed_packages:
       - { id: Azure.Core, version: '1.64.0' }
-      - { id: Azure.Core, version: '1.65.0' }
+      - { id: Azure.Core, version: '1.65.1' }
     isolated_adapter: Isolated
     credential_boundary: None
     not_granted: [No expansion]

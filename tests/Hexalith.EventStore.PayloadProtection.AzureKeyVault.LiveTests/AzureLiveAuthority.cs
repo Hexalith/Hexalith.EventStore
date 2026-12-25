@@ -27,6 +27,7 @@ internal sealed class AzureLiveAuthority
     public required string ExceptionDigest { get; init; }
     public required string CorrectionDigest { get; init; }
     public required string DiagnosticPolicyDigest { get; init; }
+    public required string CorrelationSupplementDigest { get; init; }
     public required string CustodyReceiptSha256 { get; init; }
     public required string[] Operations { get; init; }
     public required string[] Faults { get; init; }
@@ -154,7 +155,8 @@ internal sealed class AzureLiveAuthority
                 throw Missing();
             var authority = JsonSerializer.Deserialize<AzureLiveAuthority>(bytes,
                 new JsonSerializerOptions { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow }) ?? throw Missing();
-            if (authority.DiagnosticPolicyDigest != AzureIdentityDiagnosticPolicy.Digest) throw Missing();
+            if (authority.DiagnosticPolicyDigest != AzureIdentityDiagnosticPolicy.Digest
+                || authority.CorrelationSupplementDigest != AzureIdentityDiagnosticPolicy.CorrelationSupplementDigest) throw Missing();
             return authority;
         }
         catch (JsonException) { throw Missing(); }

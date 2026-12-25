@@ -471,7 +471,7 @@ internal static class ApprovedTopologyExceptionCatalog
     /// (<c>references/Hexalith.Platform/.../Declarations/eventstore.json</c>) against
     /// <c>module/hexalith.module-manifest.v2.json</c>.
     /// </summary>
-    /// <returns>An empty list now that the Platform EventStore declaration matches the module manifest.</returns>
+    /// <returns>No waivers. The read-only declaration must match the pinned release.</returns>
     public static IReadOnlyList<BoundedTopologyException> GetPlatformDescriptorVsManifestExceptions()
         => [];
 
@@ -489,7 +489,7 @@ internal static class ApprovedTopologyExceptionCatalog
                 "Legacy deploy/dapr/ YAML templates do not declare module-manifest guarded-init/restore posture."),
             Pre57Deploy("DEP-000a", "posture", "daprSdkVersion", "1.19.1", "unmodeled-in-deploy-templates",
                 "Legacy deploy/dapr/ YAML templates do not declare .NET Dapr SDK versions."),
-            Pre57Deploy("DEP-000b", "posture", "aspireAppHostSdkVersion", "17.0.1", "unmodeled-in-deploy-templates",
+            Pre57Deploy("DEP-000b", "posture", "aspireAppHostSdkVersion", "17.0.2", "unmodeled-in-deploy-templates",
                 "Legacy deploy/dapr/ YAML templates do not declare Aspire AppHost SDK versions."),
             Pre57Deploy("DEP-000c", "posture", "aspireHostingDaprVersion", "17.0.0-preview.1.261120-0454", "unmodeled-in-deploy-templates",
                 "Legacy deploy/dapr/ YAML templates do not declare Aspire Dapr hosting package versions."),

@@ -82,7 +82,7 @@ public sealed class AdminActivityReplayTests
         return new("review-oracle", "InvocationOnly",
             new("hexalith.eventstore.postgresql-state-stores.v1:path-c1-unqualified",
                 "state:authoritative-restore;events:rebuild-only;reopenBeforeReplay:false",
-                "1.19.3", "1.19.1", "17.0.1", "17.0.0-preview.1.261120-0454",
+                "1.19.3", "1.19.1", "17.0.2", "17.0.0-preview.1.261120-0454",
                 new Dictionary<string, string> { ["state.postgresql"] = "v1", ["pubsub.kafka"] = "v1" }),
             [
                 new("eventstore", "eventstore", "accesscontrol", "accesscontrol.yaml", "deny", Trust, true, "/alive",
@@ -273,9 +273,19 @@ public sealed class AdminActivityReplayTests
         }
         else
         {
-            VerifyCompleteSet(PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest() with
+            // Independently replay the full 7.5.1 declaration. Only the exact later Memories
+            // operation is absent. Any additional change must still surface in the review.
+            TopologyProjection manifest = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
+            var read = new AclRuleTopologyEntry(
+                "eventstore", "manifest-interface", "deny", "manifest-logical", "memories",
+                "deny", "manifest-logical", "manifest-logical", "/api/v1/streams/read/workload", "POST", "allow");
+            List<AclRuleTopologyEntry> releasedRules = [.. manifest.AclRules];
+            releasedRules.Remove(read).ShouldBeTrue();
+            platform.AclRules.ShouldNotContain(rule => rule.RuleKey == read.RuleKey);
+            VerifyCompleteSet(manifest with
             {
                 SourceName = "platform-descriptor",
+                AclRules = releasedRules,
             }, platform);
         }
 

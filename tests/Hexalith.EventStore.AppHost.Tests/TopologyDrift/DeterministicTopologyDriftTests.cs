@@ -1,4 +1,7 @@
+using System.Text.Json;
+
 using Hexalith.EventStore.AppHost.Tests.Configuration;
+using Hexalith.EventStore.Aspire;
 
 namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 
@@ -159,12 +162,11 @@ public sealed class DeterministicTopologyDriftTests
     }
 
     /// <summary>
-    /// Parses the read-only Platform composition descriptor without starting a second AppHost and
-    /// verifies that shared bindings, secrets, identity needs, invocation rules, and readiness match
-    /// the repository module manifest while pre-5.7 deltas remain strictly bounded.
+    /// Verifies the pinned release without waivers and requires the precise, still-unapproved
+    /// difference from the working manifest. Retire this gap when Platform takes the new release.
     /// </summary>
     [Fact]
-    public void PlatformDescriptor_ReadOnlyComparison_MatchesSharedBindingsAndBoundsPre57Deltas()
+    public void PlatformDescriptor_MatchesPinnedRelease_AndReportsOnlyMissingMemoriesRead()
     {
         TopologyProjection repoManifest = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
         TopologyProjection platformDescriptor = PlatformDescriptorTopologyProjector.ProjectPlatformDescriptor();
@@ -181,8 +183,37 @@ public sealed class DeterministicTopologyDriftTests
         platformDescriptor.LaneStatuses.Single(static l => l.LaneId == "platform-hosted-runtime")
             .State.ShouldBe(LaneVerificationState.Unproven);
 
+        // Platform imports released manifests. Bind both inputs, including configuration references
+        // that are outside the projection, so an unrelated change cannot inherit this expectation.
+        const string releasedDigest = "3ab802e96e18a7fa1160f4d7a2c6a13953e02eecad6c913f8c058881f069780a";
+        string declaration = Path.Combine(RepositoryProjectPaths.GetRepositoryRoot(), PlatformDescriptorTopologyProjector.PlatformDescriptorRelativePath);
+        using JsonDocument provenance = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(declaration)!, "provenance.json")));
+        JsonElement release = provenance.RootElement.GetProperty("eventstore");
+        release.GetProperty("repository").GetString().ShouldBe("Hexalith.EventStore");
+        release.GetProperty("version").GetString().ShouldBe("7.5.1");
+        release.GetProperty("commit").GetString().ShouldBe("964bf9c0576b0918533f045e5fd0177106a284df");
+        release.GetProperty("source").GetString().ShouldBe(PlatformDescriptorTopologyProjector.ModuleManifestRelativePath);
+        release.GetProperty("sha256").GetString().ShouldBe(releasedDigest);
+        platformDescriptor.SourceFileDigests[PlatformDescriptorTopologyProjector.PlatformDescriptorRelativePath].ShouldBe(releasedDigest);
+        repoManifest.SourceFileDigests[PlatformDescriptorTopologyProjector.ModuleManifestRelativePath]
+            .ShouldBe("cc81780f0d8343e67387ee916c824df08f9a7eb0c805cedb8accd9de6c26bb53");
+
+        const string key = "eventstore<-memories:POST:/api/v1/streams/read/workload";
+        TopologyDriftComparisonResult current = TopologyDriftComparer.Compare(repoManifest, platformDescriptor, rejectPlaceholders: true);
+        current.MatchedExceptionFindings.ShouldBeEmpty();
+        current.UnapprovedFindings.ShouldHaveSingleItem().ShouldBe(
+            new TopologyDriftFinding("platform-descriptor", key, "aclRule", key, "<missing>"));
+
+        // The released rules plus the one new, deny-by-default rule must reconstruct the owner manifest.
+        var read = new AclRuleTopologyEntry(
+            "eventstore", "manifest-interface", "deny", "manifest-logical", "memories",
+            "deny", "manifest-logical", "manifest-logical", "/api/v1/streams/read/workload", "POST", "allow");
+        read.RuleKey.ShouldBe(key);
+        platformDescriptor.AclRules.ShouldNotContain(rule => rule.RuleKey == key);
+        TopologyProjection candidate = platformDescriptor with { AclRules = [.. platformDescriptor.AclRules, read] };
         IReadOnlyList<BoundedTopologyException> approved = ApprovedTopologyExceptionCatalog.GetPlatformDescriptorVsManifestExceptions();
-        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(repoManifest, platformDescriptor, approved, rejectPlaceholders: true);
+        approved.ShouldBeEmpty();
+        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(repoManifest, candidate, approved, rejectPlaceholders: true);
 
         result.IsMatch.ShouldBeTrue(result.FormatUnapprovedReport());
         result.UnusedExceptions.ShouldBeEmpty(
@@ -215,7 +246,7 @@ public sealed class DeterministicTopologyDriftTests
 
         candidate.Posture.DaprRuntimeVersion.ShouldBe("1.19.3");
         candidate.Posture.DaprSdkVersion.ShouldBe("1.19.1");
-        candidate.Posture.AspireAppHostSdkVersion.ShouldBe("17.0.1");
+        candidate.Posture.AspireAppHostSdkVersion.ShouldBe("17.0.2");
         candidate.Posture.AspireHostingDaprVersion.ShouldBe("17.0.0-preview.1.261120-0454");
         candidate.Posture.ConflictGuardMode.ShouldBe("hexalith.eventstore.postgresql-state-stores.v1:path-c1-unqualified");
         candidate.Posture.GuardedInitRestorePosture.ShouldBe("state:authoritative-restore;events:rebuild-only;reopenBeforeReplay:false");

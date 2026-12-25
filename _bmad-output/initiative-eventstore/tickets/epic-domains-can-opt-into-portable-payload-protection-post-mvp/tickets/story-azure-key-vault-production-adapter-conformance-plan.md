@@ -13,7 +13,9 @@ approval_date: '2026-11-03'
 approved_exception_sha256: fcf861aa3ba5d723ca589a8ac8a2a31c54a972fe96a28ec71db69e560ecc2394
 approved_correction_sha256: 360da00f91d3134054e4ec3f18c0b96921a36911a89d5935e7d59409634ca07e
 approved_diagnostic_policy_sha256: a0a746aeab4de17c1b1b95cfa37fbf42a119e29af0c7354fe174d09512b389d9
+approved_diagnostic_supplement_sha256: 4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb
 context:
+- '{project-root}/_bmad-output/implementation-artifacts/story-8-6-msal-4-94/decision-proposal.md'
 - '{project-root}/_bmad-output/initiative-eventstore/archive-v6/implementation/epic-8-context.md'
 - '{project-root}/_bmad-output/implementation-artifacts/spec-shared-payload-protection-engine.md'
 - '{project-root}/_bmad-output/initiative-eventstore/archive-v6/implementation/spec-8-5-lifecycle-protocol-amendment.md'
@@ -88,6 +90,8 @@ Checked tasks record local source delivery and offline verification. Real Azure 
 - Given completion review, when source, commands, counts, CI and named owner decisions are assessed, then only explicit 8.7 authorization may follow; production traffic, release and G5 remain separately gated.
 
 ## Implementation Notes
+
+- On 2026-12-25 the Administrator [approved](../../../../implementation-artifacts/story-8-6-msal-4-94/owner-approval.json) the [MSAL 4.94.0.0 correlation supplement](../../../../implementation-artifacts/story-8-6-msal-4-94/decision-proposal.md) with SHA-256 `4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb` for local implementation and offline validation only. Only the verified event 24 request correlation is excluded from identity comparison. Both diagnostic digests remain required. Package approval and live conformance remain open.
 
 - 2026-11-03: The interactive project owner, Administrator, answered “approve and stop” to the checkpoint covering this specification, the exact scoped Azure SDK exception and its two named Hexalith.Builds catalog additions. Approved exception normative SHA-256: `fcf861aa3ba5d723ca589a8ac8a2a31c54a972fe96a28ec71db69e560ecc2394`. Approved frozen-block SHA-256, including tag lines: `7fe1ee3af25c7199c16a510fc9e5cac210581fe94ef5030a364c04525c86cbff`. Both byte ranges are locked. This is a single-maintainer-attested owner decision, not independent review.
 - Predecessor disposition: accept the candidate's exact bound 8.4/8.5 evidence for additive companion development, subject to its required affected regression checks; no CI or Azure conformance is inferred. Approval includes only Azure.Core 1.54.0 and Azure.Security.KeyVault.Keys 4.10.2 catalog additions; Azure.Identity 1.21.0 remains pinned. No catalog change has been applied. On implementation resume, record the accepted exception in the boundary register before introducing dependencies.
