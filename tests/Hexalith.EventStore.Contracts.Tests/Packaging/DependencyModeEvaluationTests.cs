@@ -75,6 +75,85 @@ public sealed class DependencyModeEvaluationTests(DependencyModeEvaluationFixtur
             expectProjectReference);
     }
 
+    /// <summary>Checks Admin UI source references before and after SDK-style promotion.</summary>
+    /// <param name="mapping">The workspace selector, or null for a standalone source build.</param>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("HexalithSourceMappingMode=source")]
+    [InlineData("HexalithSourceMappingHash=verified")]
+    [InlineData("HEXALITH_SOURCE_MAPPING_HASH=verified")]
+    [InlineData("HEXALITH_SOURCE_MAPPING_PATH=mapping.json")]
+    public void FrontComposerNonRootMetadataBelongsOnlyToUnmappedBuilds(string? mapping)
+    {
+        string checkout = Directory.CreateTempSubdirectory("eventstore-frontcomposer-").FullName;
+        try
+        {
+            string[] family = ["Contracts", "Contracts.UI", "Shell"];
+            foreach (string suffix in family)
+            {
+                string name = $"Hexalith.FrontComposer.{suffix}";
+                string folder = Directory.CreateDirectory(Path.Combine(checkout, "src", name)).FullName;
+                File.WriteAllText(Path.Combine(folder, $"{name}.csproj"), "<Project />");
+            }
+
+            string promotion = Path.Combine(checkout, "promotion.targets");
+            File.WriteAllText(promotion, """
+                <Project>
+                  <Target Name="PromoteFixture">
+                    <ItemGroup>
+                      <ProjectReference Update="@(ProjectReference)">
+                        <BeforePromotion>%(ProjectReference.AdditionalProperties)</BeforePromotion>
+                      </ProjectReference>
+                      <ProjectReference Include="$(HexalithFrontComposerRoot)/src/Promoted.csproj"
+                                        AdditionalProperties="Witness=retained" />
+                    </ItemGroup>
+                  </Target>
+                </Project>
+                """);
+            List<string> args =
+            [
+                "src/Hexalith.EventStore.Admin.UI/Hexalith.EventStore.Admin.UI.csproj",
+                "-nologo", "-p:UseHexalithProjectReferences=true",
+                $"-p:HexalithFrontComposerRoot={checkout}",
+                $"-p:CustomAfterDirectoryBuildTargets={promotion}",
+                "-t:PromoteFixture;PreserveFrontComposerNonRootOnPromotedSources",
+                "-getItem:ProjectReference",
+            ];
+            if (mapping is not null)
+            {
+                args.Add($"-p:{mapping}");
+            }
+
+            using var result = JsonDocument.Parse(RunMsBuild(FindRepositoryRoot(), args));
+            var selected = result.RootElement.GetProperty("Items").GetProperty("ProjectReference")
+                .EnumerateArray().Where(item => item.GetProperty("FullPath").GetString()!
+                    .StartsWith(checkout + Path.DirectorySeparatorChar, StringComparison.Ordinal)).ToArray();
+            selected.Length.ShouldBe(family.Length + 1);
+            foreach (JsonElement reference in selected)
+            {
+                string metadata = reference.TryGetProperty("AdditionalProperties", out JsonElement value)
+                    ? value.GetString()! : string.Empty;
+                string[] assignments = metadata.Split(';', StringSplitOptions.RemoveEmptyEntries);
+                assignments.Count(item => item == "FrontComposerRoot=false").ShouldBe(mapping is null ? 1 : 0);
+                if (reference.GetProperty("Filename").GetString() == "Promoted")
+                {
+                    assignments.ShouldContain("Witness=retained");
+                }
+                else
+                {
+                    // Static graph restore sees the direct references before SDK promotion.
+                    string original = reference.TryGetProperty("BeforePromotion", out JsonElement before)
+                        ? before.GetString()! : string.Empty;
+                    original.ShouldBe(metadata);
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(checkout, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Propagates the root source version only to promoted references in the selected Tenants checkout.
     /// </summary>
