@@ -199,11 +199,24 @@ public sealed partial class StreamsController(
             bool proofBound = hasProof && proofHeader.Count == 1 && caller is not null && domainAllowed
                 && BoundStreamReadProof.Verify(proofHeader[0], proofRequest, caller,
                     configuration?[$"Authentication:BoundStreamRead:PublicKeys:{caller}"], DateTimeOffset.UtcNow);
+            string? metadataOnly = caller is null ? null
+                : configuration?[$"Authentication:BoundStreamRead:MetadataOnlyCallers:{caller}"];
+            // Memories must never fall back to JWT-only reads if its enrollment is lost.
+            if (caller == "memories")
+            {
+                // Authentication rejects duplicate bindings. Accept no bindings or exactly the matching pair.
+                int bindingCount = User.Claims.Count(claim => claim.Type.StartsWith(
+                    EventStoreWorkloadAuthenticationDefaults.BindingClaimPrefix, StringComparison.Ordinal));
+                if (!proofBound || metadataOnly is not null
+                    || !string.Equals(configuration?["Authentication:BoundStreamRead:RequireProof:memories"], "true", StringComparison.OrdinalIgnoreCase)
+                    || allowedDomains != "memories-cases,memories-memory-units,memories-tenants"
+                    || bindingCount != 0 && (bindingCount != 2 || !jwtBound))
+                    return Forbid();
+            }
+
             // Explicit source-only enrollment is receiver authority. It cannot be waived by
             // a resource-bound JWT or a caller-supplied request flag. Generic stream readers
             // retain their existing grant; enrolled metadata callers never enter a range read.
-            string? metadataOnly = caller is null ? null
-                : configuration?[$"Authentication:BoundStreamRead:MetadataOnlyCallers:{caller}"];
             if (metadataOnly is not null && (!string.Equals(metadataOnly, "true", StringComparison.OrdinalIgnoreCase)
                 || !proofBound || request.FromSequence != 0 || request.ToSequence != 0 || request.PageSize != 1
                 || !request.RequireNativeProof || request.Checkpoint is not null || request.ContinuationToken is not null

@@ -108,7 +108,14 @@ public static class BoundStreamReadProof
             }
 
             using RSA rsa = RSA.Create();
-            rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKeySpkiBase64), out _);
+            byte[] publicKey = Convert.FromBase64String(publicKeySpkiBase64);
+            rsa.ImportSubjectPublicKeyInfo(publicKey, out int bytesRead);
+            // ImportSubjectPublicKeyInfo accepts a prefix. Mandatory enrollment requires one complete SPKI.
+            if (expectedPurpose == Purpose && caller == "memories" && bytesRead != publicKey.Length)
+            {
+                return false;
+            }
+
             return rsa.KeySize >= 2048 && rsa.VerifyData(
                 Encoding.ASCII.GetBytes(parts[0]),
                 Base64UrlDecode(parts[1]),
