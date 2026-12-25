@@ -1,0 +1,15 @@
+{
+  "decision": "approved",
+  "decisionMaker": "Administrator (interactive project owner in this Codex task)",
+  "answer": "approve",
+  "recordedAtUtc": "2026-12-25T18:47:10.920633+00:00",
+  "responseTimestampUtc": null,
+  "request": "Approve the exact normative digest above and authorize local implementation and validation only.",
+  "normativeFile": "decision-proposal.md",
+  "normativeSha256": "4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb",
+  "diagnosticPolicySha256": "a0a746aeab4de17c1b1b95cfa37fbf42a119e29af0c7354fe174d09512b389d9",
+  "referenceRevision": "47294ff43f532cf791fe40884112b727024dcfa4",
+  "identityManifestSha256": "50a89d1067eecdd86128a3f5881f74916e114537c804000e6cc7b13b74fd7347",
+  "scope": "Story 8.6 local diagnostic policy implementation and offline validation only. Package pins, Dapr inventory, live access, publication and deployment remain outside this decision.",
+  "independentReviewClaimed": false
+}

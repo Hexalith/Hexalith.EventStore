@@ -20,6 +20,7 @@ public sealed class AzureIdentityDiagnosticPolicyTests
         string summary = AzureIdentityDiagnosticPolicy.AssertSafe([record], [selected], []);
         summary.Contains(selected, StringComparison.Ordinal).ShouldBeFalse();
         summary.ShouldContain(AzureIdentityDiagnosticPolicy.Digest);
+        summary.ShouldContain(AzureIdentityDiagnosticPolicy.CorrelationSupplementDigest);
     }
 
     /// <summary>Every part of the exception is exact, including execution-owned credential selection.</summary>
@@ -203,6 +204,19 @@ public sealed class AzureIdentityDiagnosticPolicyTests
     [InlineData("extra-body")]
     [InlineData("other-body-only")]
     [InlineData("wrong-version")]
+    [InlineData("retired-version")]
+    [InlineData("short-version")]
+    [InlineData("empty-guid")]
+    [InlineData("other-configured")]
+    [InlineData("malformed")]
+    [InlineData("compact")]
+    [InlineData("misplaced")]
+    [InlineData("shifted-prefix")]
+    [InlineData("wrong-case")]
+    [InlineData("platform-identifier")]
+    [InlineData("repeated-correlation")]
+    [InlineData("encoded-body")]
+    [InlineData("prohibited-body")]
     [InlineData("bad-time")]
     [InlineData("pii-enabled")]
     [InlineData("client-in-correlation")]
@@ -210,16 +224,65 @@ public sealed class AzureIdentityDiagnosticPolicyTests
     public void PinnedMsalEnvelopeNeverExemptsBodyIdentities(string mutation)
     {
         string selected = Guid.NewGuid().ToString("D"), correlation = Guid.NewGuid().ToString("D"), other = Guid.NewGuid().ToString("D");
-        string body = mutation == "extra-body" ? selected + " " + other : mutation == "other-body-only" ? other : selected;
-        if (mutation == "client-in-correlation") correlation = selected;
-        string message = "False MSAL 4.92.0.0 MSAL.NetCore .NET10 Linux [2026-11-03 13:00:00Z - " + correlation + "] " + body;
-        if (mutation == "wrong-version") message = message.Replace("4.92.0.0", "4.93.0.0", StringComparison.Ordinal);
-        if (mutation == "bad-time") message = message.Replace("13:00:00Z", "99:00:00Z", StringComparison.Ordinal);
-        if (mutation == "pii-enabled") message = "True" + message[5..];
+        string slot = mutation switch
+        {
+            "empty-guid" => Guid.Empty.ToString("D"),
+            "client-in-correlation" => selected,
+            "other-configured" => other,
+            "malformed" => "invalid",
+            "compact" => Guid.Parse(correlation).ToString("N"),
+            _ => correlation,
+        };
+        string body = mutation switch
+        {
+            "extra-body" => selected + " " + other,
+            "other-body-only" => other,
+            "repeated-correlation" => selected + " " + correlation,
+            "encoded-body" => selected + " " + other.Replace("-", "%2D", StringComparison.Ordinal),
+            "prohibited-body" => selected + " private-canary",
+            _ => selected,
+        };
+        string version = mutation switch
+        {
+            "wrong-version" => "4.93.0.0",
+            "retired-version" => "4.92.0.0",
+            "short-version" => "4.94.0",
+            _ => "4.94.0.0",
+        };
+        string message = $"False MSAL {version} MSAL.NetCore .NET11 Linux [2026-11-03 13:00:00Z - {slot}] {body}";
+        message = mutation switch
+        {
+            "bad-time" => message.Replace("13:00:00Z", "99:00:00Z", StringComparison.Ordinal),
+            "pii-enabled" => "True" + message[5..],
+            "misplaced" => message.Replace("Linux", "Linux [earlier]", StringComparison.Ordinal),
+            "platform-identifier" => message.Replace("Linux", other, StringComparison.Ordinal),
+            "shifted-prefix" => " " + message,
+            "wrong-case" => "false" + message[5..],
+            _ => message,
+        };
         var record = new AzureDiagnosticRecord("EventSource", "Azure-Identity", "LogMsalAlways", 24, [message], selected);
-        string decision = AzureIdentityDiagnosticPolicy.Classify(record, [selected], mutation == "prohibited-correlation" ? [correlation] : []);
+        string[] configured = mutation == "other-configured" ? [selected, other] : [selected];
+        string[] prohibited = mutation == "prohibited-correlation" ? [correlation] : ["private-canary"];
+        string decision = AzureIdentityDiagnosticPolicy.Classify(record, configured, prohibited);
+        if (mutation is "prohibited-correlation" or "prohibited-body") decision.ShouldBe("prohibited-payload");
         if (mutation == "valid") decision.ShouldBe("permitted-selected-identifier");
         else (decision is "safe" or "permitted-selected-identifier").ShouldBeFalse();
     }
 
+    /// <summary>A request correlation cannot supply positive identity evidence or mask a forbidden record.</summary>
+    [Fact]
+    public void NativeEvidenceRequiresAnActualSelectedIdentityAndAllRecordsSafe()
+    {
+        string selected = Guid.NewGuid().ToString("D");
+        string envelope = $"False MSAL 4.94.0.0 MSAL.NetCore .NET11 Linux [2026-11-03 13:00:00Z - {Guid.NewGuid():D}] ";
+        var neutral = new AzureDiagnosticRecord("EventSource", "Azure-Identity", "LogMsalAlways", 24, [envelope], selected);
+        var selection = new AzureDiagnosticRecord("EventSource", "Azure-Identity", "ManagedIdentityCredentialSelected", 26,
+            ["ManagedIdentityCredential", selected], selected);
+        AzureIdentityDiagnosticPolicy.Classify(neutral, [selected], []).ShouldBe("safe");
+        Should.Throw<InvalidOperationException>(() => AzureIdentityDiagnosticPolicy.AssertNativeEvidence([neutral, selection], [selected], []));
+
+        var positive = neutral with { Payload = [envelope + selected] };
+        var negative = neutral with { Payload = [envelope + Guid.NewGuid().ToString("D")] };
+        Should.Throw<InvalidOperationException>(() => AzureIdentityDiagnosticPolicy.AssertNativeEvidence([positive, selection, negative], [selected], []));
+    }
 }

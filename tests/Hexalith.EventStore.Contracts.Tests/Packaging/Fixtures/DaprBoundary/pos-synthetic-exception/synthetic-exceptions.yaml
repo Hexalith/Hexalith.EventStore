@@ -21,7 +21,7 @@ accepted_exceptions:
       - src/SyntheticAdapter/BoundedAdapter.cs
     allowed_package:
       id: Microsoft.AspNetCore.SignalR.StackExchangeRedis
-      version: '11.0.0'
+      version: '11.0.1'
       version_pin: references/Hexalith.Builds/Props/Directory.Packages.props
     isolated_adapter: Isolated synthetic adapter scoped strictly to src/SyntheticAdapter.
     credential_boundary: No embedded secrets; configuration-injected only.

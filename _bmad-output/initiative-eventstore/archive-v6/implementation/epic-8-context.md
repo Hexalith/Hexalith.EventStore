@@ -91,5 +91,7 @@ No EventStore UI is added. Public, Admin and operator surfaces show only bounded
 
 ## Story 8.6 retained pointers
 
+- On 2026-12-25 the Administrator [approved](../../../implementation-artifacts/story-8-6-msal-4-94/owner-approval.json) the [MSAL 4.94.0.0 correlation supplement](../../../implementation-artifacts/story-8-6-msal-4-94/decision-proposal.md) with SHA-256 `4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb` for local implementation and offline validation only. Only the verified event 24 request correlation is excluded from identity comparison. Both diagnostic digests remain required. Package approval and live conformance remain open.
+
 - **Scope.** Azure is outside the MVP; do not request Azure provisioning or authority/custody documents as MVP prerequisites (owner clarification, 2026-11-06).
 - **Diagnostic supplement.** The approved [selected-client-ID diagnostic policy](spec-8-6-identity-diagnostics-disposition.md), SHA-256 `a0a746aeab4de17c1b1b95cfa37fbf42a119e29af0c7354fe174d09512b389d9`, permits one exception. The exact configured `ManagedIdentityClientId` may appear only in the pinned vendor's Azure-Identity `LogMsalAlways` (event 24) and `ManagedIdentityCredentialSelected` (event 26) payloads. It must not appear in any other event, channel, log, exception, activity or metric, and Azure-Identity/MSAL events must never be broadly exempted. Live authority must bind that digest explicitly. The decision supplies no Azure mutation/live-run, production, Server, release or G5 authority.

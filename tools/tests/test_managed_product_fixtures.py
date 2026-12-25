@@ -751,6 +751,7 @@ class AzureRequestTests(unittest.TestCase):
                     "ExceptionDigest": "fcf861aa3ba5d723ca589a8ac8a2a31c54a972fe96a28ec71db69e560ecc2394",
                     "CorrectionDigest": "360da00f91d3134054e4ec3f18c0b96921a36911a89d5935e7d59409634ca07e",
                     "DiagnosticPolicyDigest": "a0a746aeab4de17c1b1b95cfa37fbf42a119e29af0c7354fe174d09512b389d9",
+                    "CorrelationSupplementDigest": "4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb",
                     "Operations": ["get-key", "wrapkey", "unwrapkey", "isolated-dapr-persistence", "engine-rewrap",
                                    "read-only-rollback", "cleanup-isolated-dapr", "retain-all-azure-keys"],
                     "Faults": ["401", "403", "404", "disabled", "expired", "429", "timeout", "dns", "5xx",

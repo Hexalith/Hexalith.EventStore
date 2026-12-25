@@ -106,7 +106,6 @@ internal static class PackagingMsBuildEvaluationCache
         process.StartInfo.ArgumentList.Add("-getItem:" + EvaluatedItems);
         process.StartInfo.ArgumentList.Add("-p:Configuration=" + configuration);
         process.StartInfo.ArgumentList.Add("-p:UseHexalithProjectReferences=" + (useHexalithProjectReferences ? "true" : "false"));
-        process.StartInfo.ArgumentList.Add("-p:NuGetAudit=false");
         process.StartInfo.ArgumentList.Add("-p:MinVerVersionOverride=1.0.0");
 
         process.Start().ShouldBeTrue($"Could not start dotnet msbuild for {relativeProjectPath}.");
