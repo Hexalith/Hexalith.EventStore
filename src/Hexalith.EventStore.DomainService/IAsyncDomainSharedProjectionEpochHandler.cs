@@ -23,6 +23,18 @@ public interface IAsyncDomainSharedProjectionEpochHandler : IAsyncDomainSharedPr
     string OrdinaryWriterId { get; }
 
     /// <summary>
+    /// Allows the protected rebuild route to register its own sole tenant writer
+    /// before the first delivery. Registration does not certify source coverage.
+    /// </summary>
+    bool RegisterWriterOnBegin => false;
+
+    /// <summary>
+    /// Requires verified native prefix delivery and persists the original named dispatch
+    /// in each journal checkpoint. Read it with <see cref="SharedProjectionDispatchCheckpoint.Read"/>.
+    /// </summary>
+    bool RequireVerifiedDispatch => false;
+
+    /// <summary>
     /// Gets an optional store-local cross-tenant discovery index. Named ordinary deliveries
     /// prepare this tenant's append-only membership before acknowledging their journal entry.
     /// </summary>

@@ -1,13 +1,18 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Hexalith.EventStore.Client.Gateway;
 using Hexalith.EventStore.Client.Projections;
+using Hexalith.EventStore.Client.Streams;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Projections;
+using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.EventStore.Testing.Fakes;
 
 using Microsoft.Extensions.DependencyInjection;
 
+using NSubstitute;
 using Shouldly;
 
 namespace Hexalith.EventStore.DomainService.Tests;
@@ -16,6 +21,184 @@ public sealed class DomainFencedSharedProjectionIntegrationTests
 {
     private const string StoreName = "statestore";
     private const string IndexKey = "widget:shared-index";
+
+    [Theory]
+    [InlineData(false, false, "wrong")]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, null)]
+    public async Task BeginCannotRegisterUnrelatedWritersOrAnInconsistentEmptyCut(
+        bool global, bool anotherWriter, string? fingerprint)
+    {
+        var store = new InMemoryReadModelStore();
+        var handler = new FencedIndexHandler { RegisterWriterOnBegin = true, GlobalScope = global, RequireOtherWriter = anotherWriter };
+        using var provider = VerifiedProvider(store, handler, Substitute.For<IEventStoreGatewayClient>());
+        var identity = new DomainSharedProjectionRebuildIdentity("tenant-a", handler.Domain,
+            handler.ProjectionType, "empty", CatalogFingerprint());
+        var result = await RebuildAsync(provider, new(DomainSharedProjectionRebuildProtocol.Version,
+            DomainSharedProjectionRebuildAction.Begin, identity,
+            CaptureInventoryFingerprint: fingerprint ?? DomainSharedProjectionRebuildFingerprint.EmptyInventory,
+            SourceHighWatermarks: new Dictionary<string, long>()));
+        result.Status.ShouldBe(ProjectionDispatchStatus.Failed);
+        store.Count.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task EmptyBeginRegistersOnlyTheOptedInWriterAndFirstAppendRetriesThroughRestart()
+    {
+        var store = new InMemoryReadModelStore();
+        var handler = new FencedIndexHandler { RegisterWriterOnBegin = true, RequireVerifiedDispatch = true };
+        var scope = handler.CreateScope("tenant-a");
+        var gateway = Substitute.For<IEventStoreGatewayClient>();
+        var identity = new DomainSharedProjectionRebuildIdentity("tenant-a", handler.Domain,
+            handler.ProjectionType, "empty", CatalogFingerprint());
+        ProjectionDispatchRequest first = NativeDispatch(gateway, 1);
+        using (var original = VerifiedProvider(store, handler, gateway))
+        {
+            var result = await RebuildAsync(original, new(DomainSharedProjectionRebuildProtocol.Version,
+                DomainSharedProjectionRebuildAction.Begin, identity,
+                CaptureInventoryFingerprint: DomainSharedProjectionRebuildFingerprint.EmptyInventory,
+                SourceHighWatermarks: new Dictionary<string, long>()));
+            result.Status.ShouldBe(ProjectionDispatchStatus.Completed);
+            (await SendAsync(original, first)).Status.ShouldBe(ProjectionDispatchStatus.Retryable);
+            var coordinator = original.GetRequiredService<SharedProjectionEpochCoordinator>();
+            (await coordinator.GetCheckpointAsync(scope, "owner")).ShouldBeNull();
+            (await coordinator.GetStatusAsync(scope)).IsBuilding.ShouldBeTrue();
+            (await RebuildAsync(original, new(DomainSharedProjectionRebuildProtocol.Version,
+                DomainSharedProjectionRebuildAction.Finalize, identity, ExpectedAggregateCount: 0,
+                ExpectedInventoryFingerprint: result.InventoryFingerprint))).Status.ShouldBe(ProjectionDispatchStatus.Completed);
+            (await RebuildAsync(original, Lifecycle(identity, DomainSharedProjectionRebuildAction.Stage)))
+                .Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        }
+
+        using var restarted = VerifiedProvider(store, handler, gateway);
+        (await RebuildAsync(restarted, Lifecycle(identity, DomainSharedProjectionRebuildAction.Commit)))
+            .Phase.ShouldBe(DomainSharedProjectionRebuildPhase.Committed);
+        (await SendAsync(restarted, first)).Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        (await SendAsync(restarted, first)).Status.ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
+        var second = NativeDispatch(gateway, 2);
+        (await SendAsync(restarted, second)).Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        (await SendAsync(restarted, second)).Status.ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
+        var current = restarted.GetRequiredService<SharedProjectionEpochCoordinator>();
+        (await current.ReadAsync<Index>(scope, IndexKey)).Value.ShouldBe(new Index(2));
+        handler.Checkpoints.Select(c => c.DispatchId).ShouldBe([first.DispatchId, second.DispatchId]);
+        handler.Checkpoints[0].NativeProof.ShouldBe(first.Request.NativeSourceProof);
+        handler.Checkpoints[1].NativeProof.ShouldBe(second.Request.NativeSourceProof);
+        var third = NativeDispatch(gateway, 3);
+        (await SendAsync(restarted, third)).Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        (await SendAsync(restarted, second)).Status.ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
+        (await current.ReadAsync<Index>(scope, IndexKey)).Value.ShouldBe(new Index(3));
+        var durable = (await current.GetCheckpointAsync(scope, "owner")).ShouldNotBeNull();
+        durable.OwnerSequenceNumber.ShouldBe(3);
+        SharedProjectionDispatchCheckpoint.Parse(durable.Token).ShouldBe(handler.Checkpoints[2]);
+    }
+
+    [Fact]
+    public async Task VerifiedBatchResumesAtTheJournalLimitAfterInterruptionBeforeFold()
+    {
+        var store = new InMemoryReadModelStore();
+        var gateway = Substitute.For<IEventStoreGatewayClient>();
+        var interrupted = new FencedIndexHandler { RequireVerifiedDispatch = true, InterruptStorage = true };
+        var batch = NativeDispatch(gateway, 129);
+        var scope = interrupted.CreateScope("tenant-a");
+        using (var original = VerifiedProvider(store, interrupted, gateway))
+        {
+            (await SendAsync(original, batch)).Status.ShouldBe(ProjectionDispatchStatus.Retryable);
+            var coordinator = original.GetRequiredService<SharedProjectionEpochCoordinator>();
+            (await coordinator.GetCheckpointAsync(scope, "owner")).ShouldNotBeNull().OwnerSequenceNumber.ShouldBeInRange(1L, 128L);
+            (await coordinator.ReadAsync<Index>(scope, IndexKey)).Value.ShouldBeNull();
+        }
+
+        var resumed = new FencedIndexHandler { RequireVerifiedDispatch = true };
+        using var restarted = VerifiedProvider(store, resumed, gateway);
+        ProjectionDispatchOutcome outcome = await SendAsync(restarted, batch);
+        for (int attempt = 0; attempt < 8 && outcome.Status == ProjectionDispatchStatus.Retryable; attempt++)
+            outcome = await SendAsync(restarted, batch);
+        outcome.Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        resumed.Checkpoints.Select(c => c.Sequence).ShouldBe(Enumerable.Range(1, 129).Select(i => (long)i));
+        resumed.Checkpoints.ShouldAllBe(c => c.DispatchId == batch.DispatchId && c.NativeProof == batch.Request.NativeSourceProof);
+        var current = restarted.GetRequiredService<SharedProjectionEpochCoordinator>();
+        (await current.ReadAsync<Index>(scope, IndexKey)).Value.ShouldBe(new Index(129));
+    }
+
+    [Fact]
+    public async Task VerifiedDispatchRejectsMissingAdmissionAndWrongIdentityBeforeAnyMutation()
+    {
+        var store = new InMemoryReadModelStore();
+        var handler = new FencedIndexHandler { RequireVerifiedDispatch = true };
+        var gateway = Substitute.For<IEventStoreGatewayClient>();
+        using var provider = VerifiedProvider(store, handler, gateway);
+        var first = NativeDispatch(gateway, 1);
+        (await SendAsync(provider, first with { Request = first.Request with { NativeSourceProof = null } }))
+            .Status.ShouldBe(ProjectionDispatchStatus.Retryable);
+        (await SendAsync(provider, first with { DispatchId = "foreign" })).ReasonCode
+            .ShouldBe(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+        store.Count.ShouldBe(0);
+        handler.Checkpoints.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task VerifiedPrefixRetainsItsDispatchAndDeniesAnIncarnationChangeOnRetryOrGrowth()
+    {
+        var store = new InMemoryReadModelStore();
+        var handler = new FencedIndexHandler { RequireVerifiedDispatch = true };
+        var gateway = Substitute.For<IEventStoreGatewayClient>();
+        var batch = NativeDispatch(gateway, 2);
+        using (var original = VerifiedProvider(store, handler, gateway))
+        {
+            (await SendAsync(original, batch)).Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        }
+
+        using var restarted = VerifiedProvider(store, handler, gateway);
+        (await SendAsync(restarted, batch)).Status.ShouldBe(ProjectionDispatchStatus.AlreadyCompleted);
+        foreach (int length in new[] { 2, 3 })
+        {
+            var changed = NativeDispatch(gateway, length, "01ARZ3NDEKTSV4RRFFQ69G5FAW");
+            (await SendAsync(restarted, changed)).ReasonCode.ShouldBe(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+        }
+        var grown = NativeDispatch(gateway, 3);
+        (await SendAsync(restarted, grown)).Status.ShouldBe(ProjectionDispatchStatus.Completed);
+        handler.Checkpoints.Select(c => c.DispatchId).ShouldBe([batch.DispatchId, batch.DispatchId, grown.DispatchId]);
+        handler.Checkpoints.Select(c => c.Sequence).ShouldBe([1L, 2L, 3L]);
+    }
+
+    private static ServiceProvider VerifiedProvider(InMemoryReadModelStore store, FencedIndexHandler handler,
+        IEventStoreGatewayClient gateway)
+        => new ServiceCollection().AddSingleton<IReadModelStore>(store).AddSingleton<IReadModelBatchStore>(store)
+            .AddSingleton(new SharedProjectionEpochCoordinator(store, store)).AddSingleton(gateway)
+            .AddSingleton<IAsyncDomainProjectionHandler>(handler).BuildServiceProvider();
+
+    private static async Task<ProjectionDispatchOutcome> SendAsync(IServiceProvider provider, ProjectionDispatchRequest dispatch)
+        => (await DomainProjectionDispatcher.DispatchAsync(provider, dispatch, new ProjectionDispatchOptions(),
+            IdentityOptions(), TestContext.Current.CancellationToken)).Outcomes.Single();
+
+    private static ProjectionDispatchRequest NativeDispatch(IEventStoreGatewayClient gateway, int count,
+        string incarnation = "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    {
+        var owner = new AggregateIdentity("tenant-a", "widget", "owner");
+        var proof = NativeSourceProofCodec.CreateSeed(owner, incarnation);
+        ProjectionEventDto[] events = [.. Enumerable.Range(1, count).Select(i => Event(i, i))];
+        List<StreamReadEvent> native = [];
+        foreach (var item in events)
+        {
+            string digest = Convert.ToHexStringLower(SHA256.HashData(item.Payload));
+            proof = NativeSourceProofCodec.ExtendDigest(proof, owner, item.SequenceNumber, item.MessageId!, digest);
+            native.Add(new(item.SequenceNumber, item.EventTypeName, item.Payload.ToArray(), "json", 1, item.MessageId!,
+                item.CorrelationId, null, item.Timestamp, item.UserId) { NativeEventDigest = digest, GlobalPosition = item.GlobalPosition });
+        }
+        gateway.ReadStreamAsync(Arg.Any<StreamReadRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            var query = call.Arg<StreamReadRequest>();
+            long upper = query.ToSequence ?? count;
+            StreamReadEvent[] page = [.. native.Where(item => item.SequenceNumber > query.FromSequence
+                && item.SequenceNumber <= upper).Take(query.PageSize)];
+            return new StreamReadPage(owner.TenantId, owner.Domain, owner.AggregateId, page,
+                new(query.FromSequence, query.ToSequence, page.LastOrDefault()?.SequenceNumber, count,
+                    page.Length, page.LastOrDefault()?.SequenceNumber < upper, null)
+                { NativeProof = proof });
+        });
+        return new(new(owner.TenantId, owner.Domain, owner.AggregateId, events) { NativeSourceProof = proof },
+            ["fenced-widget-index"], events[^1].MessageId!, CatalogFingerprint());
+    }
 
     [Theory]
     [InlineData(false)]
@@ -707,6 +890,9 @@ public sealed class DomainFencedSharedProjectionIntegrationTests
         private static readonly JsonSerializerOptions s_webOptions = new(JsonSerializerDefaults.Web);
 
         public bool EpochEnabled => true;
+        public bool RegisterWriterOnBegin { get; init; }
+        public bool RequireVerifiedDispatch { get; init; }
+        public List<SharedProjectionDispatchCheckpoint> Checkpoints { get; } = [];
 
         public bool GlobalScope { get; init; }
         public bool RequireOtherWriter { get; init; }
@@ -716,6 +902,8 @@ public sealed class DomainFencedSharedProjectionIntegrationTests
         public bool FailFold { get; init; }
 
         public bool CancelFold { get; init; }
+
+        public bool InterruptStorage { get; init; }
 
         public string Domain => "widget";
 
@@ -766,6 +954,8 @@ public sealed class DomainFencedSharedProjectionIntegrationTests
                 throw new OperationCanceledException("Handler-local cancellation.");
             }
 
+            if (InterruptStorage) throw new IOException("Storage unavailable before the first fold.");
+            if (RequireVerifiedDispatch) Checkpoints.Add(SharedProjectionDispatchCheckpoint.Read(delivery));
             ProjectionRequest request = JsonSerializer.Deserialize<ProjectionRequest>(delivery.CanonicalPayload, s_webOptions)!;
             if (FailFold)
             {

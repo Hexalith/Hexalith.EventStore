@@ -1701,7 +1701,24 @@ public static class DomainSharedProjectionRebuildDispatcher {
                 return Unsupported();
             }
 
-            SharedProjectionScope scope = epochHandler.CreateScope(identity.TenantId);
+            SharedProjectionScope scope = FencedScope(epochHandler, identity);
+            if (epochHandler.RegisterWriterOnBegin)
+            {
+                // Only this route's own live writer can acquire a lease here. A rebuild
+                // cannot attest another writer or a cross-tenant scope on its behalf.
+                if (!epochHandler.OrdinaryDeliveryEnabled || epochHandler.GlobalEpochScope
+                    || scope.RequiredWriters.Count != 1
+                    || scope.RequiredWriters[0] != epochHandler.OrdinaryWriterId
+                    || (request.SourceHighWatermarks.Count == 0)
+                        != (request.CaptureInventoryFingerprint == DomainSharedProjectionRebuildFingerprint.EmptyInventory))
+                {
+                    return Unsupported();
+                }
+
+                _ = await coordinator.RegisterWriterAsync(scope, epochHandler.OrdinaryWriterId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             SharedProjectionEpochStatus prior = await coordinator.GetStatusAsync(scope, cancellationToken)
                 .ConfigureAwait(false);
             if (prior.OperationId is { Length: > 0 } priorOperation
