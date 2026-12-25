@@ -38,12 +38,12 @@ public sealed class DaprInfrastructureBoundaryTests
             ignoreOrder: true);
 
         DaprBoundaryExceptionEntry signalR = entries.Single(e => e.Id == "signalr-replica-distribution");
-        signalR.AllowedPackages["Microsoft.AspNetCore.SignalR.StackExchangeRedis"].ShouldBe("11.0.0");
+        signalR.AllowedPackages["Microsoft.AspNetCore.SignalR.StackExchangeRedis"].ShouldBe("11.0.1");
 
         DaprBoundaryExceptionEntry azure = entries.Single(e => e.Id == "payload-production-key-operations");
-        azure.AllowedPackages["Azure.Core"].ShouldBe("1.65.0");
+        azure.AllowedPackages["Azure.Core"].ShouldBe("1.65.1");
         azure.AllowedPackages["Azure.Identity"].ShouldBe("1.21.0");
-        azure.AllowedPackages["Azure.Security.KeyVault.Keys"].ShouldBe("4.10.2");
+        azure.AllowedPackages["Azure.Security.KeyVault.Keys"].ShouldBe("4.11.0");
     }
 
     /// <summary>
@@ -133,7 +133,7 @@ public sealed class DaprInfrastructureBoundaryTests
 
         Dictionary<string, string> driftedPackages = new(_liveCatalog.Value.PackageVersions, StringComparer.OrdinalIgnoreCase)
         {
-            ["Microsoft.AspNetCore.SignalR.StackExchangeRedis"] = "11.0.1",
+            ["Microsoft.AspNetCore.SignalR.StackExchangeRedis"] = "11.0.2",
             ["Azure.Core"] = "1.66.0",
         };
         DaprBoundaryCatalogSnapshot driftedCatalog = _liveCatalog.Value with
