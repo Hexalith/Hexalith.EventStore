@@ -193,6 +193,11 @@ public static class EventStoreServiceCollectionExtensions {
             return sp.GetRequiredService<ActorRbacValidator>();
         });
 
+        _ = services.AddSingleton(sp => new RealmAdmissionProjection(sp.GetService<TimeProvider>() ?? TimeProvider.System));
+        _ = services.AddSingleton(sp => new RealmAdmission(sp.GetRequiredService<IConfiguration>(),
+            sp.GetService<IHostEnvironment>(), sp.GetRequiredService<RealmAdmissionProjection>()));
+        _ = services.AddHostedService<RealmAdmissionMonitor>();
+        _ = services.AddSingleton<IRunTenantAdmission>(sp => sp.GetRequiredService<RealmAdmission>());
         _ = services.AddHostedService<EventStoreAuthorizationStartupValidator>();
 
         // Claims transformation
@@ -528,7 +533,10 @@ public static class EventStoreServiceCollectionExtensions {
 
         _ = services.AddValidatorsFromAssemblyContaining<SubmitCommandRequestValidator>();
 
-        _ = services.AddControllers(options => options.Filters.Add<ValidateModelFilter>());
+        _ = services.AddControllers(options => {
+            options.Filters.Add<RealmAdmissionFilter>();
+            options.Filters.Add<ValidateModelFilter>();
+        });
         _ = services.PostConfigure<JsonOptions>(options =>
         {
             // Keep the host's naming and converters. Apply strict binding only to gateway command envelopes.

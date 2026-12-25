@@ -473,7 +473,8 @@ internal static class RestApiControllerEmitter
         builder.AppendLine("            return CreateProblem(StatusCodes.Status400BadRequest, \"Bad Request\", \"The tenant is invalid or reserved.\");");
         builder.AppendLine("        }");
         builder.AppendLine("        if (User.Identity?.IsAuthenticated != true || !global::Hexalith.EventStore.Contracts.Identity.TenantCanonicalizer.TryCanonicalizeGrants(");
-        builder.AppendLine("            User.FindAll(\"eventstore:tenant\").Select(static claim => claim.Value), out var grants) || !grants.Contains(canonicalTenant))");
+        builder.AppendLine("            User.FindAll(\"eventstore:tenant\").Select(static claim => claim.Value), out var grants)");
+        builder.AppendLine("            || !grants.Contains(canonicalTenant) && (!HttpContext.Items.TryGetValue(global::Hexalith.EventStore.Contracts.Routing.RouteCatalogGeneratedAction.RunReadTargetKey, out var runTarget) || runTarget as string != canonicalTenant))");
         builder.AppendLine("        {");
         builder.AppendLine("            return CreateProblem(StatusCodes.Status403Forbidden, \"Forbidden\", \"The tenant is not authorized.\");");
         builder.AppendLine("        }");

@@ -6,7 +6,7 @@ namespace Hexalith.EventStore.Contracts.Routing;
 /// <param name="RouteId">The stable executable declaration join.</param>
 /// <param name="ContractVersion">The serialized operation version.</param>
 /// <param name="Ingress">Exactly public or internal. Internal operations remain workload-only.</param>
-/// <param name="Eligibility">Exactly agent-eligible, UI-only, confirmation-required or step-up.</param>
+/// <param name="Eligibility">Exactly agent-eligible, UI-only, service-only, confirmation-required or step-up.</param>
 /// <param name="RequestSchema">Value-free request JSON schema produced using the owner's serializer.</param>
 /// <param name="ResultSchema">Value-free result JSON schema produced using the owner's serializer.</param>
 /// <param name="Digest">Schema-three operation contract digest, covering every preceding field.</param>

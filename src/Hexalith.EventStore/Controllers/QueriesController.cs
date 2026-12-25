@@ -260,6 +260,15 @@ public partial class QueriesController : ControllerBase {
             return Unauthorized();
         }
 
+        IServiceProvider? services = HttpContext.RequestServices;
+        RealmAdmission? admission = services?.GetService<RealmAdmission>();
+        if (admission?.Admitted(User) == false) return Forbid();
+        bool runRead = RealmAdmission.IsSynthetic(User) && admission?.IsFixed(request.Tenant) != true;
+        if (runRead && (admission is null || catalogAuthority is null
+            || services?.GetService<Dapr.Actors.Client.IActorProxyFactory>() is not { } actors
+            || !await admission.AdmitReadAsync(User, request, actors, cancellationToken).ConfigureAwait(false)))
+            return Forbid();
+
         string explicitScope = request.Tenant;
         bool platformScope = TenantCanonicalizer.IsPlatformScope(explicitScope);
         bool legacyTenantRead = LegacyTenantStorageScopeAdapter.IsSingleTenantRead(request.Domain, request.QueryType);
@@ -282,7 +291,7 @@ public partial class QueriesController : ControllerBase {
             }
             request = request with { Tenant = canonicalTenant };
             HttpContext.Items["RequestTenantId"] = canonicalTenant;
-            await ValidateAuthorizationBeforeLookupAsync(request, userId, correlationId, cancellationToken)
+            await ValidateAuthorizationBeforeLookupAsync(request, userId, correlationId, cancellationToken, runRead)
                 .ConfigureAwait(false);
         }
         else
@@ -299,6 +308,7 @@ public partial class QueriesController : ControllerBase {
         bool protectedInternalIdentity = false;
         if (catalogLease is not null)
         {
+            if (runRead && !RealmAdmission.Declared(catalogLease.Snapshot.Envelope)) return Forbid();
             var selected = catalogLease.Snapshot.Resolve("query",
                 platformScope || legacyTenantRead ? TenantCanonicalizer.ReservedStorageTenant : request.Tenant,
                 request.Domain, request.QueryType);
@@ -353,7 +363,8 @@ public partial class QueriesController : ControllerBase {
             : request.EntityId;
 
         string? identityProof = null;
-        bool isNoStore = false;
+        bool isNoStore = runRead;
+        if (runRead) Response.Headers.CacheControl = "no-store";
         if (IdentityOperationCatalog.RequiresAdmission(request.QueryType)
             || identityAdmission?.RequiresAdmission(request.Domain, request.QueryType) == true)
         {
@@ -610,9 +621,12 @@ public partial class QueriesController : ControllerBase {
         SubmitQueryRequest request,
         string subjectId,
         string correlationId,
-        CancellationToken cancellationToken) {
+        CancellationToken cancellationToken, bool runRead) {
+        // Only a verified run read substitutes the one standing tenant grant. RBAC still checks
+        // the addressed tenant and the domain handler still requires its concrete reader role.
+        string grantTenant = runRead ? User.FindFirst("eventstore:tenant")!.Value : request.Tenant;
         TenantValidationResult tenantResult = await tenantValidator
-            .ValidateAsync(User, request.Tenant, cancellationToken, request.AggregateId)
+            .ValidateAsync(User, grantTenant, cancellationToken, request.AggregateId)
             .ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 "ITenantValidator.ValidateAsync returned null. This is a server bug, not a user authorization failure.");

@@ -12,6 +12,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Net.Http.Headers;
 
 namespace Hexalith.EventStore.ServiceDefaults.Routing;
@@ -25,7 +28,7 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
         if (context.ActionDescriptor.EndpointMetadata.OfType<RouteCatalogEndpointAttribute>().SingleOrDefault() is { } metadata
-            && IsTenantCreation(metadata))
+            && RequiresTenantTargetCheck(metadata))
         {
             // Enable buffering here so OnActionExecutionAsync can inspect raw JSON after scope authorization.
             context.HttpContext.Request.EnableBuffering();
@@ -34,10 +37,12 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         await next().ConfigureAwait(false);
     }
 
-    private static bool IsTenantCreation(RouteCatalogEndpointAttribute metadata)
-        => metadata.Kind == "command" && metadata.ContractType.FullName == "Hexalith.Tenants.Contracts.Commands.CreateTenant";
+    private static bool RequiresTenantTargetCheck(RouteCatalogEndpointAttribute metadata)
+        => metadata.Kind == "command" && metadata.ContractType.FullName is
+            "Hexalith.Tenants.Contracts.Commands.CreateTenant" or "Hexalith.Tenants.Contracts.Commands.CreateRunTenant"
+                or "Hexalith.Tenants.Contracts.Commands.DisableRunTenant";
 
-    private static async Task<string?> ValidateCreationTargetAsync(ActionExecutingContext context, string? routeId)
+    private static async Task<string?> ValidateTenantTargetAsync(ActionExecutingContext context, string? routeId, Type contractType)
     {
         if (TenantProvisioningGuard.Validate(routeId, out _) == TenantProvisioningGuard.ReservedCode)
         {
@@ -64,6 +69,10 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
             {
                 return TenantProvisioningGuard.InvalidCode;
             }
+
+            if (contractType.Name is "CreateRunTenant" or "DisableRunTenant"
+                && (routeId is null || !RunTenantAdmission.ValidPayload(body.RootElement, routeId, contractType.Name == "CreateRunTenant")))
+                return TenantProvisioningGuard.InvalidCode;
 
             JsonElement id = default;
             foreach (JsonProperty property in body.RootElement.EnumerateObject())
@@ -113,6 +122,7 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         if (metadata is null) { await next().ConfigureAwait(false); return; }
         // Only hosting validation publishes the declared MessageId version; nothing earlier in the pipeline can.
         context.HttpContext.Items.Remove(RouteCatalogGeneratedAction.MessageIdVersionKey);
+        context.HttpContext.Items.Remove(RouteCatalogGeneratedAction.RunReadTargetKey);
         IActionResult? scopeFailure = ValidateRequestScope(context, metadata.TenantSource);
         if (scopeFailure is not null)
         {
@@ -120,10 +130,10 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
             return;
         }
 
-        if (IsTenantCreation(metadata))
+        if (RequiresTenantTargetCheck(metadata))
         {
             string? routeId = context.RouteData.Values[TenantProvisioningGuard.Field] as string;
-            if (await ValidateCreationTargetAsync(context, routeId).ConfigureAwait(false) is string code)
+            if (await ValidateTenantTargetAsync(context, routeId, metadata.ContractType).ConfigureAwait(false) is string code)
             {
                 context.Result = TenantProvisioningProblem.Create(code);
                 return;
@@ -168,6 +178,7 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         }
         finally
         {
+            context.HttpContext.Items.Remove(RouteCatalogGeneratedAction.RunReadTargetKey);
             context.HttpContext.Items.Remove(LeaseKey);
             context.HttpContext.Items.Remove(MetadataKey);
             context.HttpContext.Items.Remove(LoggerKey);
@@ -225,10 +236,32 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         if (context.HttpContext.User.Identity?.IsAuthenticated != true
             || !TenantCanonicalizer.TryCanonicalizeGrants(
                 context.HttpContext.User.FindAll("eventstore:tenant").Select(claim => claim.Value), out IReadOnlySet<string> grants)
-            || source != RestTenantSource.Platform && !grants.Contains(canonicalTenant))
+            || source != RestTenantSource.Platform && !grants.Contains(canonicalTenant)
+                && !(source == RestTenantSource.Route && CanForwardRunRead(context, canonicalTenant, grants)))
             return ScopeProblem(StatusCodes.Status403Forbidden, "The tenant is not authorized.");
 
         return null;
+    }
+
+    // A generated host forwards the original bearer to the gateway. This exception only
+    // permits forwarding the exact declared detail request, never a local data lookup.
+    private static bool CanForwardRunRead(ActionExecutingContext context, string tenant, IReadOnlySet<string> grants)
+    {
+        HttpContext http = context.HttpContext;
+        if (context.ActionDescriptor.EndpointMetadata.OfType<RouteCatalogEndpointAttribute>().SingleOrDefault()
+                is not { Kind: "query", ContractType.FullName: "Hexalith.Tenants.Contracts.Queries.GetTenantQuery" }
+            || http.RequestServices?.GetService<IHostEnvironment>()?.IsStaging() != true
+            || http.RequestServices.GetService<IConfiguration>()?.GetSection("EventStore:RealmAdmission") is not { } config
+            || config["platform.stagingTenantLifecycle"] != "true" || config["Flow"] != "tenant-run-lifecycle"
+            || config["Surface"] != "tenant-api" || config["Operations"] != "create-run-tenant,get-tenant,disable-run-tenant"
+            || config["platform.realmContractVersion"] != "hexalith.realm-contract.v1"
+            || tenant != "run-" + config["RunId"] || grants.Count != 1 || !grants.Contains(config["syntheticTenantId"] ?? "")
+            || http.User.FindAll("azp").ToArray() is not [{ Value: RunTenantAdmission.Client }]
+            || http.User.FindAll("eventstore:synthetic").ToArray() is not [{ Value: "true", ValueType: System.Security.Claims.ClaimValueTypes.String }]
+            || Authentication.RouteCatalogSurfacePolicy.Surface(http.User) != "service"
+            || !http.User.HasClaim("eventstore:permission", "get-tenant")) return false;
+        http.Items[RouteCatalogGeneratedAction.RunReadTargetKey] = tenant;
+        return true;
     }
 
     private static ObjectResult ScopeProblem(int status, string detail)

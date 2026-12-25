@@ -225,6 +225,19 @@ public partial class EventPersister(
                 {
                     ValidateVersionedJsonObject(payloadBytes, eventTypeName);
                 }
+                bool attestRunCreation = eventTypeName == "Hexalith.Tenants.Contracts.Events.TenantCreated"
+                    && RunTenantAdmission.Operation(command.Domain, command.CommandType) == "create-run-tenant";
+                if (attestRunCreation)
+                {
+                    using var creation = JsonDocument.Parse(payloadBytes);
+                    var fields = creation.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.OrdinalIgnoreCase);
+                    if (currentSequence != 0 || preparedEvents.Count != 0 || domainResult.Events.Count != 2
+                        || command.Extensions?.GetValueOrDefault(RunTenantAdmission.Origin) != RunTenantAdmission.Client
+                        || fields.GetValueOrDefault("TenantId").GetString() != identity.AggregateId
+                        || fields.GetValueOrDefault("IsSynthetic").ValueKind != JsonValueKind.True
+                        || fields.GetValueOrDefault("RunActorId").GetString() != command.UserId)
+                        throw new InvalidOperationException("RunTenantCreationMismatch");
+                }
                 byte[] applicationPayloadHash = EventLogicalDigest.HashPayload(payloadBytes);
 
                 try {
@@ -258,6 +271,15 @@ public partial class EventPersister(
                     IDictionary<string, string> extensions = EventStorePayloadProtectionMetadataCarrier.Write(
                         extensions: (IDictionary<string, string>?)null,
                         metadata: protectionResult.Metadata);
+
+                    if (attestRunCreation)
+                    {
+                        // Persist only the verified origin. The native proof covers it and the envelope actor.
+                        extensions = new Dictionary<string, string>(extensions, StringComparer.Ordinal)
+                        {
+                            [RunTenantAdmission.Origin] = RunTenantAdmission.Client,
+                        };
+                    }
 
                     preparedEvents.Add((eventTypeName, protectionResult, extensions, eventContractType, payloadVersion,
                         metadataVersion, digestFormat, applicationPayloadHash));

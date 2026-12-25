@@ -242,7 +242,7 @@ public static partial class RouteCatalogValidator
         Domain(operation.Domain, operation.RouteId + ".domain");
         Discriminator(operation.MessageType, operation.RouteId + ".messageType");
         Require(operation.Ingress is "public" or "internal", operation.RouteId, "invalid-operation-ingress");
-        Require(operation.Eligibility is "agent-eligible" or "UI-only" or "confirmation-required" or "step-up",
+        Require(operation.Eligibility is "agent-eligible" or "UI-only" or "confirmation-required" or "step-up" or "service-only",
             operation.RouteId, "invalid-operation-eligibility");
         Require(operation.RequestSchema.ValueKind == System.Text.Json.JsonValueKind.Object
             && operation.ResultSchema.ValueKind == System.Text.Json.JsonValueKind.Object, operation.RouteId, "missing-operation-schema");

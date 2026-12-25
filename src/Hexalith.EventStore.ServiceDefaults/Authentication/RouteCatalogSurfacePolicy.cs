@@ -20,7 +20,7 @@ public static class RouteCatalogSurfacePolicy
         {
             "ui" => operation.Eligibility is "agent-eligible" or "UI-only" or "confirmation-required",
             "agent" => operation.Eligibility == "agent-eligible",
-            "service" => operation.Eligibility == "agent-eligible"
+            "service" => operation.Eligibility is "agent-eligible" or "service-only"
                 || operation.Eligibility == "confirmation-required" && verifiedOriginatingProof,
             _ => false,
         };

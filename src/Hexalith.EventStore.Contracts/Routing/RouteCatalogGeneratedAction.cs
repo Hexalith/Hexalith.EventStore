@@ -7,6 +7,9 @@ namespace Hexalith.EventStore.Contracts.Routing;
 /// <summary>Connects generated actions to hosting validation using their already-resolved partition tenant.</summary>
 public static class RouteCatalogGeneratedAction
 {
+    /// <summary>Holds the one non-grant tenant the generated detail action may forward for gateway verification.</summary>
+    public const string RunReadTargetKey = "Hexalith.EventStore.RouteCatalog.RunReadTarget";
+
     /// <summary>Gets the hosting-owned validation callback key for one generated action execution.</summary>
     public const string ValidatorKey = "Hexalith.EventStore.RouteCatalog.ResolvedTenantValidator";
 

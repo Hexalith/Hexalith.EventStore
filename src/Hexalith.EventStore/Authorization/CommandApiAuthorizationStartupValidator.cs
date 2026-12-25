@@ -8,6 +8,7 @@ namespace Hexalith.EventStore.Authorization;
 internal sealed class EventStoreAuthorizationStartupValidator(IServiceScopeFactory scopeFactory) : IHostedService {
     public Task StartAsync(CancellationToken cancellationToken) {
         using IServiceScope scope = scopeFactory.CreateScope();
+        _ = scope.ServiceProvider.GetService<RealmAdmission>();
         _ = scope.ServiceProvider.GetRequiredService<ITenantValidator>();
         _ = scope.ServiceProvider.GetRequiredService<IRbacValidator>();
         return Task.CompletedTask;

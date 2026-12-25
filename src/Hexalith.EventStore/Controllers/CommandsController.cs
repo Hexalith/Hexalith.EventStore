@@ -150,6 +150,22 @@ public class CommandsController(
             request = request with { Tenant = canonicalTenant };
         }
         ClaimsPrincipal scopePrincipal = platformPrincipal ?? User;
+        IServiceProvider? services = HttpContext.RequestServices;
+        RealmAdmission? admission = services?.GetService<RealmAdmission>();
+        string? runGrant = null;
+        if ((!workloadOnly || platformPrincipal is not null) && admission?.Admitted(scopePrincipal) == false)
+            return Forbid();
+        if (RunTenantAdmission.Operation(request.Domain, request.CommandType) is not null)
+        {
+            if (workloadOnly || admission is null || !platformScope || catalogAuthority is null
+                || services?.GetService<Dapr.Actors.Client.IActorProxyFactory>() is not { } actors)
+                return Forbid();
+            runGrant = await admission.AdmitCommandAsync(User, request, actors, cancellationToken).ConfigureAwait(false);
+            if (runGrant is null) return Forbid();
+        }
+        else if (RealmAdmission.IsSynthetic(scopePrincipal)
+            && (workloadOnly || admission?.IsFixed(request.Tenant) != true || request.Domain is "tenants" or "global-administrators"))
+            return Forbid();
         if ((!workloadOnly || platformScope) &&
             (!TenantCanonicalizer.TryCanonicalizeGrants(scopePrincipal.FindAll("eventstore:tenant").Select(claim => claim.Value), out IReadOnlySet<string> grants)
              || !platformScope && !grants.Contains(request.Tenant)))
@@ -170,6 +186,7 @@ public class CommandsController(
         await using var platformRelease = new RouteCatalogLeaseReleaser(platformLease).ConfigureAwait(false);
         if (platformScope)
         {
+            if (runGrant is not null && !RealmAdmission.Declared(platformLease!.Snapshot.Envelope)) return Forbid();
             var selected = platformLease!.Snapshot.Resolve("command", TenantCanonicalizer.ReservedStorageTenant,
                 request.Domain, request.CommandType);
             if (!LegacyTenantStorageScopeAdapter.TryMapPlatform(selected.Declaration, request.Tenant,
@@ -178,7 +195,8 @@ public class CommandsController(
             request = request with { Tenant = storageTenant };
         }
 
-        if (request.Extensions?.Keys.Any(key => key.StartsWith("identity:", StringComparison.OrdinalIgnoreCase)
+        if (request.Extensions?.Keys.Any(key => key.StartsWith("eventstore:run-tenant-", StringComparison.OrdinalIgnoreCase)
+            || key.StartsWith("identity:", StringComparison.OrdinalIgnoreCase)
             || string.Equals(key, EventStoreGatewayVerifiedOrigin.ExtensionKey, StringComparison.OrdinalIgnoreCase)
             || string.Equals(key, EventStoreGatewayVerifiedOrigin.ActorExtensionKey, StringComparison.OrdinalIgnoreCase)) == true)
         {
@@ -322,6 +340,15 @@ public class CommandsController(
             {
                 extensions[EventStoreGatewayVerifiedOrigin.ActorExtensionKey] = verifiedActor;
             }
+        }
+
+        if (runGrant is not null)
+        {
+            extensions = new(StringComparer.Ordinal)
+            {
+                [RunTenantAdmission.Origin] = RunTenantAdmission.Client,
+                [RunTenantAdmission.Grant] = runGrant,
+            };
         }
 
         var command = new SubmitCommand(

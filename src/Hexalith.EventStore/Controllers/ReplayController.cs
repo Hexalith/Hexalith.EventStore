@@ -247,6 +247,11 @@ public class ReplayController(
                     return Forbid();
             }
 
+            // Archived membership and origin cannot authorize another execution.
+            if (RunTenantAdmission.Operation(archivedCommand.Domain, archivedCommand.CommandType) is not null
+                || archivedCommand.Extensions?.ContainsKey(RunTenantAdmission.Origin) == true)
+                return Forbid();
+
             if (TenantProvisioningGuard.ValidateReplay(archivedCommand) is string failure)
             {
                 return TenantProvisioningProblem.Create(failure);

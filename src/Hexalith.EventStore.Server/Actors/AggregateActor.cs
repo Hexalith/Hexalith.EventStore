@@ -1390,6 +1390,13 @@ public partial class AggregateActor(
                 Hexalith.EventStore.Server.Streams.ICompleteCommandSourceAuthority? completeSourceAuthority =
                     serviceProvider?.GetService<Hexalith.EventStore.Server.Streams.ICompleteCommandSourceAuthority>();
                 bool completeSourceRequired = completeSourceAuthority?.Requires(command.AggregateIdentity) == true;
+                IRunTenantAdmission? runAdmission = null;
+                if (RunTenantAdmission.Operation(command.Domain, command.CommandType) is not null)
+                {
+                    runAdmission = serviceProvider?.GetService<IRunTenantAdmission>();
+                    if (!completeSourceRequired || runAdmission?.IsCurrent(command) != true)
+                        throw new UnauthorizedAccessException("RunTenantAdmissionDenied");
+                }
                 CompleteCommandSource? completeSource = null;
                 ConditionalValue<AggregateMetadata> streamHead = default;
 
@@ -1926,6 +1933,8 @@ public partial class AggregateActor(
                                 }
                                 await ValidateCompleteCommandSourceAuthorityAsync(completeSource, completeSourceAuthority, cancellationToken).ConfigureAwait(false);
                                 cancellationToken.ThrowIfCancellationRequested();
+                                if (runAdmission?.IsCurrent(command) == false)
+                                    throw new UnauthorizedAccessException("RunTenantAdmissionDenied");
                                 eventBatchSaveAttempted = true;
                                 await StateManager.SaveStateAsync().ConfigureAwait(false);
                             }

@@ -102,6 +102,23 @@ public static class HumanClaimsNormalization
         try
         {
             using var payload = JsonDocument.Parse(Base64UrlEncoder.DecodeBytes(token.EncodedPayload), new JsonDocumentOptions { MaxDepth = 32 });
+            // Reject ambiguous synthetic markers before JWT array expansion or duplicate-key normalization.
+            if (humanBearer && payload.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                bool marked = false;
+                foreach (var field in payload.RootElement.EnumerateObject())
+                {
+                    if (!field.Name.Equals("eventstore:synthetic", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (marked || field.Name != "eventstore:synthetic" || field.Value.ValueKind != JsonValueKind.String
+                        || field.Value.GetString() != "true")
+                    {
+                        context.Fail("Invalid authority claims.");
+                        return Task.CompletedTask;
+                    }
+                    marked = true;
+                }
+            }
+
             if (humanBearer && payload.RootElement.ValueKind == JsonValueKind.Object
                 && payload.RootElement.EnumerateObject().Any(static property => IsWorkloadMarker(property.Name))
                 && identity.HasClaim(static claim => IsWorkloadMarker(claim.Type)))

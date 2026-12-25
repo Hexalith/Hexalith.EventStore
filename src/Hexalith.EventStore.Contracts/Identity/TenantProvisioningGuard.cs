@@ -29,7 +29,8 @@ public static class TenantProvisioningGuard
     private static bool IsCreation(string? domain, string? commandType)
         => domain == "tenants" && commandType is not null
             && CommandDiscriminatorCompatibility.LookupKey(commandType)
-                is "create-tenant" or "CreateTenant" or "create-synthetic-tenant" or "CreateSyntheticTenant";
+                is "create-tenant" or "CreateTenant" or "create-synthetic-tenant" or "CreateSyntheticTenant"
+                    or "create-run-tenant" or "CreateRunTenant";
 
     /// <summary>Checks both the authoritative aggregate address and the serialized managed identifier.</summary>
     public static string? ValidateCommand(SubmitCommandRequest request)
