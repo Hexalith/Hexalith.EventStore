@@ -212,8 +212,8 @@ public sealed class AzureIdentityDiagnosticPolicyTests
         string selected = Guid.NewGuid().ToString("D"), correlation = Guid.NewGuid().ToString("D"), other = Guid.NewGuid().ToString("D");
         string body = mutation == "extra-body" ? selected + " " + other : mutation == "other-body-only" ? other : selected;
         if (mutation == "client-in-correlation") correlation = selected;
-        string message = "False MSAL 4.92.0.0 MSAL.NetCore .NET10 Linux [2026-11-03 13:00:00Z - " + correlation + "] " + body;
-        if (mutation == "wrong-version") message = message.Replace("4.92.0.0", "4.93.0.0", StringComparison.Ordinal);
+        string message = "False MSAL 4.94.0.0 MSAL.NetCore .NET10 Linux [2026-11-03 13:00:00Z - " + correlation + "] " + body;
+        if (mutation == "wrong-version") message = message.Replace("4.94.0.0", "4.93.0.0", StringComparison.Ordinal);
         if (mutation == "bad-time") message = message.Replace("13:00:00Z", "99:00:00Z", StringComparison.Ordinal);
         if (mutation == "pii-enabled") message = "True" + message[5..];
         var record = new AzureDiagnosticRecord("EventSource", "Azure-Identity", "LogMsalAlways", 24, [message], selected);
