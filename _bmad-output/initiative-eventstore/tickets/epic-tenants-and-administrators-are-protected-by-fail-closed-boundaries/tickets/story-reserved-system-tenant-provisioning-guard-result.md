@@ -3,9 +3,9 @@ title: "Reserved System Tenant Provisioning Guard"
 ticket: 10
 status: built
 interactive: false
-review: quick
-review_source: pinned
-lenses_ran: [quick]
+review: medium
+review_source: default
+lenses_ran: [boundary, admin, effects]
 review_model: "session model"
 baseline_revision: "17e7a970f1768c7d8d3765ad693722419127ff46"
 ---
@@ -19,21 +19,33 @@ baseline_revision: "17e7a970f1768c7d8d3765ad693722419127ff46"
 | R9 | `.Contracts/Identity/TenantCanonicalizer.cs:15`, `.Contracts/Identity/TenantProvisioningGuard.cs:9` | `TenantProvisioningGuardTests.ReservedCasePermutationsHaveNoCanonicalOutput` | All 64 ASCII case permutations return `tenant-id-reserved` with no usable ID. |
 | NFR2 | `.ServiceDefaults/Routing/TenantProvisioningProblem.cs:12`, `.Admin.Server/Authorization/AdminTenantAuthorizationFilter.cs:62` | `AdminAuthorizationIntegrationTests.ProvisioningRefusalPrecedesSubmission` | HTTP 400, field `tenantId`, message “This tenant ID cannot be used.” No lookup or resource identifier in the refusal. Ambiguous or malformed Admin scope retains HTTP 403. |
 | AC1 · one stable support-safe validation code | `.Admin.Abstractions/Models/Tenants/CreateTenantRequest.cs:20`, `.Admin.Server/Controllers/AdminTenantsController.cs:115`, `.Admin.Server/Services/DaprTenantCommandService.cs:102` | `AdminTenantsControllerTests`, `DaprTenantCommandServiceTests.ProvisioningRefusesInvalidTarget`, `AdminAuthorizationIntegrationTests` | No Dapr request construction or HTTP call. Direct controller and service refusals use the same code and no operation ID is allocated. |
-| AC2 · every available entry point | `.Client/Gateway/EventStoreGatewayClient.cs:430`, `.ServiceDefaults/Routing/GeneratedRouteCatalogFilter.cs:21`, `.ServiceDefaults/Routing/RouteCatalogServiceCollectionExtensions.cs:89`, `/Controllers/CommandsController.cs:157`, `/Controllers/ReplayController.cs:250` | `EventStoreGatewayClientTests.ProvisioningFailsLocally`, `GeneratedCatalogScopePreflightTests`, `PlatformScopeGrantPreflightTests`, `ReplayControllerTests.ReservedCreationArchiveCannotBeSubmittedAgain` | Human, workload and bound clients refuse locally for both `CreateTenant` and `CreateSyntheticTenant`. Server tests reject direct, generated (`Order = -2001` before `ModelStateInvalidFilter`) and archived creation before dispatch. No catalog lease for a new reserved create. |
+| AC2 · every available entry point | `.Client/Gateway/EventStoreGatewayClient.cs:430`, `.ServiceDefaults/Routing/GeneratedRouteCatalogFilter.cs:21`, `.ServiceDefaults/Routing/RouteCatalogServiceCollectionExtensions.cs:89`, `/Controllers/CommandsController.cs:157`, `/Controllers/ReplayController.cs:239` | `EventStoreGatewayClientTests.ProvisioningFailsLocally`, `GeneratedCatalogScopePreflightTests`, `PlatformScopeGrantPreflightTests`, `ReplayControllerTests.PlatformCreationReplayOnlyAcquiresDispatchLeaseForValidTargets` | Human, workload and bound clients refuse locally for both `CreateTenant` and `CreateSyntheticTenant`. Server tests reject direct, generated (`Order = -2001` before `ModelStateInvalidFilter`) and archived creation before dispatch. Platform replay returns 403 without the create permission and 400 for an authorized reserved target. |
 | AC3 · persisted before/after evidence | `.Admin.Server/Authorization/AdminTenantAuthorizationFilter.cs:71`, `/Controllers/CommandsController.cs:157` | `TenantProvisioningLiveSidecarTests.ReservedTargetsDoNotChangeDurableState` | Positive Admin create stored a Dapr receipt for `platform:tenants` and `system-1`. Nine authenticated refusals across Admin and the live-wired direct gateway (`create-tenant` and `create-synthetic-tenant`) left the app-scoped Redis key set, DUMP bytes, per-type actor counts, and wired fixture invoker/status/publisher/dead-letter counters unchanged; a subsequent direct gateway positive control (`system-1`) executed `AggregateActor` `system:tenants:system-1` to `Completed` and persisted Redis state. |
 | AC4 · normalization-equivalent input | `.Contracts/Identity/TenantProvisioningGuard.cs:61`, `.Admin.Server/Authorization/AdminTenantAuthorizationFilter.cs:134`, `/Extensions/ServiceCollectionExtensions.cs:532`, `.ServiceDefaults/Routing/GeneratedRouteCatalogFilter.cs:37` | `TenantProvisioningGuardTests`, `AdminAuthorizationIntegrationTests`, `GeneratedCatalogScopePreflightTests`, `PlatformCommandModelValidationTests` | Escapes, case variants, UTF-8/UTF-16LE across both Admin and generated REST filters, malformed surrogates, whitespace, confusables, repeated JSON fields and inconsistent addresses covered. Both neighbors proceed. |
 | AC5 · legitimate platform bootstrap and internal routing | `.Admin.Server/Services/DaprTenantCommandService.cs:219`, `.Contracts/Identity/TenantProvisioningGuard.cs:29` | `PlatformCommandModelValidationTests`, `TenantProvisioningGuardTests.OtherOperationsRetainTheirStorageContracts`, `TenantBootstrapHealthTests` | A real signed human request from the Admin service enters the gateway as `platform:tenants`. The terminal sees `system` and `system-1` once. The raw storage scope and public bootstrap remain forbidden. Two fresh runs of the isolated owner bootstrap returned HTTP 202, Completed with one event at sequence 1, and the configured administrator in the projected membership. |
 | AC6 · accessible inline error | `.Admin.UI/Pages/Tenants.razor:246,808`, `.Admin.UI/Services/AdminTenantApiClient.cs:112` | `TenantsPageTests`, `AdminTenantApiClientTests`, `TenantProvisioningBrowserTests` | bUnit verifies zero API calls, no toast and canonical confirmation. Chromium verifies the inline error, ARIA association, disabled action, keyboard focus recovery and correction. The page reported no console or page errors. |
-| AC7 · all affected Admin, EventStore, Tenants consumer/source-mode | See execution record | Release solution build, individual assemblies, source-mode integration and browser checks | All previously failing selections passed on rerun. The final Release build and the 74-project authority check passed. The Tenants consumer used EventStore source with pinned supporting packages. See failure follow-up. |
+| AC7 · all affected Admin, EventStore, Tenants consumer/source-mode | See main CI and replay recheck and final cross-repository checks | Release solution builds, AppHost, individual assemblies, source-mode integration and browser checks | Hosted CI on the final patch is **NOT VERIFIED**. The latest main run failed in AppHost. Both failures reproduced and passed locally after the correction. |
 
 ### Boundary inventory
 
 - Admin compatibility POST `/api/v1/admin/tenants` and the Create Tenant dialog share the Contracts guard. The invocation-only profile gains no route. `rg CreateTenant src/Hexalith.EventStore.Admin.Cli src/Hexalith.EventStore.Admin.Mcp` found no Admin create verb or tool.
 - The Tenants owner declares POST `/api/tenants/{tenantId}` and `CreateTenant` (`references/Hexalith.Tenants/src/Hexalith.Tenants.Contracts/Commands/CreateTenant.cs:10`) plus internal `CreateSyntheticTenant` (`create-synthetic-tenant`). The generated REST filter runs at `Order = -2001` (before `ModelStateInvalidFilter`), checks scope first, then checks route reserved identity and raw UTF-8/UTF-16LE body fields before catalog acquisition. The SDK, gateway, and replay handle both `CreateTenant` and `CreateSyntheticTenant` discriminators, short CLR names, and qualified aliases. No caller-supplied exception exists.
 - **Ruling** — Apply AD-27 to public scope and Admin input. Admin displays and submits the same lowercase ID. Compare the reserved name via the canonicalizer everywhere. Preserve exact owner aggregate addresses, including dots, underscores and case, for already-addressed commands. Reject inconsistent addresses. The owner defines these as case-sensitive IDs of up to 256 characters. Rewriting them would redirect an existing signed command.
-- **Owner handoff** — The separate Tenants UI can perform a baseline read before entering the shared gateway client (`CreateTenantFlow.razor`). The EventStore guard covers submission. No reference repository was edited.
+- **Tenants owner handoff** — In Tenants v8.2.6, `CreateTenantFlow.razor:893` constructs a local intent. `TenantsRestQueryClient.cs:69` rejects a reserved baseline lookup locally. The SDK blocks submission. `TenantCommandGateway.cs:733` maps HTTP 400 to a generic form error. The field-specific accessibility evidence covers the EventStore Admin dialog. No reference repository changed.
 
 ## Review
+
+### 2026-12-25 main verification
+
+Three independent reviewers used the session model for the medium review. They checked the shared boundary, Admin and UI, and durable effects including replay. Follow-up review found no remaining defect in the production replay path. The earlier reviews below cover prior revisions.
+
+- Five of 39 replay cases failed before the fix. Three rejected platform requests advanced `LastLease` from 0 to 1. Two empty creation archives returned HTTP 400 instead of the documented HTTP 500. `ReplayController.cs:239` now reads the catalog for a refusal, checks permissions, and validates stored fields without constructing a command. An authorized valid neighbor still acquires one dispatch lease.
+- The hosted fixture also exposed a write to `system:historical-creation:command-index` when replay resolved a correlation ID with an expired mapping. `DaprCommandCorrelationIndex.cs:115` retains expiry filtering and skips advisory writes during replay. Ordinary lookups still maintain the index.
+- Retained the full Redis comparison. Background index refresh was a possible source of test noise, but the reproduced difference was the command index itself. The test still checks every key and value in all three databases.
+- Independent review confirmed the exact Platform 7.5.1 comparison described below. The separate Tenants UI field-message limitation remains with its owner.
+- The final review checked all three JSON submission actions, their authentication and binding filters, and the Tenants caller. No functional finding remained after the form provider fix.
+
+### Earlier implementation review
 
 High. Four fresh session-model reviewers examined control flow, cross-file behavior, test gaps and the architecture contract, followed by one independent post-fix sweep. The session model served as fallback. The first three ran concurrently, followed by the fourth within the available agent slots. Coverage included untracked files, generated REST, Admin authorization and UX, catalog mapping, the SDK, replay, owner contracts and durable observation.
 
@@ -184,4 +196,51 @@ Ran `dotnet build Hexalith.EventStore.slnx -c Release -m:4 -p:UseSharedCompilati
 | Contracts guard, gateway client, sample controllers and domain service selections | 248 | 0 | 0 |
 | Focused server and live sidecar | 121 | 0 | 0 |
 
-The table counts the browser provisioning case once. The wider test inventory and independent downstream consumers were not all exercised. Hosted CI and maintainer approval for this patch remain outstanding.
+The table counts the browser provisioning case once. The wider test inventory and independent downstream consumers were not all exercised.
+
+### 2026-12-25 main CI and replay recheck
+
+[Main CI 51784516693](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51784516693/job/160091434511) ran on `9cb3ce35058d1a61d85612210992676c8a71bd04` with Tenants v8.2.6. Restore, Release build and unit tests passed, including the package ownership check that failed in [51782920181](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51782920181). The browser project passed 52 with two declared skips. AppHost passed 755, failed two and skipped zero. The job exited 2 before the after-integration hook.
+
+Both failures came from comparing the current module manifest with Platform's read-only EventStore 7.5.1 declaration. The checked-out declaration matches the released manifest at `964bf9c0576b0918533f045e5fd0177106a284df`. The current manifest adds one Memories stream-read POST and four verification inputs. Platform has yet to adopt them. No production permission, dependency or workflow changed.
+
+- `DeterministicTopologyDriftTests.PlatformDescriptor_ReadOnlyComparison_MatchesSharedBindingsAndBoundsPre57Deltas` requires the 7.5.1 SHA-256 digest and exactly one catalog match, `PLAT-004`, for the missing `memories` POST to `/api/v1/streams/read/workload`. A changed snapshot or unused exception fails. Retire this entry when Platform refreshes the declaration.
+- `AdminActivityReplayTests.LegacySourcesCannotWaiveReviewDifferences` independently requires the complete grant in the owner manifest and its absence in the released snapshot. It compares all other findings without applying exceptions. The hosted Platform runtime remains unproven.
+
+Local checks use isolated copies of the CI revision with the listed changes only. The concurrent Server test project and route catalog fixture edits are outside this evidence. Commands, counts, CI excerpts and source hashes are in `artifacts/story-5-10-main-9cb3/`. On the original CI revision, the focused Debug selection passed 511/511 with no skips. The replay and correlation regression runs then exposed the additional writes described in Review.
+
+| Verification | Observed result |
+| --- | --- |
+| `dotnet build Hexalith.EventStore.slnx -c Release -m:4 -p:UseHexalithProjectReferences=false -p:UseSharedCompilation=false` and focused xUnit runs | Zero warnings and errors. 505/505 passed, no skips. Contracts 34, Server 131, live sidecar 1, SDK 163, Admin server 87, Admin UI 88, Chromium 1. This run includes the six replay and regression files. |
+| Source-mode `TenantBootstrapHealthTests` and admission and isolation classes | Two independent bootstrap runs passed. All 16 admission and isolation tests passed. The generated endpoint and both replay identifiers returned the field-specific 400 and preserved all three Redis databases. The valid neighbor produced its first event. The sidecar test reads `Completed` from its actor status store in memory. The hosted bootstrap independently checks completion and projected membership. |
+| Release `Hexalith.EventStore.AppHost.Tests` | Both CI tests failed before the comparison update and passed afterward. Full project with all nine files passed 757/757, no skips. |
+| `dotnet build Hexalith.EventStore.CI.slnx -c Release -m:4 -p:UseHexalithProjectReferences=false -p:UseSharedCompilation=false` | All nine files, zero warnings and errors. 164/164 passed with no skips. Server 103 including both Memories manifest tests, integration 18 including bootstrap, live sidecar 1 and AppHost 42. The selections overlap earlier runs. |
+
+The separate CLI smoke check `aspire wait eventstore --non-interactive --apphost src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj --timeout 45` exited 17 while dependencies were waiting. The isolated instance was stopped. The passing bootstrap results above use the private Aspire test host with real HTTP, Dapr and Redis.
+
+### Tenants consumer and JSON command binding
+
+The parallel Tenants source build hit MSB3248 on a shared output inside the disposable copy. The same build with `-m:1` succeeded. The first run passed 414/415. `Commands_endpoint_returns_403_when_exact_permission_is_missing` returned HTTP 500. The same binaries returned 403 in isolation. Ten more isolated checks and a fresh 415-test run passed unchanged.
+
+A diagnostic run with the Tenants deployment fixture reproduced the intermittent failure on a different update request. The exception stack starts in MVC's `FormValueProviderFactory.CreateValueProviderAsync` before controller execution. The initial diagnostic copy omitted the relative `deploy` fixture and was discarded. No diagnostics ship in the product.
+
+Before the fix, 12 JSON scenarios in `PlatformCommandModelValidationTests` each accessed the form feature three times. The additional non-JSON test initially expected 415. The existing authenticated fallback returned 401, which the regression test preserves. `CommandsController.cs:34` now applies `JsonCommandBodyAttribute.cs:10` to skip the three form providers for this JSON-only controller. Authorization, body deserialization, MVC validation, and other controllers retain their existing handling.
+
+### Final cross-repository checks
+
+The local evidence directory contains `verified.patch`, `verified-sources.sha256`, and `revision.txt` for the 12 code and test files. All final workspaces verified those files against the same SHA-256 values before building. Counts below describe individual runs and overlap.
+
+| Run | Result |
+| --- | --- |
+| `body-red-green.txt` | All 15 command binding tests passed with no form access. All 176 related Server tests passed. |
+| `solution-final.txt` | Release solution build with no warnings or errors. 704/704 passed with no skips. Contracts 34, Server 270, live sidecar 1, SDK 163, Admin server 87, Admin UI 88, Chromium 1, integration 18 and AppHost 42. |
+| `ci-final.txt` | Release CI solution build with no warnings or errors. All 757 AppHost tests passed with no skips, including both failures in main CI. |
+| `tenants-diagnostic.txt` and `tenants-checkout.txt` | Tenants v8.2.6 against EventStore source. The 211 command API tests and the broader 415-test selection passed with tracing. A separate clean checkout passed 415/415 without tracing. No skips. Both Tenants builds emitted four CS0618 warnings about the owner's Aspire `AddProject` calls. |
+
+The first post-fix consumer run reported 414/415. The retained output omitted the test name. Its cause remains unknown. The two passing 415-test runs used complete checkouts. A diagnostic copy that outlived its ASP.NET content root was excluded. The initial local script stopped on a renamed log file before testing and was corrected.
+
+### Approval checkpoint
+
+The maintainer approved the local Story 5.10 work and continuation to 5.11 on 2026-12-25. All 12 files matched the reviewed hashes in `verified-sources.sha256`. AC1 through AC6 passed on the EventStore boundaries described above. AC7 passed the final local selections.
+
+**Closure remains pending.** At 15:04 UTC the latest hosted [main run](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51784516693) still showed the two AppHost failures on `9cb3ce350`. The uncommitted changes have no hosted CI result. The [active PRD](../../../prd-eventstore/prd-eventstore.md) requires green CI on the revised commit and maintainer PR approval before completion.

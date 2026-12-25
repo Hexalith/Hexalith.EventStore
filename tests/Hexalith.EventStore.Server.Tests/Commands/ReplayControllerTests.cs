@@ -9,6 +9,8 @@ using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Models;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Pipeline.Commands;
+using Hexalith.EventStore.Server.Tests.Routing;
+using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Testing.Fakes;
 
 using MediatR;
@@ -48,13 +50,71 @@ public class ReplayControllerTests {
         _mediator.ReceivedCalls().ShouldBeEmpty();
     }
 
-    private ReplayController CreateController(ClaimsPrincipal? user = null) {
+    /// <summary>Refused platform replays must not advance the catalog's durable lease sequence.</summary>
+    [Theory]
+    [InlineData("CreateTenant", "SyStEm", true, 400)]
+    [InlineData("create-synthetic-tenant", "SYSTEM", true, 400)]
+    [InlineData("create-tenant", "system", false, 403)]
+    [InlineData("create-tenant", "system-1", true, 202)]
+    public async Task PlatformCreationReplayOnlyAcquiresDispatchLeaseForValidTargets(
+        string commandType, string target, bool canCreate, int expectedStatus)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var catalog = new RouteCatalogTestFixture();
+        await catalog.ActivateAsync(catalog.Candidate());
+        var claims = new List<Claim> { new("sub", "admin"), new("eventstore:permission", "tenants:read") };
+        if (canCreate)
+        {
+            claims.Add(new("eventstore:permission", "tenants:create"));
+        }
+
+        var controller = CreateController(new ClaimsPrincipal(new ClaimsIdentity(claims, "test")), catalog.Authorities[0]);
+        controller.Request.Headers["X-Hexalith-Scope"] = "platform:tenants";
+        const string id = "archived-platform-create";
+        var archive = new ArchivedCommand("system", "tenants", target, commandType,
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { tenantId = target, name = "Example" }),
+            null, DateTimeOffset.UtcNow, id);
+        await _archiveStore.WriteCommandAsync("system", id, archive, ct);
+        await _statusStore.WriteStatusAsync("system", id,
+            new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, target, null, null, null, null, id), ct);
+        var before = await catalog.Store.ReadAsync(ct);
+
+        IActionResult result = await controller.Replay(id, ct);
+
+        var after = await catalog.Store.ReadAsync(ct);
+        if (expectedStatus == 202)
+        {
+            result.ShouldBeOfType<AcceptedResult>();
+            after.State.LastLease.ShouldBe(before.State.LastLease + 1);
+            await _mediator.Received(1).Send(Arg.Is<SubmitCommand>(command =>
+                command.Tenant == "system" && command.AggregateId == target), ct);
+            return;
+        }
+
+        if (expectedStatus == 400)
+        {
+            var problem = result.ShouldBeOfType<BadRequestObjectResult>().Value.ShouldBeOfType<ValidationProblemDetails>();
+            problem.Extensions["code"].ShouldBe("tenant-id-reserved");
+            problem.Errors["tenantId"].ShouldHaveSingleItem().ShouldBe("This tenant ID cannot be used.");
+        }
+        else
+        {
+            result.ShouldBeOfType<ForbidResult>();
+        }
+
+        _mediator.ReceivedCalls().ShouldBeEmpty();
+        after.State.LastLease.ShouldBe(before.State.LastLease);
+        after.ETag.ShouldBe(before.ETag);
+    }
+
+    private ReplayController CreateController(ClaimsPrincipal? user = null, IRouteCatalogAuthority? catalog = null) {
         var controller = new ReplayController(
             _archiveStore,
             _statusStore,
             _mediator,
             NullLogger<ReplayController>.Instance,
-            _correlationIndex);
+            _correlationIndex,
+            catalog);
 
         var httpContext = new DefaultHttpContext {
             User = user ?? CreateUserWithTenants("tenant-a"),
@@ -682,15 +742,18 @@ public class ReplayControllerTests {
         problemDetails.Extensions["currentStatus"]!.ToString().ShouldBe("Unknown");
     }
 
-    [Fact]
-    public async Task Replay_CorruptedArchive_NullPayload_Returns500ProblemDetails() {
+    [Theory]
+    [InlineData("orders", "CreateOrder")]
+    [InlineData("tenants", "CreateTenant")]
+    [InlineData("tenants", "create-synthetic-tenant")]
+    public async Task Replay_CorruptedArchive_EmptyPayload_Returns500ProblemDetails(string domain, string commandType) {
         // Arrange - archived command with empty payload (simulates corrupted state store deserialization)
         string correlationId = Guid.NewGuid().ToString();
         var corrupted = new ArchivedCommand(
             Tenant: "tenant-a",
-            Domain: "orders",
+            Domain: domain,
             AggregateId: "agg-001",
-            CommandType: "CreateOrder",
+            CommandType: commandType,
             Payload: [],
             Extensions: null,
             OriginalTimestamp: DateTimeOffset.UtcNow);

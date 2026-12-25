@@ -137,9 +137,10 @@ public class ReplayController(
                 }
 
                 if (correlationIndex is not null) {
-                    CommandCorrelationResolution resolution = await correlationIndex
-                        .ResolveAsync(tenant, correlationId, cancellationToken)
-                        .ConfigureAwait(false);
+                    // A replay can still be refused. Do not prune or refresh a durable index during lookup.
+                    CommandCorrelationResolution resolution = correlationIndex is DaprCommandCorrelationIndex daprIndex
+                        ? await daprIndex.ResolveForReplayAsync(tenant, correlationId, cancellationToken).ConfigureAwait(false)
+                        : await correlationIndex.ResolveAsync(tenant, correlationId, cancellationToken).ConfigureAwait(false);
                     if (resolution.Outcome == CommandCorrelationResolutionOutcome.Ambiguous) {
                         return CreateCorrelationAmbiguityProblemDetails(requestCorrelationId);
                     }
@@ -231,12 +232,23 @@ public class ReplayController(
 
             string previousStatus = statusRecord.Status.ToString();
 
+            // Archived membership and origin cannot authorize another execution.
+            if (RunTenantAdmission.Operation(archivedCommand.Domain, archivedCommand.CommandType) is not null
+                || archivedCommand.Extensions?.ContainsKey(RunTenantAdmission.Origin) == true)
+                return Forbid();
+
+            string? provisioningFailure = TenantProvisioningGuard.ValidateReplay(archivedCommand);
             RouteCatalogDispatchLease? platformLease = null;
             if (TenantCanonicalizer.IsPlatformScope(requestScope))
             {
-                if (catalogAuthority is null)
+                // Check the same catalog permission before disclosing a refusal. Even a released
+                // dispatch lease permanently advances the catalog's sequence.
+                if (provisioningFailure is not null && catalogAuthority is RouteCatalogAuthority authority)
+                    platformLease = await authority.AcquireReadOnlyAsync(cancellationToken).ConfigureAwait(false);
+                else if (provisioningFailure is null && catalogAuthority is not null)
+                    platformLease = await catalogAuthority.AcquireAsync(cancellationToken).ConfigureAwait(false);
+                else
                     return StatusCode(StatusCodes.Status503ServiceUnavailable);
-                platformLease = await catalogAuthority.AcquireAsync(cancellationToken).ConfigureAwait(false);
             }
             await using var platformRelease = new RouteCatalogLeaseReleaser(platformLease).ConfigureAwait(false);
             if (platformLease is not null)
@@ -247,22 +259,17 @@ public class ReplayController(
                     return Forbid();
             }
 
-            // Archived membership and origin cannot authorize another execution.
-            if (RunTenantAdmission.Operation(archivedCommand.Domain, archivedCommand.CommandType) is not null
-                || archivedCommand.Extensions?.ContainsKey(RunTenantAdmission.Origin) == true)
-                return Forbid();
-
-            if (TenantProvisioningGuard.ValidateReplay(archivedCommand) is string failure)
-            {
-                return TenantProvisioningProblem.Create(failure);
-            }
-
-            // Generate a new correlation ID for replay tracking (R2-A7: ULID, not GUID)
-            string replayCorrelationId = UniqueIdHelper.GenerateSortableUniqueStringId();
-
-            // AC #1, #2: Create SubmitCommand from archived data and send through full MediatR pipeline
+            string replayCorrelationId;
             SubmitCommand command;
             try {
+                if (provisioningFailure is not null)
+                {
+                    // A corrupt archive is a storage error, even when its payload fails tenant validation.
+                    archivedCommand.ValidateForReplay(requestCorrelationId, foundTenant);
+                    return TenantProvisioningProblem.Create(provisioningFailure);
+                }
+
+                replayCorrelationId = UniqueIdHelper.GenerateSortableUniqueStringId();
                 command = archivedCommand.ToSubmitCommand(replayCorrelationId, foundTenant);
             }
             catch (InvalidOperationException ex) {

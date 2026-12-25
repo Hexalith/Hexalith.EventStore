@@ -106,10 +106,19 @@ public sealed class DaprCommandCorrelationIndex(
     }
 
     /// <inheritdoc/>
-    public async Task<CommandCorrelationResolution> ResolveAsync(
+    public Task<CommandCorrelationResolution> ResolveAsync(
         string tenantId,
         string correlationId,
         CancellationToken cancellationToken = default)
+        => ResolveAsync(tenantId, correlationId, pruneExpired: true, cancellationToken);
+
+    /// <summary>Resolves the live mappings without maintaining the index during replay preflight.</summary>
+    internal Task<CommandCorrelationResolution> ResolveForReplayAsync(
+        string tenantId, string correlationId, CancellationToken cancellationToken)
+        => ResolveAsync(tenantId, correlationId, pruneExpired: false, cancellationToken);
+
+    private async Task<CommandCorrelationResolution> ResolveAsync(
+        string tenantId, string correlationId, bool pruneExpired, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(correlationId);
@@ -136,7 +145,7 @@ public sealed class DaprCommandCorrelationIndex(
         // Resolution is authoritative from the current read. Pruning expired entries is advisory
         // maintenance only, so a lost ETag race or a transient save failure must never turn a valid
         // read into a 409/500 -- degrade to the resolution computed above.
-        if (entries.Count != stored.Entries.Count || overflowed != stored.Overflowed)
+        if (pruneExpired && (entries.Count != stored.Entries.Count || overflowed != stored.Overflowed))
         {
             try
             {

@@ -187,6 +187,12 @@ public sealed class DeterministicTopologyDriftTests
         result.IsMatch.ShouldBeTrue(result.FormatUnapprovedReport());
         result.UnusedExceptions.ShouldBeEmpty(
             $"Stale Platform bounded exceptions detected: {string.Join(", ", result.UnusedExceptions.Select(static e => e.ExceptionId))}");
+        result.MatchedExceptionFindings.ShouldHaveSingleItem().MatchedExceptionId.ShouldBe("PLAT-004");
+
+        // This narrower rule set is specific to the released 7.5.1 owner manifest (964bf9c0).
+        // A new snapshot must be reviewed even if its projected ACL happens to be identical.
+        platformDescriptor.SourceFileDigests[PlatformDescriptorTopologyProjector.PlatformDescriptorRelativePath]
+            .ShouldBe("3ab802e96e18a7fa1160f4d7a2c6a13953e02eecad6c913f8c058881f069780a");
     }
 
     /// <summary>
