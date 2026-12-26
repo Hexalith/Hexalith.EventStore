@@ -2626,7 +2626,12 @@ def find_approved_proposals_for_surfaces(
     for proposal in registry.get("proposals", []):
         if not isinstance(proposal, dict) or proposal.get("status") != "approved":
             continue
-        if proposal.get("target_major") != cand_ver.major:
+        target_major = proposal.get("target_major")
+        if (
+            not isinstance(target_major, int)
+            or isinstance(target_major, bool)
+            or not (base_ver.major < target_major <= cand_ver.major)
+        ):
             continue
         affected = set(proposal.get("affected_surface_ids", []))
         matched = affected & surface_ids
@@ -2636,9 +2641,14 @@ def find_approved_proposals_for_surfaces(
 
     uncovered = sorted(surface_ids - covered)
     if uncovered:
+        major_range = (
+            f"major {cand_ver.major}"
+            if cand_ver.major == base_ver.major + 1
+            else f"major {base_ver.major + 1}..{cand_ver.major}"
+        )
         errors.append(
             f"Breaking changes on SemVer-major {candidate_version} lack an approved proposal "
-            f"targeting major {cand_ver.major} for surfaces: {', '.join(uncovered)}"
+            f"targeting {major_range} for surfaces: {', '.join(uncovered)}"
         )
 
     return sorted(set(used_proposals)), errors

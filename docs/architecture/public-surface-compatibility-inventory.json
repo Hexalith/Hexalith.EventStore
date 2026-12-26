@@ -330,6 +330,7 @@
         "dapr:actor:ISourcePublicationIndexActor",
         "dapr:actor:ISourcePublicationNamespaceActor",
         "dapr:actor:ITenantValidatorActor",
+        "dapr:actor:IWorkloadRetryActor",
         "wire:cloudevents",
         "wire:pubsub-topics",
         "wire:signalr"
@@ -411,6 +412,7 @@
     "dapr:actor:ISourcePublicationIndexActor",
     "dapr:actor:ISourcePublicationNamespaceActor",
     "dapr:actor:ITenantValidatorActor",
+    "dapr:actor:IWorkloadRetryActor",
     "http:admin-openapi",
     "http:admin-routes",
     "http:domain-service-probes",

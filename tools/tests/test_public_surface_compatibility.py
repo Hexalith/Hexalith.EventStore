@@ -90,14 +90,63 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
     # --- Complete manifest inventory & baseline evaluation ---
 
     def test_live_repo_passes_against_v6_baselines(self) -> None:
-        report = psc.evaluate_compatibility(ROOT, "7.0.0")
-        self.assertEqual(report["status"], "pass", report["errors"])
+        report = psc.evaluate_compatibility(ROOT, "8.0.0")
         self.assertEqual(report["baselineTag"], "v6.0.0")
         self.assertEqual(report["baselineCommit"], psc.BASELINE_COMMIT)
-        self.assertEqual(report["breakingChanges"], [])
         self.assertEqual(report["ac4"]["status"], "classified-blocked-unresolved")
         self.assertEqual(report["ac4"]["surfaces"]["ac4-admin-actor-lookup"], "migrated-approved")
+        self.assertEqual(report["ac4"]["errors"], [], report["ac4"]["errors"])
         self.assertEqual(report["obsoleteSymbolCount"], 9)
+
+        breaking_surfaces = {c["surfaceId"] for c in report["breakingChanges"]}
+        self.assertEqual(
+            breaking_surfaces,
+            {"nuget:Hexalith.EventStore.Gateway", "nuget:Hexalith.EventStore.Server"},
+            report["breakingChanges"],
+        )
+
+        bcp_0324 = next(
+            (p for p in self.registry.get("proposals", []) if p.get("proposal_id") == "BCP-2026-0324"),
+            None,
+        )
+        self.assertIsNotNone(bcp_0324)
+        if bcp_0324["status"] == "approved":
+            self.assertEqual(report["status"], "pass", report["errors"])
+            self.assertIn("BCP-2026-0324", report["authorizedProposals"])
+            v7_report = psc.evaluate_compatibility(ROOT, "7.0.0")
+            self.assertEqual(v7_report["status"], "fail")
+            self.assertTrue(
+                any("nuget:Hexalith.EventStore.Server" in e for e in v7_report["errors"]),
+                v7_report["errors"],
+            )
+        else:
+            # Draft BCP-2026-0324 must fail closed until maintainer PR approval is recorded.
+            self.assertEqual(report["status"], "fail")
+            self.assertEqual(len(report["errors"]), 1, report["errors"])
+            self.assertIn("nuget:Hexalith.EventStore.Gateway", report["errors"][0])
+            self.assertIn("nuget:Hexalith.EventStore.Server", report["errors"][0])
+
+            # Promoting BCP-2026-0324 to approved must pass 8.0.0 (preserving v7 BCP-2026-0506)
+            # while still refusing 7.0.0 because target_major=8 > 7.
+            approved_reg = copy.deepcopy(self.registry)
+            for proposal in approved_reg["proposals"]:
+                if proposal.get("proposal_id") == "BCP-2026-0324":
+                    proposal["status"] = "approved"
+                    proposal["approval_pr_url"] = "https://github.com/Hexalith/Hexalith.EventStore/pull/9999"
+            with tempfile.TemporaryDirectory(prefix="psc-approved-reg-") as td:
+                reg_path = pathlib.Path(td) / "registry.json"
+                reg_path.write_text(json.dumps(approved_reg, indent=2) + "\n", encoding="utf-8")
+                approved_8 = psc.evaluate_compatibility(ROOT, "8.0.0", registry_path=reg_path)
+                self.assertEqual(approved_8["status"], "pass", approved_8["errors"])
+                self.assertEqual(approved_8["authorizedProposals"], ["BCP-2026-0324"])
+                self.assertEqual(approved_8["ac4"]["errors"], [])
+
+                refused_7 = psc.evaluate_compatibility(ROOT, "7.0.0", registry_path=reg_path)
+                self.assertEqual(refused_7["status"], "fail")
+                self.assertTrue(
+                    any("nuget:Hexalith.EventStore.Server" in e for e in refused_7["errors"]),
+                    refused_7["errors"],
+                )
 
         # Minor release 6.1.0 must fail closed because ac4-admin-actor-lookup is migrated-approved for v7 (BCP-2026-0506)
         minor_report = psc.evaluate_compatibility(ROOT, "6.1.0")
@@ -144,7 +193,12 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
         add_changes = psc.compare_baselines(
             self.baselines, bad_cand, set(additive_inv["surface_ids"])
         )
-        self.assertEqual([c for c in add_changes if c.classification == "breaking"], [])
+        actor_breaking = [
+            c
+            for c in add_changes
+            if c.classification == "breaking" and c.surface_id.startswith("dapr:actor:")
+        ]
+        self.assertEqual(actor_breaking, [])
         self.assertTrue(
             any(
                 c.surface_id == "dapr:actor:INewUninventoriedActor" and c.classification == "additive"
@@ -153,7 +207,7 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
             add_changes,
         )
         _, minor_errs = psc.find_approved_proposals_for_surfaces(
-            self.registry, "6.1.0", {c.surface_id for c in add_changes if c.classification == "breaking"}
+            self.registry, "6.1.0", {c.surface_id for c in actor_breaking}
         )
         self.assertEqual(minor_errs, [])
 
@@ -330,7 +384,10 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
                 ROOT, "7.0.0", package_directory=cand_dir, baseline_package_directory=base_dir
             )
             self.assertEqual(rep_same["status"], "pass", rep_same["errors"])
-            self.assertEqual(rep_same["additiveChanges"], [])
+            self.assertEqual(
+                [c for c in rep_same["additiveChanges"] if c["surfaceId"].startswith("nuget:")],
+                [],
+            )
             self.assertEqual(rep_same["breakingChanges"], [])
 
             # 2. Without baseline_package_directory: CPM transitive pins are NOT emitted as spurious additive noise
@@ -566,12 +623,65 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
         _, unapproved_major_errs = psc.find_approved_proposals_for_surfaces(self.registry, "7.0.0", {"http:gateway-routes"})
         self.assertTrue(unapproved_major_errs)
 
-        _, wrong_major_errs = psc.find_approved_proposals_for_surfaces(approved_reg, "8.0.0", {"http:gateway-routes"})
-        self.assertTrue(wrong_major_errs)
-
+        # Target major 7 authorizes 7.0.0 and subsequent 8.0.0 against v6.0.0 baseline (6 < 7 <= 8),
+        # but must fail once baseline advances to 7.0.0 (7 < 7 is False).
         used, ok_errs = psc.find_approved_proposals_for_surfaces(approved_reg, "7.0.0", {"http:gateway-routes"})
         self.assertEqual(ok_errs, [])
         self.assertEqual(used, ["BCP-2026-0007"])
+
+        used_v8, ok_v8_errs = psc.find_approved_proposals_for_surfaces(approved_reg, "8.0.0", {"http:gateway-routes"})
+        self.assertEqual(ok_v8_errs, [])
+        self.assertEqual(used_v8, ["BCP-2026-0007"])
+
+        _, stale_baseline_errs = psc.find_approved_proposals_for_surfaces(
+            approved_reg, "8.0.0", {"http:gateway-routes"}, baseline_version="7.0.0"
+        )
+        self.assertTrue(stale_baseline_errs)
+
+        # Future-major (target_major=8) must NEVER authorize an earlier major (7.0.0).
+        future_reg = copy.deepcopy(self.registry)
+        future_reg["proposals"].append(
+            {
+                "proposal_id": "BCP-2026-0008",
+                "status": "approved",
+                "target_major": 8,
+                "affected_surface_ids": ["http:gateway-routes"],
+                "migration_path": "Switch callers in v8.",
+                "approval_pr_url": "https://github.com/Hexalith/Hexalith.EventStore/pull/800",
+                "preserves_inventory": True,
+                "preserves_evidence": True,
+            }
+        )
+        _, future_on_v7_errs = psc.find_approved_proposals_for_surfaces(future_reg, "7.0.0", {"http:gateway-routes"})
+        self.assertTrue(future_on_v7_errs)
+        used_future_v8, ok_future_v8_errs = psc.find_approved_proposals_for_surfaces(
+            future_reg, "8.0.0", {"http:gateway-routes"}
+        )
+        self.assertEqual(ok_future_v8_errs, [])
+        self.assertEqual(used_future_v8, ["BCP-2026-0008"])
+
+        # Baseline-or-older (target_major=6) must NEVER authorize post-v6 breaking changes.
+        old_reg = copy.deepcopy(self.registry)
+        old_reg["proposals"].append(
+            {
+                "proposal_id": "BCP-2026-0006",
+                "status": "approved",
+                "target_major": 6,
+                "affected_surface_ids": ["http:gateway-routes"],
+                "migration_path": "Legacy v6 change.",
+                "approval_pr_url": "https://github.com/Hexalith/Hexalith.EventStore/pull/600",
+                "preserves_inventory": True,
+                "preserves_evidence": True,
+            }
+        )
+        _, old_major_errs = psc.find_approved_proposals_for_surfaces(old_reg, "7.0.0", {"http:gateway-routes"})
+        self.assertTrue(old_major_errs)
+
+        # Draft proposal (even with matching target_major) must fail closed.
+        draft_reg = copy.deepcopy(future_reg)
+        draft_reg["proposals"][-1]["status"] = "draft"
+        _, draft_errs = psc.find_approved_proposals_for_surfaces(draft_reg, "8.0.0", {"http:gateway-routes"})
+        self.assertTrue(draft_errs)
 
         # Proposal attempting waiver fails closed
         waiver_reg = copy.deepcopy(approved_reg)
@@ -640,6 +750,38 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
             res_admin_legacy["errors"],
         )
 
+        # 3c. Approved v7 AC4 proposal (BCP-2026-0506) remains valid on v8 against v6 baseline,
+        # while a future v8 proposal must still be refused on v7.
+        res_v8_ac4 = psc.validate_ac4_classification(ROOT, self.ac4, self.registry, "8.0.0")
+        self.assertEqual(res_v8_ac4["errors"], [], res_v8_ac4["errors"])
+        self.assertEqual(res_v8_ac4["surfaces"]["ac4-admin-actor-lookup"], "migrated-approved")
+
+        future_ac4_reg = copy.deepcopy(self.registry)
+        future_ac4_reg["proposals"].append(
+            {
+                "proposal_id": "BCP-2026-0811",
+                "status": "approved",
+                "target_major": 8,
+                "affected_surface_ids": ["ac4-stream-reader"],
+                "migration_path": "Migrate stream reader in v8.",
+                "approval_pr_url": "https://github.com/Hexalith/Hexalith.EventStore/pull/811",
+                "preserves_inventory": True,
+                "preserves_evidence": True,
+            }
+        )
+        live_migrated_sr = copy.deepcopy(psc.extract_ac4_live_state(ROOT))
+        live_migrated_sr["ac4-stream-reader"]["uses_stackexchange_redis"] = False
+        live_migrated_sr["ac4-stream-reader"]["scans_actor_keys"] = False
+        live_migrated_sr["ac4-stream-reader"]["endpoint_name"] = "eventstore-owner"
+        res_future_ac4_v7 = psc.validate_ac4_classification(
+            ROOT, migrated_ac4, future_ac4_reg, "7.0.0", live_state=live_migrated_sr
+        )
+        self.assertEqual(res_future_ac4_v7["status"], "fail")
+        self.assertTrue(
+            any("ac4-stream-reader" in e for e in res_future_ac4_v7["errors"]),
+            res_future_ac4_v7["errors"],
+        )
+
         # 4. AC4 descriptor bindings snapshot includes TestEnvironmentDescriptorReader & HXT101-HXT110
         desc_snap = self.ac4["surfaces"]["ac4-descriptor-bindings"]["v6_baseline_snapshot"]
         self.assertEqual(desc_snap["descriptor_schema"], "hexalith.test-environment.v1")
@@ -685,6 +827,10 @@ class PublicSurfaceCompatibilityTests(unittest.TestCase):
                 json.dumps({"libraries": {"Hexalith.EventStore.Contracts/6.1.0": {"type": "package"}}}),
                 encoding="utf-8",
             )
+            with self.assertRaisesRegex(ValueError, "outside isolated consumer packages folder"):
+                consumer_mod.assert_assets_use_packages(project_path, "Hexalith.EventStore.Contracts", "6.1.0")
+
+            (project_dir / "packages" / "hexalith.eventstore.contracts" / "6.1.0").mkdir(parents=True)
             self.assertEqual(
                 consumer_mod.assert_assets_use_packages(project_path, "Hexalith.EventStore.Contracts", "6.1.0"),
                 0,
