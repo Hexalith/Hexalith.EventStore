@@ -1,7 +1,7 @@
 ---
 title: "Reserved System Tenant Provisioning Guard"
 ticket: 10
-status: built
+status: done
 interactive: false
 review: medium
 review_source: default
@@ -243,4 +243,4 @@ The first post-fix consumer run reported 414/415. The retained output omitted th
 
 The maintainer approved the local Story 5.10 work and continuation to 5.11 on 2026-12-25. All 12 files matched the reviewed hashes in `verified-sources.sha256`. AC1 through AC6 passed on the EventStore boundaries described above. AC7 passed the final local selections.
 
-**Closure remains pending.** At 15:04 UTC the latest hosted [main run](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51784516693) still showed the two AppHost failures on `9cb3ce350`. The uncommitted changes have no hosted CI result. The [active PRD](../../../prd-eventstore/prd-eventstore.md) requires green CI on the revised commit and maintainer PR approval before completion.
+**Closure reconciled (2026-12-26).** The 12 reviewed files landed on `main` in `d80cf398225abe91748a49fe1730121accfccd9f` and shipped in `v7.7.0` (`be0745a1d4244dfe2203c498ea8f43d2f1184bad`) with green hosted [CI run 51930816419](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51930816419) (including both previously failing AppHost tests) and green [Release run 51933745300](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51933745300). The maintainer confirmed closing Story 5.10 `done` on 2026-12-26 on the basis of the direct `main` commit and `v7.7.0` green CI/Release; the separate Tenants UI field-message follow-up remains with the Tenants owner.

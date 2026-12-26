@@ -6,8 +6,8 @@ interactive: false
 review: medium
 review_model: "session model"
 baseline_revision: "9cb3ce35058d1a61d85612210992676c8a71bd04"
-blocked_at: "2026-12-25"
-blocked_reason: "ServiceDefaults 7.6.0 now builds with Tenants but lacks JWT v1 inventory and workload rejection. G-AUTH-HOSTS still requires a qualified release pair, independent deployment fingerprints, and exact-commit CI and PR evidence."
+blocked_at: "2026-12-26"
+blocked_reason: "EventStore v7.7.0 shipped JWT contract v1 (CI 51930816419, Release 51933745300), but Builds PR #332 (7.7.0 pin) failed CI 51945254711 before releasing, Tenants main (8bd0daf8/c7302259) is failing CI 51967442953 and remains on v8.2.6, and G-AUTH-HOSTS still requires the released pair, reviewed --pins deployment fingerprints, and exact-commit CI/PR evidence."
 ---
 
 ## Outcome

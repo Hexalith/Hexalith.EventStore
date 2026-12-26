@@ -14,6 +14,8 @@ context:
   - docs/architecture/dapr-infrastructure-inventory.yaml
   - _bmad-output/initiative-eventstore/solution-design-story-5-7-path-c1.md
   - _bmad-output/initiative-eventstore/solution-design-platform-4-17-phase-b-admin-owner-queries.md
+blocked_at: "2026-12-26"
+blocked_reason: "External owner-decision hold: Platform 4.17 Phase B draft (87c190e1) remains BLOCKED_NOT_FOR_EXECUTION, PlatformPhaseBState.cs still grants Admin state access, Platform Stage 1 (4.14/4.34) is held, and all six owner-decision blocks in Story 5.7 remain open."
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
