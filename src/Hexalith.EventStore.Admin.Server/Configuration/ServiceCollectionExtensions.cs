@@ -1,4 +1,6 @@
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Controllers;
 using Hexalith.EventStore.Admin.Server.OpenApi;
@@ -8,6 +10,7 @@ using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Extensions.Configuration;
@@ -81,8 +84,9 @@ public static class ServiceCollectionExtensions {
         // 5. OpenAPI document generation (Story 14-5)
         _ = services.AddAdminOpenApi();
 
-        // 6. Support-safe model-validation errors scoped to deferred Admin boundary actions
-        // (no caller-input echoing, ULID correlationId) while preserving the host factory elsewhere.
+        // 6. Support-safe model-validation errors for deferred and state-mutating Admin boundary actions
+        // (no caller-input echoing, ULID correlationId, bounded denial audit on mutations)
+        // while preserving the host factory elsewhere.
         _ = services.PostConfigure<ApiBehaviorOptions>(options => {
             Func<ActionContext, IActionResult>? previousFactory = options.InvalidModelStateResponseFactory;
             options.InvalidModelStateResponseFactory = context => {
@@ -93,6 +97,15 @@ public static class ServiceCollectionExtensions {
                         "One or more request parameters are invalid.");
                 }
 
+                if (context.ActionDescriptor is ControllerActionDescriptor descriptor
+                    && AdminMutationAuditCatalog.IsStateMutating(descriptor.ControllerTypeInfo.Name, descriptor.MethodInfo.Name)) {
+                    string? validatedTenant = TryGetAuthorizedTenantFromContext(context);
+                    return new AdminAuditDeniedBadRequestResult(
+                        descriptor.ControllerTypeInfo.Name,
+                        descriptor.MethodInfo.Name,
+                        validatedTenant);
+                }
+
                 return previousFactory is not null
                     ? previousFactory(context)
                     : new BadRequestObjectResult(new ValidationProblemDetails(context.ModelState));
@@ -100,6 +113,22 @@ public static class ServiceCollectionExtensions {
         });
 
         return services;
+    }
+
+    private static string? TryGetAuthorizedTenantFromContext(ActionContext context) {
+        if (context.RouteData.Values.TryGetValue("tenantId", out object? routeTenant)
+            && routeTenant is string tenantFromRoute
+            && AdminRequestScope.TryAuthorizeTenant(context.HttpContext, tenantFromRoute, out string canonicalRoute)) {
+            return canonicalRoute;
+        }
+
+        if (context.HttpContext.Request.Query.TryGetValue("tenantId", out var queryTenant)
+            && queryTenant.Count == 1
+            && AdminRequestScope.TryAuthorizeTenant(context.HttpContext, queryTenant[0], out string canonicalQuery)) {
+            return canonicalQuery;
+        }
+
+        return null;
     }
 
     private static bool IsDeferredBoundaryAction(ActionContext context)
@@ -203,11 +232,22 @@ public static class ServiceCollectionExtensions {
         services.TryAddScoped<IConsistencyCommandService, DaprConsistencyCommandService>();
         services.TryAddScoped<IDaprInfrastructureQueryService, DaprInfrastructureQueryService>();
 
+        // Durable Admin mutation audit infrastructure (Story 7.3)
+        _ = services.AddDataProtection();
+        services.TryAddSingleton<AdminAuditCursorCodec>();
+        services.TryAddScoped<IAdminAuditStore, DaprAdminAuditStore>();
+        services.TryAddScoped<IAdminAuditEvidenceResolver, DaprAdminAuditEvidenceResolver>();
+        services.TryAddScoped<AdminMutationAuditCoordinator>();
+        services.TryAddScoped<IAdminMutationAuditCoordinator>(sp => sp.GetRequiredService<AdminMutationAuditCoordinator>());
+        services.TryAddScoped<IAdminMutationAuditExecutor>(sp => sp.GetRequiredService<AdminMutationAuditCoordinator>());
+        services.TryAddScoped<IAdminAuditQueryService, DaprAdminAuditQueryService>();
+
         // Named HttpClient for remote DAPR sidecar metadata queries (story 19-2)
         _ = services.AddHttpClient("DaprSidecar", client => client.Timeout = TimeSpan.FromSeconds(5));
 
-        // Background health history collector (story 19-5)
+        // Background health history collector (story 19-5) and audit reconciliation (story 7.3)
         _ = services.AddHostedService<DaprHealthHistoryCollector>();
+        _ = services.AddHostedService<AdminAuditReconciliationService>();
 
         return services;
     }

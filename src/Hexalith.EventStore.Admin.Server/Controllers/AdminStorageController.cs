@@ -1,7 +1,9 @@
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Routing;
@@ -217,10 +219,31 @@ public class AdminStorageController(
         string aggregateId,
         CancellationToken ct = default) {
         try {
-            AdminOperationResult result = await storageCommandService
-                .CreateSnapshotAsync(tenantId, domain, aggregateId, ct)
-                .ConfigureAwait(false);
-            return MapOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.StorageSnapshotCreate,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("stream", domain, aggregateId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await storageCommandService
+                        .CreateSnapshotAsync(tenantId, domain, aggregateId, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    string? evidenceRef = !string.IsNullOrWhiteSpace(result?.OperationId)
+                        ? AdminAuditSanitizer.BuildTargetIdentity("snapshot-job", result.OperationId)
+                        : null;
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(CreateSnapshot), ex);
@@ -247,10 +270,30 @@ public class AdminStorageController(
         [FromQuery] int intervalEvents,
         CancellationToken ct = default) {
         try {
-            AdminOperationResult result = await storageCommandService
-                .SetSnapshotPolicyAsync(tenantId, domain, aggregateType, intervalEvents, ct)
-                .ConfigureAwait(false);
-            return MapOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.StorageSnapshotPolicySet,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", domain, aggregateType),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", tenantId, domain, aggregateType),
+                RequestParameterDiscriminator: intervalEvents.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await storageCommandService
+                        .SetSnapshotPolicyAsync(tenantId, domain, aggregateType, intervalEvents, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: auditContext.EvidenceReferenceHint);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(SetSnapshotPolicy), ex);
@@ -277,10 +320,29 @@ public class AdminStorageController(
         string aggregateType,
         CancellationToken ct = default) {
         try {
-            AdminOperationResult result = await storageCommandService
-                .DeleteSnapshotPolicyAsync(tenantId, domain, aggregateType, ct)
-                .ConfigureAwait(false);
-            return MapOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.StorageSnapshotPolicyDelete,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", domain, aggregateType),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", tenantId, domain, aggregateType));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await storageCommandService
+                        .DeleteSnapshotPolicyAsync(tenantId, domain, aggregateType, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: auditContext.EvidenceReferenceHint);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(DeleteSnapshotPolicy), ex);

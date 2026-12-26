@@ -1,5 +1,7 @@
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Controllers;
 
 using Microsoft.AspNetCore.Authorization;
@@ -7,6 +9,7 @@ using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 
@@ -67,6 +70,24 @@ public sealed class AdminAuthorizationMiddlewareResultHandler : IAuthorizationMi
         }
 
         ProblemDetails problem = AdminAuthorizationDenial.Create(context, context.Response.StatusCode);
+
+        ControllerActionDescriptor? descriptor = context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>();
+        if (descriptor is not null) {
+            IAdminMutationAuditCoordinator? coordinator = context.RequestServices?.GetService<IAdminMutationAuditCoordinator>();
+            if (coordinator is not null) {
+                string reasonCode = authorizeResult.Challenged
+                    ? AdminAuditReasonCodes.Unauthenticated
+                    : AdminAuditReasonCodes.ForbiddenPolicy;
+                await coordinator.RecordDenialAsync(
+                    context,
+                    descriptor.ControllerTypeInfo.Name,
+                    descriptor.MethodInfo.Name,
+                    context.Response.StatusCode,
+                    reasonCode,
+                    validatedAuthorizedTenantId: null,
+                    context.RequestAborted).ConfigureAwait(false);
+            }
+        }
 
         await JsonSerializer.SerializeAsync(
             context.Response.Body,

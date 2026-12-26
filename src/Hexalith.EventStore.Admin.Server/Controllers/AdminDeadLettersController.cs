@@ -1,11 +1,14 @@
 using System.Net;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.DeadLetters;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Models;
+using Hexalith.EventStore.Admin.Server.Services;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -131,10 +134,32 @@ public class AdminDeadLettersController(
 
         try {
             IReadOnlyList<string> messageIds = NormalizeMessageIds(request.MessageIds!);
-            AdminOperationResult result = request.ActionId is { } actionId
-                ? await deadLetterCommandService.RetryDeadLettersAsync(tenantId, messageIds, actionId, ct).ConfigureAwait(false)
-                : await deadLetterCommandService.RetryDeadLettersAsync(tenantId, messageIds, ct).ConfigureAwait(false);
-            return MapOperationResult(result);
+            bool passExplicitOperationId = ShouldForwardOperationId(request.ActionId);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.DeadLettersRetry,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("dead-letters", $"count={messageIds.Count}"),
+                DomainOperationId: request.ActionId,
+                RequestParameterDiscriminator: string.Join('\u001f', messageIds),
+                AllowIdempotentPendingReplay: true);
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = passExplicitOperationId
+                        ? await deadLetterCommandService.RetryDeadLettersAsync(tenantId, messageIds, operationId, token).ConfigureAwait(false)
+                        : await deadLetterCommandService.RetryDeadLettersAsync(tenantId, messageIds, token).ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: AdminAuditSanitizer.BuildTargetIdentity("dead-letter-action", operationId));
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(RetryDeadLetters), ex);
@@ -164,10 +189,31 @@ public class AdminDeadLettersController(
 
         try {
             IReadOnlyList<string> messageIds = NormalizeMessageIds(request.MessageIds!);
-            AdminOperationResult result = request.ActionId is { } actionId
-                ? await deadLetterCommandService.SkipDeadLettersAsync(tenantId, messageIds, actionId, ct).ConfigureAwait(false)
-                : await deadLetterCommandService.SkipDeadLettersAsync(tenantId, messageIds, ct).ConfigureAwait(false);
-            return MapOperationResult(result);
+            bool passExplicitOperationId = ShouldForwardOperationId(request.ActionId);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.DeadLettersSkip,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("dead-letters", $"count={messageIds.Count}"),
+                DomainOperationId: request.ActionId,
+                RequestParameterDiscriminator: string.Join('\u001f', messageIds));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = passExplicitOperationId
+                        ? await deadLetterCommandService.SkipDeadLettersAsync(tenantId, messageIds, operationId, token).ConfigureAwait(false)
+                        : await deadLetterCommandService.SkipDeadLettersAsync(tenantId, messageIds, token).ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: AdminAuditSanitizer.BuildTargetIdentity("dead-letter-action", operationId));
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(SkipDeadLetters), ex);
@@ -197,10 +243,31 @@ public class AdminDeadLettersController(
 
         try {
             IReadOnlyList<string> messageIds = NormalizeMessageIds(request.MessageIds!);
-            AdminOperationResult result = request.ActionId is { } actionId
-                ? await deadLetterCommandService.ArchiveDeadLettersAsync(tenantId, messageIds, actionId, ct).ConfigureAwait(false)
-                : await deadLetterCommandService.ArchiveDeadLettersAsync(tenantId, messageIds, ct).ConfigureAwait(false);
-            return MapOperationResult(result);
+            bool passExplicitOperationId = ShouldForwardOperationId(request.ActionId);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.DeadLettersArchive,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("dead-letters", $"count={messageIds.Count}"),
+                DomainOperationId: request.ActionId,
+                RequestParameterDiscriminator: string.Join('\u001f', messageIds));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = passExplicitOperationId
+                        ? await deadLetterCommandService.ArchiveDeadLettersAsync(tenantId, messageIds, operationId, token).ConfigureAwait(false)
+                        : await deadLetterCommandService.ArchiveDeadLettersAsync(tenantId, messageIds, token).ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: AdminAuditSanitizer.BuildTargetIdentity("dead-letter-action", operationId));
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(ArchiveDeadLetters), ex);
@@ -209,6 +276,12 @@ public class AdminDeadLettersController(
             return UnexpectedError(nameof(ArchiveDeadLetters), ex);
         }
     }
+
+    private bool ShouldForwardOperationId(string? actionId)
+        => actionId is not null
+            || deadLetterCommandService is DaprDeadLetterCommandService
+            || (HttpContext?.Request.Headers.ContainsKey(AdminAuditHeaders.IdempotencyKey) ?? false)
+            || (HttpContext?.Request.Headers.ContainsKey(AdminAuditHeaders.StandardIdempotencyKey) ?? false);
 
     private static IReadOnlyList<string> NormalizeMessageIds(IReadOnlyList<string> messageIds) {
         // De-duplicates with case-sensitive ordinal comparison to avoid replaying the same
@@ -279,8 +352,7 @@ public class AdminDeadLettersController(
     }
 
     private ObjectResult CreateProblemResult(int statusCode, string title, string? detail = null) {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString()
-            ?? Guid.NewGuid().ToString();
+        string correlationId = AdminAuthorizationDenial.EnsureUlidCorrelationId(HttpContext);
         return new ObjectResult(new ProblemDetails {
             Status = statusCode,
             Title = title,

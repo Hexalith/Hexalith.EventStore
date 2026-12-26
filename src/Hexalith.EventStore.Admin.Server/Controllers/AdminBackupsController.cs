@@ -1,9 +1,11 @@
 using System.Text;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Contracts.Identity;
@@ -295,16 +297,80 @@ public class AdminBackupsController(
         try {
             ArgumentNullException.ThrowIfNull(request);
             if (!request.TryValidate(out string? rejectionReason)) {
+                await AdminMutationAuditInvocation.RecordDenialIfHostedAsync(
+                    HttpContext,
+                    nameof(AdminBackupsController),
+                    nameof(SubmitAdmission),
+                    StatusCodes.Status400BadRequest,
+                    AdminAuditReasonCodes.ValidationFailed,
+                    request.TenantId,
+                    ct).ConfigureAwait(false);
                 return CreateProblemResult(
                     StatusCodes.Status400BadRequest,
                     "Invalid Admission Request",
                     rejectionReason);
             }
 
-            RestoredBackupAdmissionResult result = await backupCommandService
-                .AdmitRestoredBackupAsync(request, ct)
-                .ConfigureAwait(false);
-            return MapAdmissionResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.BackupsAdmissionSubmit,
+                AdminAuditScopeKind.Tenant,
+                request.TenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("admission", request.AdmissionId),
+                DomainOperationId: request.AdmissionId,
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("admission", request.AdmissionId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    try {
+                        RestoredBackupAdmissionResult result = await backupCommandService
+                            .AdmitRestoredBackupAsync(request, token)
+                            .ConfigureAwait(false);
+                        IActionResult mapped = MapAdmissionResult(result);
+                        int statusCode = RestoredBackupAdmissionProblem.GetStatusCode(result.State);
+                        AdminAuditState targetState = result.State switch {
+                            RestoredBackupAdmissionState.Accepted => AdminAuditState.Succeeded,
+                            RestoredBackupAdmissionState.Pending => AdminAuditState.Pending,
+                            _ => AdminAuditState.Failed,
+                        };
+                        string reasonCode = result.State switch {
+                            RestoredBackupAdmissionState.Accepted => AdminAuditReasonCodes.Completed,
+                            RestoredBackupAdmissionState.Pending => AdminAuditReasonCodes.PendingEvidence,
+                            _ => AdminAuditSanitizer.SanitizeSegment(result.ReasonCode, AdminAuditReasonCodes.DomainRejected),
+                        };
+                        return new AdminMutationExecutionOutcome(
+                            targetState,
+                            reasonCode,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(
+                                targetState is AdminAuditState.Succeeded or AdminAuditState.Pending,
+                                operationId,
+                                AdminAuditHttpResultFactory.ToStateLabel(targetState),
+                                targetState == AdminAuditState.Failed ? reasonCode : null,
+                                RestoredBackupAdmissionProblem.GetSafeOperatorGuidance(result.State),
+                                statusCode),
+                            mapped);
+                    }
+                    catch (ArgumentException ex) {
+                        IActionResult badRequest = CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Admission Request", ex.Message);
+                        return new AdminMutationExecutionOutcome(
+                            AdminAuditState.Failed,
+                            AdminAuditReasonCodes.ValidationFailed,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(false, operationId, "failed", AdminAuditReasonCodes.ValidationFailed, "Invalid admission request.", StatusCodes.Status400BadRequest),
+                            badRequest);
+                    }
+                },
+                mapConvergedResultAsync: async (record, token) => {
+                    RestoredBackupAdmissionResult? persisted = await backupQueryService
+                        .GetRestoreAdmissionAsync(request.TenantId, request.AdmissionId, token)
+                        .ConfigureAwait(false);
+                    return persisted is not null
+                        ? AdminAuditHttpResultFactory.EnrichResult(HttpContext, record, MapAdmissionResult(persisted with { IdempotentReplay = true }))
+                        : AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (ArgumentException ex) {
             return CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Admission Request", ex.Message);
@@ -339,13 +405,108 @@ public class AdminBackupsController(
         try {
             HumanClaimsAuthority authority = HumanClaimsNormalization.ForPrincipal(User);
             if (!authority.IsHumanBearer || authority.Subject is not { } operatorActorId) {
+                await AdminMutationAuditInvocation.RecordDenialIfHostedAsync(
+                    HttpContext,
+                    nameof(AdminBackupsController),
+                    nameof(SubmitAdmissionDecision),
+                    StatusCodes.Status403Forbidden,
+                    AdminAuditReasonCodes.ForbiddenPolicy,
+                    validatedAuthorizedTenantId: null,
+                    ct).ConfigureAwait(false);
                 return AdminAuthorizationDenial.Forbidden(HttpContext);
             }
 
-            RestoredBackupAdmissionResult result = await backupCommandService
-                .SubmitRestoreAdmissionDecisionAsync(tenantId, admissionId, decision, operatorActorId, ct)
-                .ConfigureAwait(false);
-            return MapAdmissionResult(result);
+            if (!Enum.IsDefined(decision)) {
+                await AdminMutationAuditInvocation.RecordDenialIfHostedAsync(
+                    HttpContext,
+                    nameof(AdminBackupsController),
+                    nameof(SubmitAdmissionDecision),
+                    StatusCodes.Status400BadRequest,
+                    AdminAuditReasonCodes.ValidationFailed,
+                    tenantId,
+                    ct).ConfigureAwait(false);
+                return CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Admission Decision", "Unknown restored-backup admission decision.");
+            }
+
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.BackupsAdmissionDecision,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("admission", admissionId, decision.ToString()),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("admission", admissionId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    try {
+                        RestoredBackupAdmissionResult result = await backupCommandService
+                            .SubmitRestoreAdmissionDecisionAsync(tenantId, admissionId, decision, operatorActorId, token)
+                            .ConfigureAwait(false);
+                        IActionResult mapped = MapAdmissionResult(result);
+                        int statusCode = RestoredBackupAdmissionProblem.GetStatusCode(result.State);
+                        AdminAuditState targetState = result.State switch {
+                            RestoredBackupAdmissionState.Accepted => AdminAuditState.Succeeded,
+                            RestoredBackupAdmissionState.Pending => AdminAuditState.Pending,
+                            _ => AdminAuditState.Succeeded,
+                        };
+                        return new AdminMutationExecutionOutcome(
+                            targetState,
+                            AdminAuditReasonCodes.Completed,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(
+                                true,
+                                operationId,
+                                AdminAuditHttpResultFactory.ToStateLabel(targetState),
+                                null,
+                                RestoredBackupAdmissionProblem.GetSafeOperatorGuidance(result.State),
+                                statusCode),
+                            mapped);
+                    }
+                    catch (ArgumentException ex) {
+                        IActionResult badRequest = CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Admission Decision", ex.Message);
+                        return new AdminMutationExecutionOutcome(
+                            AdminAuditState.Failed,
+                            AdminAuditReasonCodes.ValidationFailed,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(false, operationId, "failed", AdminAuditReasonCodes.ValidationFailed, "Invalid admission decision.", StatusCodes.Status400BadRequest),
+                            badRequest);
+                    }
+                    catch (KeyNotFoundException ex) {
+                        IActionResult notFound = CreateProblemResult(StatusCodes.Status404NotFound, "Admission Not Found", ex.Message);
+                        return new AdminMutationExecutionOutcome(
+                            AdminAuditState.Failed,
+                            AdminAuditReasonCodes.TargetNotFound,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(false, operationId, "failed", AdminAuditReasonCodes.TargetNotFound, "Admission record was not found.", StatusCodes.Status404NotFound),
+                            notFound);
+                    }
+                    catch (InvalidOperationException ex) {
+                        IActionResult conflict = CreateProblemResult(StatusCodes.Status409Conflict, "Admission Conflict", ex.Message);
+                        return new AdminMutationExecutionOutcome(
+                            AdminAuditState.Failed,
+                            AdminAuditReasonCodes.TargetConflict,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(false, operationId, "failed", AdminAuditReasonCodes.TargetConflict, "Admission state transition conflict.", StatusCodes.Status409Conflict),
+                            conflict);
+                    }
+                },
+                mapConvergedResultAsync: async (record, token) => {
+                    if (record.State is AdminAuditState.Succeeded or AdminAuditState.Pending) {
+                        RestoredBackupAdmissionResult? persisted = await backupQueryService
+                            .GetRestoreAdmissionAsync(tenantId, admissionId, token)
+                            .ConfigureAwait(false);
+                        if (persisted is not null) {
+                            return AdminAuditHttpResultFactory.EnrichResult(
+                                HttpContext,
+                                record,
+                                MapAdmissionResult(persisted with { IdempotentReplay = true }));
+                        }
+                    }
+
+                    return AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (ArgumentException ex) {
             return CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Admission Decision", ex.Message);
@@ -417,16 +578,76 @@ public class AdminBackupsController(
         try {
             ArgumentNullException.ThrowIfNull(request);
             if (!request.TryValidate(out string? rejectionReason)) {
+                await AdminMutationAuditInvocation.RecordDenialIfHostedAsync(
+                    HttpContext,
+                    nameof(AdminBackupsController),
+                    nameof(SubmitCryptoShreddingWorkflow),
+                    StatusCodes.Status400BadRequest,
+                    AdminAuditReasonCodes.ValidationFailed,
+                    request.Identity?.TenantId,
+                    ct).ConfigureAwait(false);
                 return CreateProblemResult(
                     StatusCodes.Status400BadRequest,
                     "Invalid Crypto-Shredding Workflow Request",
                     rejectionReason);
             }
 
-            CryptoShreddingWorkflowDecision result = await backupCommandService
-                .SubmitCryptoShreddingWorkflowAsync(request, ct)
-                .ConfigureAwait(false);
-            return MapWorkflowResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.BackupsCryptoShreddingSubmit,
+                AdminAuditScopeKind.Tenant,
+                request.Identity.TenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("crypto-shredding", request.Identity.WorkflowId),
+                DomainOperationId: request.Identity.WorkflowId,
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("workflow", request.Identity.WorkflowId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    try {
+                        CryptoShreddingWorkflowDecision result = await backupCommandService
+                            .SubmitCryptoShreddingWorkflowAsync(request, token)
+                            .ConfigureAwait(false);
+                        IActionResult mapped = MapWorkflowResult(result);
+                        int statusCode = CryptoShreddingWorkflowProblem.GetStatusCode(result.State);
+                        AdminAuditState targetState = statusCode == StatusCodes.Status202Accepted
+                            ? AdminAuditState.Pending
+                            : AdminAuditState.Failed;
+                        string reasonCode = targetState == AdminAuditState.Pending
+                            ? AdminAuditReasonCodes.PendingEvidence
+                            : AdminAuditSanitizer.SanitizeSegment(result.ReasonCode, AdminAuditReasonCodes.DomainRejected);
+                        return new AdminMutationExecutionOutcome(
+                            targetState,
+                            reasonCode,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(
+                                targetState == AdminAuditState.Pending,
+                                operationId,
+                                AdminAuditHttpResultFactory.ToStateLabel(targetState),
+                                targetState == AdminAuditState.Failed ? reasonCode : null,
+                                CryptoShreddingWorkflowProblem.GetSafeOperatorGuidance(result.State),
+                                statusCode),
+                            mapped);
+                    }
+                    catch (ArgumentException ex) {
+                        IActionResult badRequest = CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Crypto-Shredding Workflow Request", ex.Message);
+                        return new AdminMutationExecutionOutcome(
+                            AdminAuditState.Failed,
+                            AdminAuditReasonCodes.ValidationFailed,
+                            auditContext.EvidenceReferenceHint,
+                            new AdminAuditCachedOutcome(false, operationId, "failed", AdminAuditReasonCodes.ValidationFailed, "Invalid crypto-shredding workflow request.", StatusCodes.Status400BadRequest),
+                            badRequest);
+                    }
+                },
+                mapConvergedResultAsync: async (record, token) => {
+                    CryptoShreddingWorkflowDecision? persisted = await backupQueryService
+                        .GetCryptoShreddingWorkflowAsync(request.Identity.TenantId, request.Identity.WorkflowId, token)
+                        .ConfigureAwait(false);
+                    return persisted is not null
+                        ? AdminAuditHttpResultFactory.EnrichResult(HttpContext, record, MapWorkflowResult(persisted with { IdempotentReplay = true }))
+                        : AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (ArgumentException ex) {
             return CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Crypto-Shredding Workflow Request", ex.Message);

@@ -215,7 +215,7 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
             JsonElement payloadElement = JsonSerializer.SerializeToElement(payload);
 
             object commandBody = new {
-                messageId = UniqueIdHelper.GenerateSortableUniqueStringId(),
+                messageId = correlationId,
                 tenant = payload is CreateTenant ? TenantPlatformScopes.Tenants : TenantIdentity.DefaultTenantId,
                 domain = TenantIdentity.Domain,
                 aggregateId,

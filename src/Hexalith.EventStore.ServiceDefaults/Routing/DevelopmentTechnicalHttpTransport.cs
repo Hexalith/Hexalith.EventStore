@@ -23,7 +23,7 @@ public static class DevelopmentTechnicalHttpTransport
         "AdminStreamQueryController", "AdminTraceQueryController", "CommandStatusController", "CommandValidationController",
         "CommandsController", "QueriesController", "QueryValidationController", "ReplayController", "RetainedIdentityHistoryController",
         "RoutingCatalogMetadataController", "StreamsController", "TrustedEffectsController"];
-    private static readonly string[] Admin = ["AdminTypeCatalogController", "AdminTracesController", "AdminTenantsController", "AdminStreamsController",
+    private static readonly string[] Admin = ["AdminAuditController", "AdminTypeCatalogController", "AdminTracesController", "AdminTenantsController", "AdminStreamsController",
         "AdminStorageController", "AdminProjectionsController", "AdminHealthController", "AdminDeadLettersController", "AdminDaprController",
         "AdminConsistencyController", "AdminBackupsController"];
 

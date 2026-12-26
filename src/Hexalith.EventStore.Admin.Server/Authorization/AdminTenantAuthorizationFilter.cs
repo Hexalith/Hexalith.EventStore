@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Controllers;
 using Hexalith.EventStore.Admin.Server.Models;
 using Hexalith.EventStore.Contracts.Identity;
@@ -13,6 +15,7 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Net.Http.Headers;
 
@@ -53,7 +56,7 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
         {
             if (HasBodyTenant(action) || !AdminRequestScope.TryAuthorizePlatform(http, action))
             {
-                Deny(context);
+                await DenyAsync(context, action).ConfigureAwait(false);
                 return;
             }
 
@@ -65,20 +68,21 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
                 || http.Request.Headers.ContainsKey(AdminRequestScope.TenantHeader)
                 || !await HasUnambiguousBodyTenantAsync(http.Request, action).ConfigureAwait(false))
             {
-                Deny(context);
+                await DenyAsync(context, action).ConfigureAwait(false);
                 return;
             }
 
             if (context.ActionArguments.TryGetValue("request", out object? body) && body is CreateTenantRequest create
                 && TenantProvisioningGuard.Validate(create.TenantId, out _) == TenantProvisioningGuard.ReservedCode)
             {
+                await RecordDenialAsync(context, action, StatusCodes.Status400BadRequest, AdminAuditReasonCodes.ValidationFailed).ConfigureAwait(false);
                 context.Result = TenantProvisioningProblem.Create(TenantProvisioningGuard.ReservedCode);
                 return;
             }
 
             if (!SetCanonicalBodyTenant(context))
             {
-                Deny(context);
+                await DenyAsync(context, action).ConfigureAwait(false);
                 return;
             }
         }
@@ -90,7 +94,7 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
             if (hasRoute && hasQuery || http.Request.Query.ContainsKey("tenant")
                 || !AdminRequestScope.TryAuthorizeTenant(http, requested, out string tenant))
             {
-                Deny(context);
+                await DenyAsync(context, action).ConfigureAwait(false);
                 return;
             }
 
@@ -99,7 +103,7 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
         else
         {
             // Tenantless work is legal only under a cataloged, explicitly selected platform scope.
-            Deny(context);
+            await DenyAsync(context, action).ConfigureAwait(false);
             return;
         }
 
@@ -215,9 +219,31 @@ public class AdminTenantAuthorizationFilter(ILogger<AdminTenantAuthorizationFilt
         return true;
     }
 
-    private void Deny(ActionExecutingContext context)
+    private async Task DenyAsync(ActionExecutingContext context, ControllerActionDescriptor action)
     {
         context.Result = AdminAuthorizationDenial.Forbidden(context.HttpContext);
+        await RecordDenialAsync(context, action, StatusCodes.Status403Forbidden, AdminAuditReasonCodes.ForbiddenTenantScope)
+            .ConfigureAwait(false);
         logger.LogWarning("Admin scope access denied. CorrelationId={CorrelationId}", context.HttpContext.Items["CorrelationId"]);
+    }
+
+    private static Task RecordDenialAsync(
+        ActionExecutingContext context,
+        ControllerActionDescriptor action,
+        int statusCode,
+        string reasonCode)
+    {
+        IAdminMutationAuditCoordinator? coordinator = context.HttpContext.RequestServices?
+            .GetService<IAdminMutationAuditCoordinator>();
+        return coordinator is null
+            ? Task.CompletedTask
+            : coordinator.RecordDenialAsync(
+                context.HttpContext,
+                action.ControllerTypeInfo.Name,
+                action.MethodInfo.Name,
+                statusCode,
+                reasonCode,
+                validatedAuthorizedTenantId: null,
+                context.HttpContext.RequestAborted);
     }
 }

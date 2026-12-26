@@ -17,6 +17,7 @@ using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
+using Hexalith.EventStore.Testing.Fakes;
 using Hexalith.EventStore.Admin.Server.Host.Middleware;
 using Hexalith.EventStore.Contracts.Identity;
 
@@ -530,7 +531,7 @@ public class AdminRequestBodySizeTests : IClassFixture<AdminRequestBodySizeTests
                 .Returns(new AdminOperationResult(true, "operation", "accepted", null));
 
             _ = builder.ConfigureServices(services => {
-                _ = services.AddSingleton(Substitute.For<DaprClient>());
+                _ = services.AddSingleton<DaprClient>(new InMemoryDaprStateClient());
                 _ = services.AddSingleton(StreamService);
                 _ = services.AddSingleton(TenantCommandService);
                 _ = services.AddSingleton(BackupCommandService);

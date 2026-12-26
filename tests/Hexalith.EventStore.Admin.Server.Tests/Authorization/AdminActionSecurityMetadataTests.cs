@@ -87,6 +87,10 @@ public class AdminActionSecurityMetadataTests {
         (typeof(AdminTenantsController), "GetTenantUsersAsync", AdminAuthorizationPolicies.ReadOnly, true, null),
         (typeof(AdminTenantsController), "ListTenantsAsync", AdminAuthorizationPolicies.Admin, false, null),
         (typeof(AdminTenantsController), "RemoveUserFromTenantAsync", AdminAuthorizationPolicies.Admin, true, AdminRequestSizeLimits.OrdinaryJsonBody),
+        (typeof(AdminAuditController), "QueryAuditRecordsAsync", AdminAuthorizationPolicies.ReadOnly, true, null),
+        (typeof(AdminAuditController), "GetAuditRecordAsync", AdminAuthorizationPolicies.ReadOnly, true, null),
+        (typeof(AdminAuditController), "GetAuditRecordByOperationAsync", AdminAuthorizationPolicies.ReadOnly, true, null),
+        (typeof(AdminAuditController), "ExportAuditRecordsAsync", AdminAuthorizationPolicies.ReadOnly, true, null),
     ];
 
     [Fact]

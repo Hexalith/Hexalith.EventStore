@@ -1,6 +1,8 @@
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Consistency;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Models;
@@ -101,10 +103,34 @@ public class AdminConsistencyController(
         CancellationToken ct = default) {
         try {
             ArgumentNullException.ThrowIfNull(request);
-            AdminOperationResult result = await commandService
-                .TriggerCheckAsync(request.TenantId, request.Domain, request.CheckTypes, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+            IReadOnlyList<ConsistencyCheckType> checkTypes = request.CheckTypes ?? [];
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.ConsistencyCheckTrigger,
+                AdminAuditScopeKind.Tenant,
+                request.TenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("consistency-check", request.Domain ?? "all"),
+                SafeOnCrashResume: false,
+                RequestParameterDiscriminator: string.Join(',', checkTypes.OrderBy(static t => t)));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await commandService
+                        .TriggerCheckAsync(request.TenantId, request.Domain, checkTypes, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapAsyncOperationResult(result);
+                    string? evidenceRef = result?.Success == true && !string.IsNullOrWhiteSpace(result.OperationId)
+                        ? $"consistency-check:{result.OperationId}"
+                        : null;
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(TriggerCheck), ex);
@@ -128,10 +154,29 @@ public class AdminConsistencyController(
         string checkId,
         CancellationToken ct = default) {
         try {
-            AdminOperationResult result = await commandService
-                .CancelCheckAsync(checkId, ct)
-                .ConfigureAwait(false);
-            return MapOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.ConsistencyCheckCancel,
+                AdminAuditScopeKind.Global,
+                TenantId: null,
+                AdminAuditSanitizer.BuildTargetIdentity("consistency-check", checkId),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("consistency-check", checkId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await commandService
+                        .CancelCheckAsync(checkId, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: auditContext.EvidenceReferenceHint);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(CancelCheck), ex);
@@ -202,8 +247,7 @@ public class AdminConsistencyController(
     }
 
     private ObjectResult CreateProblemResult(int statusCode, string title, string? detail = null) {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString()
-            ?? Guid.NewGuid().ToString();
+        string correlationId = AdminAuthorizationDenial.EnsureUlidCorrelationId(HttpContext);
         return new ObjectResult(new ProblemDetails {
             Status = statusCode,
             Title = title,

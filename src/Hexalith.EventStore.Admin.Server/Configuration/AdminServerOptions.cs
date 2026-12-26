@@ -146,4 +146,45 @@ public sealed class AdminServerOptions {
     /// When state has more leaf fields than this limit, the caller must specify field paths to narrow the comparison.
     /// </summary>
     public int MaxBisectFields { get; set; } = 1_000;
+
+    /// <summary>
+    /// Gets or sets the timeout in seconds for durable Admin audit state-store persistence and readback. Default: 5.
+    /// </summary>
+    public int AuditPersistenceTimeoutSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// Gets or sets the execution lease window in seconds for an admitted Admin mutation before crash recovery may take over. Default: 30.
+    /// </summary>
+    public int AuditExecutionLeaseSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets the retention window in days for terminal Admin audit records. Default: 90.
+    /// Minimum: 30. Maximum: 3,650. Unresolved Accepted, Pending, or Indeterminate records are never silently expired.
+    /// </summary>
+    public int AuditRetentionDays { get; set; } = 90;
+
+    /// <summary>
+    /// Gets or sets the interval in seconds between background Admin audit reconciliation sweeps. Default: 30.
+    /// </summary>
+    public int AuditReconciliationIntervalSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets the minimum age in seconds before an open audit record is eligible for background reconciliation. Default: 5.
+    /// </summary>
+    public int AuditReconciliationMinAgeSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the background Admin audit reconciliation service is enabled. Default: true.
+    /// </summary>
+    public bool AuditReconciliationEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the maximum number of audit records returned per query page. Default: 100.
+    /// </summary>
+    public int MaxAuditPageSize { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets the maximum number of audit records returned in a single safe export. Default: 500.
+    /// </summary>
+    public int MaxAuditExportRecords { get; set; } = 500;
 }
