@@ -1,7 +1,7 @@
 ---
 title: "Replace MediatR Pipeline In EventStore Server And Gateway"
 ticket: 24
-status: built
+status: done
 interactive: true
 review: "medium"
 baseline_revision: "de98942f136240a899c720aa80e6aca86681a00a"
@@ -40,3 +40,8 @@ Replaced `MediatR` (`15.0.0`, dual RPL-1.5 / commercial license) in `Hexalith.Ev
   4. **Fixed (Low — Test Coverage):** Added `LoggingBehavior_DomainCommandRejected_LogsWarningRejectionAndMarksActivityOk` in `LoggingBehaviorTests.cs` covering EventId `1003` (`Request pipeline rejection`, `Stage=PipelineRejection`, `ActivityStatusCode.Ok`).
   5. **Fixed (Low — Docs Drift):** Updated `docs/reference/api/index.md:46` from `"MediatR command pipeline"` to `"Request pipeline"`.
 - **Separate follow-up exposed (not modified in Story 3.24):** `tools/public_surface_compatibility.py:2630, 2893` enforces strict `proposal.target_major == candidate_major` against `v6.0.0`, which will reject `BCP-2026-0506` (`target_major: 7` on `ac4-admin-actor-lookup`) when evaluating `8.0.0` against `v6.0.0` (alongside pre-existing uninventoried `dapr:actor:IWorkloadRetryActor` drift in `docs/architecture/public-surface-compatibility-inventory.json`).
+
+## Closure
+
+- Closed `2026-12-26` by owner confirmation after implementation commit `cb1a0a8166f35cc5ab6233a90dfb254607758c95` and compatibility follow-up commit `c7d391cf719122917ade821866562b61b620a33c` (resolving the `BCP-2026-0506` multi-major check and `IWorkloadRetryActor` inventory drift noted above) landed on `main` ([CI run #51997977968](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/51997977968)).
+- Release handoff: `BCP-2026-0324` (`docs/architecture/breaking-change-proposals/BCP-2026-0324-mediatr-removal.md`) remains `draft` in `docs/architecture/breaking-change-proposals/registry.json` until maintainer PR approval records `status: "approved"` and `approval_pr_url` for the `8.0.0` release gate (Story 3.18).
