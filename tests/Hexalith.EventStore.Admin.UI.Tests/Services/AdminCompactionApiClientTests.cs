@@ -5,6 +5,7 @@ using System.Text.Json;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Testing.Http;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -55,6 +56,25 @@ public class AdminCompactionApiClientTests {
         result[0].OperationId.ShouldBe("op-1");
         result[0].TenantId.ShouldBe("t1");
         result[0].Status.ShouldBe(CompactionJobStatus.Completed);
+    }
+
+    [Fact]
+    public async Task GetCompactionJobsAsync_AttachesPlatformScopeHeaderOnlyWhenTenantIsOmitted() {
+        List<HttpRequestMessage> captured = [];
+        using HttpClient httpClient = new(new MockHttpMessageHandler((request, _) => {
+            captured.Add(request);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent("[]", Encoding.UTF8, "application/json"),
+            });
+        })) { BaseAddress = new Uri("https://localhost") };
+
+        AdminCompactionApiClient client = CreateClient(httpClient);
+        _ = await client.GetCompactionJobsAsync();
+        _ = await client.GetCompactionJobsAsync("all");
+
+        captured[0].Headers.GetValues("X-Hexalith-Scope").ShouldBe([AdminPlatformScopeCatalog.Namespace]);
+        captured[1].Headers.Contains("X-Hexalith-Scope").ShouldBeFalse();
+        captured[1].RequestUri!.Query.ShouldBe("?tenantId=all");
     }
 
     [Fact]

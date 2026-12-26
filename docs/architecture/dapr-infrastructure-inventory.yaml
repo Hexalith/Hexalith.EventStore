@@ -81,7 +81,7 @@ evaluated_universe:
   linked_compile_boundaries:
     - project: src/Hexalith.EventStore.Gateway/Hexalith.EventStore.Gateway.csproj
       source_pattern: '../Hexalith.EventStore/**/*.cs'
-      observed_linked_count: 166
+      observed_linked_count: 167
       significant_linked_paths:
         - src/Hexalith.EventStore/SignalRHub/SignalRServiceCollectionExtensions.cs
         - src/Hexalith.EventStore/SignalRHub/SignalROptions.cs
@@ -403,6 +403,7 @@ operations:
       - src/Hexalith.EventStore/Commands/DaprCommandActivityTracker.cs
       - src/Hexalith.EventStore/Commands/DaprStreamActivityTracker.cs
       - src/Hexalith.EventStore/Indexes/AdminOperationalIndexHostedService.cs
+      - src/Hexalith.EventStore/Indexes/AdminStorageIndexRebuilder.cs
       - src/Hexalith.EventStore/Queries/DaprDomainQueryHandlerRegistry.cs
       - src/Hexalith.EventStore/Services/DaprCommandAggregateTypeResolver.cs
       - src/Hexalith.EventStore/Services/DaprSnapshotPolicyRepository.cs
@@ -1122,7 +1123,7 @@ actor_state_matrix:
 evidence_boundaries:
   proven_by_repository_today:
     - Closed 74-project (64 slnx, 14 release packages) Debug/source and Release/package MSBuild evaluation graph
-    - Linked Compile source inputs (Gateway 166 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
+    - Linked Compile source inputs (Gateway 167 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
     - RestApi.Generators emitted-controller transport surface (IEventStoreGatewayClient only)
     - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink 62ebf2f5dee1d18e635d7d32b521728482bdb7f0
     - Complete 20-actor-type and 5-out-of-band actor-state reader/writer handoff matrix plus AppHost-vs-deploy/dapr/ discrepancies

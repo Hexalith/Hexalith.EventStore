@@ -70,15 +70,15 @@ public sealed class TechnicalHttpInvocationTests
         result.Success.ShouldBe(admitted, result.ErrorCode);
         fixture.WireRequests.ShouldBe(wires);
         fixture.RedirectedRequests.ShouldBe(0);
-        fixture.Receiver.State.ByteStoreContains("admin:storage-snapshot-policies:tenant-a").ShouldBe(admitted);
+        fixture.Receiver.State.ByteStoreContains(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBe(admitted);
         if (admitted)
         {
             fixture.Verb.ShouldBe("PUT"); fixture.Bearer.ShouldBe(fixture.Receiver.Client.DefaultRequestHeaders.Authorization!.ToString());
             fixture.Body.ShouldBe(JsonSerializer.Serialize(new SnapshotPolicySetRequest("tenant-a", "orders", "order", 25), JsonSerializerOptions.Web));
             var receiver = (await fixture.Receiver.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State;
             fixture.Binding.ShouldBe(RouteCatalogActivationBinding.ComputeDigest(receiver.Committed!));
-            JsonSerializer.Deserialize<List<SnapshotPolicy>>(fixture.Receiver.State.ByteStoreValue("admin:storage-snapshot-policies:tenant-a"), JsonSerializerOptions.Web)!
-                .ShouldHaveSingleItem().IntervalEvents.ShouldBe(25);
+            JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotPolicy>>(fixture.Receiver.State.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")), JsonSerializerOptions.Web)!
+                .Items.ShouldHaveSingleItem().IntervalEvents.ShouldBe(25);
         }
         else if (wires == 0) result.ErrorCode.ShouldBe(nameof(RouteCatalogUnavailableException));
         (await fixture.Caller.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();

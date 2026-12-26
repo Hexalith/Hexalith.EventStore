@@ -105,11 +105,19 @@ public class AdminStorageCommandControllerTests {
             IRbacValidator rbacValidator, DaprClient dapr) = CreateController(CreatePrincipal(
                 new Claim("eventstore:tenant", "TENANT-A"), new Claim("eventstore:permission", "command:replay")));
         SetupPolicyIndex(dapr, operation == "delete"
-            ? [new SnapshotPolicy("tenant-a", "orders", "OrderAggregate", 100, DateTimeOffset.UtcNow)] : []);
-        _ = dapr.GetStateAndETagAsync<List<SnapshotPolicy>>("statestore", Arg.Any<string>(),
+            ? ScopedStorageIndex<SnapshotPolicy>.ForTenant("tenant-a", [new SnapshotPolicy("tenant-a", "orders", "OrderAggregate", 100, DateTimeOffset.UtcNow)])
+            : ScopedStorageIndex<SnapshotPolicy>.ForTenant("tenant-a", []),
+            operation == "delete"
+            ? ScopedStorageIndex<SnapshotPolicy>.Global([new SnapshotPolicy("tenant-a", "orders", "OrderAggregate", 100, DateTimeOffset.UtcNow)])
+            : ScopedStorageIndex<SnapshotPolicy>.Global([]));
+        _ = dapr.GetStateAndETagAsync<ScopedStorageIndex<SnapshotPolicy>>("statestore", Arg.Any<string>(),
                 consistencyMode: Arg.Any<ConsistencyMode?>(), metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
-                cancellationToken: Arg.Any<CancellationToken>()).Returns(_ => (new List<SnapshotPolicy>(), "etag"));
-        _ = dapr.TrySaveStateAsync("statestore", Arg.Any<string>(), Arg.Any<List<SnapshotPolicy>>(), Arg.Any<string>(),
+                cancellationToken: Arg.Any<CancellationToken>()).Returns(call => (
+                    call.ArgAt<string>(1) == StorageIndexKeys.GlobalSnapshotPolicies
+                        ? ScopedStorageIndex<SnapshotPolicy>.Global([])
+                        : ScopedStorageIndex<SnapshotPolicy>.ForTenant("tenant-a", []),
+                    "etag"));
+        _ = dapr.TrySaveStateAsync("statestore", Arg.Any<string>(), Arg.Any<ScopedStorageIndex<SnapshotPolicy>>(), Arg.Any<string>(),
                 stateOptions: Arg.Any<StateOptions?>(), metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
                 cancellationToken: Arg.Any<CancellationToken>()).Returns(true);
 
@@ -123,16 +131,16 @@ public class AdminStorageCommandControllerTests {
         if (operation == "snapshot")
         {
             _ = factory.Received(1).CreateActorProxy<IAggregateActor>(new ActorId("tenant-a:orders:order-1"), "AggregateActor");
-            _ = await dapr.Received(1).TrySaveStateAsync("statestore", "admin:storage-snapshot-jobs:tenant-a",
-                Arg.Is<List<SnapshotJob>>(jobs => jobs.Count == 1 && jobs[0].TenantId == "tenant-a"), Arg.Any<string>(),
+            _ = await dapr.Received(1).TrySaveStateAsync("statestore", StorageIndexKeys.TenantSnapshotJobs("tenant-a"),
+                Arg.Is<ScopedStorageIndex<SnapshotJob>>(env => env.ScopeKind == StorageIndexKeys.TenantScopeKind && env.ScopeTenantId == "tenant-a" && env.Items.Count == 1 && env.Items[0].TenantId == "tenant-a"), Arg.Any<string>(),
                 stateOptions: Arg.Any<StateOptions?>(), metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
                 cancellationToken: Arg.Any<CancellationToken>());
         }
         else
         {
-            _ = await dapr.Received(1).TrySaveStateAsync("statestore", "admin:storage-snapshot-policies:tenant-a",
-                Arg.Is<List<SnapshotPolicy>>(policies => operation == "delete" ? policies.Count == 0
-                    : policies.Count == 1 && policies[0].TenantId == "tenant-a"), Arg.Any<string>(),
+            _ = await dapr.Received(1).TrySaveStateAsync("statestore", StorageIndexKeys.TenantSnapshotPolicies("tenant-a"),
+                Arg.Is<ScopedStorageIndex<SnapshotPolicy>>(env => env.ScopeKind == StorageIndexKeys.TenantScopeKind && env.ScopeTenantId == "tenant-a" && (operation == "delete" ? env.Items.Count == 0
+                    : env.Items.Count == 1 && env.Items[0].TenantId == "tenant-a")), Arg.Any<string>(),
                 stateOptions: Arg.Any<StateOptions?>(), metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
                 cancellationToken: Arg.Any<CancellationToken>());
         }
@@ -193,12 +201,12 @@ public class AdminStorageCommandControllerTests {
         operation.ErrorCode.ShouldBe("NotFound");
         _ = await daprClient.Received(2).TrySaveStateAsync(
             "statestore",
-            Arg.Is<string>(key => key == "admin:storage-snapshot-jobs:tenant-a" || key == "admin:storage-snapshot-jobs:all"),
-            Arg.Is<List<SnapshotJob>>(jobs =>
-                jobs.Count == 1
-                && jobs[0].Status == SnapshotJobStatus.Failed
-                && jobs[0].SequenceNumber == 0
-                && jobs[0].ErrorCode == "NotFound"),
+            Arg.Is<string>(key => key == StorageIndexKeys.TenantSnapshotJobs("tenant-a") || key == StorageIndexKeys.GlobalSnapshotJobs),
+            Arg.Is<ScopedStorageIndex<SnapshotJob>>(env =>
+                env.Items.Count == 1
+                && env.Items[0].Status == SnapshotJobStatus.Failed
+                && env.Items[0].SequenceNumber == 0
+                && env.Items[0].ErrorCode == "NotFound"),
             Arg.Any<string>(),
             stateOptions: Arg.Any<StateOptions?>(),
             metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
@@ -243,18 +251,19 @@ public class AdminStorageCommandControllerTests {
         AdminOperationResult operation = ExtractOperation(result);
         operation.Success.ShouldBeFalse();
         operation.ErrorCode.ShouldBe("RejectedUnauthorized");
-        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAsync<List<SnapshotPolicy>>(
+        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAsync<ScopedStorageIndex<SnapshotPolicy>>(
             default!,
             default!,
             consistencyMode: default,
             metadata: default!,
             cancellationToken: default);
-        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAndETagAsync<List<SnapshotPolicy>>(
+        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAndETagAsync<ScopedStorageIndex<SnapshotPolicy>>(
             default!,
             default!,
             consistencyMode: default,
             metadata: default!,
             cancellationToken: default);
+        daprClient.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -273,12 +282,13 @@ public class AdminStorageCommandControllerTests {
             Arg.Any<string>(),
             Arg.Any<CancellationToken>(),
             Arg.Any<string?>());
-        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAsync<List<SnapshotPolicy>>(
+        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAsync<ScopedStorageIndex<SnapshotPolicy>>(
             default!,
             default!,
             consistencyMode: default,
             metadata: default!,
             cancellationToken: default);
+        daprClient.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -297,7 +307,7 @@ public class AdminStorageCommandControllerTests {
             Arg.Any<string>(),
             Arg.Any<CancellationToken>(),
             Arg.Any<string?>());
-        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAsync<List<SnapshotPolicy>>(
+        _ = await daprClient.DidNotReceiveWithAnyArgs().GetStateAsync<ScopedStorageIndex<SnapshotPolicy>>(
             default!,
             default!,
             consistencyMode: default,
@@ -309,7 +319,10 @@ public class AdminStorageCommandControllerTests {
     public async Task DeleteSnapshotPolicy_MissingPolicy_ReturnsTypedNotFound() {
         (AdminStorageCommandController controller, _, _, _, DaprClient daprClient) = CreateController(
             CreatePrincipal(new Claim("eventstore:permission", "command:replay"), new Claim("eventstore:tenant", "tenant-a")));
-        SetupPolicyIndex(daprClient, []);
+        SetupPolicyIndex(
+            daprClient,
+            ScopedStorageIndex<SnapshotPolicy>.ForTenant("tenant-a", []),
+            ScopedStorageIndex<SnapshotPolicy>.Global([]));
 
         ActionResult<AdminOperationResult> result = await controller.DeleteSnapshotPolicy(
             new SnapshotPolicyDeleteRequest("tenant-a", "orders", "OrderAggregate"));
@@ -317,7 +330,7 @@ public class AdminStorageCommandControllerTests {
         AdminOperationResult operation = ExtractOperation(result);
         operation.Success.ShouldBeFalse();
         operation.ErrorCode.ShouldBe("NotFound");
-        _ = await daprClient.DidNotReceiveWithAnyArgs().TrySaveStateAsync<List<SnapshotPolicy>>(
+        _ = await daprClient.DidNotReceiveWithAnyArgs().TrySaveStateAsync<ScopedStorageIndex<SnapshotPolicy>>(
             default!,
             default!,
             default!,
@@ -325,6 +338,39 @@ public class AdminStorageCommandControllerTests {
             stateOptions: default,
             metadata: default!,
             cancellationToken: default);
+    }
+
+    [Fact]
+    public async Task CreateSnapshot_LiteralTenantAll_WritesDisjointTenantAllAndGlobalSnapshotJobKeys() {
+        IAggregateActor actor = Substitute.For<IAggregateActor>();
+        (AdminStorageCommandController controller, _, _, _, DaprClient daprClient) = CreateController(
+            CreatePrincipal(
+                new Claim("eventstore:tenant", "all"),
+                new Claim("eventstore:permission", "command:replay")),
+            actor);
+        _ = actor.CreateManualSnapshotAsync(Arg.Any<string?>())
+            .Returns(new ManualSnapshotResult(ManualSnapshotOutcome.Created, 5, "all:orders:order-1:snapshot", null, null));
+
+        ActionResult<AdminOperationResult> result = await controller.CreateSnapshot(new ManualSnapshotRequest("ALL", "orders", "order-1"));
+
+        AdminOperationResult operation = ExtractOperation(result);
+        operation.Success.ShouldBeTrue();
+        _ = await daprClient.Received(1).TrySaveStateAsync(
+            "statestore",
+            StorageIndexKeys.TenantSnapshotJobs("all"),
+            Arg.Is<ScopedStorageIndex<SnapshotJob>>(env => env.ScopeKind == StorageIndexKeys.TenantScopeKind && env.ScopeTenantId == "all" && env.Items.Count == 1),
+            Arg.Any<string>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
+        _ = await daprClient.Received(1).TrySaveStateAsync(
+            "statestore",
+            StorageIndexKeys.GlobalSnapshotJobs,
+            Arg.Is<ScopedStorageIndex<SnapshotJob>>(env => env.ScopeKind == StorageIndexKeys.GlobalScopeKind && env.ScopeTenantId == null && env.Items.Count == 1),
+            Arg.Any<string>(),
+            stateOptions: Arg.Any<StateOptions?>(),
+            metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
+            cancellationToken: Arg.Any<CancellationToken>());
     }
 
     private static (AdminStorageCommandController Controller, IActorProxyFactory Factory, EventStoreTenantValidator TenantValidator, IRbacValidator RbacValidator, DaprClient DaprClient) CreateController(
@@ -376,18 +422,18 @@ public class AdminStorageCommandControllerTests {
     }
 
     private static void SetupJobIndex(DaprClient daprClient, bool saveResult) {
-        _ = daprClient.GetStateAndETagAsync<List<SnapshotJob>>(
+        _ = daprClient.GetStateAndETagAsync<ScopedStorageIndex<SnapshotJob>>(
                 "statestore",
                 Arg.Any<string>(),
                 consistencyMode: Arg.Any<ConsistencyMode?>(),
                 metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
                 cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => (new List<SnapshotJob>(), "etag"));
+            .Returns(_ => ((ScopedStorageIndex<SnapshotJob>?)null!, "etag"));
 
         _ = daprClient.TrySaveStateAsync(
                 "statestore",
                 Arg.Any<string>(),
-                Arg.Any<List<SnapshotJob>>(),
+                Arg.Any<ScopedStorageIndex<SnapshotJob>>(),
                 Arg.Any<string>(),
                 stateOptions: Arg.Any<StateOptions?>(),
                 metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
@@ -395,14 +441,17 @@ public class AdminStorageCommandControllerTests {
             .Returns(saveResult);
     }
 
-    private static void SetupPolicyIndex(DaprClient daprClient, List<SnapshotPolicy> policies) {
-        _ = daprClient.GetStateAsync<List<SnapshotPolicy>>(
+    private static void SetupPolicyIndex(
+        DaprClient daprClient,
+        ScopedStorageIndex<SnapshotPolicy> tenantPolicies,
+        ScopedStorageIndex<SnapshotPolicy> globalPolicies) {
+        _ = daprClient.GetStateAsync<ScopedStorageIndex<SnapshotPolicy>>(
                 "statestore",
                 Arg.Any<string>(),
                 consistencyMode: Arg.Any<ConsistencyMode?>(),
                 metadata: Arg.Any<IReadOnlyDictionary<string, string>>(),
                 cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => policies);
+            .Returns(call => call.ArgAt<string>(1) == StorageIndexKeys.GlobalSnapshotPolicies ? globalPolicies : tenantPolicies);
     }
 
     private static ClaimsPrincipal CreatePrincipal(params Claim[] claims)

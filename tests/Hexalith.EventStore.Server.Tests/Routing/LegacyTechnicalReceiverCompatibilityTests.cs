@@ -54,7 +54,7 @@ public sealed class LegacyTechnicalReceiverCompatibilityTests
         string path = "/api/v1/admin/storage/snapshot-policy" + (scenario == "descendant" ? "/extra" : string.Empty);
         using var response = await fixture.Client.PutAsJsonAsync(path, new SnapshotPolicySetRequest("tenant-a", "orders", "order", 25), TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe((HttpStatusCode)expected);
-        fixture.State.ByteStoreContains("admin:storage-snapshot-policies:tenant-a").ShouldBe(expected == 200);
+        fixture.State.ByteStoreContains(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBe(expected == 200);
         (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
     }
 }

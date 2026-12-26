@@ -63,14 +63,18 @@ public class DaprStorageServiceTests {
     [Fact]
     public async Task GetStorageOverviewAsync_ReturnsOverview_WhenIndexExists() {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        var overview = new StorageOverview(1000, 50000, [], 125);
+        var overview = new StorageOverview(1000, 50000, [new TenantStorageInfo("tenant1", 1000, 50000, null)], 125);
 
         _ = daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             StateStoreName,
-            StreamActivityIndexKeys.VerifiedStorageScope("tenant1"),
+            StorageIndexKeys.TenantVerifiedStorageScope("tenant1"),
             ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => new VerifiedStreamStorageScope(overview, []));
+            .Returns(_ => new VerifiedStreamStorageScope(overview, [])
+            {
+                ScopeKind = StorageIndexKeys.TenantScopeKind,
+                ScopeTenantId = "tenant1",
+            });
 
         DaprStorageQueryService service = CreateQueryService(daprClient);
 
@@ -84,14 +88,18 @@ public class DaprStorageServiceTests {
     [Fact]
     public async Task GetStorageOverviewAsync_WithholdsLegacyStreamCount_WhenVerifiedCountIsMissing() {
         DaprClient daprClient = Substitute.For<DaprClient>();
-        var overview = new StorageOverview(1000, 50000, []);
+        var overview = new StorageOverview(1000, 50000, [new TenantStorageInfo("tenant1", 1000, 50000, null)]);
 
         _ = daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             StateStoreName,
-            StreamActivityIndexKeys.VerifiedStorageScope("tenant1"),
+            StorageIndexKeys.TenantVerifiedStorageScope("tenant1"),
             ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => new VerifiedStreamStorageScope(overview, []));
+            .Returns(_ => new VerifiedStreamStorageScope(overview, [])
+            {
+                ScopeKind = StorageIndexKeys.TenantScopeKind,
+                ScopeTenantId = "tenant1",
+            });
 
         _ = daprClient.GetStateAsync<long?>(
             StateStoreName,
@@ -147,10 +155,16 @@ public class DaprStorageServiceTests {
 
         _ = daprClient.GetStateAsync<VerifiedStreamStorageScope>(
             StateStoreName,
-            StreamActivityIndexKeys.VerifiedStorageScope("t1"),
+            StorageIndexKeys.TenantVerifiedStorageScope("t1"),
             ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => new VerifiedStreamStorageScope(new StorageOverview(0, null, []), streams));
+            .Returns(_ => new VerifiedStreamStorageScope(
+                new StorageOverview(350, null, [new TenantStorageInfo("t1", 350, null, null)], 3),
+                streams)
+            {
+                ScopeKind = StorageIndexKeys.TenantScopeKind,
+                ScopeTenantId = "t1",
+            });
 
         DaprStorageQueryService service = CreateQueryService(daprClient);
 
@@ -265,11 +279,12 @@ public class DaprStorageServiceTests {
             new("tenant1", "orders", "OrderAggregate", 100, DateTimeOffset.UtcNow),
         };
 
-        _ = daprClient.GetStateAsync<List<SnapshotPolicy>>(
+        _ = daprClient.GetStateAsync<ScopedStorageIndex<SnapshotPolicy>>(
             StateStoreName,
-            "admin:storage-snapshot-policies:tenant1",
+            StorageIndexKeys.TenantSnapshotPolicies("tenant1"),
+            ConsistencyMode.Strong,
             cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(_ => policies);
+            .Returns(_ => ScopedStorageIndex<SnapshotPolicy>.ForTenant("tenant1", policies));
 
         DaprStorageQueryService service = CreateQueryService(daprClient);
 

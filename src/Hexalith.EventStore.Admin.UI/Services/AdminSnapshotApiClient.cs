@@ -4,6 +4,7 @@ using System.Text.Json;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+using Hexalith.EventStore.Contracts.Routing;
 
 namespace Hexalith.EventStore.Admin.UI.Services;
 
@@ -28,7 +29,12 @@ public class AdminSnapshotApiClient(
             ? "api/v1/admin/storage/snapshot-policies"
             : $"api/v1/admin/storage/snapshot-policies?tenantId={Uri.EscapeDataString(tenantId)}";
         try {
-            using HttpResponseMessage response = await client.GetAsync(url, ct).ConfigureAwait(false);
+            using HttpRequestMessage request = new(HttpMethod.Get, url);
+            if (string.IsNullOrEmpty(tenantId)) {
+                _ = request.Headers.TryAddWithoutValidation("X-Hexalith-Scope", AdminPlatformScopeCatalog.Namespace);
+            }
+
+            using HttpResponseMessage response = await client.SendAsync(request, ct).ConfigureAwait(false);
             await HandleErrorStatusAsync(response).ConfigureAwait(false);
             IReadOnlyList<SnapshotPolicy>? result = await response.Content
                 .ReadFromJsonAsync<IReadOnlyList<SnapshotPolicy>>(ct)

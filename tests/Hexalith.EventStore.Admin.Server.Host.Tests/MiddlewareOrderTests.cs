@@ -10,6 +10,7 @@ using ByteAether.Ulid;
 using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Host.Middleware;
@@ -365,6 +366,34 @@ public class MiddlewareOrderTests : IClassFixture<MiddlewareOrderTests.AuthTestF
         }
     }
 
+    [Theory]
+    [InlineData("/api/v1/admin/storage/overview?tenantId=all", false)]
+    [InlineData("/api/v1/admin/storage/overview", true)]
+    [InlineData("/api/v1/admin/storage/hot-streams?tenantId=all", false)]
+    [InlineData("/api/v1/admin/storage/snapshot-policies?tenantId=all", false)]
+    [InlineData("/api/v1/admin/storage/compaction-jobs?tenantId=all", false)]
+    public async Task StorageEndpoints_PreserveCanonicalUlidCorrelationIdVerbatim(string path, bool platformScope)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(
+            new Claim("sub", "admin-user"),
+            new Claim("eventstore:tenant", "all"),
+            new Claim("eventstore:permission", "admin:read")));
+        if (platformScope)
+        {
+            request.Headers.Add("X-Hexalith-Scope", "platform:eventstore-admin");
+        }
+
+        request.Headers.Add(CorrelationIdMiddleware.HeaderName, CanonicalUlid);
+
+        using HttpResponseMessage response = await _client.SendAsync(
+            request,
+            TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        ExtractSingleCorrelationHeader(response).ShouldBe(CanonicalUlid);
+    }
+
     /// <inheritdoc/>
     public void Dispose()
     {
@@ -445,7 +474,14 @@ public class MiddlewareOrderTests : IClassFixture<MiddlewareOrderTests.AuthTestF
                 _ = services.AddScoped(_ => Substitute.For<IProjectionCommandService>());
                 _ = services.AddScoped(_ => Substitute.For<ITypeCatalogService>());
                 _ = services.AddScoped(_ => Substitute.For<IHealthQueryService>());
-                _ = services.AddScoped(_ => Substitute.For<IStorageQueryService>());
+                _ = services.AddScoped(sp =>
+                {
+                    _ = sp;
+                    IStorageQueryService service = Substitute.For<IStorageQueryService>();
+                    _ = service.GetStorageOverviewAsync(Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                        .Returns(new StorageOverview(0, null, [], 0, StorageIndexStatus.Empty));
+                    return service;
+                });
                 _ = services.AddScoped(_ => Substitute.For<IStorageCommandService>());
                 _ = services.AddScoped(_ => Substitute.For<IDeadLetterQueryService>());
                 _ = services.AddScoped(_ => Substitute.For<IDeadLetterCommandService>());

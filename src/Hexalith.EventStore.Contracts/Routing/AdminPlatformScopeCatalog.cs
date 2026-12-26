@@ -19,6 +19,8 @@ public static class AdminPlatformScopeCatalog
     public static PlatformAdmissionDeclaration? ForAction(string controller, string action)
         => (controller == "Hexalith.EventStore.Admin.Server.Controllers.AdminStreamsController"
             && action is "GetRecentCommandsAsync" or "GetRecentlyActiveStreamsAsync"
+            || controller == "Hexalith.EventStore.Admin.Server.Controllers.AdminStorageController"
+            && action is "GetStorageOverview" or "GetHotStreams" or "GetSnapshotPolicies" or "GetCompactionJobs"
             || controller == "Hexalith.EventStore.Admin.Server.Controllers.AdminHealthController"
             && action is "GetSystemHealth" or "GetComponentHealthHistoryAsync"
             || controller == "Hexalith.EventStore.Controllers.AdminCommandsQueryController"

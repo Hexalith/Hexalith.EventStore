@@ -121,8 +121,8 @@ public sealed class AdminStorageCommandGatewayScopeTests
         using (client)
         {
             SeedExistingPolicy(state, "tenant-a");
-            byte[] beforeTenantPolicies = [.. state.ByteStoreValue("admin:storage-snapshot-policies:tenant-a")];
-            byte[] beforeAllPolicies = [.. state.ByteStoreValue("admin:storage-snapshot-policies:all")];
+            byte[] beforeTenantPolicies = [.. state.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a"))];
+            byte[] beforeGlobalPolicies = [.. state.ByteStoreValue(StorageIndexKeys.GlobalSnapshotPolicies)];
             int byteReads = 0;
             state.BeforeReadByteState = _ => byteReads++;
 
@@ -136,9 +136,9 @@ public sealed class AdminStorageCommandGatewayScopeTests
             actor.ReceivedCalls().ShouldBeEmpty();
             byteReads.ShouldBe(0);
             state.TrySaveByteOperations.ShouldBeEmpty();
-            state.ByteStoreValue("admin:storage-snapshot-policies:tenant-a").ShouldBe(beforeTenantPolicies);
-            state.ByteStoreValue("admin:storage-snapshot-policies:all").ShouldBe(beforeAllPolicies);
-            state.ByteStoreContains("admin:storage-snapshot-jobs:tenant-a").ShouldBeFalse();
+            state.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBe(beforeTenantPolicies);
+            state.ByteStoreValue(StorageIndexKeys.GlobalSnapshotPolicies).ShouldBe(beforeGlobalPolicies);
+            state.ByteStoreContains(StorageIndexKeys.TenantSnapshotJobs("tenant-a")).ShouldBeFalse();
         }
     }
 
@@ -168,8 +168,8 @@ public sealed class AdminStorageCommandGatewayScopeTests
         using (client)
         {
             SeedExistingPolicy(state, "tenant-a");
-            byte[] beforeTenantPolicies = [.. state.ByteStoreValue("admin:storage-snapshot-policies:tenant-a")];
-            byte[] beforeAllPolicies = [.. state.ByteStoreValue("admin:storage-snapshot-policies:all")];
+            byte[] beforeTenantPolicies = [.. state.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a"))];
+            byte[] beforeGlobalPolicies = [.. state.ByteStoreValue(StorageIndexKeys.GlobalSnapshotPolicies)];
             int byteReads = 0;
             state.BeforeReadByteState = _ => byteReads++;
 
@@ -189,9 +189,9 @@ public sealed class AdminStorageCommandGatewayScopeTests
             actor.ReceivedCalls().ShouldBeEmpty();
             byteReads.ShouldBe(0);
             state.TrySaveByteOperations.ShouldBeEmpty();
-            state.ByteStoreValue("admin:storage-snapshot-policies:tenant-a").ShouldBe(beforeTenantPolicies);
-            state.ByteStoreValue("admin:storage-snapshot-policies:all").ShouldBe(beforeAllPolicies);
-            state.ByteStoreContains("admin:storage-snapshot-jobs:tenant-a").ShouldBeFalse();
+            state.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBe(beforeTenantPolicies);
+            state.ByteStoreValue(StorageIndexKeys.GlobalSnapshotPolicies).ShouldBe(beforeGlobalPolicies);
+            state.ByteStoreContains(StorageIndexKeys.TenantSnapshotJobs("tenant-a")).ShouldBeFalse();
         }
     }
 
@@ -284,12 +284,14 @@ public sealed class AdminStorageCommandGatewayScopeTests
             _ = actorProxyFactory.Received(1).CreateActorProxy<IAggregateActor>(new ActorId("tenant-a:orders:order-1"), "AggregateActor");
             _ = await actor.Received(1).CreateManualSnapshotAsync(null);
 
-            state.ByteStoreContains("admin:storage-snapshot-jobs:tenant-a").ShouldBeTrue();
-            state.ByteStoreContains("admin:storage-snapshot-jobs:all").ShouldBeTrue();
-            List<SnapshotJob> tenantJobs = JsonSerializer.Deserialize<List<SnapshotJob>>(
-                state.ByteStoreValue("admin:storage-snapshot-jobs:tenant-a"),
+            state.ByteStoreContains(StorageIndexKeys.TenantSnapshotJobs("tenant-a")).ShouldBeTrue();
+            state.ByteStoreContains(StorageIndexKeys.GlobalSnapshotJobs).ShouldBeTrue();
+            ScopedStorageIndex<SnapshotJob> tenantJobs = JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotJob>>(
+                state.ByteStoreValue(StorageIndexKeys.TenantSnapshotJobs("tenant-a")),
                 JsonSerializerOptions.Web)!;
-            SnapshotJob job = tenantJobs.ShouldHaveSingleItem();
+            tenantJobs.ScopeKind.ShouldBe(StorageIndexKeys.TenantScopeKind);
+            tenantJobs.ScopeTenantId.ShouldBe("tenant-a");
+            SnapshotJob job = tenantJobs.Items.ShouldHaveSingleItem();
             job.TenantId.ShouldBe("tenant-a");
             job.Domain.ShouldBe("orders");
             job.AggregateId.ShouldBe("order-1");
@@ -326,10 +328,12 @@ public sealed class AdminStorageCommandGatewayScopeTests
             _ = await tenantValidator.Received(1).ValidateAsync(Arg.Any<ClaimsPrincipal>(), "tenant-a", Arg.Any<CancellationToken>(), "OrderAggregate");
             _ = await rbacValidator.Received(1).ValidateAsync(Arg.Any<ClaimsPrincipal>(), "tenant-a", "orders", "snapshot:policy", "admin", Arg.Any<CancellationToken>(), "OrderAggregate");
 
-            List<SnapshotPolicy> persistedAfterSet = JsonSerializer.Deserialize<List<SnapshotPolicy>>(
-                state.ByteStoreValue("admin:storage-snapshot-policies:tenant-a"),
+            ScopedStorageIndex<SnapshotPolicy> persistedAfterSet = JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotPolicy>>(
+                state.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")),
                 JsonSerializerOptions.Web)!;
-            SnapshotPolicy savedPolicy = persistedAfterSet.ShouldHaveSingleItem();
+            persistedAfterSet.ScopeKind.ShouldBe(StorageIndexKeys.TenantScopeKind);
+            persistedAfterSet.ScopeTenantId.ShouldBe("tenant-a");
+            SnapshotPolicy savedPolicy = persistedAfterSet.Items.ShouldHaveSingleItem();
             savedPolicy.TenantId.ShouldBe("tenant-a");
             savedPolicy.Domain.ShouldBe("orders");
             savedPolicy.AggregateType.ShouldBe("OrderAggregate");
@@ -344,14 +348,14 @@ public sealed class AdminStorageCommandGatewayScopeTests
             deleteResult.ShouldNotBeNull();
             deleteResult.Success.ShouldBeTrue();
 
-            List<SnapshotPolicy> persistedTenantAfterDelete = JsonSerializer.Deserialize<List<SnapshotPolicy>>(
-                state.ByteStoreValue("admin:storage-snapshot-policies:tenant-a"),
+            ScopedStorageIndex<SnapshotPolicy> persistedTenantAfterDelete = JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotPolicy>>(
+                state.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")),
                 JsonSerializerOptions.Web)!;
-            List<SnapshotPolicy> persistedAllAfterDelete = JsonSerializer.Deserialize<List<SnapshotPolicy>>(
-                state.ByteStoreValue("admin:storage-snapshot-policies:all"),
+            ScopedStorageIndex<SnapshotPolicy> persistedGlobalAfterDelete = JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotPolicy>>(
+                state.ByteStoreValue(StorageIndexKeys.GlobalSnapshotPolicies),
                 JsonSerializerOptions.Web)!;
-            persistedTenantAfterDelete.ShouldBeEmpty();
-            persistedAllAfterDelete.ShouldBeEmpty();
+            persistedTenantAfterDelete.Items.ShouldBeEmpty();
+            persistedGlobalAfterDelete.Items.ShouldBeEmpty();
         }
     }
 
@@ -410,9 +414,12 @@ public sealed class AdminStorageCommandGatewayScopeTests
         [
             new SnapshotPolicy(tenantId, "orders", "OrderAggregate", 50, DateTimeOffset.UtcNow),
         ];
-        byte[] serialized = JsonSerializer.SerializeToUtf8Bytes(policies, JsonSerializerOptions.Web);
-        state.SeedByteStore($"admin:storage-snapshot-policies:{tenantId}", serialized);
-        state.SeedByteStore("admin:storage-snapshot-policies:all", serialized);
+        state.SeedByteStore(
+            StorageIndexKeys.TenantSnapshotPolicies(tenantId),
+            JsonSerializer.SerializeToUtf8Bytes(ScopedStorageIndex<SnapshotPolicy>.ForTenant(tenantId, policies), JsonSerializerOptions.Web));
+        state.SeedByteStore(
+            StorageIndexKeys.GlobalSnapshotPolicies,
+            JsonSerializer.SerializeToUtf8Bytes(ScopedStorageIndex<SnapshotPolicy>.Global(policies), JsonSerializerOptions.Web));
     }
 
     private static async Task AssertBoundedForbiddenAsync(

@@ -5,7 +5,7 @@ namespace Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 /// </summary>
 /// <remarks>
 /// Aligned in shape with <see cref="CompactionJob"/>. The job record is operational evidence written
-/// to <c>admin:storage-snapshot-jobs:all</c> and <c>admin:storage-snapshot-jobs:{tenantId}</c>; it is
+/// to <c>admin:storage-snapshot-jobs:v2:global</c> and <c>admin:storage-snapshot-jobs:v2:tenant:{tenantId}</c>; it is
 /// NOT the source of truth for snapshot existence (the actor state store snapshot key is).
 /// </remarks>
 /// <param name="OperationId">Deterministic, sequence-scoped operation identifier. See DW16 story §Implementation Decisions.</param>

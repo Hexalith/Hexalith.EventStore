@@ -54,8 +54,8 @@ public sealed class TechnicalHttpInstalledMetadataTests
             new SnapshotPolicySetRequest("tenant-a", "orders", "order", 25), TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         (await response.Content.ReadFromJsonAsync<AdminOperationResult>(TestContext.Current.CancellationToken))!.Success.ShouldBeTrue();
-        JsonSerializer.Deserialize<List<SnapshotPolicy>>(fixture.State.ByteStoreValue("admin:storage-snapshot-policies:tenant-a"), JsonSerializerOptions.Web)!
-            .ShouldHaveSingleItem().IntervalEvents.ShouldBe(25);
+        JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotPolicy>>(fixture.State.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")), JsonSerializerOptions.Web)!
+            .Items.ShouldHaveSingleItem().IntervalEvents.ShouldBe(25);
     }
 
     /// <summary>Accepts equivalent query and optional cancellation wrappers without changing backup state.</summary>

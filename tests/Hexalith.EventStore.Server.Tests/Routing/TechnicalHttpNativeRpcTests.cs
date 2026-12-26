@@ -40,7 +40,7 @@ public sealed class TechnicalHttpNativeRpcTests
         using var response = await fixture.Client.PutAsJsonAsync("/api/v1/admin/storage/snapshot-policy",
             new SnapshotPolicySetRequest("tenant-a", "orders", "order", 25), TestContext.Current.CancellationToken);
         response.StatusCode.ShouldBe(active ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable);
-        fixture.State.ByteStoreContains("admin:storage-snapshot-policies:all").ShouldBe(active);
+        fixture.State.ByteStoreContains(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBe(active);
         var state = (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State;
         state.Leases.Count.ShouldBe(loseResponse ? 1 : 0);
         if (!active) fixture.State.TrySaveByteOperations.ShouldBeEmpty();
@@ -80,7 +80,7 @@ public sealed class TechnicalHttpNativeRpcTests
             result.Success.ShouldBe(scenario == "success");
             if (scenario == "persist-then-timeout") result.ErrorCode.ShouldBe("UpstreamUnavailable");
         }
-        fixture.State.ByteStoreContains("admin:storage-snapshot-policies:all").ShouldBe(scenario != "pre-send-validation");
+        fixture.State.ByteStoreContains(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBe(scenario != "pre-send-validation");
         var state = (await fixture.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State;
         state.Leases.Count.ShouldBe(retained ? 1 : 0);
         if (retained)

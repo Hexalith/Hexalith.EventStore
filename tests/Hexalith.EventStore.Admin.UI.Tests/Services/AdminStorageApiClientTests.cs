@@ -2,6 +2,7 @@ using System.Net;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Testing.Http;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -58,6 +59,33 @@ public class AdminStorageApiClientTests {
         result.Count.ShouldBe(1);
         result[0].TenantId.ShouldBe("t1");
         result[0].EventCount.ShouldBe(500);
+    }
+
+    [Fact]
+    public async Task StorageReads_AttachPlatformScopeHeaderOnlyWhenTenantIsOmitted() {
+        List<HttpRequestMessage> captured = [];
+        using HttpClient httpClient = new(new MockHttpMessageHandler((request, _) => {
+            captured.Add(request);
+            string json = request.RequestUri!.AbsolutePath.Contains("hot-streams", StringComparison.Ordinal)
+                ? "[]"
+                : """{"totalEventCount":0,"totalSizeBytes":null,"tenantBreakdown":[],"totalStreamCount":0}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            });
+        })) { BaseAddress = new Uri("https://localhost") };
+
+        AdminStorageApiClient client = CreateClient(httpClient);
+        _ = await client.GetStorageOverviewAsync();
+        _ = await client.GetStorageOverviewAsync("all");
+        _ = await client.GetHotStreamsAsync();
+        _ = await client.GetHotStreamsAsync("all", 10);
+
+        captured[0].Headers.GetValues("X-Hexalith-Scope").ShouldBe([AdminPlatformScopeCatalog.Namespace]);
+        captured[1].Headers.Contains("X-Hexalith-Scope").ShouldBeFalse();
+        captured[1].RequestUri!.Query.ShouldBe("?tenantId=all");
+        captured[2].Headers.GetValues("X-Hexalith-Scope").ShouldBe([AdminPlatformScopeCatalog.Namespace]);
+        captured[3].Headers.Contains("X-Hexalith-Scope").ShouldBeFalse();
+        captured[3].RequestUri!.Query.ShouldContain("tenantId=all");
     }
 
     [Fact]

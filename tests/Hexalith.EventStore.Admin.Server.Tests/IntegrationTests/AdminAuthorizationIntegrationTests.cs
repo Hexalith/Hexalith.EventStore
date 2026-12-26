@@ -297,6 +297,68 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
         _host.GetService<IBackupQueryService>().ReceivedCalls().ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData("/api/v1/admin/storage/overview")]
+    [InlineData("/api/v1/admin/storage/hot-streams")]
+    [InlineData("/api/v1/admin/storage/snapshot-policies")]
+    [InlineData("/api/v1/admin/storage/compaction-jobs")]
+    public async Task StorageGlobalReads_RequireExplicitPlatformScopeAndAdminReadPermission(string route)
+    {
+        // Unscoped without header -> 403
+        SetClaims(new Claim("roles", "irrelevant"), new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
+        using (HttpResponseMessage unscoped = await _client.GetAsync(route))
+        {
+            unscoped.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        }
+
+        // Mixed platform scope + tenantId -> 403
+        _client.DefaultRequestHeaders.Add("X-Hexalith-Scope", AdminPlatformScopeCatalog.Namespace);
+        using (HttpResponseMessage mixed = await _client.GetAsync($"{route}?tenantId=all"))
+        {
+            mixed.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        }
+
+        // Missing admin:read permission with platform scope -> 403
+        SetClaims(new Claim("roles", "irrelevant"));
+        using (HttpResponseMessage noPerm = await _client.GetAsync(route))
+        {
+            noPerm.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        }
+
+        _host.GetService<IStorageQueryService>().ReceivedCalls().ShouldBeEmpty();
+
+        // Authorized platform scope -> 200 and delegates with null tenant
+        SetClaims(new Claim("roles", "irrelevant"), new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
+        using (HttpResponseMessage authorized = await _client.GetAsync(route))
+        {
+            authorized.IsSuccessStatusCode.ShouldBeTrue();
+        }
+    }
+
+    [Theory]
+    [InlineData("/api/v1/admin/storage/overview?tenantId=ALL")]
+    [InlineData("/api/v1/admin/storage/hot-streams?tenantId=ALL")]
+    [InlineData("/api/v1/admin/storage/snapshot-policies?tenantId=ALL")]
+    [InlineData("/api/v1/admin/storage/compaction-jobs?tenantId=ALL")]
+    public async Task StorageTenantAllReads_AdmitLiteralAllGrantAndDenyForeignTenantGrant(string route)
+    {
+        // Foreign tenant grant cannot read literal tenant "all"
+        SetClaims(new Claim(AdminClaimTypes.Tenant, "tenant-a"), new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
+        using (HttpResponseMessage denied = await _client.GetAsync(route))
+        {
+            denied.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        }
+
+        _host.GetService<IStorageQueryService>().ReceivedCalls().ShouldBeEmpty();
+
+        // Explicit grant for literal tenant "all" succeeds and canonicalizes to "all"
+        SetClaims(new Claim(AdminClaimTypes.Tenant, "all"), new Claim("eventstore:permission", AdminPlatformScopeCatalog.ReadPermission));
+        using (HttpResponseMessage allowed = await _client.GetAsync(route))
+        {
+            allowed.IsSuccessStatusCode.ShouldBeTrue();
+        }
+    }
+
     private static async Task AssertDeniedAsync(HttpResponseMessage response, params string[] protectedValues)
     {
         response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);

@@ -26,7 +26,7 @@ public class AdminStorageController(
     IStorageCommandService storageCommandService,
     ILogger<AdminStorageController> logger) : ControllerBase {
     /// <summary>
-    /// Gets the storage overview, for the explicit tenant.
+    /// Gets the storage overview, for an explicit canonical tenant or authorized platform scope.
     /// </summary>
     [HttpGet("overview")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
@@ -38,11 +38,18 @@ public class AdminStorageController(
     public async Task<IActionResult> GetStorageOverview(
         [FromQuery] string? tenantId,
         CancellationToken ct = default) {
+        if (!TryResolveStorageScope(tenantId, out string? resolvedTenant)) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
+        }
+
         try {
             StorageOverview result = await storageQueryService
-                .GetStorageOverviewAsync(tenantId, ct)
+                .GetStorageOverviewAsync(resolvedTenant, ct)
                 .ConfigureAwait(false);
             return Ok(result);
+        }
+        catch (UnauthorizedAccessException) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(GetStorageOverview), ex);
@@ -53,7 +60,7 @@ public class AdminStorageController(
     }
 
     /// <summary>
-    /// Gets the streams with the highest storage usage.
+    /// Gets the streams with the highest storage usage, for an explicit canonical tenant or authorized platform scope.
     /// </summary>
     [HttpGet("hot-streams")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
@@ -66,11 +73,18 @@ public class AdminStorageController(
         [FromQuery] string? tenantId,
         [FromQuery] int count = 100,
         CancellationToken ct = default) {
+        if (!TryResolveStorageScope(tenantId, out string? resolvedTenant)) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
+        }
+
         try {
             IReadOnlyList<StreamStorageInfo> result = await storageQueryService
-                .GetHotStreamsAsync(tenantId, count, ct)
+                .GetHotStreamsAsync(resolvedTenant, count, ct)
                 .ConfigureAwait(false);
             return Ok(result);
+        }
+        catch (UnauthorizedAccessException) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(GetHotStreams), ex);
@@ -81,7 +95,7 @@ public class AdminStorageController(
     }
 
     /// <summary>
-    /// Gets the snapshot policies, for the explicit tenant.
+    /// Gets the snapshot policies, for an explicit canonical tenant or authorized platform scope.
     /// </summary>
     [HttpGet("snapshot-policies")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
@@ -93,11 +107,18 @@ public class AdminStorageController(
     public async Task<IActionResult> GetSnapshotPolicies(
         [FromQuery] string? tenantId,
         CancellationToken ct = default) {
+        if (!TryResolveStorageScope(tenantId, out string? resolvedTenant)) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
+        }
+
         try {
             IReadOnlyList<SnapshotPolicy> result = await storageQueryService
-                .GetSnapshotPoliciesAsync(tenantId, ct)
+                .GetSnapshotPoliciesAsync(resolvedTenant, ct)
                 .ConfigureAwait(false);
             return Ok(result);
+        }
+        catch (UnauthorizedAccessException) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(GetSnapshotPolicies), ex);
@@ -108,7 +129,7 @@ public class AdminStorageController(
     }
 
     /// <summary>
-    /// Gets compaction job history with optional tenant filter.
+    /// Gets compaction job history, for an explicit canonical tenant or authorized platform scope.
     /// </summary>
     [HttpGet("compaction-jobs")]
     [Authorize(Policy = AdminAuthorizationPolicies.ReadOnly)]
@@ -120,11 +141,18 @@ public class AdminStorageController(
     public async Task<IActionResult> GetCompactionJobs(
         [FromQuery] string? tenantId = null,
         CancellationToken ct = default) {
+        if (!TryResolveStorageScope(tenantId, out string? resolvedTenant)) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
+        }
+
         try {
             IReadOnlyList<CompactionJob> result = await storageQueryService
-                .GetCompactionJobsAsync(tenantId, ct)
+                .GetCompactionJobsAsync(resolvedTenant, ct)
                 .ConfigureAwait(false);
             return Ok(result);
+        }
+        catch (UnauthorizedAccessException) {
+            return AdminAuthorizationDenial.Forbidden(HttpContext);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(GetCompactionJobs), ex);
@@ -314,6 +342,24 @@ public class AdminStorageController(
             StatusCodes.Status500InternalServerError,
             "Internal Server Error",
             "An unexpected error occurred.");
+    }
+
+    private bool TryResolveStorageScope(string? requestedTenantId, out string? resolvedTenant) {
+        bool hasValidatedPlatformScope = HttpContext.Items.TryGetValue(AdminPlatformScopeCatalog.ValidatedContextKey, out object? validated)
+            && string.Equals(validated as string, AdminPlatformScopeCatalog.Namespace, StringComparison.Ordinal);
+        if (requestedTenantId is null) {
+            resolvedTenant = null;
+            return hasValidatedPlatformScope;
+        }
+
+        if (hasValidatedPlatformScope) {
+            resolvedTenant = null;
+            return false;
+        }
+
+        bool valid = TenantCanonicalizer.TryCanonicalize(requestedTenantId, out string canonicalTenant);
+        resolvedTenant = valid ? canonicalTenant : null;
+        return valid;
     }
 
     private ObjectResult CreateProblemResult(int statusCode, string title, string? detail = null) {

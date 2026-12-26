@@ -21,7 +21,7 @@ public sealed class LegacyTechnicalInvocationCompatibilityTests
         var result = await fixture.Service.SetSnapshotPolicyAsync("tenant-a", "orders", "order", 25, TestContext.Current.CancellationToken);
         result.Success.ShouldBeTrue(result.ErrorCode);
         fixture.WireRequests.ShouldBe(1);
-        fixture.Receiver.State.ByteStoreContains("admin:storage-snapshot-policies:tenant-a").ShouldBeTrue();
+        fixture.Receiver.State.ByteStoreContains(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBeTrue();
         fixture.Binding.ShouldBeNullOrEmpty();
         (await fixture.Caller.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();
         (await fixture.Receiver.Catalog.Store.ReadAsync(TestContext.Current.CancellationToken)).State.Leases.ShouldBeEmpty();

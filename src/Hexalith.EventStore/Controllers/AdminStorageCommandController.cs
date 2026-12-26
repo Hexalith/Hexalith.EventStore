@@ -1,6 +1,7 @@
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 using Dapr.Actors;
 using Dapr.Actors.Client;
@@ -43,7 +44,6 @@ public sealed class AdminStorageCommandController(
     ILogger<AdminStorageCommandController> logger) : ControllerBase {
     private const int MaxJobsPerIndex = 100;
     private const int MaxEtagRetries = 3;
-    private const string SnapshotJobIndexPrefix = "admin:storage-snapshot-jobs:";
 
     private readonly string _stateStoreName = commandStatusOptions.Value.StateStoreName;
 
@@ -289,27 +289,73 @@ public sealed class AdminStorageCommandController(
     }
 
     private async Task<bool> WriteJobEvidenceAsync(SnapshotJob job, CancellationToken ct) {
-        bool tenantWritten = await UpsertJobIndexAsync(job.TenantId, job, ct).ConfigureAwait(false);
-        bool globalWritten = await UpsertJobIndexAsync("all", job, ct).ConfigureAwait(false);
+        bool withholdGlobal = await IsGlobalSnapshotJobRebuildIncompleteAsync(ct).ConfigureAwait(false);
+        bool tenantWritten = await UpsertJobIndexAsync(
+            StorageIndexKeys.TenantSnapshotJobs(job.TenantId),
+            expectedTenantId: job.TenantId,
+            job,
+            ct).ConfigureAwait(false);
+        bool globalWritten = tenantWritten && (withholdGlobal || await UpsertJobIndexAsync(
+            StorageIndexKeys.GlobalSnapshotJobs,
+            expectedTenantId: null,
+            job,
+            ct).ConfigureAwait(false));
         return tenantWritten && globalWritten;
     }
 
-    private async Task<bool> UpsertJobIndexAsync(string scope, SnapshotJob job, CancellationToken ct) {
-        string key = $"{SnapshotJobIndexPrefix}{scope}";
-        for (int attempt = 0; attempt < MaxEtagRetries; attempt++) {
-            (List<SnapshotJob>? existing, string etag) = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
-                .GetStateAndETagAsync<List<SnapshotJob>>(_stateStoreName, key, cancellationToken: ct), ct)
+    private async Task<bool> IsGlobalSnapshotJobRebuildIncompleteAsync(CancellationToken ct) {
+        try {
+            StorageIndexRebuildCheckpoint? checkpoint = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
+                .GetStateAsync<StorageIndexRebuildCheckpoint>(_stateStoreName, StorageIndexKeys.RebuildCheckpoint, ConsistencyMode.Strong, cancellationToken: ct), ct)
                 .ConfigureAwait(false);
+            return checkpoint is { GlobalSnapshotJobsCompleted: false };
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException) {
+            return true;
+        }
+    }
 
-            List<SnapshotJob> updated = [.. (existing ?? [])
+    private async Task<bool> UpsertJobIndexAsync(string key, string? expectedTenantId, SnapshotJob job, CancellationToken ct) {
+        for (int attempt = 0; attempt < MaxEtagRetries; attempt++) {
+            ScopedStorageIndex<SnapshotJob>? existing;
+            string etag;
+            try {
+                (existing, etag) = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
+                    .GetStateAndETagAsync<ScopedStorageIndex<SnapshotJob>>(_stateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException) {
+                logger.LogWarning(
+                    ex,
+                    "Refusing to update manual snapshot job index with unreadable payload: IndexKey={IndexKey}, OperationId={OperationId}",
+                    key,
+                    job.OperationId);
+                return false;
+            }
+
+            if (existing is not null
+                && !StorageIndexScopeValidator.TryValidateSnapshotJobs(existing, expectedTenantId, out string? failureReason)) {
+                logger.LogWarning(
+                    "Refusing to update manual snapshot job index with unverified scope: IndexKey={IndexKey}, OperationId={OperationId}, Reason={Reason}",
+                    key,
+                    job.OperationId,
+                    failureReason);
+                return false;
+            }
+
+            List<SnapshotJob> updated = [.. (existing?.Items ?? [])
                 .Where(j => !string.Equals(j.OperationId, job.OperationId, StringComparison.Ordinal))
                 .Append(job)
                 .OrderByDescending(j => j.CompletedAtUtc ?? j.StartedAtUtc)
                 .ThenBy(j => j.OperationId, StringComparer.Ordinal)
                 .Take(MaxJobsPerIndex)];
 
+            ScopedStorageIndex<SnapshotJob> envelope = expectedTenantId is null
+                ? ScopedStorageIndex<SnapshotJob>.Global(updated)
+                : ScopedStorageIndex<SnapshotJob>.ForTenant(expectedTenantId, updated);
+
             bool saved = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
-                .TrySaveStateAsync(_stateStoreName, key, updated, etag, cancellationToken: ct), ct)
+                .TrySaveStateAsync(_stateStoreName, key, envelope, etag, cancellationToken: ct), ct)
                 .ConfigureAwait(false);
             if (saved) {
                 return true;

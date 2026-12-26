@@ -83,47 +83,66 @@ public sealed partial class DaprStreamActivityTracker(
         DateTimeOffset timestamp,
         CancellationToken ct)
     {
-        string watermarkKey = $"admin:stream-activity:v2:watermark:{identity.ActorId}";
-        (long? watermark, string watermarkETag) = await daprClient.GetStateAndETagAsync<long?>(
-            _stateStoreName, watermarkKey, ConsistencyMode.Strong, cancellationToken: ct).ConfigureAwait(false);
-        if (watermark >= committedSequence)
+        if (!TenantCanonicalizer.TryCanonicalize(identity.TenantId, out _))
         {
             return;
         }
 
-        (List<StreamSummary>? recent, string recentETag) = await daprClient.GetStateAndETagAsync<List<StreamSummary>>(
-            _stateStoreName, StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong, cancellationToken: ct).ConfigureAwait(false);
+        string v2WatermarkKey = StorageIndexKeys.StreamActivityWatermark(identity.ActorId);
+        (long? v2Watermark, string v2WatermarkETag) = await daprClient.GetStateAndETagAsync<long?>(
+            _stateStoreName, v2WatermarkKey, ConsistencyMode.Strong, cancellationToken: ct).ConfigureAwait(false);
 
-        // Recent and watermark guard the transaction as a whole. Read dependent scope rows only
-        // after capturing the recent ETag. Any competing writer must advance that ETag.
-        var summary = new StreamSummary(identity.TenantId, identity.Domain, identity.AggregateId,
-            committedSequence, timestamp, committedSequence, HasSnapshot: false, StreamStatus.Active);
-        List<StreamSummary> updatedRecent = [.. (recent ?? [])
-            .Where(s => s.TenantId != identity.TenantId || s.Domain != identity.Domain || s.AggregateId != identity.AggregateId)
-            .Append(summary)
-            .OrderByDescending(s => s.LastActivityUtc)
-            .ThenBy(s => s.TenantId, StringComparer.Ordinal)
-            .ThenBy(s => s.Domain, StringComparer.Ordinal)
-            .ThenBy(s => s.AggregateId, StringComparer.Ordinal)
-            .Take(MaxRecentEntries)];
-        var info = new StreamStorageInfo(identity.TenantId, identity.Domain, identity.AggregateId,
-            $"{char.ToUpperInvariant(identity.Domain[0])}{identity.Domain[1..]}Aggregate", committedSequence,
-            SizeBytes: null, HasSnapshot: false, SnapshotAge: null);
+        string v3WatermarkKey = StorageIndexKeys.StorageActivityWatermark(identity.ActorId);
+        (long? v3Watermark, string v3WatermarkETag) = await daprClient.GetStateAndETagAsync<long?>(
+            _stateStoreName, v3WatermarkKey, ConsistencyMode.Strong, cancellationToken: ct).ConfigureAwait(false);
 
-        List<StateTransactionRequest> updates =
-        [
-            Upsert(watermarkKey, committedSequence, RequireETag(watermark, watermarkETag)),
-            Upsert(StreamActivityIndexKeys.VerifiedRecent, updatedRecent, RequireETag(recent, recentETag)),
-            Upsert($"admin:storage-stream-info:{identity.ActorId}", info),
-        ];
-        long delta = committedSequence - (watermark ?? 0);
-        bool firstObservation = watermark is null;
-        await AddScopeUpdatesAsync(updates, "all", info, delta, firstObservation, ct).ConfigureAwait(false);
-        // The current scope naming reserves the same key for the global scope and a literal "all"
-        // tenant. Update the global scope once. Scoped isolation is owned by 5.15.
-        if (identity.TenantId != "all")
+        bool advanceV2 = (v2Watermark ?? 0) < committedSequence;
+        bool advanceV3 = (v3Watermark ?? 0) < committedSequence;
+        if (!advanceV2 && !advanceV3)
         {
-            await AddScopeUpdatesAsync(updates, identity.TenantId, info, delta, firstObservation, ct).ConfigureAwait(false);
+            return;
+        }
+
+        List<StateTransactionRequest> updates = [];
+
+        if (advanceV2)
+        {
+            (List<StreamSummary>? recent, string recentETag) = await daprClient.GetStateAndETagAsync<List<StreamSummary>>(
+                _stateStoreName, StreamActivityIndexKeys.VerifiedRecent, ConsistencyMode.Strong, cancellationToken: ct).ConfigureAwait(false);
+
+            // Recent and watermark guard the transaction as a whole. Read dependent scope rows only
+            // after capturing the recent ETag. Any competing writer must advance that ETag.
+            var summary = new StreamSummary(identity.TenantId, identity.Domain, identity.AggregateId,
+                committedSequence, timestamp, committedSequence, HasSnapshot: false, StreamStatus.Active);
+            List<StreamSummary> updatedRecent = [.. (recent ?? [])
+                .Where(s => s.TenantId != identity.TenantId || s.Domain != identity.Domain || s.AggregateId != identity.AggregateId)
+                .Append(summary)
+                .OrderByDescending(s => s.LastActivityUtc)
+                .ThenBy(s => s.TenantId, StringComparer.Ordinal)
+                .ThenBy(s => s.Domain, StringComparer.Ordinal)
+                .ThenBy(s => s.AggregateId, StringComparer.Ordinal)
+                .Take(MaxRecentEntries)];
+
+            updates.Add(Upsert(v2WatermarkKey, committedSequence, RequireETag(v2Watermark, v2WatermarkETag)));
+            updates.Add(Upsert(StreamActivityIndexKeys.VerifiedRecent, updatedRecent, RequireETag(recent, recentETag)));
+        }
+
+        if (advanceV3)
+        {
+            var info = new StreamStorageInfo(identity.TenantId, identity.Domain, identity.AggregateId,
+                $"{char.ToUpperInvariant(identity.Domain[0])}{identity.Domain[1..]}Aggregate", committedSequence,
+                SizeBytes: null, HasSnapshot: false, SnapshotAge: null);
+
+            updates.Add(Upsert(v3WatermarkKey, committedSequence, RequireETag(v3Watermark, v3WatermarkETag)));
+            updates.Add(Upsert(StorageIndexKeys.StreamStorageInfo(identity.ActorId), info));
+
+            long v3Delta = committedSequence - (v3Watermark ?? 0);
+            bool v3FirstObservation = v3Watermark is null;
+
+            // Global and canonical tenant storage keys are disjoint under versioned namespaces,
+            // so even a literal "all" tenant updates both its own tenant scope and the global union once.
+            await AddScopeUpdatesAsync(updates, targetTenantId: null, info, v3Delta, v3FirstObservation, ct).ConfigureAwait(false);
+            await AddScopeUpdatesAsync(updates, targetTenantId: identity.TenantId, info, v3Delta, v3FirstObservation, ct).ConfigureAwait(false);
         }
 
         await daprClient.ExecuteStateTransactionAsync(_stateStoreName, updates, cancellationToken: ct).ConfigureAwait(false);
@@ -131,15 +150,22 @@ public sealed partial class DaprStreamActivityTracker(
 
     private async Task AddScopeUpdatesAsync(
         List<StateTransactionRequest> updates,
-        string scope,
+        string? targetTenantId,
         StreamStorageInfo info,
         long delta,
         bool firstObservation,
         CancellationToken ct)
     {
-        string scopeKey = StreamActivityIndexKeys.VerifiedStorageScope(scope);
-        VerifiedStreamStorageScope? existing = await daprClient.GetStateAsync<VerifiedStreamStorageScope>(
+        string scopeKey = StorageIndexKeys.VerifiedStorageScope(targetTenantId);
+        (VerifiedStreamStorageScope? existing, string scopeETag) = await daprClient.GetStateAndETagAsync<VerifiedStreamStorageScope>(
             _stateStoreName, scopeKey, ConsistencyMode.Strong, cancellationToken: ct).ConfigureAwait(false);
+        if (existing is not null
+            && !StorageIndexScopeValidator.TryValidateStorageScope(existing, targetTenantId, out string? failureReason))
+        {
+            throw new InvalidOperationException(
+                $"Existing verified storage scope '{scopeKey}' failed scope verification: {failureReason}");
+        }
+
         StorageOverview? overview = existing?.Overview;
 
         var tenantTotals = (overview?.TenantBreakdown ?? []).ToDictionary(t => t.TenantId, StringComparer.Ordinal);
@@ -157,10 +183,22 @@ public sealed partial class DaprStreamActivityTracker(
             .ThenBy(s => s.AggregateId, StringComparer.Ordinal)
             .Take(MaxHotEntries)];
 
-        updates.Add(Upsert(scopeKey, new VerifiedStreamStorageScope(updatedOverview, updatedHot)));
-        updates.Add(Upsert($"admin:storage-overview:{scope}", updatedOverview));
-        updates.Add(Upsert($"admin:storage-hot-streams:{scope}", updatedHot));
-        updates.Add(Upsert($"admin:storage-stream-count:{scope}", streamCount));
+        var updatedScope = new VerifiedStreamStorageScope(updatedOverview, updatedHot)
+        {
+            ScopeKind = targetTenantId is null ? StorageIndexKeys.GlobalScopeKind : StorageIndexKeys.TenantScopeKind,
+            ScopeTenantId = targetTenantId,
+        };
+
+        if (!StorageIndexScopeValidator.TryValidateStorageScope(updatedScope, targetTenantId, out string? updatedFailureReason))
+        {
+            throw new InvalidOperationException(
+                $"Computed verified storage scope '{scopeKey}' failed scope verification: {updatedFailureReason}");
+        }
+
+        updates.Add(Upsert(scopeKey, updatedScope, RequireETag(existing, scopeETag)));
+        updates.Add(Upsert(StorageIndexKeys.StorageOverview(targetTenantId), updatedOverview));
+        updates.Add(Upsert(StorageIndexKeys.HotStreams(targetTenantId), updatedHot));
+        updates.Add(Upsert(StorageIndexKeys.StreamCount(targetTenantId), streamCount));
     }
 
     private StateTransactionRequest Upsert<T>(string key, T value, string? etag = null)

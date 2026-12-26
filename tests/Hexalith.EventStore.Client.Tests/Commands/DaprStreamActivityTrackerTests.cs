@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 using NSubstitute;
+
 using Shouldly;
 
 namespace Hexalith.EventStore.Client.Tests.Commands;
@@ -37,6 +38,7 @@ public sealed class DaprStreamActivityTrackerTests
         _tracker = CreateTracker();
         WireETagReads<long?>();
         WireETagReads<List<StreamSummary>>();
+        WireETagReads<VerifiedStreamStorageScope>();
         WireReads<VerifiedStreamStorageScope>();
         _daprClient.ExecuteStateTransactionAsync(_storeName, Arg.Any<IReadOnlyList<StateTransactionRequest>>(),
                 cancellationToken: Arg.Any<CancellationToken>())
@@ -52,11 +54,11 @@ public sealed class DaprStreamActivityTrackerTests
         List<StreamSummary> recent = Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!;
         recent.Select(s => (s.TenantId, s.Domain, s.AggregateId, s.EventCount, s.LastEventSequence))
             .ShouldBe([("tenant-a", "orders", "order", 3L, 3L), ("tenant-a", "orders", "Order", 2L, 2L)]);
-        foreach (string scope in new[] { "all", "tenant-a" })
+        foreach (string? targetTenant in new string?[] { null, "tenant-a" })
         {
-            Read<List<StreamStorageInfo>>($"admin:storage-hot-streams:{scope}")!
+            Read<List<StreamStorageInfo>>(StorageIndexKeys.HotStreams(targetTenant))!
                 .Select(s => (s.AggregateId, s.EventCount)).ShouldBe([("order", 3L), ("Order", 2L)]);
-            AssertOverview(scope, 5, 2);
+            AssertOverview(targetTenant, 5, 2);
         }
 
         Read<StreamStorageInfo>("admin:storage-stream-info:tenant-a:orders:Order")!.EventCount.ShouldBe(2);
@@ -78,7 +80,7 @@ public sealed class DaprStreamActivityTrackerTests
         recent[0].AggregateId.ShouldBe("Order");
         recent[0].LastEventSequence.ShouldBe(8);
         recent[0].EventCount.ShouldBe(8);
-        AssertOverview("all", 8, 1);
+        AssertOverview(null, 8, 1);
         AssertOverview("tenant-a", 8, 1);
     }
 
@@ -97,22 +99,23 @@ public sealed class DaprStreamActivityTrackerTests
         recent[0].LastActivityUtc.ShouldBe(latest);
         recent[0].LastEventSequence.ShouldBe(9);
         recent[0].EventCount.ShouldBe(9);
-        Read<List<StreamStorageInfo>>("admin:storage-hot-streams:all")!
+        Read<List<StreamStorageInfo>>(StorageIndexKeys.GlobalHotStreams)!
             .Select(s => (s.AggregateId, s.EventCount)).ShouldBe([("Order", 9L), ("Another", 8L)]);
-        AssertOverview("all", 17, 2);
+        AssertOverview(null, 17, 2);
         _attempts.ShouldBe(2);
     }
 
     [Fact]
-    public async Task UnverifiedRowsNeverSeedTheVerifiedRecentOrStorageScope()
+    public async Task UnverifiedAndPoisonedLegacyRowsNeverSeedVersionedScopes()
     {
         List<StreamSummary> legacyRecent = [new("tenant-a", "orders", "order", 900, FirstActivity.AddDays(1), 900, false, StreamStatus.Active)];
         List<StreamStorageInfo> legacyHot = [new("tenant-a", "orders", "order", "OrdersAggregate", 900, null, false, null)];
+        var legacyOverview = new StorageOverview(900, null, [new("tenant-a", 900, null, null)], 500);
         Seed("admin:stream-activity:all", legacyRecent);
-        Seed("admin:storage-overview:all", new StorageOverview(900, null, [new("tenant-a", 900, null, null)], 500));
+        Seed("admin:storage-overview:all", legacyOverview);
         Seed("admin:storage-hot-streams:all", legacyHot);
         Seed("admin:storage-stream-count:all", 500L);
-        Seed("admin:storage-activity:v2:all", true);
+        Seed(StreamActivityIndexKeys.VerifiedStorageScope("all"), new VerifiedStreamStorageScope(legacyOverview, legacyHot));
         Seed("admin:storage-overview:tenant-b", new StorageOverview(300, null, [], 300));
 
         await _tracker.TrackAsync("tenant-a", "orders", "Order", 1, FirstActivity);
@@ -122,47 +125,52 @@ public sealed class DaprStreamActivityTrackerTests
         await _tracker.TrackCommittedAsync(Identity, 2, 3, FirstActivity);
 
         _state.ContainsKey(StreamActivityIndexKeys.VerifiedRecent).ShouldBeFalse();
-        _state.ContainsKey(StreamActivityIndexKeys.VerifiedStorageScope("all")).ShouldBeFalse();
+        _state.ContainsKey(StorageIndexKeys.GlobalVerifiedStorageScope).ShouldBeFalse();
         _attempts.ShouldBe(0);
         await _daprClient.DidNotReceiveWithAnyArgs().GetStateAndETagAsync<long?>(default!, default!, default, default, default);
 
         await _tracker.TrackCommittedAsync(Identity, 7, 1, FirstActivity);
 
+        // Legacy colliding buckets remain untouched and never contaminate versioned scopes.
         Read<List<StreamSummary>>("admin:stream-activity:all")!.ShouldBe(legacyRecent);
+        Read<StorageOverview>("admin:storage-overview:all")!.TotalEventCount.ShouldBe(900);
         Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!.Single().AggregateId.ShouldBe("Order");
-        Read<List<StreamStorageInfo>>("admin:storage-hot-streams:all")!.Single().AggregateId.ShouldBe("Order");
-        AssertOverview("all", 7, 1);
+        Read<List<StreamStorageInfo>>(StorageIndexKeys.GlobalHotStreams)!.Single().AggregateId.ShouldBe("Order");
+        AssertOverview(null, 7, 1);
         AssertOverview("tenant-a", 7, 1);
-        _state.ContainsKey(StreamActivityIndexKeys.VerifiedStorageScope("tenant-b")).ShouldBeFalse();
+        _state.ContainsKey(StorageIndexKeys.TenantVerifiedStorageScope("tenant-b")).ShouldBeFalse();
 
         await _tracker.TrackCommittedAsync(new("tenant-b", "orders", "B"), 2, 1, FirstActivity);
-        AssertOverview("all", 9, 2);
+        AssertOverview(null, 9, 2);
         AssertOverview("tenant-b", 2, 1);
     }
 
     [Fact]
-    public async Task LegacyWriterOverwritesCannotAdvanceVerifiedTotalsAfterReupgrade()
+    public async Task LegacyWriterOverwritesCannotAdvanceVersionedTotalsAfterReupgrade()
     {
         await _tracker.TrackCommittedAsync(Identity, 7, 1, FirstActivity);
-        foreach (string scope in new[] { "all", "tenant-a" })
+        foreach (string legacyScope in new[] { "all", "tenant-a" })
         {
-            Seed($"admin:storage-overview:{scope}", new StorageOverview(90, null, [new("tenant-a", 90, null, null)], 2));
-            Seed($"admin:storage-hot-streams:{scope}", new List<StreamStorageInfo>
+            Seed($"admin:storage-overview:{legacyScope}", new StorageOverview(90, null, [new("tenant-a", 90, null, null)], 2));
+            Seed($"admin:storage-hot-streams:{legacyScope}", new List<StreamStorageInfo>
             {
                 new("tenant-a", "orders", "legacy", "OrdersAggregate", 90, null, false, null),
             });
-            Seed($"admin:storage-stream-count:{scope}", 2L);
+            Seed($"admin:storage-stream-count:{legacyScope}", 2L);
+            Seed(StreamActivityIndexKeys.VerifiedStorageScope(legacyScope), new VerifiedStreamStorageScope(
+                new StorageOverview(90, null, [new("tenant-a", 90, null, null)], 2),
+                [new("tenant-a", "orders", "legacy", "OrdersAggregate", 90, null, false, null)]));
         }
 
         await CreateTracker().TrackCommittedAsync(Identity, 8, 1, FirstActivity.AddMinutes(1));
 
-        foreach (string scope in new[] { "all", "tenant-a" })
+        foreach (string? targetTenant in new string?[] { null, "tenant-a" })
         {
-            AssertOverview(scope, 8, 1);
-            VerifiedStreamStorageScope state = Read<VerifiedStreamStorageScope>(StreamActivityIndexKeys.VerifiedStorageScope(scope))!;
+            AssertOverview(targetTenant, 8, 1);
+            VerifiedStreamStorageScope state = Read<VerifiedStreamStorageScope>(StorageIndexKeys.VerifiedStorageScope(targetTenant))!;
             state.HotStreams.Single().AggregateId.ShouldBe(Identity.AggregateId);
             state.HotStreams.Single().EventCount.ShouldBe(8);
-            Read<List<StreamStorageInfo>>($"admin:storage-hot-streams:{scope}")!.ShouldBe(state.HotStreams);
+            Read<List<StreamStorageInfo>>(StorageIndexKeys.HotStreams(targetTenant))!.ShouldBe(state.HotStreams);
         }
     }
 
@@ -174,7 +182,7 @@ public sealed class DaprStreamActivityTrackerTests
         await _tracker.TrackCommittedAsync(Identity, 4, 1, FirstActivity);
 
         _attempts.ShouldBe(2);
-        AssertOverview("all", 4, 1);
+        AssertOverview(null, 4, 1);
         AssertOverview("tenant-a", 4, 1);
         Read<long?>(WatermarkKey).ShouldBe(4);
         Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!.Single().EventCount.ShouldBe(4);
@@ -182,7 +190,7 @@ public sealed class DaprStreamActivityTrackerTests
         await CreateTracker().TrackCommittedAsync(Identity, 6, 1, FirstActivity.AddMinutes(1));
 
         _attempts.ShouldBe(3);
-        AssertOverview("all", 6, 1);
+        AssertOverview(null, 6, 1);
         AssertOverview("tenant-a", 6, 1);
     }
 
@@ -195,7 +203,7 @@ public sealed class DaprStreamActivityTrackerTests
         await _tracker.TrackCommittedAsync(Identity, 5, 1, FirstActivity.AddMinutes(1));
 
         _attempts.ShouldBe(4);
-        AssertOverview("all", 4, 1);
+        AssertOverview(null, 4, 1);
         AssertOverview("tenant-a", 4, 1);
         Read<long?>(WatermarkKey).ShouldBe(4);
         Read<List<StreamSummary>>(StreamActivityIndexKeys.VerifiedRecent)!.Single().EventCount.ShouldBe(4);
@@ -203,12 +211,53 @@ public sealed class DaprStreamActivityTrackerTests
     }
 
     [Fact]
-    public async Task LiteralAllTenantDoesNotAdvanceTheSharedPhysicalScopeTwice()
+    public async Task LiteralAllTenantUpdatesDisjointTenantAllAndGlobalWithoutDoubleCounting()
     {
         await _tracker.TrackCommittedAsync(new("ALL", "orders", "A"), 2, 1, FirstActivity);
+        await _tracker.TrackCommittedAsync(new("tenant-a", "orders", "B"), 5, 1, FirstActivity.AddMinutes(1));
 
         AssertOverview("all", 2, 1);
-        Read<StorageOverview>("admin:storage-overview:all")!.TenantBreakdown.Single().TenantId.ShouldBe("all");
+        AssertOverview("tenant-a", 5, 1);
+        AssertOverview(null, 7, 2);
+
+        VerifiedStreamStorageScope tenantAll = Read<VerifiedStreamStorageScope>(StorageIndexKeys.TenantVerifiedStorageScope("all"))!;
+        tenantAll.ScopeKind.ShouldBe(StorageIndexKeys.TenantScopeKind);
+        tenantAll.ScopeTenantId.ShouldBe("all");
+        tenantAll.Overview.TenantBreakdown.ShouldHaveSingleItem().TenantId.ShouldBe("all");
+        tenantAll.HotStreams.ShouldHaveSingleItem().TenantId.ShouldBe("all");
+
+        VerifiedStreamStorageScope global = Read<VerifiedStreamStorageScope>(StorageIndexKeys.GlobalVerifiedStorageScope)!;
+        global.ScopeKind.ShouldBe(StorageIndexKeys.GlobalScopeKind);
+        global.ScopeTenantId.ShouldBeNull();
+        global.Overview.TenantBreakdown.Select(t => (t.TenantId, t.EventCount)).ShouldBe([("all", 2L), ("tenant-a", 5L)]);
+        global.HotStreams.Select(s => (s.TenantId, s.AggregateId, s.EventCount))
+            .ShouldBe([("tenant-a", "B", 5L), ("all", "A", 2L)]);
+
+        // Legacy colliding keys were never written.
+        _state.ContainsKey("admin:storage-overview:all").ShouldBeFalse();
+        _state.ContainsKey("admin:storage-hot-streams:all").ShouldBeFalse();
+        _state.ContainsKey("admin:storage-stream-count:all").ShouldBeFalse();
+        _state.ContainsKey(StreamActivityIndexKeys.VerifiedStorageScope("all")).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task CorruptedExistingV3ScopeFailsClosedWithoutOverwritingOrRetrying()
+    {
+        // Seed a global envelope inside tenant "all"'s key to simulate scope poisoning.
+        var poisoned = new VerifiedStreamStorageScope(
+            new StorageOverview(99, null, [new TenantStorageInfo("tenant-a", 99, null, null)], 1, StorageIndexStatus.Populated),
+            [new StreamStorageInfo("tenant-a", "orders", "poison", "OrdersAggregate", 99, null, false, null)])
+        {
+            ScopeKind = StorageIndexKeys.GlobalScopeKind,
+            ScopeTenantId = null,
+        };
+        Seed(StorageIndexKeys.TenantVerifiedStorageScope("all"), poisoned);
+
+        await Should.NotThrowAsync(() => _tracker.TrackCommittedAsync(new("all", "orders", "A"), 2, 1, FirstActivity));
+
+        _attempts.ShouldBe(0);
+        Read<VerifiedStreamStorageScope>(StorageIndexKeys.TenantVerifiedStorageScope("all"))!.Overview.TotalEventCount.ShouldBe(99);
+        _state.ContainsKey(StorageIndexKeys.GlobalVerifiedStorageScope).ShouldBeFalse();
     }
 
     [Fact]
@@ -218,31 +267,37 @@ public sealed class DaprStreamActivityTrackerTests
             .Select(count => new StreamStorageInfo("tenant-a", "orders", $"stream-{count}", "OrdersAggregate", count, null, false, null))];
         var existingOverview = new StorageOverview(existingHot.Sum(s => s.EventCount), null,
             [new TenantStorageInfo("tenant-a", existingHot.Sum(s => s.EventCount), null, null)], existingHot.Count, StorageIndexStatus.Populated);
-        foreach (string scope in new[] { "all", "tenant-a" })
+        Seed(StorageIndexKeys.GlobalVerifiedStorageScope, new VerifiedStreamStorageScope(existingOverview, existingHot)
         {
-            Seed(StreamActivityIndexKeys.VerifiedStorageScope(scope), new VerifiedStreamStorageScope(existingOverview, existingHot));
-        }
+            ScopeKind = StorageIndexKeys.GlobalScopeKind,
+            ScopeTenantId = null,
+        });
+        Seed(StorageIndexKeys.TenantVerifiedStorageScope("tenant-a"), new VerifiedStreamStorageScope(existingOverview, existingHot)
+        {
+            ScopeKind = StorageIndexKeys.TenantScopeKind,
+            ScopeTenantId = "tenant-a",
+        });
 
         await _tracker.TrackCommittedAsync(new("tenant-a", "orders", "hottest"), 150, 1, FirstActivity);
 
-        foreach (string scope in new[] { "all", "tenant-a" })
+        foreach (string? targetTenant in new string?[] { null, "tenant-a" })
         {
-            VerifiedStreamStorageScope state = Read<VerifiedStreamStorageScope>(StreamActivityIndexKeys.VerifiedStorageScope(scope))!;
+            VerifiedStreamStorageScope state = Read<VerifiedStreamStorageScope>(StorageIndexKeys.VerifiedStorageScope(targetTenant))!;
             state.HotStreams.Count.ShouldBe(100);
             state.HotStreams[0].AggregateId.ShouldBe("hottest");
             state.HotStreams[0].EventCount.ShouldBe(150);
             state.HotStreams.ShouldNotContain(s => s.AggregateId == "stream-2");
-            AssertOverview(scope, existingOverview.TotalEventCount + 150, 101);
+            AssertOverview(targetTenant, existingOverview.TotalEventCount + 150, 101);
         }
 
         await _tracker.TrackCommittedAsync(new("tenant-a", "orders", "coldest"), 1, 1, FirstActivity.AddMinutes(1));
 
-        foreach (string scope in new[] { "all", "tenant-a" })
+        foreach (string? targetTenant in new string?[] { null, "tenant-a" })
         {
-            VerifiedStreamStorageScope state = Read<VerifiedStreamStorageScope>(StreamActivityIndexKeys.VerifiedStorageScope(scope))!;
+            VerifiedStreamStorageScope state = Read<VerifiedStreamStorageScope>(StorageIndexKeys.VerifiedStorageScope(targetTenant))!;
             state.HotStreams.Count.ShouldBe(100);
             state.HotStreams.ShouldNotContain(s => s.AggregateId == "coldest");
-            AssertOverview(scope, existingOverview.TotalEventCount + 151, 102);
+            AssertOverview(targetTenant, existingOverview.TotalEventCount + 151, 102);
         }
     }
 
@@ -349,6 +404,32 @@ public sealed class DaprStreamActivityTrackerTests
         recording.Calls.ShouldBe(1);
     }
 
+    [Fact]
+    public async Task PreUpgradeStreamWithExistingV2Watermark_DoesNotSelfPoisonV3ScopesAndLeavesOtherTenantsWorking()
+    {
+        // Pre-upgrade state: v2 watermark already exists at 10, while v3 storage scopes do not yet exist.
+        Seed(WatermarkKey, 10L);
+
+        // Commit event 11 for tenant-a, then commit event 1 for an unrelated tenant-b.
+        await _tracker.TrackCommittedAsync(Identity, 11, 1, FirstActivity);
+        await _tracker.TrackCommittedAsync(new AggregateIdentity("tenant-b", "orders", "Other"), 1, 1, FirstActivity.AddMinutes(1));
+
+        AssertOverview("tenant-a", events: 11, streams: 1);
+        AssertOverview("tenant-b", events: 1, streams: 1);
+        AssertOverview(targetTenant: null, events: 12, streams: 2);
+    }
+
+    [Fact]
+    public async Task ReservedSystemTenant_SkipsActivityWritesWithoutWarningOrDaprCalls()
+    {
+        var systemIdentity = new AggregateIdentity("system", "tenants", "global-config");
+
+        await _tracker.TrackCommittedAsync(systemIdentity, 1, 1, FirstActivity);
+
+        _daprClient.ReceivedCalls().ShouldBeEmpty();
+        _state.ShouldBeEmpty();
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -376,14 +457,16 @@ public sealed class DaprStreamActivityTrackerTests
     private DaprStreamActivityTracker CreateTracker()
         => new(_daprClient, Options.Create(new CommandStatusOptions()), NullLogger<DaprStreamActivityTracker>.Instance);
 
-    private void AssertOverview(string scope, long events, long streams)
+    private void AssertOverview(string? targetTenant, long events, long streams)
     {
-        StorageOverview overview = Read<VerifiedStreamStorageScope>(StreamActivityIndexKeys.VerifiedStorageScope(scope))!.Overview;
+        VerifiedStreamStorageScope scopeState = Read<VerifiedStreamStorageScope>(StorageIndexKeys.VerifiedStorageScope(targetTenant))!;
+        StorageIndexScopeValidator.TryValidateStorageScope(scopeState, targetTenant, out string? error).ShouldBeTrue(error);
+        StorageOverview overview = scopeState.Overview;
         overview.TotalEventCount.ShouldBe(events);
         overview.TenantBreakdown.Sum(t => t.EventCount).ShouldBe(events);
         overview.TotalStreamCount.ShouldBe(streams);
-        Read<StorageOverview>($"admin:storage-overview:{scope}")!.TotalEventCount.ShouldBe(events);
-        Read<long?>($"admin:storage-stream-count:{scope}").ShouldBe(streams);
+        Read<StorageOverview>(StorageIndexKeys.StorageOverview(targetTenant))!.TotalEventCount.ShouldBe(events);
+        Read<long?>(StorageIndexKeys.StreamCount(targetTenant)).ShouldBe(streams);
     }
 
     private T? Read<T>(string key)
@@ -422,7 +505,8 @@ public sealed class DaprStreamActivityTrackerTests
         {
             operation.OperationType.ShouldBe(StateOperationType.Upsert);
             if (operation.Key == StreamActivityIndexKeys.VerifiedRecent
-                || operation.Key.StartsWith("admin:stream-activity:v2:watermark:", StringComparison.Ordinal))
+                || operation.Key.StartsWith("admin:stream-activity:v2:watermark:", StringComparison.Ordinal)
+                || operation.Key.StartsWith("admin:storage-activity:v3:", StringComparison.Ordinal))
             {
                 operation.Options!.Concurrency.ShouldBe(ConcurrencyMode.FirstWrite);
                 operation.Options!.Consistency.ShouldBe(ConsistencyMode.Strong);

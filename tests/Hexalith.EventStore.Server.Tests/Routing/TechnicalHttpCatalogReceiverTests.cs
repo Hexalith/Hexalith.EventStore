@@ -193,9 +193,9 @@ public sealed class TechnicalHttpCatalogReceiverTests
         if (scenario is "put" or "missing-surface" or "duplicate-surface" or "agent" or "service")
         {
             (await response.Content.ReadFromJsonAsync<AdminOperationResult>(TestContext.Current.CancellationToken))!.Success.ShouldBeTrue();
-            fixture.State.ByteStoreContains("admin:storage-snapshot-policies:tenant-a").ShouldBeTrue();
-            JsonSerializer.Deserialize<List<SnapshotPolicy>>(fixture.State.ByteStoreValue("admin:storage-snapshot-policies:tenant-a"), JsonSerializerOptions.Web)!
-                .ShouldHaveSingleItem().IntervalEvents.ShouldBe(25);
+            fixture.State.ByteStoreContains(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")).ShouldBeTrue();
+            JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotPolicy>>(fixture.State.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")), JsonSerializerOptions.Web)!
+                .Items.ShouldHaveSingleItem().IntervalEvents.ShouldBe(25);
         }
         else fixture.State.TrySaveByteOperations.ShouldBeEmpty();
         fixture.TenantCommands.ReceivedCalls().Count(call => call.GetMethodInfo().Name == "AddUserToTenantAsync").ShouldBe(scenario == "admin-post" ? 1 : 0);

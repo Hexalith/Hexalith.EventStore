@@ -3,6 +3,7 @@ using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+using Hexalith.EventStore.Contracts.Routing;
 
 namespace Hexalith.EventStore.Admin.UI.Services;
 
@@ -29,7 +30,8 @@ public class AdminStorageApiClient(
             ? "api/v1/admin/storage/overview"
             : $"api/v1/admin/storage/overview?tenantId={Uri.EscapeDataString(tenantId)}";
         try {
-            using HttpResponseMessage response = await client.GetAsync(url, ct).ConfigureAwait(false);
+            using HttpRequestMessage request = CreateReadRequest(url, tenantId);
+            using HttpResponseMessage response = await client.SendAsync(request, ct).ConfigureAwait(false);
             await HandleErrorStatusAsync(response).ConfigureAwait(false);
             StorageOverview? result = await response.Content
                 .ReadFromJsonAsync<StorageOverview>(ct)
@@ -60,7 +62,8 @@ public class AdminStorageApiClient(
         HttpClient client = httpClientFactory.CreateClient("AdminApi");
         string url = BuildHotStreamsUrl(tenantId, count);
         try {
-            using HttpResponseMessage response = await client.GetAsync(url, ct).ConfigureAwait(false);
+            using HttpRequestMessage request = CreateReadRequest(url, tenantId);
+            using HttpResponseMessage response = await client.SendAsync(request, ct).ConfigureAwait(false);
             await HandleErrorStatusAsync(response).ConfigureAwait(false);
             IReadOnlyList<StreamStorageInfo>? result = await response.Content
                 .ReadFromJsonAsync<IReadOnlyList<StreamStorageInfo>>(ct)
@@ -84,6 +87,15 @@ public class AdminStorageApiClient(
         }
 
         return $"api/v1/admin/storage/hot-streams?{string.Join('&', queryParams)}";
+    }
+
+    private static HttpRequestMessage CreateReadRequest(string url, string? tenantId) {
+        HttpRequestMessage request = new(HttpMethod.Get, url);
+        if (string.IsNullOrEmpty(tenantId)) {
+            _ = request.Headers.TryAddWithoutValidation("X-Hexalith-Scope", AdminPlatformScopeCatalog.Namespace);
+        }
+
+        return request;
     }
 
     private static async Task HandleErrorStatusAsync(HttpResponseMessage response) {

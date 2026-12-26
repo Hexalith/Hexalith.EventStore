@@ -144,10 +144,10 @@ body classifications: every bound body has an enforced limit. Future actions mus
 | `POST /api/v1/admin/projections/{tenantId}/{projectionName}/resume` | `AdminOperator` | none | N/A (bodyless) | Operation contract — action is route-only. |
 | `POST /api/v1/admin/projections/{tenantId}/{projectionName}/reset` | `AdminOperator` | nullable `ProjectionResetRequest` JSON | 1 MiB | Story 5.2 ordinary Admin JSON boundary. |
 | `POST /api/v1/admin/projections/{tenantId}/{projectionName}/replay` | `AdminOperator` | `ProjectionReplayRequest` JSON | 1 MiB | Story 5.2 ordinary Admin JSON boundary. |
-| `GET /api/v1/admin/storage/overview` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit tenant is query-bound. |
-| `GET /api/v1/admin/storage/hot-streams` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit tenant and count are query-bound. |
-| `GET /api/v1/admin/storage/snapshot-policies` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit tenant is query-bound. |
-| `GET /api/v1/admin/storage/compaction-jobs` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit tenant is query-bound. |
+| `GET /api/v1/admin/storage/overview` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit canonical tenant is query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read` with no tenant selector. |
+| `GET /api/v1/admin/storage/hot-streams` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit canonical tenant and count are query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read` with no tenant selector. |
+| `GET /api/v1/admin/storage/snapshot-policies` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit canonical tenant is query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read` with no tenant selector. |
+| `GET /api/v1/admin/storage/compaction-jobs` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit canonical tenant is query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read` with no tenant selector. |
 | `POST /api/v1/admin/storage/{tenantId}/compact` | `AdminOperator` | none | N/A (bodyless) | Operation contract — tenant is route-bound and compaction options are query-bound. |
 | `POST /api/v1/admin/storage/{tenantId}/{domain}/{aggregateId}/snapshot` | `AdminOperator` | none | N/A (bodyless) | Operation contract — stream identity is route-bound. |
 | `PUT /api/v1/admin/storage/{tenantId}/{domain}/{aggregateType}/snapshot-policy` | `AdminOperator` | none | N/A (bodyless) | Operation contract — the current PUT policy values are query-bound. |
@@ -209,12 +209,16 @@ governs retained deferred Admin routes across Server, UI, CLI, MCP, and tests:
 
 #### Admin capability destinations
 
-Backup and compaction history require one explicit tenant from the directory or the authenticated
-user’s `eventstore:tenant` grants. The server independently authorizes each read.
-The literal tenant `all` uses `admin:backup-jobs:tenant:all` and `admin:storage-compaction-jobs:tenant:all`.
-If the corresponding tenant index is absent, history returns `503`. The legacy global buckets
-`admin:backup-jobs:all` and `admin:storage-compaction-jobs:all` are never read for this tenant.
-Other tenants retain their existing keys.
+Backup history requires one explicit tenant from the directory or the authenticated user’s
+`eventstore:tenant` grants; literal tenant `all` uses `admin:backup-jobs:tenant:all` and never
+reads `admin:backup-jobs:all`. Storage read endpoints (`overview`, `hot-streams`,
+`snapshot-policies`, `compaction-jobs`) require either one explicit canonical tenant query
+parameter (including literal `all`) or the explicit platform scope header
+`X-Hexalith-Scope: platform:eventstore-admin` with `admin:read` and no tenant selector; unscoped
+or mixed requests return `403`. Every storage index family uses disjoint versioned keys
+(`:global` versus `:tenant:{tenantId}`), and missing or unverified versioned compaction/policy
+indexes return `503` without reading legacy `:all` buckets. See
+`docs/operations/admin-storage-index-isolation-cutover.md`.
 
 Validation and restore require the `tenantId` query parameter alongside the backup ID. Global DAPR history requires
 the `platform:eventstore-admin` scope and `admin:read` permission even when collection is disabled.

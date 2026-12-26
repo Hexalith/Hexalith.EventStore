@@ -4,6 +4,7 @@ using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
+using Hexalith.EventStore.Contracts.Routing;
 
 using Polly.CircuitBreaker;
 using Polly.Timeout;
@@ -38,6 +39,10 @@ public class AdminCompactionApiClient(
             : $"api/v1/admin/storage/compaction-jobs?tenantId={Uri.EscapeDataString(tenantId)}";
         try {
             using HttpRequestMessage request = new(HttpMethod.Get, url);
+            if (string.IsNullOrEmpty(tenantId)) {
+                _ = request.Headers.TryAddWithoutValidation("X-Hexalith-Scope", AdminPlatformScopeCatalog.Namespace);
+            }
+
             using CancellationTokenSource deadline = AdminProblemResponseParser.StartDeadline(client, ct);
             using HttpResponseMessage response = await client
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)

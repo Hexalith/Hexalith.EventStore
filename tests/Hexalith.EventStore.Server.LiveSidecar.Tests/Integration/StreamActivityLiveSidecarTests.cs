@@ -30,6 +30,7 @@ using Hexalith.EventStore.Commands;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Routing;
+using Hexalith.EventStore.Indexes;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
@@ -40,6 +41,7 @@ using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
+using Hexalith.EventStore.Services;
 using Hexalith.EventStore.Testing.Integration;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -253,6 +255,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         DaprStreamQueryService tenantStreamQuery = CreateStreamQueryService(client);
         DaprStreamQueryService platformStreamQuery = CreateStreamQueryService(client, AdminPlatformScopeCatalog.Namespace);
         DaprStorageQueryService storageQuery = CreateStorageQueryService(client);
+        DaprStorageQueryService platformStorageQuery = CreateStorageQueryService(client, AdminPlatformScopeCatalog.Namespace);
         SubmitCommandHandler untracked = CreateSubmission(fixture, tracker: null);
         SubmitCommandHandler tracked = CreateSubmission(fixture, tracker);
         var lower = new AggregateIdentity("TENANT-A", "COUNTER", "activity-case");
@@ -280,7 +283,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         beforeEvictionPage.Items.Count.ShouldBe(2);
         await AssertCommittedStreamAsync(fixture, beforeEvictionPage.Items, lower, 7);
         await AssertCommittedStreamAsync(fixture, beforeEvictionPage.Items, upper, 1);
-        await AssertStorageAsync(storageQuery, ct, (lower, 7), (upper, 1));
+        await AssertStorageAsync(storageQuery, platformStorageQuery, ct, (lower, 7), (upper, 1));
 
         // Fill only the recent-view window so the next observed stream evicts the row at head 7.
         // The three observed actor streams still supply all evidence for the storage totals.
@@ -298,7 +301,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         evicted.Items.Count.ShouldBe(1000);
         evicted.Items.ShouldNotContain(row => row.AggregateId == lower.AggregateId);
         (await GetActor(fixture, lower).GetStreamMetadataAsync()).CurrentSequence.ShouldBe(7);
-        await AssertStorageAsync(storageQuery, ct, (lower, 7), (upper, 1), (newest, 1));
+        await AssertStorageAsync(storageQuery, platformStorageQuery, ct, (lower, 7), (upper, 1), (newest, 1));
 
         CommandStatusRecord atEight = await SubmitAndReadStatusAsync(fixture, tracked, lower, ct);
         atEight.CommittedEventSequence.ShouldBe(8);
@@ -315,7 +318,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         await AssertCommittedStreamAsync(fixture, afterReplay.Items, lower, 8);
         await AssertCommittedStreamAsync(fixture, afterReplay.Items, upper, 1);
         await AssertCommittedStreamAsync(fixture, afterReplay.Items, newest, 1);
-        await AssertStorageAsync(storageQuery, ct, (lower, 8), (upper, 1), (newest, 1));
+        await AssertStorageAsync(storageQuery, platformStorageQuery, ct, (lower, 8), (upper, 1), (newest, 1));
         (await ReadIndexAsync<List<StreamSummary>>(client, LegacyRecentKey, ct)).ShouldBe([legacy]);
     }
 
@@ -331,14 +334,15 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
         DaprStreamActivityTracker tracker = CreateTracker(client);
         DaprStreamQueryService streamQuery = CreateStreamQueryService(client);
         DaprStorageQueryService storageQuery = CreateStorageQueryService(client);
+        DaprStorageQueryService platformStorageQuery = CreateStorageQueryService(client, AdminPlatformScopeCatalog.Namespace);
         SubmitCommandHandler tracked = CreateSubmission(fixture, tracker);
         var stream = new AggregateIdentity("tenant-a", "counter", "rollback-isolation");
 
         CommandStatusRecord first = await SubmitAndReadStatusAsync(fixture, tracked, stream, ct);
         first.CommittedEventSequence.ShouldBe(1);
-        await AssertStorageAsync(storageQuery, ct, (stream, 1));
+        await AssertStorageAsync(storageQuery, platformStorageQuery, ct, (stream, 1));
 
-        // Simulate a legacy writer rollback overwriting compatibility mirrors after verified generation population.
+        // Simulate a legacy writer rollback overwriting legacy colliding keys after versioned generation population.
         var bogusHot = new List<StreamStorageInfo>
         {
             new(stream.TenantId, stream.Domain, "legacy-contaminated", "CounterAggregate", 999, null, false, null),
@@ -355,24 +359,116 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
             new[] { new StreamSummary(stream.TenantId, stream.Domain, "legacy-contaminated", 999, DateTimeOffset.UtcNow, 999, false, StreamStatus.Active) },
             cancellationToken: ct);
 
-        // Verified Admin queries ignore the contaminated mirrors.
+        // Verified Admin queries ignore the contaminated legacy keys.
         PagedResult<StreamSummary> beforeNextAppend = await streamQuery.GetRecentlyActiveStreamsAsync(stream.TenantId, null, 100, ct);
         await AssertCommittedStreamAsync(fixture, beforeNextAppend.Items, stream, 1);
-        await AssertStorageAsync(storageQuery, ct, (stream, 1));
+        await AssertStorageAsync(storageQuery, platformStorageQuery, ct, (stream, 1));
 
-        // Next verified append computes totals from isolated v2 scope + watermark and heals compatibility mirrors.
+        // Next verified append computes totals from isolated v3 scope + watermark and updates versioned v2 companion keys.
         CommandStatusRecord second = await SubmitAndReadStatusAsync(fixture, tracked, stream, ct);
         second.CommittedEventSequence.ShouldBe(2);
 
         PagedResult<StreamSummary> afterNextAppend = await streamQuery.GetRecentlyActiveStreamsAsync(stream.TenantId, null, 100, ct);
         await AssertCommittedStreamAsync(fixture, afterNextAppend.Items, stream, 2);
-        await AssertStorageAsync(storageQuery, ct, (stream, 2));
-        foreach (string scope in new[] { "all", stream.TenantId })
+        await AssertStorageAsync(storageQuery, platformStorageQuery, ct, (stream, 2));
+        foreach (string? targetTenant in new string?[] { null, stream.TenantId })
         {
-            StorageOverview healedMirror = await ReadIndexAsync<StorageOverview>(client, $"admin:storage-overview:{scope}", ct);
-            healedMirror.TotalEventCount.ShouldBe(2);
-            healedMirror.TotalStreamCount.ShouldBe(1);
+            StorageOverview versionedOverview = await ReadIndexAsync<StorageOverview>(client, StorageIndexKeys.StorageOverview(targetTenant), ct);
+            versionedOverview.TotalEventCount.ShouldBe(2);
+            versionedOverview.TotalStreamCount.ShouldBe(1);
         }
+    }
+
+    /// <summary>Verifies Story 5.15 disjoint tenant-all/global persistence, poisoned legacy containment, and real-actor rebuild against live Dapr Redis.</summary>
+    [Fact]
+    public async Task DisjointTenantAllAndGlobalStorageIndexesSurvivePoisonedLegacyAndRebuildAgainstLiveRedis()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var fixture = new DaprTestContainerFixture();
+        await fixture.InitializeAsync();
+        fixture.SetupCounterDomain();
+        DaprClient client = fixture.Services.GetRequiredService<DaprClient>();
+        DaprStreamActivityTracker tracker = CreateTracker(client);
+        var policyRepo = new DaprSnapshotPolicyRepository(
+            client,
+            Options.Create(new CommandStatusOptions { StateStoreName = Store }),
+            NullLogger<DaprSnapshotPolicyRepository>.Instance);
+        DaprStorageQueryService tenantQuery = CreateStorageQueryService(client);
+        DaprStorageQueryService globalQuery = CreateStorageQueryService(client, AdminPlatformScopeCatalog.Namespace);
+        SubmitCommandHandler tracked = CreateSubmission(fixture, tracker);
+
+        // Seed poisoned legacy ":all" buckets in live Redis before versioned writes.
+        var poisonedOverview = new StorageOverview(9999, null, [new TenantStorageInfo("poison", 9999, null, null)], 99);
+        await client.SaveStateAsync(Store, "admin:storage-overview:all", poisonedOverview, cancellationToken: ct);
+        await client.SaveStateAsync(Store, StreamActivityIndexKeys.VerifiedStorageScope("all"),
+            new VerifiedStreamStorageScope(poisonedOverview, [new("poison", "counter", "poison", "CounterAggregate", 9999, null, false, null)]),
+            cancellationToken: ct);
+        await client.SaveStateAsync(Store, "admin:storage-snapshot-policies:all",
+            new List<SnapshotPolicy> { new("poison", "counter", "CounterAggregate", 999, DateTimeOffset.UtcNow) },
+            cancellationToken: ct);
+
+        // Before writes, tenant "all" and global do not read legacy ":all".
+        (await tenantQuery.GetStorageOverviewAsync("all", ct)).IndexStatus.ShouldBe(StorageIndexStatus.MissingWriter);
+        (await globalQuery.GetStorageOverviewAsync(null, ct)).IndexStatus.ShouldBe(StorageIndexStatus.MissingWriter);
+        _ = await Should.ThrowAsync<HttpRequestException>(() => tenantQuery.GetSnapshotPoliciesAsync("all", ct));
+
+        // Commit real events to literal tenant "all" and "tenant-a", plus snapshot policies.
+        var allStream = new AggregateIdentity("ALL", "counter", "all-counter-1");
+        var tenantAStream = new AggregateIdentity("tenant-a", "counter", "a-counter-1");
+        _ = await SubmitAndReadStatusAsync(fixture, tracked, allStream, ct);
+        _ = await SubmitAndReadStatusAsync(fixture, tracked, allStream, ct);
+        _ = await SubmitAndReadStatusAsync(fixture, tracked, tenantAStream, ct);
+        (await policyRepo.SetPolicyAsync(new SnapshotPolicySetRequest("ALL", "counter", "CounterAggregate", 20), ct)).Success.ShouldBeTrue();
+        (await policyRepo.SetPolicyAsync(new SnapshotPolicySetRequest("tenant-a", "counter", "CounterAggregate", 50), ct)).Success.ShouldBeTrue();
+
+        // Scoped and global queries return exact non-double-counted totals from disjoint Redis keys.
+        StorageOverview allOverview = await tenantQuery.GetStorageOverviewAsync("all", ct);
+        allOverview.IndexStatus.ShouldBe(StorageIndexStatus.Populated);
+        allOverview.TotalEventCount.ShouldBe(2);
+        allOverview.TotalStreamCount.ShouldBe(1);
+        allOverview.TenantBreakdown.ShouldHaveSingleItem().TenantId.ShouldBe("all");
+
+        StorageOverview globalOverview = await globalQuery.GetStorageOverviewAsync(null, ct);
+        globalOverview.IndexStatus.ShouldBe(StorageIndexStatus.Populated);
+        globalOverview.TotalEventCount.ShouldBe(3);
+        globalOverview.TotalStreamCount.ShouldBe(2);
+        globalOverview.TenantBreakdown.Select(t => (t.TenantId, t.EventCount)).ShouldBe([("all", 2L), ("tenant-a", 1L)]);
+
+        IReadOnlyList<SnapshotPolicy> allPolicies = await tenantQuery.GetSnapshotPoliciesAsync("all", ct);
+        allPolicies.ShouldHaveSingleItem().IntervalEvents.ShouldBe(20);
+        IReadOnlyList<SnapshotPolicy> globalPolicies = await globalQuery.GetSnapshotPoliciesAsync(null, ct);
+        globalPolicies.Select(p => (p.TenantId, p.IntervalEvents)).ShouldBe([("all", 20), ("tenant-a", 50)]);
+
+        // Delete versioned storage-activity keys in Redis and rebuild from live AggregateActor metadata.
+        await client.DeleteStateAsync(Store, StorageIndexKeys.TenantVerifiedStorageScope("all"), cancellationToken: ct);
+        await client.DeleteStateAsync(Store, StorageIndexKeys.TenantVerifiedStorageScope("tenant-a"), cancellationToken: ct);
+        await client.DeleteStateAsync(Store, StorageIndexKeys.GlobalVerifiedStorageScope, cancellationToken: ct);
+        (await globalQuery.GetStorageOverviewAsync(null, ct)).IndexStatus.ShouldBe(StorageIndexStatus.MissingWriter);
+
+        var rebuilder = new AdminStorageIndexRebuilder(
+            client,
+            Options.Create(new CommandStatusOptions { StateStoreName = Store }),
+            NullLogger<AdminStorageIndexRebuilder>.Instance,
+            fixture.CreateObservedActorProxyFactory(),
+            actorOptions: Options.Create(new EventStoreActorOptions
+            {
+                AggregateActorTypeName = fixture.AggregateActorTypeName,
+            }));
+        StorageIndexRebuildResult rebuildResult = await rebuilder.RebuildAsync(
+            new StorageIndexRebuildRequest(["all", "tenant-a"]), ct);
+        rebuildResult.Completed.ShouldBeTrue();
+
+        StorageOverview rebuiltAll = await tenantQuery.GetStorageOverviewAsync("all", ct);
+        rebuiltAll.TotalEventCount.ShouldBe(2);
+        rebuiltAll.TotalStreamCount.ShouldBe(1);
+
+        StorageOverview rebuiltGlobal = await globalQuery.GetStorageOverviewAsync(null, ct);
+        rebuiltGlobal.TotalEventCount.ShouldBe(3);
+        rebuiltGlobal.TotalStreamCount.ShouldBe(2);
+        rebuiltGlobal.TenantBreakdown.Select(t => (t.TenantId, t.EventCount)).ShouldBe([("all", 2L), ("tenant-a", 1L)]);
+
+        // Legacy poisoned ":all" remains untouched in Redis.
+        (await ReadIndexAsync<StorageOverview>(client, "admin:storage-overview:all", ct)).TotalEventCount.ShouldBe(9999);
     }
 
     /// <summary>Confirms the Redis transaction rejects both conflicting creates and stale updates atomically.</summary>
@@ -450,6 +546,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
 
         DaprStreamQueryService streamQuery = CreateStreamQueryService(daprClient);
         DaprStorageQueryService storageQuery = CreateStorageQueryService(daprClient);
+        DaprStorageQueryService platformStorageQuery = CreateStorageQueryService(daprClient, AdminPlatformScopeCatalog.Namespace);
         PagedResult<StreamSummary> recent = await streamQuery.GetRecentlyActiveStreamsAsync("tenant-a", null, 1000, ct);
         int expectedPerStream = (Warmup + Samples) / streams.Length;
         foreach (AggregateIdentity stream in streams)
@@ -457,7 +554,7 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
             await AssertCommittedStreamAsync(fixture, recent.Items, stream, expectedPerStream);
         }
 
-        await AssertStorageAsync(storageQuery, ct, [.. streams.Select(stream => (stream, (long)expectedPerStream))]);
+        await AssertStorageAsync(storageQuery, platformStorageQuery, ct, [.. streams.Select(stream => (stream, (long)expectedPerStream))]);
     }
 
     private static IAggregateActor GetActor(DaprTestContainerFixture fixture, AggregateIdentity stream)
@@ -494,17 +591,25 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
     }
 
     private static async Task AssertStorageAsync(
-        DaprStorageQueryService storageQuery, CancellationToken ct, params (AggregateIdentity Stream, long Count)[] streams)
+        DaprStorageQueryService storageQuery,
+        DaprStorageQueryService platformStorageQuery,
+        CancellationToken ct,
+        params (AggregateIdentity Stream, long Count)[] streams)
     {
         long totalEvents = streams.Sum(stream => stream.Count);
-        foreach (string? scope in new string?[] { null, streams[0].Stream.TenantId, streams[0].Stream.TenantId.ToUpperInvariant() })
+        foreach ((DaprStorageQueryService service, string? scope) in new (DaprStorageQueryService, string?)[]
         {
-            StorageOverview overview = await storageQuery.GetStorageOverviewAsync(scope, ct);
+            (platformStorageQuery, null),
+            (storageQuery, streams[0].Stream.TenantId),
+            (storageQuery, streams[0].Stream.TenantId.ToUpperInvariant()),
+        })
+        {
+            StorageOverview overview = await service.GetStorageOverviewAsync(scope, ct);
             overview.IndexStatus.ShouldBe(StorageIndexStatus.Populated);
             overview.TotalEventCount.ShouldBe(totalEvents);
             overview.TotalStreamCount.ShouldBe(streams.Length);
             overview.TenantBreakdown.ShouldHaveSingleItem().EventCount.ShouldBe(totalEvents);
-            IReadOnlyList<StreamStorageInfo> hotStreams = await storageQuery.GetHotStreamsAsync(scope, 100, ct);
+            IReadOnlyList<StreamStorageInfo> hotStreams = await service.GetHotStreamsAsync(scope, 100, ct);
             hotStreams.Count.ShouldBe(streams.Length);
             foreach ((AggregateIdentity stream, long count) in streams)
             {
@@ -531,9 +636,16 @@ public sealed class StreamActivityLiveSidecarTests(ITestOutputHelper output)
             NullLogger<DaprStreamQueryService>.Instance);
     }
 
-    private static DaprStorageQueryService CreateStorageQueryService(DaprClient client)
-        => new(client, Options.Create(new AdminServerOptions { StateStoreName = Store }),
+    private static DaprStorageQueryService CreateStorageQueryService(DaprClient client, string? validatedPlatformScope = null)
+    {
+        IAdminAuthContext authContext = Substitute.For<IAdminAuthContext>();
+        _ = authContext.GetValidatedPlatformScope().Returns(validatedPlatformScope);
+        return new DaprStorageQueryService(
+            client,
+            Options.Create(new AdminServerOptions { StateStoreName = Store }),
+            authContext,
             NullLogger<DaprStorageQueryService>.Instance);
+    }
 
     private static async Task<CommandStatusRecord> SubmitAndReadStatusAsync(
         DaprTestContainerFixture fixture, SubmitCommandHandler submit, AggregateIdentity stream, CancellationToken ct)

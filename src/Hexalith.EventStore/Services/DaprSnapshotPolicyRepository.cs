@@ -2,6 +2,7 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 using Dapr.Client;
@@ -28,7 +29,6 @@ public sealed partial class DaprSnapshotPolicyRepository(
     public const int MaxSnapshotPolicyIntervalEvents = 100000;
 
     private const int MaxEtagRetries = 5;
-    private const string PolicyIndexPrefix = "admin:storage-snapshot-policies:";
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
     private readonly string _stateStoreName = commandStatusOptions.Value.StateStoreName;
@@ -47,10 +47,15 @@ public sealed partial class DaprSnapshotPolicyRepository(
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
         try {
-            List<SnapshotPolicy> allBefore = await ReadPoliciesAsync(ScopeKey("all"), ct).ConfigureAwait(false);
-            List<SnapshotPolicy> tenantBefore = await ReadPoliciesAsync(ScopeKey(identity.TenantId), ct).ConfigureAwait(false);
+            string tenantKey = StorageIndexKeys.TenantSnapshotPolicies(identity.TenantId);
+            string globalKey = StorageIndexKeys.GlobalSnapshotPolicies;
+            bool withholdGlobal = await IsGlobalPolicyRebuildIncompleteAsync(ct).ConfigureAwait(false);
+            List<SnapshotPolicy> tenantBefore = await ReadPoliciesAsync(tenantKey, identity.TenantId, ct).ConfigureAwait(false);
+            List<SnapshotPolicy> globalBefore = withholdGlobal
+                ? []
+                : await ReadPoliciesAsync(globalKey, expectedTenantId: null, ct).ConfigureAwait(false);
             SnapshotPolicy? existing = FindExistingPolicy(tenantBefore, identity)
-                ?? FindExistingPolicy(allBefore, identity);
+                ?? FindExistingPolicy(globalBefore, identity);
             DateTimeOffset createdAtUtc = existing?.CreatedAtUtc ?? now;
             var policy = new SnapshotPolicy(
                 identity.TenantId,
@@ -59,20 +64,22 @@ public sealed partial class DaprSnapshotPolicyRepository(
                 request.IntervalEvents,
                 createdAtUtc);
 
-            bool allSaved = await MutateIndexAsync(
-                ScopeKey("all"),
-                TenantPolicies(tenantBefore, identity.TenantId),
-                identity,
-                policies => UpsertPolicy(policies, identity, policy),
-                ct).ConfigureAwait(false);
+            // Persist the authoritative tenant-scoped index first, then update the disjoint global union
+            // unless an incomplete global policy rebuild requires withholding v2:global until rebuild finishes.
             bool tenantSaved = await MutateIndexAsync(
-                ScopeKey(identity.TenantId),
-                TenantPolicies(allBefore, identity.TenantId),
-                identity,
+                tenantKey,
+                identity.TenantId,
+                TenantPolicies(globalBefore, identity.TenantId),
                 policies => UpsertPolicy(policies, identity, policy),
                 ct).ConfigureAwait(false);
+            bool globalSaved = tenantSaved && (withholdGlobal || await MutateIndexAsync(
+                globalKey,
+                expectedTenantId: null,
+                TenantPolicies(tenantBefore, identity.TenantId),
+                policies => UpsertPolicy(policies, identity, policy),
+                ct).ConfigureAwait(false));
 
-            if (allSaved && tenantSaved) {
+            if (tenantSaved && globalSaved) {
                 Invalidate(identity.TenantId, identity.Domain, identity.AggregTypeKey);
                 return new AdminOperationResult(true, operationId, "Snapshot policy saved.", null);
             }
@@ -106,28 +113,35 @@ public sealed partial class DaprSnapshotPolicyRepository(
         string operationId = CreateOperationId("snapshot-policy-delete", identity);
 
         try {
-            List<SnapshotPolicy> allBefore = await ReadPoliciesAsync(ScopeKey("all"), ct).ConfigureAwait(false);
-            List<SnapshotPolicy> tenantBefore = await ReadPoliciesAsync(ScopeKey(identity.TenantId), ct).ConfigureAwait(false);
-            bool existedInAll = ContainsPolicy(allBefore, identity);
+            string tenantKey = StorageIndexKeys.TenantSnapshotPolicies(identity.TenantId);
+            string globalKey = StorageIndexKeys.GlobalSnapshotPolicies;
+            bool withholdGlobal = await IsGlobalPolicyRebuildIncompleteAsync(ct).ConfigureAwait(false);
+            List<SnapshotPolicy> tenantBefore = await ReadPoliciesAsync(tenantKey, identity.TenantId, ct).ConfigureAwait(false);
+            List<SnapshotPolicy> globalBefore = withholdGlobal
+                ? []
+                : await ReadPoliciesAsync(globalKey, expectedTenantId: null, ct).ConfigureAwait(false);
             bool existedInTenant = ContainsPolicy(tenantBefore, identity);
-            if (!existedInAll && !existedInTenant) {
+            bool existedInGlobal = ContainsPolicy(globalBefore, identity);
+            if (!existedInTenant && !existedInGlobal) {
                 return new AdminOperationResult(false, operationId, "Snapshot policy was not found.", "NotFound");
             }
 
-            bool allSaved = await MutateIndexAsync(
-                ScopeKey("all"),
-                TenantPolicies(tenantBefore, identity.TenantId),
-                identity,
-                policies => RemovePolicy(policies, identity),
-                ct).ConfigureAwait(false);
+            // Persist the authoritative tenant-scoped index first, then update the disjoint global union
+            // unless an incomplete global policy rebuild requires withholding v2:global until rebuild finishes.
             bool tenantSaved = await MutateIndexAsync(
-                ScopeKey(identity.TenantId),
-                TenantPolicies(allBefore, identity.TenantId),
-                identity,
+                tenantKey,
+                identity.TenantId,
+                TenantPolicies(globalBefore, identity.TenantId),
                 policies => RemovePolicy(policies, identity),
                 ct).ConfigureAwait(false);
+            bool globalSaved = tenantSaved && (withholdGlobal || await MutateIndexAsync(
+                globalKey,
+                expectedTenantId: null,
+                TenantPolicies(tenantBefore, identity.TenantId),
+                policies => RemovePolicy(policies, identity),
+                ct).ConfigureAwait(false));
 
-            if (allSaved && tenantSaved) {
+            if (tenantSaved && globalSaved) {
                 Invalidate(identity.TenantId, identity.Domain, identity.AggregTypeKey);
                 return new AdminOperationResult(true, operationId, "Snapshot policy deleted.", null);
             }
@@ -167,10 +181,23 @@ public sealed partial class DaprSnapshotPolicyRepository(
         }
 
         try {
-            List<SnapshotPolicy>? policies = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
-                .GetStateAsync<List<SnapshotPolicy>>(_stateStoreName, ScopeKey(identity.TenantId), cancellationToken: cancellationToken), cancellationToken)
+            string tenantKey = StorageIndexKeys.TenantSnapshotPolicies(identity.TenantId);
+            ScopedStorageIndex<SnapshotPolicy>? envelope = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
+                .GetStateAsync<ScopedStorageIndex<SnapshotPolicy>>(_stateStoreName, tenantKey, ConsistencyMode.Strong, cancellationToken: cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
-            int? interval = policies?
+            if (envelope is not null
+                && !StorageIndexScopeValidator.TryValidateSnapshotPolicies(envelope, identity.TenantId, out string? failureReason)) {
+                logger.LogWarning(
+                    "Snapshot policy runtime lookup rejected unverified scope '{IndexKey}': {Reason}; static snapshot options will be used: TenantId={TenantId}, Domain={Domain}, AggregateType={AggregateType}",
+                    tenantKey,
+                    failureReason,
+                    identity.TenantId,
+                    identity.Domain,
+                    identity.AggregTypeKey);
+                return null;
+            }
+
+            int? interval = envelope?.Items
                 .FirstOrDefault(policy => Matches(policy, identity))
                 ?.IntervalEvents;
             _cache[cacheKey] = new CacheEntry(interval, now.Add(CacheTtl));
@@ -213,28 +240,56 @@ public sealed partial class DaprSnapshotPolicyRepository(
             ? null
             : validationResult;
 
-    private async Task<List<SnapshotPolicy>> ReadPoliciesAsync(string key, CancellationToken ct) {
-        List<SnapshotPolicy>? policies = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
-            .GetStateAsync<List<SnapshotPolicy>>(_stateStoreName, key, cancellationToken: ct), ct)
+    private async Task<bool> IsGlobalPolicyRebuildIncompleteAsync(CancellationToken ct) {
+        try {
+            StorageIndexRebuildCheckpoint? checkpoint = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
+                .GetStateAsync<StorageIndexRebuildCheckpoint>(_stateStoreName, StorageIndexKeys.RebuildCheckpoint, ConsistencyMode.Strong, cancellationToken: ct), ct)
+                .ConfigureAwait(false);
+            return checkpoint is { GlobalPoliciesCompleted: false };
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException) {
+            return true;
+        }
+    }
+
+    private async Task<List<SnapshotPolicy>> ReadPoliciesAsync(string key, string? expectedTenantId, CancellationToken ct) {
+        ScopedStorageIndex<SnapshotPolicy>? envelope = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
+            .GetStateAsync<ScopedStorageIndex<SnapshotPolicy>>(_stateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct), ct)
             .ConfigureAwait(false);
-        return policies ?? [];
+        if (envelope is null) {
+            return [];
+        }
+
+        if (!StorageIndexScopeValidator.TryValidateSnapshotPolicies(envelope, expectedTenantId, out string? failureReason)) {
+            throw new InvalidOperationException($"Snapshot policy index '{key}' failed scope verification: {failureReason}");
+        }
+
+        return [.. envelope.Items];
     }
 
     private async Task<bool> MutateIndexAsync(
         string key,
+        string? expectedTenantId,
         IEnumerable<SnapshotPolicy> repairPolicies,
-        PolicyIdentity identity,
         Func<IReadOnlyList<SnapshotPolicy>, List<SnapshotPolicy>> mutate,
         CancellationToken ct) {
         for (int attempt = 0; attempt < MaxEtagRetries; attempt++) {
-            (List<SnapshotPolicy>? existing, string etag) = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
-                .GetStateAndETagAsync<List<SnapshotPolicy>>(_stateStoreName, key, cancellationToken: ct), ct)
+            (ScopedStorageIndex<SnapshotPolicy>? existing, string etag) = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
+                .GetStateAndETagAsync<ScopedStorageIndex<SnapshotPolicy>>(_stateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct), ct)
                 .ConfigureAwait(false);
 
-            List<SnapshotPolicy> normalized = NormalizeAndMerge(existing ?? [], repairPolicies);
+            if (existing is not null
+                && !StorageIndexScopeValidator.TryValidateSnapshotPolicies(existing, expectedTenantId, out string? failureReason)) {
+                throw new InvalidOperationException($"Snapshot policy index '{key}' failed scope verification: {failureReason}");
+            }
+
+            List<SnapshotPolicy> normalized = NormalizeAndMerge(existing?.Items ?? [], repairPolicies);
             List<SnapshotPolicy> updated = Sort(mutate(normalized));
+            ScopedStorageIndex<SnapshotPolicy> envelope = expectedTenantId is null
+                ? ScopedStorageIndex<SnapshotPolicy>.Global(updated)
+                : ScopedStorageIndex<SnapshotPolicy>.ForTenant(expectedTenantId, updated);
             bool saved = await RouteCatalogRemoteExecution.InvokeAsync(() => daprClient
-                .TrySaveStateAsync(_stateStoreName, key, updated, etag, cancellationToken: ct), ct)
+                .TrySaveStateAsync(_stateStoreName, key, envelope, etag, cancellationToken: ct), ct)
                 .ConfigureAwait(false);
             if (saved) {
                 return true;
@@ -294,7 +349,7 @@ public sealed partial class DaprSnapshotPolicyRepository(
         => policies.Any(policy => Matches(policy, identity));
 
     private static IEnumerable<SnapshotPolicy> TenantPolicies(IEnumerable<SnapshotPolicy> policies, string tenantId)
-        => policies.Where(policy => string.Equals(policy.TenantId, tenantId, StringComparison.OrdinalIgnoreCase));
+        => policies.Where(policy => string.Equals(policy.TenantId, tenantId, StringComparison.Ordinal));
 
     private static bool TryValidateSetRequest(
         SnapshotPolicySetRequest? request,
@@ -374,13 +429,14 @@ public sealed partial class DaprSnapshotPolicyRepository(
             return false;
         }
 
-        if (!AggregateTypeRegex().IsMatch(candidateAggregateType)) {
+        if (!TenantCanonicalizer.TryCanonicalize(candidateTenant, out string canonicalTenant)
+            || !AggregateTypeRegex().IsMatch(candidateAggregateType)) {
             validationResult = RejectedValidation(operationId, "Invalid tenant, domain, or aggregate type.");
             return false;
         }
 
         try {
-            var structuralIdentity = new AggregateIdentity(candidateTenant, candidateDomain, candidateAggregateType);
+            var structuralIdentity = new AggregateIdentity(canonicalTenant, candidateDomain, candidateAggregateType);
             identity = new PolicyIdentity(
                 structuralIdentity.TenantId,
                 structuralIdentity.Domain,
@@ -403,8 +459,6 @@ public sealed partial class DaprSnapshotPolicyRepository(
 
     private static string CreateOperationId(string prefix, PolicyIdentity identity)
         => $"{prefix}-{Hash($"{identity.TenantId}|{identity.Domain}|{identity.AggregTypeKey}")}";
-
-    private static string ScopeKey(string scope) => $"{PolicyIndexPrefix}{scope}";
 
     private static string AggregateTypeKey(string aggregateType) {
         string trimmed = aggregateType.Trim();

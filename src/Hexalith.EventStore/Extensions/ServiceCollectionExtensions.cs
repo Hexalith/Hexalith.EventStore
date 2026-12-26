@@ -4,6 +4,7 @@ using System.Threading.RateLimiting;
 
 using FluentValidation;
 
+using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Authentication;
 using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Commands;
@@ -231,6 +232,8 @@ public static class EventStoreServiceCollectionExtensions {
         // The owner activity query reads only the verified window from this producer.
         _ = services.AddSingleton<DaprStreamActivityTracker>();
         _ = services.AddSingleton<IStreamActivityTracker>(sp => sp.GetRequiredService<DaprStreamActivityTracker>());
+        _ = services.AddSingleton<AdminStorageIndexRebuilder>();
+        _ = services.AddSingleton<IAdminStorageIndexRebuilder>(sp => sp.GetRequiredService<AdminStorageIndexRebuilder>());
         _ = services.AddSingleton<AdminOperationalIndexHostedService>();
         _ = services.AddSingleton<INamedProjectionCatalogRefresher>(
             static serviceProvider => serviceProvider.GetRequiredService<AdminOperationalIndexHostedService>());

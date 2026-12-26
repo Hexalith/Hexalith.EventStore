@@ -7408,3 +7408,9 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 [Story 5.8 review follow-up and eight deferred findings](deferred-work-5-8.md)
 
 [Story 7.4 findings](deferred-work-7-4.md)
+
+## Deferred from: Story 5.15 verification (2026-12-26)
+
+- source_plan: `_bmad-output/initiative-eventstore/tickets/epic-tenants-and-administrators-are-protected-by-fail-closed-boundaries/tickets/story-isolate-tenant-and-global-admin-storage-indexes-result.md`
+  summary: Fix 30 pre-existing `markdownlint-cli2` errors across 13 untouched documentation files that block `./scripts/validate-docs.sh` Stage 1.
+  evidence: Running `./scripts/validate-docs.sh` during Story 5.15 verification failed at Stage 1 (`markdownlint-cli2 v0.25.0`) with 30 errors across 13 untouched files (`docs/brownfield/project-overview.md`, `docs/brownfield/source-tree-analysis.md`, `docs/concepts/command-lifecycle.md`, `docs/guides/checkpointed-processes.md`, `docs/guides/deployment-docker-compose.md`, `docs/guides/trusted-effects.md`, `docs/implementation/ext-conv-ai-1-eventstore-authority-handoff.md`, `docs/implementation/ext-protection-1-owner-acceptance.md`, `docs/implementation/story-3-21-kafka-bounded-investigation.md`, `docs/reference/development-route-catalog.md`, `docs/reference/native-source-scanning.md`, `docs/security/workload-binding-authority.md`, and `README.md`) while Story 5.15's 3 touched docs passed with 0 errors. Also observed local `lychee v0.24.2` rejecting `lychee.toml:48` (`include_fragments = true`) at Stage 2.
