@@ -3058,8 +3058,35 @@ public sealed partial class SharedProjectionEpochCoordinator
                 priorGeneration = anchorGeneration.Value;
                 ReadModelEntry<object> anchorValue = await _store.GetAsync<object>(scope.StoreName,
                     scope.PhysicalKey(priorGeneration, mutation.Key), cancellationToken).ConfigureAwait(false);
-                priorDeleted = anchorValue.Value is null;
-                priorDeadline = anchorValue.ExpiresAtUtc;
+                if (priorGeneration == generation
+                    && (anchorValue.Value is not null || mutation.Kind == ReadModelBatchOperationKind.Delete))
+                {
+                    ReadModelEntry<SharedProjectionCopyOnWritePointer> rechecked = await _store
+                        .GetAsync<SharedProjectionCopyOnWritePointer>(scope.StoreName,
+                            scope.CopyOnWritePointerKey(mutation.Key), cancellationToken).ConfigureAwait(false);
+                    if (rechecked.Value is { } concurrent && concurrent.LatestGeneration == generation)
+                    {
+                        priorGeneration = concurrent.PreviousGeneration;
+                        priorDeleted = concurrent.PreviousDeleted;
+                        priorDeadline = concurrent.PreviousExpiresAtUtc;
+                        retiredGeneration = concurrent.RetiredGeneration;
+                    }
+                    else if (rechecked.Value is not null)
+                    {
+                        throw new SharedProjectionReadUnavailableException(
+                            new InvalidOperationException("The inherited copy-on-write value is not provable."));
+                    }
+                    else
+                    {
+                        priorDeleted = anchorValue.Value is null;
+                        priorDeadline = anchorValue.ExpiresAtUtc;
+                    }
+                }
+                else
+                {
+                    priorDeleted = anchorValue.Value is null;
+                    priorDeadline = anchorValue.ExpiresAtUtc;
+                }
             }
 
             var next = new SharedProjectionCopyOnWritePointer(generation,
