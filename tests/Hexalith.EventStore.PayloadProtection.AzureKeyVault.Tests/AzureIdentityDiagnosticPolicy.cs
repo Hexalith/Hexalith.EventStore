@@ -11,6 +11,9 @@ internal static partial class AzureIdentityDiagnosticPolicy
     /// <summary>The exact owner-approved normative policy digest.</summary>
     internal const string Digest = "a0a746aeab4de17c1b1b95cfa37fbf42a119e29af0c7354fe174d09512b389d9";
 
+    /// <summary>Owner-approved recognition of the pinned MSAL request correlation.</summary>
+    internal const string CorrelationSupplementDigest = "4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb";
+
     /// <summary>Classifies complete payloads before considering the narrowly enrolled identifier exception.</summary>
     internal static string Classify(AzureDiagnosticRecord record, IReadOnlyList<string> configuredClientIds, IReadOnlyList<string> prohibitedValues)
     {
@@ -43,24 +46,21 @@ internal static partial class AzureIdentityDiagnosticPolicy
         {
             if (record.Payload.Count != (event24 ? 1 : 2)) return "vendor-schema";
             string[] identityPayload = record.Payload.ToArray();
-            if (event24)
+            if (event24 && identityPayload[0].Contains(" MSAL ", StringComparison.OrdinalIgnoreCase))
             {
-                // MSAL 4.94.0 places the request correlation ID immediately after the UTC timestamp.
-                // Scan the full message first, then exclude only that field from the identity check.
+                // Check the pinned envelope only after scanning every original field above.
                 Match envelope = MsalCorrelationEnvelopePattern().Match(identityPayload[0]);
-                if (envelope.Success && DateTime.TryParseExact(envelope.Groups["utc"].Value, "u",
+                if (!envelope.Success || !DateTime.TryParseExact(envelope.Groups["utc"].Value, "u",
                     System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _))
-                {
-                    Group correlation = envelope.Groups["correlation"];
-                    if (configured.Contains(Guid.Parse(correlation.Value))) return "identifier-channel";
-                    identityPayload[0] = identityPayload[0].Remove(correlation.Index, correlation.Length);
-                }
-                else if (knownPresent && (identityPayload[0].StartsWith("False MSAL ", StringComparison.Ordinal)
-                    || identityPayload[0].StartsWith("True MSAL ", StringComparison.Ordinal)))
-                {
-                    // A client ID in an unrecognized header cannot be attributed to the message body.
                     return "vendor-schema";
-                }
+
+                Group correlation = envelope.Groups["correlation"];
+                Guid requestId = Guid.ParseExact(correlation.Value, "D");
+                if (requestId == Guid.Empty || requestId == selected || configured.Contains(requestId))
+                    return "identifier-channel";
+
+                // Exclude just this occurrence. The platform and body still undergo identity checks.
+                identityPayload[0] = identityPayload[0].Remove(correlation.Index, correlation.Length);
             }
             Guid[] payloadIds = identityPayload.SelectMany(Views).SelectMany(Identifiers).ToArray();
             if (payloadIds.Length != 0 && (!enrolled || payloadIds.Any(identifier => identifier != selected)))
@@ -119,7 +119,7 @@ internal static partial class AzureIdentityDiagnosticPolicy
                 if (record.EventId == 26) event26++;
             }
         }
-        return $"policy={Digest}; permitted-event24={event24}; permitted-event26={event26}; rejected=0";
+        return $"policy={Digest}; correlation-supplement={CorrelationSupplementDigest}; permitted-event24={event24}; permitted-event26={event26}; rejected=0";
     }
 
     /// <summary>Scans byte-equivalent URI/hex forms without folding the protected value's own casing.</summary>
@@ -153,7 +153,7 @@ internal static partial class AzureIdentityDiagnosticPolicy
         return identifiers.Length == 1 && identifiers[0] == selected;
     }
 
-    [GeneratedRegex(@"\AFalse MSAL 4\.94\.0(?:\.0)? [^\[\]\r\n]*\[(?<utc>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}Z) - (?<correlation>[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\AFalse MSAL 4\.94\.0\.0 [^\[\]\r\n]*\[(?<utc>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}Z) - (?<correlation>[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\]", RegexOptions.CultureInvariant)]
     private static partial Regex MsalCorrelationEnvelopePattern();
 
     [GeneratedRegex(@"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])|\{0x[0-9A-Fa-f]{8},0x[0-9A-Fa-f]{4},0x[0-9A-Fa-f]{4},\{(?:0x[0-9A-Fa-f]{2},){7}0x[0-9A-Fa-f]{2}\}\}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]

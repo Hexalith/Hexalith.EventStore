@@ -66,11 +66,11 @@ public sealed class DaprStateStoreBoundaryTests
         var store = new DaprPayloadProtectionStateStore(client);
         store.ConfirmQualification();
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        CancellationToken observed = default;
         async Task<(ReadOnlyMemory<byte>, string)> ReadAsync(CancellationToken token)
         {
-            observed = token;
+            started.TrySetResult(token);
             try { await Task.Delay(Timeout.Infinite, token); }
             finally { stopped.TrySetResult(); }
             return (default, "");
@@ -78,12 +78,23 @@ public sealed class DaprStateStoreBoundaryTests
         client.GetByteStateAndETagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ConsistencyMode?>(),
             Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>())
             .Returns(call => ReadAsync(call.ArgAt<CancellationToken>(4)));
-        using var phase = new PayloadOperationBudget(TimeProvider.System, cleanup.Token, TimeSpan.FromMilliseconds(50));
+        var clock = new LifecycleTestClock();
+        using var phase = new PayloadOperationBudget(clock, cleanup.Token, TimeSpan.FromMilliseconds(50));
         try
         {
-            (await Should.ThrowAsync<PayloadProtectionStateException>(() => PayloadOperationBudget.ReadAsync<WorkHeadV1>(store,
-                PayloadProtectionStateKeys.WorkHead(new('a', 64)), cleanup.Token).AsTask())).Reason.ShouldBe(UnreadableProtectedDataReason.ProviderUnavailable);
+            Task pending = PayloadOperationBudget.ReadAsync<WorkHeadV1>(store,
+                PayloadProtectionStateKeys.WorkHead(new('a', 64)), cleanup.Token).AsTask();
+            CancellationToken observed = await started.Task.WaitAsync(TimeSpan.FromSeconds(1));
+
+            // Startup and scheduling delays must not consume the deadline before the transport is in flight.
+            clock.Advance(TimeSpan.FromMilliseconds(49));
+            observed.IsCancellationRequested.ShouldBeFalse();
+            pending.IsCompleted.ShouldBeFalse();
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+
+            (await Should.ThrowAsync<PayloadProtectionStateException>(() => pending)).Reason.ShouldBe(UnreadableProtectedDataReason.ProviderUnavailable);
             await stopped.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            cleanup.IsCancellationRequested.ShouldBeFalse();
             observed.IsCancellationRequested.ShouldBeTrue();
             await client.Received(1).GetByteStateAndETagAsync("statestore", Arg.Any<string>(), ConsistencyMode.Strong,
                 Arg.Any<IReadOnlyDictionary<string, string>?>(), Arg.Any<CancellationToken>());

@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using Hexalith.EventStore.Authentication;
 using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
@@ -96,7 +97,16 @@ public sealed partial class DaprTestContainerFixture
         var metadata = new OpenIdConnectConfiguration { Issuer = RegistryIssuer };
         metadata.SigningKeys.Add(_registrySigningKey);
         services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
-            options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(metadata));
+        {
+            options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(metadata);
+            JwtBearerAuthenticationContract.Configure(options, new JwtBearerAuthenticationOptions
+            {
+                Authority = RegistryIssuer,
+                Issuer = RegistryIssuer,
+                Audience = "hexalith-eventstore",
+                AllowedAlgorithms = [SecurityAlgorithms.RsaSha256],
+            });
+        });
         services.Configure<TrustedEffectAuthorityOptions>(options =>
             options.Rules = [new(RegistryWorkload, TrustedRegistryCreationPolicy.Purpose, "work", "CreateWorkItem")]);
         services.AddSingleton<ITrustedEffectDelegationVerifier, JwtTrustedEffectDelegationVerifier>();

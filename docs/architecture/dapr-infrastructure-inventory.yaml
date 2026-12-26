@@ -9,7 +9,7 @@ policy: _bmad-output/planning-artifacts/prd.md#84-dapr-infrastructure-boundary
 owner_story: 3-17-dapr-boundary-inventory-and-enforcement
 exception_register: docs/architecture/dapr-infrastructure-exceptions.yaml
 boundary_guide: docs/concepts/dapr-infrastructure-boundary.md
-builds_gitlink: b921aab637a151c3382f2b67dcb95bb10785ba3d
+builds_gitlink: 62ebf2f5dee1d18e635d7d32b521728482bdb7f0
 
 bound_versions:
   dapr_runtime: '1.19.3'
@@ -1124,7 +1124,7 @@ evidence_boundaries:
     - Closed 74-project (64 slnx, 14 release packages) Debug/source and Release/package MSBuild evaluation graph
     - Linked Compile source inputs (Gateway 166 linked files, Server 171 linked PayloadProtection files, ProductionProfileBridge 38 linked files)
     - RestApi.Generators emitted-controller transport surface (IEventStoreGatewayClient only)
-    - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink b921aab637a151c3382f2b67dcb95bb10785ba3d
+    - Static Dapr/non-Dapr package, configuration, credential, and call-site inventory bound to references/Hexalith.Builds gitlink 62ebf2f5dee1d18e635d7d32b521728482bdb7f0
     - Complete 20-actor-type and 5-out-of-band actor-state reader/writer handoff matrix plus AppHost-vs-deploy/dapr/ discrepancies
     - Deterministic Contracts packaging guard (DaprInfrastructureBoundaryTests) with isolated negative and positive AC4 fixtures
   requires_platform_qualification:

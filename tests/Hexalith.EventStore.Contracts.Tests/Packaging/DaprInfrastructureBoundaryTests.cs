@@ -149,7 +149,11 @@ public sealed class DaprInfrastructureBoundaryTests
             allowSyntheticIds: false,
             out _);
 
-        violations.Count(v => v.ReasonCode == "EXCEPTION_PACKAGE_PIN_MISMATCH").ShouldBe(3);
+        DaprBoundaryViolation[] mismatches = violations.Where(v => v.ReasonCode == "EXCEPTION_PACKAGE_PIN_MISMATCH").ToArray();
+        mismatches.Length.ShouldBe(3);
+        mismatches.ShouldContain(v => v.Detail.Contains("Microsoft.AspNetCore.SignalR.StackExchangeRedis==11.0.1", StringComparison.Ordinal));
+        mismatches.ShouldContain(v => v.Detail.Contains("Azure.Core==1.65.1", StringComparison.Ordinal));
+        mismatches.ShouldContain(v => v.Detail.Contains("Azure.Security.KeyVault.Keys==4.11.0", StringComparison.Ordinal));
     }
 
     /// <summary>

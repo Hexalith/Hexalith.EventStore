@@ -1,0 +1,86 @@
+{
+  "Azure.Core": {
+    "version": "1.65.1",
+    "asset": "lib/net10.0/Azure.Core.dll",
+    "assetSHA256": "0f571d7428775cd5d4d7cd54ea03d65767173b2fd4076c61101c525b2717bff2",
+    "archiveSHA256": "429e8bdce82b0db6818b76afce34df03f39b0e9b3ee20fedf46703a07cc6f202",
+    "signatureVerified": true,
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/Azure/azure-sdk-for-net",
+      "commit": "06e7105368d76e76efc53549627e5f6b797c8e30"
+    }
+  },
+  "Azure.Identity": {
+    "version": "1.21.0",
+    "asset": "lib/net10.0/Azure.Identity.dll",
+    "assetSHA256": "31574a3d35ffeb0e25a00ebb317937222fe5283b91af608613f2e3bf0f26c50a",
+    "archiveSHA256": "47712e11f5016aa55617b4330b8943e4ef1fb1f9875bbb5857ae9fcaeee57a0d",
+    "signatureVerified": true,
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/Azure/azure-sdk-for-net",
+      "commit": "f7400e4471111bf7f2154834022786119acbdd77"
+    }
+  },
+  "Azure.Security.KeyVault.Keys": {
+    "version": "4.11.0",
+    "asset": "lib/net10.0/Azure.Security.KeyVault.Keys.dll",
+    "assetSHA256": "fac83a405efd2724a70514bb5959c6a3d41e08c68838fd874909b0cddd8c85e2",
+    "archiveSHA256": "0ad1728a6d534ba2a66adc8512babd5d6cf66a8b855c3401a063e959c67b337e",
+    "signatureVerified": true,
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/Azure/azure-sdk-for-net",
+      "commit": "dc4e478610ecbcf10a7235664a3000d770f9d7d9"
+    }
+  },
+  "Microsoft.Identity.Client": {
+    "version": "4.94.0",
+    "asset": "lib/net10.0/Microsoft.Identity.Client.dll",
+    "assetSHA256": "4eb2bff92676f570c283dcebf0ed40cd155688500b61b95dc34491896c494e96",
+    "archiveSHA256": "9a7848d0805a6c15f80a3d75f0e6b0b8684380b577067374519ff520d7506e75",
+    "signatureVerified": true,
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/AzureAD/microsoft-authentication-library-for-dotnet",
+      "commit": "aa95fe1ff49f4c186926c7633e731dc8806f80fa"
+    }
+  },
+  "Microsoft.Identity.Client.Extensions.Msal": {
+    "version": "4.92.0",
+    "asset": "lib/net8.0/Microsoft.Identity.Client.Extensions.Msal.dll",
+    "assetSHA256": "95d83d4ef5331b7e689b34e06b37df1268f4e4d24cb04817d68bb1ce3aff7229",
+    "archiveSHA256": "71ce6e5153fea30f4e3be9cbcdcf6e3a276ffeee9c64a0d7fd39d7998bf07031",
+    "signatureVerified": true,
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/AzureAD/microsoft-authentication-library-for-dotnet",
+      "commit": "2465fc31fa2b481b68660670e2becfd3fba7c631"
+    }
+  },
+  "Microsoft.IdentityModel.Abstractions": {
+    "version": "8.26.0",
+    "asset": "lib/net10.0/Microsoft.IdentityModel.Abstractions.dll",
+    "assetSHA256": "4f48c49d219558892bc9112655b097d877b67c0890e4749b68e6388968941c52",
+    "archiveSHA256": "515c8f3ba1891f101e0b02fa6ba569c324a49e7f018a37f4bfb1c7fe91f27a55",
+    "signatureVerified": true,
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "commit": "c12c2c787769479031888f48b8101186299741bd"
+    }
+  },
+  "System.ClientModel": {
+    "version": "1.17.1",
+    "asset": "lib/net10.0/System.ClientModel.dll",
+    "assetSHA256": "724c74be6a5c94b6266f53ca0bbb54bec731570bff5fe7977b03e66ce2cac986",
+    "archiveSHA256": "e0ae1f7d9f49de6621f33ab7117b5368f6377c8411b50bfe0bef998a23ec1d1b",
+    "signatureVerified": true,
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/Azure/azure-sdk-for-net",
+      "commit": "05cae762e10937d4d92d99d00fca961a406e0d2f"
+    }
+  }
+}

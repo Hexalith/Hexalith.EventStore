@@ -30,6 +30,7 @@ internal sealed class ActivityOwnerFactory(DaprClient state, Action<IServiceColl
         ["Authentication:JwtBearer:Authority"] = "",
         ["Authentication:JwtBearer:Issuer"] = "activity-issuer",
         ["Authentication:JwtBearer:Audience"] = "hexalith-eventstore",
+        ["Authentication:JwtBearer:AllowedAlgorithms:0"] = SecurityAlgorithms.HmacSha256,
         ["Authentication:JwtBearer:SigningKey"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
         ["Authentication:JwtBearer:RequireHttpsMetadata"] = "false",
     };

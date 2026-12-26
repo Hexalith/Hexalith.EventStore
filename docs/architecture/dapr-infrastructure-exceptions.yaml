@@ -140,6 +140,10 @@ accepted_exceptions:
       request correlation field of the non-PII LogMsalAlways event 24 is
       treated as correlation data. The selected-client-ID rule for events
       24 and 26 and all other diagnostic restrictions remain unchanged.
+      The 4.94.0.0 event 24 supplement for local implementation and offline validation
+      has SHA-256 4d84b1e303e41d97cca80d0259f1a28fb461e6b86a10e8c9269a90ae08e85feb.
+      See _bmad-output/implementation-artifacts/story-8-6-msal-4-94/owner-approval.json.
+      The supplement grants no live authority.
     operations:
       - current-or-exact-version-key-metadata
       - remote-exact-version-rsa-oaep-256-wrap-and-unwrap

@@ -82,7 +82,7 @@ public sealed class AdminActivityReplayTests
         return new("review-oracle", "InvocationOnly",
             new("hexalith.eventstore.postgresql-state-stores.v1:path-c1-unqualified",
                 "state:authoritative-restore;events:rebuild-only;reopenBeforeReplay:false",
-                "1.19.3", "1.19.1", "17.0.1", "17.0.0-preview.1.261120-0454",
+                "1.19.3", "1.19.1", "17.0.2", "17.0.0-preview.1.261120-0454",
                 new Dictionary<string, string> { ["state.postgresql"] = "v1", ["pubsub.kafka"] = "v1" }),
             [
                 new("eventstore", "eventstore", "accesscontrol", "accesscontrol.yaml", "deny", Trust, true, "/alive",

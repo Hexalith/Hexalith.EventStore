@@ -17,6 +17,10 @@ public sealed class AzureIdentityAuthoritySchemaTests
     [InlineData("missing")]
     [InlineData("wrong")]
     [InlineData("case")]
+    [InlineData("missing-supplement")]
+    [InlineData("wrong-supplement")]
+    [InlineData("case-supplement")]
+    [InlineData("duplicate-supplement")]
     [InlineData("unknown-field")]
     [InlineData("duplicate-wrong-first")]
     [InlineData("duplicate-same")]
@@ -37,18 +41,33 @@ public sealed class AzureIdentityAuthoritySchemaTests
             "case" => AzureIdentityDiagnosticPolicy.Digest.ToUpperInvariant(),
             _ => AzureIdentityDiagnosticPolicy.Digest,
         };
+        if (mutation != "missing-supplement") fields["CorrelationSupplementDigest"] = mutation switch
+        {
+            "wrong-supplement" => AzureIdentityDiagnosticPolicy.Digest,
+            "case-supplement" => AzureIdentityDiagnosticPolicy.CorrelationSupplementDigest.ToUpperInvariant(),
+            _ => AzureIdentityDiagnosticPolicy.CorrelationSupplementDigest,
+        };
         if (mutation == "unknown-field") fields["UnexpectedPermission"] = true;
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(fields);
         if (mutation.StartsWith("duplicate-", StringComparison.Ordinal))
         {
-            string name = mutation == "duplicate-owner" ? "Owner" : "DiagnosticPolicyDigest";
-            string value = mutation == "duplicate-wrong-first" ? new string('0', 64) : mutation == "duplicate-owner" ? "schema-only" : AzureIdentityDiagnosticPolicy.Digest;
+            string name = mutation switch
+            {
+                "duplicate-owner" => "Owner",
+                "duplicate-supplement" => "CorrelationSupplementDigest",
+                _ => "DiagnosticPolicyDigest",
+            };
+            string value = mutation == "duplicate-wrong-first" ? new string('0', 64) : (string)fields[name]!;
             string duplicate = JsonSerializer.Serialize(name) + ":" + JsonSerializer.Serialize(value) + ",";
             if (mutation == "duplicate-escaped") duplicate = duplicate.Replace("DiagnosticPolicyDigest", "DiagnosticPolicyDi" + "\\u0067" + "est", StringComparison.Ordinal);
             bytes = Encoding.UTF8.GetBytes("{" + duplicate + Encoding.UTF8.GetString(bytes)[1..]);
         }
         if (mutation == "valid")
-            AzureLiveAuthority.ParsePolicyBoundDocument(bytes).DiagnosticPolicyDigest.ShouldBe(AzureIdentityDiagnosticPolicy.Digest);
+        {
+            AzureLiveAuthority authority = AzureLiveAuthority.ParsePolicyBoundDocument(bytes);
+            authority.DiagnosticPolicyDigest.ShouldBe(AzureIdentityDiagnosticPolicy.Digest);
+            authority.CorrelationSupplementDigest.ShouldBe(AzureIdentityDiagnosticPolicy.CorrelationSupplementDigest);
+        }
         else
             Should.Throw<InvalidOperationException>(() => AzureLiveAuthority.ParsePolicyBoundDocument(bytes));
     }
