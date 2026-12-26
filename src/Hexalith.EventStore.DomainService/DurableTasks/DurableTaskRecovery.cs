@@ -60,7 +60,7 @@ public sealed class DurableTaskRecovery(
             };
             if (await TrySaveAsync(key, entry, next, cancellationToken).ConfigureAwait(false))
             {
-                return new DurableTaskLease(task, workerId, next.Fence);
+                return new DurableTaskLease(task, workerId, next.Fence) { ExpiresAt = next.ExpiresAt };
             }
         }
 

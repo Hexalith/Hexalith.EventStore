@@ -59,6 +59,25 @@ public sealed class DurableTaskStepBindingTests
         await Should.ThrowAsync<ArgumentException>(() => admission.ResolveStepAsync(task.TaskId, " "));
     }
 
+    /// <summary>A retained step binding evaluates the live TimeProvider clock without re-calling ResolveStepAsync.</summary>
+    [Fact]
+    public async Task RetainedStepBindingEvaluatesLiveClockOnAcceptsExecution()
+    {
+        var clock = new ManualTimeProvider(StartedAt);
+        var admission = new DurableTaskAdmission(new InMemoryReadModelStore(), Component, Authority(), clock);
+        var worker = new DurableTaskExecution(admission, clock, Duration, FailureBudget);
+        CommittedDurableTaskAdmission task = (await admission.AdmitAsync(Scope with { IdempotencyKey = "live-clock-binding" }, RequestHash)).Task.ShouldNotBeNull();
+        DurableTaskLease lease = (await worker.TryAcquireAsync(task.TaskId)).ShouldNotBeNull();
+        await Should.ThrowAsync<IOException>(() => worker.RunStepAsync(lease, 1, Unavailable()));
+
+        DurableTaskStepBinding retained = (await admission.ResolveStepAsync(task.TaskId, $"{task.TaskId}/step/1")).ShouldNotBeNull();
+        retained.AcceptsExecution(lease.Fence).ShouldBeTrue();
+
+        // Advance the shared clock to expiry without resolving a fresh binding: the SAME instance must immediately refuse!
+        clock.Advance(Duration);
+        retained.AcceptsExecution(lease.Fence).ShouldBeFalse();
+    }
+
     /// <summary>Runs the delegated binding, failure budget and owner refusal checks through two independently connected stores.</summary>
     internal static async Task VerifyStepBindingsAcrossReplicasAsync(IReadModelStore primary, IReadModelStore replica, string component)
     {
@@ -78,14 +97,22 @@ public sealed class DurableTaskStepBindingTests
         DurableTaskLease stale = (await worker.TryAcquireAsync(task.TaskId)).ShouldNotBeNull();
         await Should.ThrowAsync<IOException>(() => worker.RunStepAsync(stale, 1, unavailable));
         DurableTaskStepBinding pending = (await second.ResolveStepAsync(task.TaskId, firstKey)).ShouldNotBeNull();
-        pending.ShouldBe(new DurableTaskStepBinding(task, 1, firstKey, stale.Fence, DurableTaskStatus.WaitingForDependency, null));
+        pending.ShouldBe(new DurableTaskStepBinding(task, 1, firstKey, stale.Fence, DurableTaskStatus.WaitingForDependency, null)
+        {
+            LeaseExpiresAt = stale.ExpiresAt,
+        });
         pending.Task.Scope.ShouldBe(Scope with { IdempotencyKey = "binding-delegated" });
         pending.Task.RequestSha256.ShouldBe(RequestHash);
         pending.AcceptsExecution(stale.Fence).ShouldBeTrue();
         (await second.ResolveStepAsync(task.TaskId, secondKey)).ShouldBeNull();
 
-        // A takeover advances the fence, so the owner refuses the stale worker's delegated call.
+        // Advancing the clock to lease expiry refuses execution immediately, even before a replacement acquires a new fence.
         clock.Advance(Duration);
+        DurableTaskStepBinding expiredBeforeTakeover = (await second.ResolveStepAsync(task.TaskId, firstKey)).ShouldNotBeNull();
+        expiredBeforeTakeover.AcceptsExecution(stale.Fence).ShouldBeFalse();
+        expiredBeforeTakeover.AcceptsExecution(stale.Fence, clock.GetUtcNow()).ShouldBeFalse();
+
+        // A takeover advances the fence, so the owner refuses the stale worker's delegated call.
         DurableTaskLease lease = (await replacement.TryAcquireAsync(task.TaskId)).ShouldNotBeNull();
         DurableTaskStepBinding current = (await first.ResolveStepAsync(task.TaskId, firstKey)).ShouldNotBeNull();
         current.Status.ShouldBe(DurableTaskStatus.Running);
@@ -169,7 +196,10 @@ public sealed class DurableTaskStepBindingTests
         (await worker.RunStepAsync(historyLease, 2, recording)).ShouldBe("history-receipt-2");
         string olderKey = $"{history.TaskId}/step/1";
         DurableTaskStepBinding older = (await second.ResolveStepAsync(history.TaskId, olderKey)).ShouldNotBeNull();
-        older.ShouldBe(new DurableTaskStepBinding(history, 1, olderKey, historyLease.Fence, DurableTaskStatus.Running, "history-receipt-1"));
+        older.ShouldBe(new DurableTaskStepBinding(history, 1, olderKey, historyLease.Fence, DurableTaskStatus.Running, "history-receipt-1")
+        {
+            LeaseExpiresAt = historyLease.ExpiresAt,
+        });
         older.AcceptsExecution(historyLease.Fence).ShouldBeFalse();
         (await second.ResolveStepAsync(history.TaskId, $"{history.TaskId}/step/2")).ShouldNotBeNull().Receipt.ShouldBe("history-receipt-2");
 

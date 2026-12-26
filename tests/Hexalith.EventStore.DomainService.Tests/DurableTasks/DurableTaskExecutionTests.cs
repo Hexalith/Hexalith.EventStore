@@ -30,6 +30,33 @@ public sealed class DurableTaskExecutionTests
         await RecoverAfterLostReplyAsync(store, store);
     }
 
+    /// <summary>Supplying live UTC start and recovery timestamps keeps leases unexpired against a TimeProvider.System lookup host.</summary>
+    [Fact]
+    public async Task CommitAndRecoverWithLiveClockStayActiveAgainstSystemClockHost()
+    {
+        var store = new InMemoryReadModelStore();
+        DateTimeOffset liveNow = DateTimeOffset.UtcNow;
+        (_, DurableTaskLease initialLease) = await CommitWithLostReplyAsync(store, store, startAt: liveNow);
+        var systemAdmission = new DurableTaskAdmission(store, Component, Authority(), TimeProvider.System);
+        DurableTaskStepBinding initialBinding = (await systemAdmission.ResolveStepAsync(
+            initialLease.Task.TaskId,
+            DurableTaskEffectStep.KeyFor(initialLease.Task.TaskId, 2))).ShouldNotBeNull();
+        initialBinding.AcceptsExecution(initialLease.Fence).ShouldBeTrue();
+
+        (_, DurableTaskLease recoveredLease, _) = await RecoverAfterLostReplyAsync(
+            store,
+            store,
+            verifyPending: async (_, activeLease, _) =>
+            {
+                DurableTaskStepBinding pendingBinding = (await systemAdmission.ResolveStepAsync(
+                    activeLease.Task.TaskId,
+                    DurableTaskEffectStep.KeyFor(activeLease.Task.TaskId, 2))).ShouldNotBeNull();
+                pendingBinding.AcceptsExecution(activeLease.Fence).ShouldBeTrue();
+            },
+            recoverAt: DateTimeOffset.UtcNow);
+        recoveredLease.Fence.ShouldBe(initialLease.Fence + 1);
+    }
+
     /// <summary>An in-flight reply under an expired lease cannot checkpoint after takeover.</summary>
     [Fact]
     public async Task LateOwnerReplyCannotAdvanceTheStaleWorker()
@@ -139,9 +166,12 @@ public sealed class DurableTaskExecutionTests
 
     /// <summary>Persists a checkpoint followed by an owner commit whose reply is lost.</summary>
     internal static async Task<(DurableTaskAdmission Admission, DurableTaskLease Lease)> CommitWithLostReplyAsync(
-        IReadModelStore primary, IReadModelStore replica, Func<DurableTaskAdmission, DurableTaskLease, Task>? verifyOwnerBinding = null)
+        IReadModelStore primary,
+        IReadModelStore replica,
+        Func<DurableTaskAdmission, DurableTaskLease, Task>? verifyOwnerBinding = null,
+        DateTimeOffset? startAt = null)
     {
-        var clock = new ManualTimeProvider(StartedAt);
+        var clock = new ManualTimeProvider(startAt ?? StartedAt);
         var first = new DurableTaskAdmission(primary, Component, Authority(), clock);
         var second = new DurableTaskAdmission(replica, Component, Authority(), clock);
         var worker = new DurableTaskExecution(first, clock, Duration, FailureBudget);
@@ -166,13 +196,20 @@ public sealed class DurableTaskExecutionTests
 
     /// <summary>Recovers the owner commit from the retained provider after replacing the worker and both sidecars.</summary>
     internal static async Task<(DurableTaskAdmission Admission, DurableTaskLease Lease, long StaleFence)> RecoverAfterLostReplyAsync(
-        IReadModelStore primary, IReadModelStore replica, Func<DurableTaskAdmission, DurableTaskLease, long, Task>? verifyPending = null)
+        IReadModelStore primary,
+        IReadModelStore replica,
+        Func<DurableTaskAdmission, DurableTaskLease, long, Task>? verifyPending = null,
+        DateTimeOffset? recoverAt = null)
     {
-        var clock = new ManualTimeProvider(StartedAt + Duration);
+        DurableTaskLease stale = (await primary.GetAsync<DurableTaskLease>(Component, LeaseKey)).Value.ShouldNotBeNull();
+        DateTimeOffset staleStart = stale.ExpiresAt is { } staleExpiry ? staleExpiry - Duration : StartedAt;
+        DateTimeOffset effectiveRecoverAt = recoverAt is { } requested && stale.ExpiresAt is { } exp
+            ? (requested > exp ? requested : exp)
+            : (recoverAt ?? stale.ExpiresAt ?? StartedAt + Duration);
+        var clock = new ManualTimeProvider(effectiveRecoverAt);
         var first = new DurableTaskAdmission(primary, Component, Authority(), clock);
         var second = new DurableTaskAdmission(replica, Component, Authority(), clock);
         var worker = new DurableTaskExecution(second, clock, Duration, FailureBudget);
-        DurableTaskLease stale = (await primary.GetAsync<DurableTaskLease>(Component, LeaseKey)).Value.ShouldNotBeNull();
         CommittedDurableTaskAdmission task = (await second.GetCommittedAsync(Scope, RequestHash)).ShouldNotBeNull();
         task.ShouldBe(stale.Task);
         string ownerKey = OwnerKey(task, 2);
@@ -186,7 +223,7 @@ public sealed class DurableTaskExecutionTests
         unavailableOwner.LookupAsync(Arg.Any<DurableTaskEffectStep>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<(DurableTaskEffectLookup, string?)>(new IOException("Owner is unavailable.")));
 
-        var staleWorker = new DurableTaskExecution(first, new ManualTimeProvider(StartedAt), Duration, FailureBudget);
+        var staleWorker = new DurableTaskExecution(first, new ManualTimeProvider(staleStart), Duration, FailureBudget);
         await Should.ThrowAsync<InvalidOperationException>(() => staleWorker.RunStepAsync(stale, 2, unavailableOwner));
         await unavailableOwner.DidNotReceive().LookupAsync(Arg.Any<DurableTaskEffectStep>(), Arg.Any<CancellationToken>());
         await Should.ThrowAsync<IOException>(() => worker.RunStepAsync(lease, 2, unavailableOwner));

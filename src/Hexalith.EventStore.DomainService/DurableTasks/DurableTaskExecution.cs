@@ -39,7 +39,9 @@ public sealed class DurableTaskExecution(DurableTaskAdmission admission, TimePro
                 Progress = current.Progress with { Status = DurableTaskStatus.Running },
             };
         }, cancellationToken).ConfigureAwait(false);
-        return committed.Owner == owner ? new(task, owner, committed.Fence) : null;
+        return committed.Owner == owner
+            ? new DurableTaskLease(task, owner, committed.Fence) { ExpiresAt = committed.ExpiresAt }
+            : null;
     }
 
     /// <summary>Resolves a scheduled task identifier and acquires its exclusive worker lease.</summary>
@@ -183,6 +185,12 @@ public sealed class DurableTaskExecution(DurableTaskAdmission admission, TimePro
         CancellationToken cancellationToken)
     {
         var step = new DurableTaskEffectStep(lease.Task, number, DurableTaskEffectStep.KeyFor(lease.Task.TaskId, number), lease.Fence);
+        DurableTaskExecutionState beforeLookup = await UpdateOwnedAsync(lease, static current => current, cancellationToken).ConfigureAwait(false);
+        if (beforeLookup.Progress.Checkpoint >= number)
+        {
+            return beforeLookup.Progress.Receipts[number - 1];
+        }
+
         (DurableTaskEffectLookup outcome, string? receipt) = await CallOwnerAsync(
             lease, () => effect.LookupAsync(step, cancellationToken), cancellationToken).ConfigureAwait(false);
         bool executed = false;
@@ -339,7 +347,13 @@ public sealed class DurableTaskExecution(DurableTaskAdmission admission, TimePro
         DurableTaskLease lease,
         Func<DurableTaskExecutionState, DurableTaskExecutionState> update,
         CancellationToken cancellationToken)
-        => _admission.UpdateExecutionAsync(lease.Task, current =>
+    {
+        if (lease.ExpiresAt is { } leaseExpiresAt && leaseExpiresAt <= _time.GetUtcNow())
+        {
+            throw new InvalidOperationException("The Durable Task lease was lost.");
+        }
+
+        return _admission.UpdateExecutionAsync(lease.Task, current =>
         {
             if (current.Owner != lease.Owner || current.Fence != lease.Fence || !DurableTaskExecutionState.IsLeased(current.Progress.Status)
                 || current.ExpiresAt is not { } expiresAt || expiresAt <= _time.GetUtcNow())
@@ -349,4 +363,5 @@ public sealed class DurableTaskExecution(DurableTaskAdmission admission, TimePro
 
             return update(current);
         }, cancellationToken);
+    }
 }

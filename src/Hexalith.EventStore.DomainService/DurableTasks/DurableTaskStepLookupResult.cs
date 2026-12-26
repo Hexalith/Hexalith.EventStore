@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Serialization;
 
 namespace Hexalith.EventStore.DomainService.DurableTasks;
@@ -11,7 +12,7 @@ namespace Hexalith.EventStore.DomainService.DurableTasks;
 /// <param name="StepKey">The canonical owner step key, which the owner uses to deduplicate the effect.</param>
 /// <param name="Status">The committed lifecycle state.</param>
 /// <param name="Receipt">The committed owner receipt identifier for this step, if available.</param>
-/// <param name="AcceptsExecution">Whether the persisted task permits execution of a pending step under the presented fence.</param>
+/// <param name="AcceptsExecution">Whether the persisted task permits execution of a pending step under the presented fence and active lease.</param>
 public sealed record DurableTaskStepLookupResult(
     string TenantId,
     string OriginalActorId,
@@ -21,4 +22,34 @@ public sealed record DurableTaskStepLookupResult(
     string StepKey,
     [property: JsonConverter(typeof(JsonStringEnumConverter<DurableTaskStatus>))] DurableTaskStatus Status,
     string? Receipt,
-    bool AcceptsExecution);
+    bool AcceptsExecution)
+{
+    /// <summary>Gets the bounded private workflow intent persisted atomically with the task admission, when present.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PrivateIntent { get; init; }
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("TenantId = ");
+        builder.Append(TenantId);
+        builder.Append(", OriginalActorId = ");
+        builder.Append(OriginalActorId);
+        builder.Append(", AdmissionOperation = ");
+        builder.Append(AdmissionOperation);
+        builder.Append(", RequestSha256 = ");
+        builder.Append(RequestSha256);
+        builder.Append(", TaskId = ");
+        builder.Append(TaskId);
+        builder.Append(", StepKey = ");
+        builder.Append(StepKey);
+        builder.Append(", Status = ");
+        builder.Append(Status);
+        builder.Append(", Receipt = ");
+        builder.Append(Receipt);
+        builder.Append(", AcceptsExecution = ");
+        builder.Append(AcceptsExecution);
+        builder.Append(", HasPrivateIntent = ");
+        builder.Append(PrivateIntent is not null);
+        return true;
+    }
+}

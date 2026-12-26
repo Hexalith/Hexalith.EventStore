@@ -114,4 +114,16 @@ public interface IAggregateActor : IActor {
     /// <param name="correlationId">Optional correlation id for logs and diagnostics.</param>
     /// <returns>The actor-owned manual snapshot result.</returns>
     Task<ManualSnapshotResult> CreateManualSnapshotAsync(string? correlationId);
+
+    /// <summary>Submits a Durable Task step command fenced by canonical step key, lease expiry, and expected stream version.</summary>
+    /// <param name="request">The step submission request.</param>
+    /// <returns>The authoritative four-state step outcome.</returns>
+    Task<DurableTaskStepActorOutcome> SubmitDurableTaskStepAsync(DurableTaskStepSubmissionRequest request)
+        => Task.FromException<DurableTaskStepActorOutcome>(new NotSupportedException("Durable task step submission is unavailable."));
+
+    /// <summary>Looks up the authoritative four-state outcome of a canonical Durable Task step.</summary>
+    /// <param name="query">The step lookup query.</param>
+    /// <returns>The authoritative four-state step outcome.</returns>
+    Task<DurableTaskStepActorOutcome> LookupDurableTaskStepAsync(DurableTaskStepLookupQuery query)
+        => Task.FromException<DurableTaskStepActorOutcome>(new NotSupportedException("Durable task step lookup is unavailable."));
 }

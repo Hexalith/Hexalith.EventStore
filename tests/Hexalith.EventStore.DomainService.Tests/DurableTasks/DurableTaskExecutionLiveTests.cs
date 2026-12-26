@@ -28,8 +28,11 @@ public sealed class DurableTaskExecutionLiveTests(ITestOutputHelper output)
         var primary = new DaprReadModelStore(first);
         var replica = new DaprReadModelStore(second);
         await DurableTaskPreviousRowFixture.PersistAsync(first, second, output);
-        (DurableTaskAdmission admission, DurableTaskLease lease) = await DurableTaskExecutionTests.CommitWithLostReplyAsync(primary, replica,
-            DurableTaskStepLookupRuntimeClient.IsConfigured ? VerifyBindingBeforeOwnerEffectAsync : null);
+        (DurableTaskAdmission admission, DurableTaskLease lease) = await DurableTaskExecutionTests.CommitWithLostReplyAsync(
+            primary,
+            replica,
+            DurableTaskStepLookupRuntimeClient.IsConfigured ? VerifyBindingBeforeOwnerEffectAsync : null,
+            startAt: DateTimeOffset.UtcNow);
 
         await using var host = await DurableTaskStepLookupFixture.StartAsync(admission, lease.Task.Scope.Operation);
         DurableTaskStepLookupRequest request = DurableTaskStepLookupFixture.RequestFor(lease);
@@ -81,7 +84,10 @@ public sealed class DurableTaskExecutionLiveTests(ITestOutputHelper output)
         var replica = new DaprReadModelStore(second);
         await DurableTaskPreviousRowFixture.RecoverAsync(first, second, output);
         (DurableTaskAdmission admission, DurableTaskLease lease, long staleFence) = await DurableTaskExecutionTests.RecoverAfterLostReplyAsync(
-            primary, replica, VerifyPendingLookupAfterTakeoverAsync);
+            primary,
+            replica,
+            VerifyPendingLookupAfterTakeoverAsync,
+            recoverAt: DateTimeOffset.UtcNow);
         string key = DurableTaskExecutionTests.OwnerKey(lease.Task, 2);
         ReadModelEntry<string> owner = await primary.GetAsync<string>(Component, key);
         owner.Value.ShouldBe("receipt-2");

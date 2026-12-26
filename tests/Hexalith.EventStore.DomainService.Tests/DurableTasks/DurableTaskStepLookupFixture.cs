@@ -99,15 +99,18 @@ internal sealed class DurableTaskStepLookupFixture(WebApplication? app, HttpClie
 
     /// <summary>Looks up the binding and verifies the response preserves the expected original admission.</summary>
     internal async Task<DurableTaskStepLookupResult> ExpectBindingAsync(DurableTaskLease lease, DurableTaskStatus status, string? receipt,
-        bool acceptsExecution)
+        bool acceptsExecution, int number = 2, string? privateIntent = null)
     {
-        DurableTaskStepLookupRequest request = RequestFor(lease);
+        DurableTaskStepLookupRequest request = RequestFor(lease, number);
         using HttpResponseMessage response = await SendAsync(request, lease.Task.Scope.TenantId);
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         response.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
         DurableTaskStepLookupResult binding = (await response.Content.ReadFromJsonAsync<DurableTaskStepLookupResult>()).ShouldNotBeNull();
         binding.ShouldBe(new DurableTaskStepLookupResult(lease.Task.Scope.TenantId, lease.Task.Scope.ActorId, lease.Task.Scope.Operation,
-            lease.Task.RequestSha256, lease.Task.TaskId, request.StepKey, status, receipt, acceptsExecution));
+            lease.Task.RequestSha256, lease.Task.TaskId, request.StepKey, status, receipt, acceptsExecution)
+        {
+            PrivateIntent = privateIntent,
+        });
         return binding;
     }
 

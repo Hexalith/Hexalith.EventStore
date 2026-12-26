@@ -1,8 +1,11 @@
 
 using System.Collections.Concurrent;
+using System.Globalization;
 
+using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Effects;
+using Hexalith.EventStore.DomainService.DurableTasks;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Events;
@@ -31,10 +34,22 @@ public class FakeAggregateActor : IAggregateActor {
     private readonly ConcurrentQueue<CommandEnvelope> _receivedCommands = new();
     private readonly ConcurrentQueue<IdempotencyExecutionContext> _receivedExecutionContexts = new();
     private readonly ConcurrentQueue<string> _receivedHumanAuthorityReceipts = new();
+    private readonly ConcurrentQueue<DurableTaskStepSubmissionRequest> _receivedDurableTaskStepSubmissions = new();
     private readonly ConcurrentDictionary<string, CommandProcessingResult> _processedCausationIds = new();
+    private readonly ConcurrentDictionary<string, DurableTaskStepActorReceipt> _durableTaskStepReceipts = new(StringComparer.Ordinal);
+    private readonly Lock _durableTaskGate = new();
 
     /// <summary>Gets the list of received commands for assertion.</summary>
     public IReadOnlyCollection<CommandEnvelope> ReceivedCommands => [.. _receivedCommands];
+
+    /// <summary>Gets Durable Task step submission requests received by this fake actor.</summary>
+    public IReadOnlyCollection<DurableTaskStepSubmissionRequest> ReceivedDurableTaskStepSubmissions => [.. _receivedDurableTaskStepSubmissions];
+
+    /// <summary>Gets or sets the UTC clock used when enforcing Durable Task lease expiry.</summary>
+    public TimeProvider DurableTaskTimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>Gets or sets an optional handler invoked to compute the Durable Task step outcome after version and lease checks.</summary>
+    public Func<DurableTaskStepSubmissionRequest, DurableTaskStepActorOutcome>? ConfiguredDurableTaskStepHandler { get; set; }
 
     /// <summary>Gets internal execution contexts received through the fenced boundary.</summary>
     public IReadOnlyCollection<IdempotencyExecutionContext> ReceivedExecutionContexts
@@ -188,6 +203,210 @@ public class FakeAggregateActor : IAggregateActor {
             _receivedHumanAuthorityReceipts.Enqueue(request.HumanAuthorityReceipt);
         }
         return ProcessCommandAsync(request.Command, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<DurableTaskStepActorOutcome> LookupDurableTaskStepAsync(DurableTaskStepLookupQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentException.ThrowIfNullOrWhiteSpace(query.TenantId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(query.Domain);
+        ArgumentException.ThrowIfNullOrWhiteSpace(query.AggregateId);
+        AggregateActor.ValidateDurableTaskStepBinding(
+            query.TaskId,
+            query.StepNumber,
+            query.StepKey,
+            query.ExpectedVersion,
+            query.RequestSha256);
+
+        if (!_durableTaskStepReceipts.TryGetValue(query.StepKey, out DurableTaskStepActorReceipt? receipt))
+        {
+            return Task.FromResult(new DurableTaskStepActorOutcome(DurableTaskEffectLookup.Absent));
+        }
+
+        return Task.FromResult(AggregateActor.EvaluateDurableTaskStepReceipt(
+            receipt,
+            query.TenantId,
+            query.Domain,
+            query.AggregateId,
+            query.TaskId,
+            query.StepNumber,
+            query.StepKey,
+            query.ExpectedVersion,
+            query.RequestSha256));
+    }
+
+    /// <inheritdoc/>
+    public Task<DurableTaskStepActorOutcome> SubmitDurableTaskStepAsync(DurableTaskStepSubmissionRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Command);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Fence);
+        AggregateActor.ValidateDurableTaskStepBinding(
+            request.TaskId,
+            request.StepNumber,
+            request.StepKey,
+            request.ExpectedVersion,
+            request.RequestSha256);
+
+        _receivedDurableTaskStepSubmissions.Enqueue(request);
+
+        lock (_durableTaskGate)
+        {
+            if (_durableTaskStepReceipts.TryGetValue(request.StepKey, out DurableTaskStepActorReceipt? existing))
+            {
+                return Task.FromResult(AggregateActor.EvaluateDurableTaskStepReceipt(
+                    existing,
+                    request.Command.TenantId,
+                    request.Command.Domain,
+                    request.Command.AggregateId,
+                    request.TaskId,
+                    request.StepNumber,
+                    request.StepKey,
+                    request.ExpectedVersion,
+                    request.RequestSha256));
+            }
+
+            if (request.LeaseExpiresAt <= DurableTaskTimeProvider.GetUtcNow())
+            {
+                throw new InvalidOperationException("The Durable Task lease has expired.");
+            }
+
+            long currentSequence = ConfiguredEvents.Length == 0 ? 0 : ConfiguredEvents.Max(e => e.SequenceNumber);
+            if (currentSequence != request.ExpectedVersion)
+            {
+                var mismatchReceipt = new DurableTaskStepActorReceipt(
+                    request.Command.TenantId,
+                    request.Command.Domain,
+                    request.Command.AggregateId,
+                    request.TaskId,
+                    request.StepNumber,
+                    request.StepKey,
+                    request.ExpectedVersion,
+                    request.RequestSha256,
+                    DurableTaskEffectLookup.Rejected,
+                    null,
+                    0,
+                    null,
+                    "expected_version_mismatch",
+                    DurableTaskTimeProvider.GetUtcNow())
+                {
+                    Fence = request.Fence,
+                };
+                _durableTaskStepReceipts[request.StepKey] = mismatchReceipt;
+                return Task.FromResult(new DurableTaskStepActorOutcome(
+                    DurableTaskEffectLookup.Rejected,
+                    FailureReason: "expected_version_mismatch"));
+            }
+
+            if (ConfiguredException is not null)
+            {
+                throw ConfiguredException;
+            }
+
+            if (ConfiguredDurableTaskStepHandler is not null)
+            {
+                DurableTaskStepActorOutcome custom = ConfiguredDurableTaskStepHandler(request);
+                if (custom.Outcome != DurableTaskEffectLookup.Absent)
+                {
+                    _durableTaskStepReceipts[request.StepKey] = new DurableTaskStepActorReceipt(
+                        request.Command.TenantId,
+                        request.Command.Domain,
+                        request.Command.AggregateId,
+                        request.TaskId,
+                        request.StepNumber,
+                        request.StepKey,
+                        request.ExpectedVersion,
+                        request.RequestSha256,
+                        custom.Outcome,
+                        custom.CommittedVersion,
+                        custom.EventCount,
+                        custom.Receipt,
+                        custom.FailureReason,
+                        DurableTaskTimeProvider.GetUtcNow())
+                    {
+                        Fence = request.Fence,
+                    };
+                }
+
+                return Task.FromResult(custom);
+            }
+
+            if (ConfiguredResult is { Accepted: false })
+            {
+                string reason = ConfiguredResult.ErrorMessage ?? "domain_rejected";
+                _durableTaskStepReceipts[request.StepKey] = new DurableTaskStepActorReceipt(
+                    request.Command.TenantId,
+                    request.Command.Domain,
+                    request.Command.AggregateId,
+                    request.TaskId,
+                    request.StepNumber,
+                    request.StepKey,
+                    request.ExpectedVersion,
+                    request.RequestSha256,
+                    DurableTaskEffectLookup.Rejected,
+                    null,
+                    0,
+                    null,
+                    reason,
+                    DurableTaskTimeProvider.GetUtcNow())
+                {
+                    Fence = request.Fence,
+                };
+                return Task.FromResult(new DurableTaskStepActorOutcome(
+                    DurableTaskEffectLookup.Rejected,
+                    FailureReason: reason));
+            }
+
+            long newSequence = checked(currentSequence + 1);
+            DateTimeOffset now = DurableTaskTimeProvider.GetUtcNow();
+            var appended = new EventEnvelope(
+                MessageId: UniqueIdHelper.GenerateSortableUniqueStringId(),
+                AggregateId: request.Command.AggregateId,
+                AggregateType: request.Command.Domain,
+                TenantId: request.Command.TenantId,
+                Domain: request.Command.Domain,
+                SequenceNumber: newSequence,
+                GlobalPosition: newSequence,
+                Timestamp: now,
+                CorrelationId: request.Command.CorrelationId,
+                CausationId: !string.IsNullOrWhiteSpace(request.Command.CausationId)
+                    ? request.Command.CausationId
+                    : request.Command.MessageId,
+                UserId: request.Command.UserId,
+                DomainServiceVersion: "1.0.0",
+                EventTypeName: request.Command.CommandType + "Committed",
+                MetadataVersion: 1,
+                SerializationFormat: "json",
+                Payload: request.Command.Payload.ToArray(),
+                Extensions: null);
+            ConfiguredEvents = [.. ConfiguredEvents, appended];
+
+            string receipt = string.Create(CultureInfo.InvariantCulture, $"step-committed:v{newSequence}");
+            _durableTaskStepReceipts[request.StepKey] = new DurableTaskStepActorReceipt(
+                request.Command.TenantId,
+                request.Command.Domain,
+                request.Command.AggregateId,
+                request.TaskId,
+                request.StepNumber,
+                request.StepKey,
+                request.ExpectedVersion,
+                request.RequestSha256,
+                DurableTaskEffectLookup.Committed,
+                newSequence,
+                1,
+                receipt,
+                null,
+                now)
+            {
+                Fence = request.Fence,
+            };
+            return Task.FromResult(new DurableTaskStepActorOutcome(
+                DurableTaskEffectLookup.Committed,
+                newSequence,
+                1,
+                receipt));
+        }
     }
 
     /// <summary>

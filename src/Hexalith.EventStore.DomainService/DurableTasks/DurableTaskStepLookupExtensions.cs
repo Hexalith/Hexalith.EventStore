@@ -83,7 +83,11 @@ public static class DurableTaskStepLookupExtensions
             context.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new DurableTaskStepLookupResult(
                 binding.Task.Scope.TenantId, binding.Task.Scope.ActorId, binding.Task.Scope.Operation, binding.Task.RequestSha256,
-                binding.Task.TaskId, binding.Key, binding.Status, binding.Receipt, binding.AcceptsExecution(request.Fence)));
+                binding.Task.TaskId, binding.Key, binding.Status, binding.Receipt,
+                binding.AcceptsExecution(request.Fence, admission.Time.GetUtcNow()))
+            {
+                PrivateIntent = binding.PrivateIntent,
+            });
         }
     }
 }

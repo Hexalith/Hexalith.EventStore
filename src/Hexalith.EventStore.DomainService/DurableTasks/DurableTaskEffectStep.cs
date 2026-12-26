@@ -15,17 +15,26 @@ public sealed record DurableTaskEffectStep(CommittedDurableTaskAdmission Task, i
     /// <param name="taskId">The task identifier.</param>
     /// <param name="number">The one-based step number.</param>
     /// <returns>The key <c>{taskId}/step/{number}</c>.</returns>
-    internal static string KeyFor(string taskId, int number)
-        => string.Create(CultureInfo.InvariantCulture, $"{taskId}{Separator}{number}");
+    public static string KeyFor(string taskId, int number)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(number);
+        return string.Create(CultureInfo.InvariantCulture, $"{taskId}{Separator}{number}");
+    }
 
     /// <summary>Parses a canonical step key of the given task.</summary>
     /// <param name="taskId">The task identifier the key must name.</param>
     /// <param name="key">The presented step key.</param>
     /// <param name="number">The parsed one-based step number.</param>
     /// <returns>Whether the key is the canonical key of a step of this task.</returns>
-    internal static bool TryParseKey(string taskId, string key, out int number)
+    public static bool TryParseKey(string taskId, string key, out int number)
     {
         number = 0;
+        if (string.IsNullOrWhiteSpace(taskId) || string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
         string prefix = taskId + Separator;
         return key.StartsWith(prefix, StringComparison.Ordinal)
             && int.TryParse(key.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out number)
