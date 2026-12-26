@@ -13,7 +13,7 @@ using Hexalith.EventStore.Server.Tests.Routing;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.Tenants.Contracts.Queries;
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -49,8 +49,8 @@ public partial class QueriesControllerTests
         IDomainQueryHandlerRegistry capabilities = Substitute.For<IDomainQueryHandlerRegistry>();
         IDomainQueryInvoker http = Substitute.For<IDomainQueryInvoker>();
         var router = new HandlerAwareQueryRouter(catalog.Authorities[0], inner, capabilities, http, NullLogger<HandlerAwareQueryRouter>.Instance);
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             SubmitQuery submitted = call.Arg<SubmitQuery>();
             QueryRouterResult result = await router.RouteQueryAsync(submitted, call.Arg<CancellationToken>());
@@ -97,8 +97,8 @@ public partial class QueriesControllerTests
         IDomainQueryHandlerRegistry capabilities = Substitute.For<IDomainQueryHandlerRegistry>();
         IDomainQueryInvoker http = Substitute.For<IDomainQueryInvoker>();
         var router = new HandlerAwareQueryRouter(inner, capabilities, http, NullLogger<HandlerAwareQueryRouter>.Instance);
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             SubmitQuery submitted = call.Arg<SubmitQuery>();
             QueryRouterResult result = await router.RouteQueryAsync(submitted, call.Arg<CancellationToken>());
@@ -129,8 +129,8 @@ public partial class QueriesControllerTests
         http.InvokeAsync(Arg.Any<QueryEnvelope>(), Arg.Any<CancellationToken>())
             .Returns(QueryResult.FromPayload(JsonSerializer.SerializeToElement(new { count = 0 })));
         var router = new HandlerAwareQueryRouter(catalog.Authorities[0], inner, capabilities, http, NullLogger<HandlerAwareQueryRouter>.Instance);
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             SubmitQuery submitted = call.Arg<SubmitQuery>();
             submitted.ProjectionType.ShouldBeNull();
@@ -159,8 +159,8 @@ public partial class QueriesControllerTests
             ["Authentication:BoundStreamRead:PublicKeys:projects"] = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
             ["Authentication:BoundOwnerQuery:AllowedQueries:projects"] = $"tenants:{ResolveTenantOwnerAuthority.QueryType}",
         }).Build();
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult("correlation", JsonSerializer.SerializeToElement(new { }), null, null));
         var controller = CreateController(mediator, catalogAuthority: catalog.Authorities[0], configuration: configuration,
             principal: new ClaimsPrincipal(new ClaimsIdentity([
@@ -169,6 +169,6 @@ public partial class QueriesControllerTests
         controller.Request.Headers[BoundOwnerQueryProof.HeaderName] = BoundOwnerQueryProof.Issue(
             request, "projects", Convert.ToBase64String(key.ExportPkcs8PrivateKey()), DateTimeOffset.UtcNow);
         (await controller.SubmitBoundOwnerAuthorityAsync(request, TestContext.Current.CancellationToken)).ShouldBeOfType<OkObjectResult>();
-        await mediator.Received(1).Send(Arg.Is<SubmitQuery>(submitted => submitted.QueryType == ResolveTenantOwnerAuthority.QueryType && submitted.ProjectionType == null), Arg.Any<CancellationToken>());
+        await mediator.Received(1).SendAsync(Arg.Is<SubmitQuery>(submitted => submitted.QueryType == ResolveTenantOwnerAuthority.QueryType && submitted.ProjectionType == null), Arg.Any<CancellationToken>());
     }
 }

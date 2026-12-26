@@ -15,11 +15,10 @@ using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Pipeline;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Validation;
 using Hexalith.EventStore.ServiceDefaults.Routing;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authentication;
@@ -34,7 +33,7 @@ namespace Hexalith.EventStore.Controllers;
 [JsonCommandBody]
 [Tags("Commands")]
 public class CommandsController(
-    IMediator mediator,
+    IRequestDispatcher requestDispatcher,
     ExtensionMetadataSanitizer extensionSanitizer,
     ILogger<CommandsController> logger,
     IEnumerable<ITrustedCommandExtensionPolicy>? trustedExtensionPolicies = null,
@@ -402,7 +401,7 @@ public class CommandsController(
                     "command", request.AggregateId, SubjectId: platformScope ? userId : null);
         }
 
-        SubmitCommandResult result = await mediator.Send(command, cancellationToken).ConfigureAwait(false);
+        SubmitCommandResult result = await requestDispatcher.SendAsync(command, cancellationToken).ConfigureAwait(false);
 
         // RFC 7231: Location header should be absolute URI
         string statusKey = result.MessageId ?? command.MessageId;

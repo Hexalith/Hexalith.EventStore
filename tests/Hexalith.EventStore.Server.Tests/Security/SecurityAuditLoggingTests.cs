@@ -20,7 +20,7 @@ using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -192,7 +192,7 @@ public class SecurityAuditLoggingTests {
     public async Task ExtensionMetadataSanitizer_OversizedExtensions_LogsSecurityEvent() {
         var logEntries = new List<LogEntry>();
         var controllerLogger = new TestLogger<CommandsController>(logEntries);
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         var sanitizer = new ExtensionMetadataSanitizer(
             Options.Create(new ExtensionMetadataOptions {
                 MaxTotalSizeBytes = 8,
@@ -235,7 +235,7 @@ public class SecurityAuditLoggingTests {
     public async Task ExtensionMetadataSanitizer_RejectionLog_DoesNotContainExtensionContent() {
         var logEntries = new List<LogEntry>();
         var controllerLogger = new TestLogger<CommandsController>(logEntries);
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         var sanitizer = new ExtensionMetadataSanitizer(Options.Create(new ExtensionMetadataOptions()));
 
         var controller = new CommandsController(mediator, sanitizer, controllerLogger) {

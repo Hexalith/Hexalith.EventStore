@@ -1,5 +1,4 @@
 using System.Net;
-using MediatR;
 using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.ServiceDefaults.Routing;
@@ -105,9 +104,9 @@ public class EventStoreServerServiceCollectionExtensionsTests {
         services.AddSingleton(configuration);
         if (concrete is not null) services.AddSingleton(concrete);
         if (alias is not null) services.AddSingleton(alias);
-        if (scanBeforeServer) services.AddMediatR(settings => settings.RegisterServicesFromAssemblyContaining<SubmitCommandHandler>());
+        if (scanBeforeServer) services.AddEventStoreRequestPipeline(pipeline => pipeline.AddRequestHandler<SubmitCommand, SubmitCommandResult, SubmitCommandHandler>());
         services.AddEventStoreServer(configuration);
-        if (!scanBeforeServer) services.AddMediatR(settings => settings.RegisterServicesFromAssemblyContaining<SubmitCommandHandler>());
+        if (!scanBeforeServer) services.AddEventStoreRequestPipeline(pipeline => pipeline.AddRequestHandler<SubmitCommand, SubmitCommandResult, SubmitCommandHandler>());
         services.AddSingleton(Substitute.For<ICommandStatusStore>());
         services.AddSingleton(Substitute.For<ICommandArchiveStore>());
         services.AddSingleton(Substitute.For<ICommandRouter>());

@@ -18,7 +18,7 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Testing.Fakes;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -58,8 +58,8 @@ public sealed class BoundWorkloadCommandStatusTests
         string publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
         IConfiguration configuration = BuildConfiguration(Caller, publicKey, Domain);
         var store = new InMemoryCommandStatusStore();
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             SubmitCommand submitted = call.Arg<SubmitCommand>();
             await store.WriteStatusAsync(
@@ -500,8 +500,8 @@ public sealed class BoundWorkloadCommandStatusTests
         string privateKey = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
         string publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
         IConfiguration configuration = BuildConfiguration(Caller, publicKey, "tenants");
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult(CorrelationId, MessageId));
 
         RouteCatalogEnvelope envelope = new RouteCatalogTestFixture().Envelope;

@@ -15,7 +15,6 @@ using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Server.Queries;
 
-using MediatR;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -41,7 +40,7 @@ public partial class QueriesControllerTests {
     [InlineData("")]
     public async Task Submit_AdditionalTenantHeader_RejectsBeforeAuthorizationOrLookup(string headerTenant)
     {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         IETagService etag = Substitute.For<IETagService>();
         ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
         IRbacValidator rbacValidator = Substitute.For<IRbacValidator>();
@@ -65,7 +64,7 @@ public partial class QueriesControllerTests {
     [InlineData("TEST-TENANT")]
     public async Task Submit_MalformedOrDuplicateGrant_RejectsBeforeAuthorizationOrLookup(string extraGrant)
     {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         IETagService etag = Substitute.For<IETagService>();
         ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
         IRbacValidator rbacValidator = Substitute.For<IRbacValidator>();
@@ -87,8 +86,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_MixedCaseScope_CanonicalizesBeforeAuthorizationAndRateLimitContext()
     {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(CreateProjectionResult());
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(CreateProjectionResult());
         ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
         _ = tenantValidator.ValidateAsync(Arg.Any<ClaimsPrincipal>(), "test-tenant", Arg.Any<CancellationToken>(), "order-1")
             .Returns(TenantValidationResult.AllowedFor("test-tenant"));
@@ -99,7 +98,7 @@ public partial class QueriesControllerTests {
 
         controller.HttpContext.Items["RequestTenantId"].ShouldBe("test-tenant");
         _ = await tenantValidator.Received(1).ValidateAsync(Arg.Any<ClaimsPrincipal>(), "test-tenant", Arg.Any<CancellationToken>(), "order-1");
-        _ = await mediator.Received(1).Send(Arg.Is<SubmitQuery>(query => query.Tenant == "test-tenant"), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Is<SubmitQuery>(query => query.Tenant == "test-tenant"), Arg.Any<CancellationToken>());
     }
 
     /// <summary>
@@ -130,7 +129,7 @@ public partial class QueriesControllerTests {
             });
 
     private static QueriesController CreateController(
-        IMediator mediator,
+        IRequestDispatcher mediator,
         IETagService? eTagService = null,
         ClaimsPrincipal? principal = null,
         ITenantValidator? tenantValidator = null,
@@ -168,8 +167,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_ValidRequest_Returns200WithPayload() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{\"status\":\"shipped\"}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         QueriesController controller = CreateController(mediator);
@@ -190,8 +189,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_CorrelationIdExtractedFromHttpContext() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         QueriesController controller = CreateController(mediator);
@@ -200,7 +199,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
         // Assert — verify mediator received query with correlationId from HttpContext
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.CorrelationId == "corr-1"),
             Arg.Any<CancellationToken>());
     }
@@ -209,8 +208,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_StoresRequestTenantIdInHttpContext() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         QueriesController controller = CreateController(mediator);
@@ -226,8 +225,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_UserIdExtractedFromJwtSubClaim() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -238,7 +237,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
         // Assert
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.UserId == "jwt-user-id"),
             Arg.Any<CancellationToken>());
     }
@@ -247,8 +246,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_GlobalAdministratorPrincipal_SetsSubmitQueryIsGlobalAdminTrue() {
         // Arrange — the IsGlobalAdmin flag is minted here from the JWT, never from client request input.
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var credential = await HumanClaimsFixtures.ValidateShapeAsync("""{"sub":"admin-user","global_admin":true}""");
@@ -260,7 +259,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
         // Assert
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.IsGlobalAdmin),
             Arg.Any<CancellationToken>());
     }
@@ -269,8 +268,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_NonAdministratorPrincipal_SetsSubmitQueryIsGlobalAdminFalse() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -281,7 +280,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
         // Assert
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => !q.IsGlobalAdmin),
             Arg.Any<CancellationToken>());
     }
@@ -295,8 +294,8 @@ public partial class QueriesControllerTests {
         // field), but the remaining dual-principal fields stay unpopulated absent their claims —
         // no new validation failure occurs for a claims-minimal token.
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "plain-user")], "test"));
@@ -304,7 +303,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q =>
                 q.OriginalActorId == "plain-user" &&
                 q.UserId == q.OriginalActorId &&
@@ -319,8 +318,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_ValidActSubject_SetsDelegationIdSeparatelyFromActorAndWorkload() {
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -334,7 +333,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q =>
                 q.OriginalActorId == "end-user-1" &&
                 q.AuthenticatedWorkloadId == "gateway-client" &&
@@ -345,8 +344,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_DualPrincipalToken_ExtractsOriginalActorIdFromSubClaim() {
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "end-user-1")], "test"));
@@ -354,7 +353,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.OriginalActorId == "end-user-1"),
             Arg.Any<CancellationToken>());
     }
@@ -362,8 +361,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_AzpClaimPresent_SetsAuthenticatedWorkloadId() {
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -372,7 +371,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.AuthenticatedWorkloadId == "gateway-client"),
             Arg.Any<CancellationToken>());
     }
@@ -380,8 +379,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_AzpDiffersFromClientId_SetsIsDelegatedTrue() {
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -395,7 +394,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.IsDelegated),
             Arg.Any<CancellationToken>());
     }
@@ -403,8 +402,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_ScopeClaim_SetsSubmitQueryScopes() {
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -413,7 +412,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.Scopes != null && q.Scopes.SequenceEqual(new[] { "orders.read", "orders.write" })),
             Arg.Any<CancellationToken>());
     }
@@ -421,8 +420,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_AudClaims_SetSubmitQueryAudience() {
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
@@ -431,7 +430,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.Audience != null && q.Audience.SequenceEqual(new[] { "eventstore-api" })),
             Arg.Any<CancellationToken>());
     }
@@ -439,7 +438,7 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_MissingSubClaim_ReturnsUnauthorizedAndDoesNotCallMediator() {
         // Arrange
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         var principal = new ClaimsPrincipal(new ClaimsIdentity([], "test"));
         QueriesController controller = CreateController(mediator, principal: principal);
 
@@ -448,15 +447,15 @@ public partial class QueriesControllerTests {
 
         // Assert
         _ = actionResult.ShouldBeOfType<UnauthorizedResult>();
-        _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task Submit_NullPayload_PassesEmptyByteArray() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         QueriesController controller = CreateController(mediator);
@@ -466,7 +465,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(request, null, CancellationToken.None);
 
         // Assert
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.Payload.Length == 0),
             Arg.Any<CancellationToken>());
     }
@@ -475,8 +474,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_WithEntityId_ForwardsEntityIdToSubmitQuery() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         QueriesController controller = CreateController(mediator);
@@ -491,7 +490,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(request, null, CancellationToken.None);
 
         // Assert — EntityId from request forwarded to SubmitQuery
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.EntityId == "entity-42"),
             Arg.Any<CancellationToken>());
     }
@@ -500,8 +499,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_WithNullEntityId_FallsBackToAggregateIdForRouting() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         QueriesController controller = CreateController(mediator);
@@ -510,7 +509,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(CreateTestRequest(), null, CancellationToken.None);
 
         // Assert — aggregate-scoped queries fall back to AggregateId when EntityId is omitted
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.EntityId == "order-1"),
             Arg.Any<CancellationToken>());
     }
@@ -519,8 +518,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_WithPayload_SerializesToUtf8Bytes() {
         // Arrange
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
 
         QueriesController controller = CreateController(mediator);
@@ -531,7 +530,7 @@ public partial class QueriesControllerTests {
         _ = await controller.Submit(request, null, CancellationToken.None);
 
         // Assert — payload bytes should be non-empty
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.Payload.Length > 0),
             Arg.Any<CancellationToken>());
     }
@@ -543,8 +542,8 @@ public partial class QueriesControllerTests {
     [InlineData("persisted,opaque,validator")]
     public async Task Submit_OpaqueProducerETagMatches_RoutesBefore304AndPreservesIndependentMetadata(string producerETag) {
         DateTimeOffset servedAt = new(2026, 10, 25, 8, 30, 0, TimeSpan.FromHours(2));
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(
                 ETag: producerETag,
                 IsStale: true,
@@ -560,7 +559,7 @@ public partial class QueriesControllerTests {
         IActionResult result = await controller.Submit(CreateTestRequest(), $"\"{producerETag}\"", CancellationToken.None);
 
         result.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(StatusCodes.Status304NotModified);
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
         controller.Response.Headers.ETag.ToString().ShouldBe($"\"{producerETag}\"");
         controller.Response.Headers["X-Hexalith-Projection-Version"].ToString().ShouldBe("model-version-42");
@@ -579,8 +578,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_WeakPrefixInsideQuotedOpaqueValidator_AllowsOnlyStrongRevalidation(string prefix, string suffix) {
         string producerETag = prefix + suffix;
         string quotedETag = $"\"{producerETag}\"";
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: producerETag)));
         SubmitQueryRequest request = CreateTestRequest();
         QueriesController controller = CreateController(mediator);
@@ -615,8 +614,8 @@ public partial class QueriesControllerTests {
     [InlineData("policy")]
     public async Task Submit_OpaqueProducerETagWithUnsupportedConditionalShape_Returns200(string kind) {
         const string ProducerETag = "opaque-producer";
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: ProducerETag)));
         QueriesController controller = CreateController(mediator);
         SubmitQueryRequest request = kind switch {
@@ -641,14 +640,14 @@ public partial class QueriesControllerTests {
         };
 
         (await controller.Submit(request, header, CancellationToken.None)).ShouldBeOfType<OkObjectResult>();
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task Submit_TenOpaqueProducerValidatorsWithMatch_Returns304() {
         const string ProducerETag = "opaque-producer";
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: ProducerETag)));
         QueriesController controller = CreateController(mediator);
         string header = string.Join(",", Enumerable.Repeat("\"other\"", 9).Append($"\"{ProducerETag}\""));
@@ -669,8 +668,8 @@ public partial class QueriesControllerTests {
     [InlineData("\"other\" trailing")]
     public async Task Submit_MatchingValidatorBeforeMalformedTail_Returns200(string tail) {
         string validator = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: validator)));
         QueriesController controller = CreateController(mediator);
 
@@ -691,8 +690,8 @@ public partial class QueriesControllerTests {
             "ascii-del" => SelfRoutingETag.Encode("orders", "v1\u007f"),
             _ => throw new ArgumentOutOfRangeException(nameof(caseName), caseName, null),
         };
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: validator)));
         QueriesController controller = CreateController(mediator);
 
@@ -706,8 +705,8 @@ public partial class QueriesControllerTests {
         string otherProjection = GenerateTestETag("counter");
         string header = string.Join(",", new[] { $"\"{validator}\"", $"\"{otherProjection}\"" }
             .Concat(Enumerable.Repeat("\"opaque\"", 9)));
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: validator)));
         QueriesController controller = CreateController(mediator);
 
@@ -725,8 +724,8 @@ public partial class QueriesControllerTests {
             "size" => [new string('x', 4097)],
             _ => ["invalid,warning"],
         };
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: "opaque", WarningCodes: warnings)));
         QueriesController controller = CreateController(mediator);
 
@@ -742,8 +741,8 @@ public partial class QueriesControllerTests {
     [InlineData(QueryResponseProvenance.Unknown)]
     [InlineData((QueryResponseProvenance)99)]
     public async Task Submit_OpaqueValidatorWithoutProjectionProvenance_CannotCreateAuthority(QueryResponseProvenance provenance) {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult("corr-1", JsonSerializer.SerializeToElement(new { }), "orders",
                 new QueryResponseMetadata(ETag: "opaque-producer", ProjectionVersion: "v42", IsStale: false) {
                     Provenance = provenance,
@@ -766,8 +765,8 @@ public partial class QueriesControllerTests {
     [InlineData(" ")]
     public async Task Submit_ProducerETagWithoutProjectionTarget_IsOmitted(string? projectionType) {
         string producerETag = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: producerETag, ProjectionVersion: "v42"))
                 with { ProjectionType = projectionType });
         IETagService eTagService = Substitute.For<IETagService>();
@@ -800,8 +799,8 @@ public partial class QueriesControllerTests {
             _ => " ",
         };
         DateTimeOffset servedAt = DateTimeOffset.Parse("2026-10-25T08:30:00+00:00", System.Globalization.CultureInfo.InvariantCulture);
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(JsonSerializer.SerializeToElement(new { value = 42 }), metadata: new QueryResponseMetadata(
                 ETag: "opaque-producer", ProjectionVersion: version, ServedAt: servedAt)));
         QueriesController controller = CreateController(mediator);
@@ -830,8 +829,8 @@ public partial class QueriesControllerTests {
             "comma" => "model,version-42",
             _ => "model version-42",
         };
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: "opaque-producer", ProjectionVersion: version)));
         QueriesController controller = CreateController(mediator);
 
@@ -844,8 +843,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_IfNoneMatchMatches_Returns304() {
         // Arrange — use self-routing ETag so decode succeeds
         string testETag = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 metadata: new QueryResponseMetadata(ETag: testETag) {
                     Lifecycle = ProjectionLifecycleState.Current,
@@ -865,7 +864,7 @@ public partial class QueriesControllerTests {
         // The bodyless 304 must still carry projection provenance: EventStoreGatewayClient rejects
         // a not-modified response lacking X-Hexalith-Query-Provenance: ProjectionBacked as a 502.
         controller.Response.Headers["X-Hexalith-Query-Provenance"].ToString().ShouldBe("ProjectionBacked");
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
@@ -883,8 +882,8 @@ public partial class QueriesControllerTests {
         SubmitQueryResult revisionOne = CreateProjectionResult(JsonSerializer.SerializeToElement(new { revision = 1 }), metadata: metadata);
         SubmitQueryResult revisionTwo = CreateProjectionResult(JsonSerializer.SerializeToElement(new { revision = 2 }),
             metadata: metadata with { ETag = RevisionTwoTag });
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(revisionOne, revisionOne, revisionTwo);
         IETagService eTagService = Substitute.For<IETagService>();
         SubmitQueryRequest request = CreateTestRequest();
@@ -909,7 +908,7 @@ public partial class QueriesControllerTests {
         changed.Payload.GetProperty("revision").GetInt32().ShouldBe(2);
         changed.Metadata.ShouldNotBeNull().ETag.ShouldBe(RevisionTwoTag);
         controller.Response.Headers.ETag.ToString().ShouldBe($"\"{RevisionTwoTag}\"");
-        _ = await mediator.Received(3).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(3).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         eTagService.ReceivedCalls().ShouldBeEmpty();
     }
 
@@ -933,8 +932,8 @@ public partial class QueriesControllerTests {
         SubmitQueryResult revisionOne = CreateProjectionResult(JsonSerializer.SerializeToElement(new { revision = 1 }), metadata: metadata);
         SubmitQueryResult revisionTwo = CreateProjectionResult(JsonSerializer.SerializeToElement(new { revision = 2 }),
             metadata: metadata with { ProjectionVersion = "revision-2" });
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(_ => {
                 SubmitQueryResult read = serviceTag is null ? revisionOne : revisionTwo;
                 // Advance the projection after selecting the snapshot and before returning it to the controller.
@@ -961,7 +960,7 @@ public partial class QueriesControllerTests {
             IsNotModified = false, ProjectionVersion = "revision-2", WarningCodes = null,
         });
         controller.Response.Headers.ETag.ToString().ShouldBeEmpty();
-        _ = await mediator.Received(2).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(2).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         eTagService.ReceivedCalls().ShouldBeEmpty();
     }
 
@@ -992,8 +991,8 @@ public partial class QueriesControllerTests {
             Provenance = QueryResponseProvenance.ProjectionBacked,
             Lifecycle = ProjectionLifecycleState.Stale,
         };
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(payload, metadata: metadata));
         IETagService eTagService = Substitute.For<IETagService>();
         string serviceTag = GenerateTestETag();
@@ -1021,8 +1020,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_IfNoneMatchMatches_OperationalLifecycleEmitsCanonicalHeader(
         ProjectionLifecycleState lifecycle) {
         string testETag = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 metadata: new QueryResponseMetadata(ETag: testETag, IsStale: false, IsDegraded: false) {
                     Lifecycle = lifecycle,
@@ -1044,8 +1043,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_IfNoneMatchMatchesWithEntityIdentityPayload_Returns304() {
         string testETag = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: testETag)));
         IETagService eTagService = Substitute.For<IETagService>();
         QueriesController controller = CreateController(mediator, eTagService);
@@ -1055,7 +1054,7 @@ public partial class QueriesControllerTests {
 
         actionResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(304);
         controller.Response.Headers["X-Hexalith-Query-Provenance"].ToString().ShouldBe("ProjectionBacked");
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
@@ -1063,8 +1062,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_MatchingProjectionValidatorForHandlerRoute_ExecutesAndSanitizesProjectionEvidence() {
         string matchingETag = GenerateTestETag();
         JsonElement resultPayload = JsonSerializer.SerializeToElement(new { data = 1 });
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult(
                 "corr-1",
                 resultPayload,
@@ -1092,7 +1091,7 @@ public partial class QueriesControllerTests {
 
         OkObjectResult okResult = actionResult.ShouldBeOfType<OkObjectResult>();
         SubmitQueryResponse response = okResult.Value.ShouldBeOfType<SubmitQueryResponse>();
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceive().GetCurrentETagAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),
@@ -1127,8 +1126,8 @@ public partial class QueriesControllerTests {
             .Returns(new ProjectionLifecycleSnapshot(ProjectionLifecyclePhase.Erasing, 2));
         var router = new QueryRouter(invoker, NullLogger<QueryRouter>.Instance, lifecycle);
         var handler = new SubmitQueryHandler(router, NullLogger<SubmitQueryHandler>.Instance);
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(call => handler.Handle(call.Arg<SubmitQuery>(), call.Arg<CancellationToken>()));
         IETagService eTagService = Substitute.For<IETagService>();
         eTagService.GetCurrentETagAsync("orders", "test-tenant", Arg.Any<CancellationToken>()).Returns(matchingETag);
@@ -1148,8 +1147,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_UnrecognizedProvenance_NormalizesToUnknownAndDoesNotFetchETag() {
         JsonElement resultPayload = JsonSerializer.SerializeToElement(new { data = 1 });
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult(
                 "corr-1",
                 resultPayload,
@@ -1181,8 +1180,8 @@ public partial class QueriesControllerTests {
 
     [Fact]
     public async Task Submit_ProjectionBackedOperationalLifecycle_EmitsCanonicalHeader() {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 metadata: new QueryResponseMetadata(IsStale: false, IsDegraded: false) {
                     Lifecycle = ProjectionLifecycleState.Degraded,
@@ -1206,8 +1205,8 @@ public partial class QueriesControllerTests {
     [InlineData((ProjectionLifecycleState)99)]
     public async Task Submit_UnknownOrInvalidLifecycle_NormalizesToUnknownAndOmitsHeader(
         ProjectionLifecycleState lifecycle) {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 metadata: new QueryResponseMetadata(IsStale: false) {
                     Lifecycle = lifecycle,
@@ -1229,8 +1228,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_IfNoneMatchMatchesButNonIdentityPayloadPresent_SkipsConditionalComparisonAndReturns200() {
         string testETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: testETag)));
         IETagService eTagService = Substitute.For<IETagService>();
         QueriesController controller = CreateController(mediator, eTagService);
@@ -1239,7 +1238,7 @@ public partial class QueriesControllerTests {
         IActionResult actionResult = await controller.Submit(request, $"\"{testETag}\"", CancellationToken.None);
 
         _ = actionResult.ShouldBeOfType<OkObjectResult>();
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
@@ -1253,8 +1252,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_IfNoneMatchMatchesButPolicyInputsPresent_SkipsConditionalComparisonAndReturns200(string policy) {
         string testETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: testETag) { Lifecycle = ProjectionLifecycleState.Current }));
         IETagService eTagService = Substitute.For<IETagService>();
         QueriesController controller = CreateController(mediator, eTagService);
@@ -1273,13 +1272,13 @@ public partial class QueriesControllerTests {
 
         SubmitQueryResponse response = actionResult.ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<SubmitQueryResponse>();
         response.Metadata.ShouldNotBeNull().ETag.ShouldBe(testETag);
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
     [Fact]
     public async Task Submit_UnauthorizedTenant_DoesNotReadETagOrInvokeMediator() {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         IETagService eTagService = Substitute.For<IETagService>();
         ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
         _ = tenantValidator.ValidateAsync(Arg.Any<ClaimsPrincipal>(), "test-tenant", Arg.Any<CancellationToken>(), Arg.Any<string?>())
@@ -1296,7 +1295,7 @@ public partial class QueriesControllerTests {
 
         ex.ReasonCode.ShouldBe(AuthorizationFailureReason.TenantDisabled);
         _ = await eTagService.DidNotReceive().GetCurrentETagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
-        _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await rbacValidator.DidNotReceive().ValidateAsync(
             Arg.Any<ClaimsPrincipal>(),
             Arg.Any<string>(),
@@ -1309,7 +1308,7 @@ public partial class QueriesControllerTests {
 
     [Fact]
     public async Task Submit_UnauthorizedRbac_ThrowsWithCorrectReasonCode() {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         IETagService eTagService = Substitute.For<IETagService>();
         ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
         _ = tenantValidator.ValidateAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<string>(), Arg.Any<CancellationToken>(), Arg.Any<string?>())
@@ -1330,7 +1329,7 @@ public partial class QueriesControllerTests {
 
         ex.ReasonCode.ShouldBe(AuthorizationFailureReason.InsufficientPermission);
         controller.Response.Headers.ETag.Count.ShouldBe(0);
-        _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -1339,8 +1338,8 @@ public partial class QueriesControllerTests {
         string clientETag = GenerateTestETag();
         string serverETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: serverETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1365,8 +1364,8 @@ public partial class QueriesControllerTests {
         string matchingETag = GenerateTestETag();
         string otherETag1 = GenerateTestETag();
         string otherETag2 = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: matchingETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1393,8 +1392,8 @@ public partial class QueriesControllerTests {
         string otherOpaqueTag,
         string matchingOpaqueTag)
     {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: matchingOpaqueTag)));
         IETagService eTagService = Substitute.For<IETagService>();
         var logger = new RecordingQueriesLogger();
@@ -1422,8 +1421,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_UnquotedDottedOpaqueValidator_Returns200AndAllowsQuoted304(string opaqueTag)
     {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: opaqueTag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1459,8 +1458,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_QuotedSelfRoutingValidatorWithDottedOpaqueSibling_Returns304()
     {
         string ordersETag = GenerateTestETag("orders");
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: ordersETag)));
         IETagService eTagService = Substitute.For<IETagService>();
         QueriesController controller = CreateController(mediator, eTagService);
@@ -1484,8 +1483,8 @@ public partial class QueriesControllerTests {
         string countersETag = GenerateTestETag("counter");
         string? responseETag = hasProducerETag ? ordersETag : null;
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: responseETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1510,8 +1509,8 @@ public partial class QueriesControllerTests {
         string ordersETag = GenerateTestETag("orders");
         string counterETag = ProjectionQueryETag.Create("counter", "{\"data\":1}"u8).ShouldNotBeNull();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: ordersETag)));
         var logger = new RecordingQueriesLogger();
         QueriesController controller = CreateController(mediator, logger: logger);
@@ -1530,8 +1529,8 @@ public partial class QueriesControllerTests {
         // Arrange
         string serverETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: serverETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1557,8 +1556,8 @@ public partial class QueriesControllerTests {
             .Replace('+', '-').Replace('/', '_').TrimEnd('=');
         string serverETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: serverETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1578,8 +1577,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_NonAsciiProjectionType_UsesAuthoritativeSelectedRouteProjectionType() {
         string projectionType = "données";
         string nonAsciiETag = GenerateTestETag(projectionType);
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(projectionType: projectionType, metadata: new QueryResponseMetadata(ETag: nonAsciiETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1593,7 +1592,7 @@ public partial class QueriesControllerTests {
         StatusCodeResult statusResult = actionResult.ShouldBeOfType<StatusCodeResult>();
         statusResult.StatusCode.ShouldBe(304);
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -1601,8 +1600,8 @@ public partial class QueriesControllerTests {
         // Arrange — W/ prefix causes decode failure → cache miss → full query
         string serverETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, metadata: new QueryResponseMetadata(ETag: serverETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1617,7 +1616,7 @@ public partial class QueriesControllerTests {
         controller.Response.Headers.ETag.ToString().ShouldBe($"\"{serverETag}\"");
         // Verify no W/ prefix in response ETag
         controller.Response.Headers.ETag.ToString().ShouldNotStartWith("W/");
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
@@ -1625,8 +1624,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_ConditionalETagMatchPerformance_P99UnderFiveMilliseconds() {
         // Exercise the conditional endpoint with a routed representation and a matching validator.
         string testETag = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: testETag)));
         IETagService eTagService = Substitute.For<IETagService>();
         QueriesController controller = CreateController(mediator, eTagService);
@@ -1661,8 +1660,8 @@ public partial class QueriesControllerTests {
         // Arrange — SubmitQueryResult has ProjectionType="order-list"
         string orderListETag = GenerateTestETag("order-list");
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload, "order-list", new QueryResponseMetadata(ETag: orderListETag)));
         IETagService eTagService = Substitute.For<IETagService>();
 
@@ -1679,8 +1678,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_RequestPagingWithoutProducerMetadata_DoesNotCreatePagingEvidence() {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
         QueriesController controller = CreateController(mediator);
         SubmitQueryRequest request = CreateTestRequest() with {
@@ -1694,7 +1693,7 @@ public partial class QueriesControllerTests {
         _ = response.Metadata.ShouldNotBeNull();
         response.Metadata.Paging.ShouldBeNull();
         response.Metadata.IsStale.ShouldBeNull();
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.Paging == null),
             Arg.Any<CancellationToken>());
     }
@@ -1702,8 +1701,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_CursorOnlyPaging_ForwardsPagingToQueryPipeline() {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
         QueriesController controller = CreateController(mediator);
         SubmitQueryRequest request = CreateTestRequest() with {
@@ -1712,7 +1711,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(request, null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q =>
                 q.Paging != null &&
                 q.Paging.PageSize == 25 &&
@@ -1723,8 +1722,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_WhitespaceCursorWithOffset_ForwardsOffsetWithoutCursor() {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
         QueriesController controller = CreateController(mediator);
         SubmitQueryRequest request = CreateTestRequest() with {
@@ -1733,7 +1732,7 @@ public partial class QueriesControllerTests {
 
         _ = await controller.Submit(request, null, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q =>
                 q.Paging != null &&
                 q.Paging.PageSize == 25 &&
@@ -1760,8 +1759,8 @@ public partial class QueriesControllerTests {
         {
             Provenance = QueryResponseProvenance.ProjectionBacked,
         };
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult("corr-1", resultPayload, "orders", producerMetadata));
         IETagService eTagService = Substitute.For<IETagService>();
         _ = eTagService.GetCurrentETagAsync("orders", "test-tenant", Arg.Any<CancellationToken>())
@@ -1799,8 +1798,8 @@ public partial class QueriesControllerTests {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
         var producerMetadata = new QueryResponseMetadata(
             Paging: new QueryPagingMetadata(PageSize: 25, Offset: 50, NextCursor: "producer-next", TotalCount: 250, HasMore: false));
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult("corr-1", resultPayload, Metadata: producerMetadata));
         QueriesController controller = CreateController(mediator);
         SubmitQueryRequest request = CreateTestRequest() with {
@@ -1823,8 +1822,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_FreshnessPolicyWithUnknownFreshness_FailsClosed() {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(resultPayload));
         QueriesController controller = CreateController(mediator);
         SubmitQueryRequest request = CreateTestRequest() with {
@@ -1842,8 +1841,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_FreshnessPolicyWithStaleMetadata_FailsClosed() {
         string producerETag = GenerateTestETag();
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 resultPayload,
                 metadata: new QueryResponseMetadata(ETag: producerETag, IsStale: true)));
@@ -1865,8 +1864,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_MaxStalenessWithOldProducerServedAt_FailsClosed() {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 resultPayload,
                 metadata: new QueryResponseMetadata(
@@ -1887,8 +1886,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_MaxStalenessWithRecentProducerServedAt_ReturnsResponse() {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 resultPayload,
                 metadata: new QueryResponseMetadata(
@@ -1912,8 +1911,8 @@ public partial class QueriesControllerTests {
         // A caller-supplied MaxStaleness large enough to underflow DateTimeOffset when subtracted from
         // the served-at timestamp must not throw; the freshness age is compared as a bounded TimeSpan.
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 resultPayload,
                 metadata: new QueryResponseMetadata(
@@ -1935,8 +1934,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_FreshnessPolicyWithFreshMetadata_ReturnsResponse() {
         JsonElement resultPayload = JsonDocument.Parse("{\"data\":1}").RootElement;
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 resultPayload,
                 metadata: new QueryResponseMetadata(IsStale: false)));
@@ -1957,8 +1956,8 @@ public partial class QueriesControllerTests {
     [InlineData(QueryResponseProvenance.HandlerComputed)]
     [InlineData(QueryResponseProvenance.Unknown)]
     public async Task Submit_RequireFreshWithoutProjectionProvenance_RejectsApparentFreshness(QueryResponseProvenance provenance) {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult("corr-1", JsonSerializer.SerializeToElement(new { count = 1 }), Metadata:
                 new QueryResponseMetadata(IsStale: false, ProjectionVersion: "v1") {
                     Provenance = provenance,
@@ -1979,8 +1978,8 @@ public partial class QueriesControllerTests {
 
     [Fact]
     public async Task Submit_FreshnessPolicyWithCurrentLifecycle_IgnoresContradictoryLegacyStale() {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 metadata: new QueryResponseMetadata(IsStale: true) {
                     Lifecycle = ProjectionLifecycleState.Current,
@@ -2001,8 +2000,8 @@ public partial class QueriesControllerTests {
 
     [Fact]
     public async Task Submit_FreshnessPolicyWithRebuildingLifecycle_FailsDespiteLegacyCurrent() {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 metadata: new QueryResponseMetadata(IsStale: false) {
                     Lifecycle = ProjectionLifecycleState.Rebuilding,
@@ -2022,8 +2021,8 @@ public partial class QueriesControllerTests {
     [Fact]
     public async Task Submit_EmptyPagingObject_AllowsConditionalETagMatch() {
         string testETag = GenerateTestETag();
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: testETag)));
         IETagService eTagService = Substitute.For<IETagService>();
         QueriesController controller = CreateController(mediator, eTagService);
@@ -2036,7 +2035,7 @@ public partial class QueriesControllerTests {
 
         // An empty paging object allows revalidation after the mediator returns.
         actionResult.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(304);
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
@@ -2055,8 +2054,8 @@ public partial class QueriesControllerTests {
             _ => new QueryPagingMetadata(PageSize: QueryPolicyLimits.DefaultPageSize),
         };
         JsonElement payload = JsonSerializer.SerializeToElement(new { items = new[] { "item-1", "item-2" } });
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 payload,
                 metadata: new QueryResponseMetadata(
@@ -2093,7 +2092,7 @@ public partial class QueriesControllerTests {
         controller.Response.Headers["X-Hexalith-Projection-Version"].ToString().ShouldBe("model-v42");
         controller.Response.Headers["X-Hexalith-Served-At"].ToString().ShouldBe(servedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
         controller.Response.Headers["X-Hexalith-Warning-Codes"].ToString().ShouldBe(QueryWarningCodes.DegradedSearch);
-        _ = await mediator.Received(1).Send(Arg.Is<SubmitQuery>(q => q.Paging == null), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Is<SubmitQuery>(q => q.Paging == null), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
@@ -2103,8 +2102,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_NoProducerPagingMetadataWithoutRequestPaging_StillReturns304(bool includeEmptyRequestPaging) {
         string producerETag = GenerateTestETag();
         DateTimeOffset servedAt = new(2026, 12, 13, 8, 30, 0, TimeSpan.Zero);
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 metadata: new QueryResponseMetadata(
                     ETag: producerETag,
@@ -2130,7 +2129,7 @@ public partial class QueriesControllerTests {
         controller.Response.Headers["X-Hexalith-Projection-Version"].ToString().ShouldBe("model-v42");
         controller.Response.Headers["X-Hexalith-Served-At"].ToString().ShouldBe(servedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
         controller.Response.Headers["X-Hexalith-Warning-Codes"].ToString().ShouldBe(QueryWarningCodes.DegradedSearch);
-        _ = await mediator.Received(1).Send(Arg.Is<SubmitQuery>(q => q.Paging == null), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Is<SubmitQuery>(q => q.Paging == null), Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
     }
 
@@ -2138,8 +2137,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_ExplicitRequestPagingWithProducerPagingMetadata_Returns200AndPreservesETagAndPaging() {
         string producerETag = GenerateTestETag();
         var producerPaging = new QueryPagingMetadata(PageSize: 10, Offset: 20, NextCursor: "next-30", TotalCount: 99, HasMore: true);
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 JsonSerializer.SerializeToElement(new { count = 10 }),
                 metadata: new QueryResponseMetadata(ETag: producerETag, Paging: producerPaging) {
@@ -2160,7 +2159,7 @@ public partial class QueriesControllerTests {
         metadata.IsNotModified.ShouldBe(false);
         metadata.Paging.ShouldBe(producerPaging);
         controller.Response.Headers.ETag.ToString().ShouldBe($"\"{producerETag}\"");
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(q => q.Paging != null && q.Paging.PageSize == 10 && q.Paging.Offset == 20),
             Arg.Any<CancellationToken>());
         _ = await eTagService.DidNotReceiveWithAnyArgs().GetCurrentETagAsync(default!, default!, default);
@@ -2170,8 +2169,8 @@ public partial class QueriesControllerTests {
     public async Task Submit_InvalidProducerETag_LogsSafeDiagnosticWithoutRawValidator() {
         const string SecretToken = "secret-weak-validator";
         const string RawInvalidValidator = $"W/\"{SecretToken}\"";
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: RawInvalidValidator)));
         var logger = new RecordingQueriesLogger();
         QueriesController controller = CreateController(mediator, logger: logger);
@@ -2193,8 +2192,8 @@ public partial class QueriesControllerTests {
     [InlineData(null)]
     [InlineData("strong-tag-1")]
     public async Task Submit_NullOrValidProducerETag_DoesNotLogInvalidProducerETagOmitted(string? producerETag) {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: producerETag)));
         var logger = new RecordingQueriesLogger();
         QueriesController controller = CreateController(mediator, logger: logger);
@@ -2207,8 +2206,8 @@ public partial class QueriesControllerTests {
 
     [Fact]
     public async Task Submit_WildcardIfNoneMatch_LogsConditionalETagWildcardSkipped() {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(metadata: new QueryResponseMetadata(ETag: "strong-tag-1")));
         var logger = new RecordingQueriesLogger();
         QueriesController controller = CreateController(mediator, logger: logger);
@@ -2241,8 +2240,8 @@ public partial class QueriesControllerTests {
     {
         string producerETag = GenerateTestETag("party");
         JsonElement resultPayload = JsonSerializer.SerializeToElement(new { partyId = "party-1", active = true });
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 payload: resultPayload,
                 projectionType: "party",
@@ -2298,7 +2297,7 @@ public partial class QueriesControllerTests {
         metadata.IsNotModified.ShouldBe(false);
         metadata.Provenance.ShouldBe(QueryResponseProvenance.ProjectionBacked);
         metadata.ProjectionVersion.ShouldBe("v3");
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitQuery>(query => query.IdentityAdmissionProof == "identity-proof-1"),
             Arg.Any<CancellationToken>());
     }
@@ -2314,8 +2313,8 @@ public partial class QueriesControllerTests {
     {
         string producerETag = GenerateTestETag("orders");
         JsonElement resultPayload = JsonSerializer.SerializeToElement(new { orderId = "order-1", status = "open" });
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(CreateProjectionResult(
                 payload: resultPayload,
                 projectionType: "orders",

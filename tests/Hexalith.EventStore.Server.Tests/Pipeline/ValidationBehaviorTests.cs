@@ -4,7 +4,7 @@ using FluentValidation.Results;
 
 using Hexalith.EventStore.Pipeline;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;

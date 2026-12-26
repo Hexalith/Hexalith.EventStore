@@ -2,7 +2,7 @@ using Hexalith.EventStore.Client.Tests.Projections;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 namespace Hexalith.EventStore.Server.Tests.Routing;
 

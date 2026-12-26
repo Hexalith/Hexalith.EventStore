@@ -13,7 +13,7 @@ using Hexalith.EventStore.Server.Tests.Routing;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Testing.Fakes;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -29,7 +29,7 @@ public class ReplayControllerTests {
     private readonly InMemoryCommandArchiveStore _archiveStore = new();
     private readonly InMemoryCommandStatusStore _statusStore = new();
     private readonly InMemoryCommandCorrelationIndex _correlationIndex = new();
-    private readonly IMediator _mediator = Substitute.For<IMediator>();
+    private readonly IRequestDispatcher _mediator = Substitute.For<IRequestDispatcher>();
 
     /// <summary>A failed archive cannot bypass the managed creation guard on replay.</summary>
     [Theory]
@@ -86,7 +86,7 @@ public class ReplayControllerTests {
         {
             result.ShouldBeOfType<AcceptedResult>();
             after.State.LastLease.ShouldBe(before.State.LastLease + 1);
-            await _mediator.Received(1).Send(Arg.Is<SubmitCommand>(command =>
+            await _mediator.Received(1).SendAsync(Arg.Is<SubmitCommand>(command =>
                 command.Tenant == "system" && command.AggregateId == target), ct);
             return;
         }
@@ -193,7 +193,7 @@ public class ReplayControllerTests {
         string correlationId = Guid.NewGuid().ToString();
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.Rejected);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
 
         ReplayController controller = CreateController();
@@ -228,7 +228,7 @@ public class ReplayControllerTests {
                 ["TRACE-ID"] = "trace-2",
             });
         SubmitCommand? submitted = null;
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => {
                 submitted = callInfo.Arg<SubmitCommand>();
                 return new SubmitCommandResult(submitted.CorrelationId);
@@ -251,7 +251,7 @@ public class ReplayControllerTests {
         const string originalCorrelationId = "01ORIGINALCORRELATION000001";
         await SeedMessagePrimaryCommand("tenant-a", originalMessageId, originalCorrelationId, CommandStatus.Rejected);
         SubmitCommand? submitted = null;
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => {
                 submitted = callInfo.Arg<SubmitCommand>();
                 return new SubmitCommandResult(submitted.CorrelationId, MessageId: submitted.MessageId);
@@ -280,7 +280,7 @@ public class ReplayControllerTests {
         const string originalMessageId = "01ORIGINALMESSAGE00000000002";
         const string originalCorrelationId = "01ORIGINALCORRELATION000002";
         await SeedMessagePrimaryCommand("tenant-a", originalMessageId, originalCorrelationId, CommandStatus.Rejected);
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new SubmitCommandResult(
                 callInfo.Arg<SubmitCommand>().CorrelationId,
                 MessageId: callInfo.Arg<SubmitCommand>().MessageId));
@@ -309,7 +309,7 @@ public class ReplayControllerTests {
         problem.Type.ShouldBe(ProblemTypeUris.CommandCorrelationAmbiguous);
         problem.Detail.ShouldContain("MessageId");
         problem.Detail.ShouldNotContain("01MESSAGE000000000000000011");
-        _ = await _mediator.DidNotReceive().Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await _mediator.DidNotReceive().SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -346,7 +346,7 @@ public class ReplayControllerTests {
         const string correlationId = "01JZ6Q5D7XK2S9R8M4N3P2Q1T0";
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.Rejected);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
 
         ReplayController controller = CreateController();
@@ -361,7 +361,7 @@ public class ReplayControllerTests {
         response.PreviousStatus.ShouldBe("Rejected");
         response.OriginalCorrelationId.ShouldBe(correlationId);
 
-        _ = await _mediator.Received(1).Send(
+        _ = await _mediator.Received(1).SendAsync(
             Arg.Is<SubmitCommand>(c => c.Tenant == "tenant-a" && c.CorrelationId != correlationId),
             Arg.Any<CancellationToken>());
     }
@@ -390,7 +390,7 @@ public class ReplayControllerTests {
         string correlationId = Guid.NewGuid().ToString();
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.PublishFailed);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult(correlationId));
 
         ReplayController controller = CreateController();
@@ -451,7 +451,7 @@ public class ReplayControllerTests {
         _ = capturedActivity.ShouldNotBeNull();
         capturedActivity.Status.ShouldBe(ActivityStatusCode.Error);
         capturedActivity.StatusDescription.ShouldBe("Conflict");
-        _ = await _mediator.DidNotReceive().Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await _mediator.DidNotReceive().SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -461,7 +461,7 @@ public class ReplayControllerTests {
         string correlationId = Guid.NewGuid().ToString();
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.PublishFailed, retryable: false);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
 
         ReplayController controller = CreateController();
@@ -475,7 +475,7 @@ public class ReplayControllerTests {
         response.IsReplay.ShouldBeTrue();
         response.PreviousStatus.ShouldBe("PublishFailed");
         response.OriginalCorrelationId.ShouldBe(correlationId);
-        _ = await _mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await _mediator.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -485,7 +485,7 @@ public class ReplayControllerTests {
         string correlationId = Guid.NewGuid().ToString();
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.PublishFailed, retryable: null);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
 
         ReplayController controller = CreateController();
@@ -499,7 +499,7 @@ public class ReplayControllerTests {
         response.IsReplay.ShouldBeTrue();
         response.PreviousStatus.ShouldBe("PublishFailed");
         response.OriginalCorrelationId.ShouldBe(correlationId);
-        _ = await _mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await _mediator.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -508,7 +508,7 @@ public class ReplayControllerTests {
         string correlationId = Guid.NewGuid().ToString();
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.TimedOut);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult(correlationId));
 
         ReplayController controller = CreateController();
@@ -664,7 +664,7 @@ public class ReplayControllerTests {
         string correlationId = Guid.NewGuid().ToString();
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.Rejected);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult(correlationId));
 
         ReplayController controller = CreateController();
@@ -673,7 +673,7 @@ public class ReplayControllerTests {
         _ = await controller.Replay(correlationId, CancellationToken.None);
 
         // Assert - mediator.Send was called (handler resets status)
-        _ = await _mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await _mediator.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -682,7 +682,7 @@ public class ReplayControllerTests {
         string correlationId = Guid.NewGuid().ToString();
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.Rejected);
 
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult(correlationId));
 
         ReplayController controller = CreateController();
@@ -691,7 +691,7 @@ public class ReplayControllerTests {
         _ = await controller.Replay(correlationId, CancellationToken.None);
 
         // Assert — replay generates a new correlation ID, so just verify Send was called with correct tenant
-        _ = await _mediator.Received(1).Send(
+        _ = await _mediator.Received(1).SendAsync(
             Arg.Is<SubmitCommand>(c => c.Tenant == "tenant-a"),
             Arg.Any<CancellationToken>());
     }
@@ -703,7 +703,7 @@ public class ReplayControllerTests {
         await SeedArchivedCommand("tenant-a", correlationId, CommandStatus.Rejected);
 
         SubmitCommand? capturedCommand = null;
-        _ = _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        _ = _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => {
                 capturedCommand = callInfo.Arg<SubmitCommand>();
                 return new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId);

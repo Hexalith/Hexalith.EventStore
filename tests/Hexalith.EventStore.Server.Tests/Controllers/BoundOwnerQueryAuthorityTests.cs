@@ -12,7 +12,7 @@ using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -105,8 +105,8 @@ public sealed class BoundOwnerQueryAuthorityTests
         };
         var request = new BoundOwnerQueryRequest(new("tenant-a", "folders", "folder-1", "OwnerRead", Payload: JsonSerializer.SerializeToElement(new { })), "actor-1")
             { OriginatingQuery = original, OriginatingAssertion = assertion };
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(new SubmitQueryResult("correlation", JsonSerializer.SerializeToElement(new { }), null, null));
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(new SubmitQueryResult("correlation", JsonSerializer.SerializeToElement(new { }), null, null));
         var controller = new QueriesController(mediator, Substitute.For<IETagService>(), new ClaimsTenantValidator(), new ClaimsRbacValidator(),
             NullLogger<QueriesController>.Instance, configuration: builder.Configuration,
             assertionValidator: app.Services.GetRequiredService<WorkloadAssertionValidator>(),
@@ -118,9 +118,9 @@ public sealed class BoundOwnerQueryAuthorityTests
         if (fault is "valid" or "nondelegated" or "transitive")
         {
             result.ShouldBeOfType<OkObjectResult>();
-            await mediator.Received(1).Send(Arg.Is<SubmitQuery>(query => query.CallerAuthority != null && query.CallerAuthority.Origin == "delegated-owner-query"
+            await mediator.Received(1).SendAsync(Arg.Is<SubmitQuery>(query => query.CallerAuthority != null && query.CallerAuthority.Origin == "delegated-owner-query"
                 && query.CallerAuthority.Roles.Count == 0 && query.CallerAuthority.Permissions.SequenceEqual(new[] { "read_metadata" })), Arg.Any<CancellationToken>());
-            SubmitQuery submitted = (SubmitQuery)mediator.ReceivedCalls().Single(call => call.GetMethodInfo().Name == "Send").GetArguments()[0]!;
+            SubmitQuery submitted = (SubmitQuery)mediator.ReceivedCalls().Single(call => call.GetMethodInfo().Name == nameof(IRequestDispatcher.SendAsync)).GetArguments()[0]!;
             submitted.AuthenticatedWorkloadId.ShouldBe("projects"); submitted.Audience.ShouldBe(["custom-owner-gateway"]);
             submitted.IsDelegated.ShouldBeTrue();
             submitted.DelegationId.ShouldBeNull(); submitted.Scopes.ShouldBeNull();
@@ -170,7 +170,7 @@ public sealed class BoundOwnerQueryAuthorityTests
         else
         {
             result.ShouldBeOfType<ForbidResult>();
-            await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+            await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         }
     }
 }

@@ -42,7 +42,7 @@ public class LoggingBehaviorIntegrationTests : IClassFixture<LoggingBehaviorInte
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
 
         var pipelineLogs = _factory.LogProvider.GetEntries()
-            .Where(e => e.Message.Contains("MediatR pipeline"))
+            .Where(e => e.Message.Contains("Request pipeline"))
             .ToList();
 
         pipelineLogs.ShouldContain(e => e.Message.Contains("pipeline entry") && e.Level == LogLevel.Information);
@@ -77,12 +77,12 @@ public class LoggingBehaviorIntegrationTests : IClassFixture<LoggingBehaviorInte
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
 
         var pipelineLogs = _factory.LogProvider.GetEntries()
-            .Where(e => e.Message.Contains("MediatR pipeline"))
+            .Where(e => e.Message.Contains("Request pipeline"))
             .ToList();
 
         // LoggingBehavior should NOT have executed because ValidateModelFilter
-        // catches validation errors before MediatR pipeline runs
-        pipelineLogs.ShouldBeEmpty("HTTP-level validation should prevent MediatR pipeline execution");
+        // catches validation errors before request pipeline runs
+        pipelineLogs.ShouldBeEmpty("HTTP-level validation should prevent request pipeline execution");
     }
 
     [Fact]
@@ -104,9 +104,9 @@ public class LoggingBehaviorIntegrationTests : IClassFixture<LoggingBehaviorInte
         // Assert - LoggingBehavior entry should appear before handler log
         var allLogs = _factory.LogProvider.GetEntries().ToList();
 
-        int loggingEntryIndex = allLogs.FindIndex(e => e.Message.Contains("MediatR pipeline entry"));
+        int loggingEntryIndex = allLogs.FindIndex(e => e.Message.Contains("Request pipeline entry"));
         int handlerIndex = allLogs.FindIndex(e => e.Message.Contains("Command received:"));
-        int loggingExitIndex = allLogs.FindIndex(e => e.Message.Contains("MediatR pipeline exit"));
+        int loggingExitIndex = allLogs.FindIndex(e => e.Message.Contains("Request pipeline exit"));
 
         loggingEntryIndex.ShouldBeGreaterThanOrEqualTo(0, "LoggingBehavior entry log should exist");
         handlerIndex.ShouldBeGreaterThanOrEqualTo(0, "Handler log should exist");

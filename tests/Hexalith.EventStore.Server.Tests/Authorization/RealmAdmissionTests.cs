@@ -20,7 +20,7 @@ using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -99,7 +99,7 @@ public sealed class RealmAdmissionTests
     public async Task DisabledOrProductionGatewayRejectsMarkedCreateBeforeDispatch(string? clause, string environment)
     {
         var policy = Policy(clause, environment);
-        var mediator = Substitute.For<IMediator>();
+        var mediator = Substitute.For<IRequestDispatcher>();
         using var services = new ServiceCollection().AddSingleton(policy).AddSingleton(_actors).BuildServiceProvider();
         var controller = new CommandsController(mediator, new ExtensionMetadataSanitizer(Options.Create(new ExtensionMetadataOptions())),
             NullLogger<CommandsController>.Instance, catalogAuthority: Substitute.For<IRouteCatalogAuthority>())

@@ -1,8 +1,6 @@
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Queries;
 
-using MediatR;
-
 using Microsoft.Extensions.Logging;
 
 namespace Hexalith.EventStore.Server.Pipeline;

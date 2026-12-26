@@ -43,7 +43,7 @@ Server-side implementation: DAPR actor infrastructure, command routing, event pe
 | [Configuration](Hexalith.EventStore.Server/Hexalith.EventStore.Server.Configuration.md) | Server configuration options | `SnapshotOptions`, `EventPublisherOptions`, `EventDrainOptions` |
 | [DomainServices](Hexalith.EventStore.Server/Hexalith.EventStore.Server.DomainServices.md) | Domain service resolution and invocation | `DomainServiceResolver`, `DaprDomainServiceInvoker` |
 | [Events](Hexalith.EventStore.Server/Hexalith.EventStore.Server.Events.md) | Event persistence, publishing, and snapshots | `EventPersister`, `EventPublisher`, `SnapshotManager`, `EventStreamReader` |
-| [Pipeline](Hexalith.EventStore.Server/Hexalith.EventStore.Server.Pipeline.md) | MediatR command pipeline | `SubmitCommandHandler`, `SubmitCommand` |
+| [Pipeline](Hexalith.EventStore.Server/Hexalith.EventStore.Server.Pipeline.md) | Request pipeline | `IRequestDispatcher`, `SubmitCommandHandler`, `SubmitCommand` |
 | [Telemetry](Hexalith.EventStore.Server/Hexalith.EventStore.Server.Telemetry.md) | OpenTelemetry instrumentation | `EventStoreActivitySource` |
 
 ## Hexalith.EventStore.Testing

@@ -12,11 +12,10 @@ using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Models;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Diagnostics;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Telemetry;
 using Hexalith.EventStore.Telemetry;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -33,7 +32,7 @@ namespace Hexalith.EventStore.Controllers;
 public class ReplayController(
     ICommandArchiveStore archiveStore,
     ICommandStatusStore statusStore,
-    IMediator mediator,
+    IRequestDispatcher requestDispatcher,
     ILogger<ReplayController> logger,
     ICommandCorrelationIndex? correlationIndex = null,
     IRouteCatalogAuthority? catalogAuthority = null) : ControllerBase {
@@ -303,7 +302,7 @@ public class ReplayController(
                         "command", command.AggregateId, User.FindFirst("sub")?.Value);
             }
 
-            _ = await mediator.Send(command, cancellationToken).ConfigureAwait(false);
+            _ = await requestDispatcher.SendAsync(command, cancellationToken).ConfigureAwait(false);
 
             // AC #1: Return 202 Accepted with replay response
             string absoluteLocationUri = $"{Request.Scheme}://{Request.Host}/api/v1/commands/status/{command.MessageId}";

@@ -1,10 +1,9 @@
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Governed;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.ServiceDefaults.Routing;
-
-using MediatR;
 
 using Microsoft.Extensions.Options;
 
@@ -23,7 +22,7 @@ internal sealed class OwnerCommandRefusalBehavior(IOptionsMonitor<OwnerCommandRe
         if (governedDomains?.Contains(request.Domain) == true)
             throw new OwnerCommandRefusedException("governed_command_required", request.CorrelationId);
         if (!options.CurrentValue.Domains.TryGetValue(request.Domain, out string? code))
-            return await next().ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
 
         // Use the generation already held by the gateway eligibility behavior.
         // No new catalog lease, protected-key admission, or dispatch is needed.

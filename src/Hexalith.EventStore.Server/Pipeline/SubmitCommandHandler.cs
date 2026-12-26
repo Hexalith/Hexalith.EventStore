@@ -9,8 +9,6 @@ using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Diagnostics;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
-using MediatR;
-
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 

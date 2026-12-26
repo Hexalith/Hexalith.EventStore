@@ -4,7 +4,7 @@ namespace Hexalith.EventStore.Server.Commands;
 /// Thrown when an aggregate's in-flight command count exceeds the configured backpressure threshold (FR67).
 /// Properties are for server-side structured logging only — they must NEVER appear in the client-facing 429 response
 /// (UX-DR10, Rule E6). This exception does NOT need serialization attributes since it is never serialized across
-/// DAPR boundaries (thrown from SubmitCommandHandler inside the MediatR pipeline, not from the actor).
+/// DAPR boundaries (thrown from SubmitCommandHandler inside the request pipeline, not from the actor).
 /// </summary>
 public class BackpressureExceededException : Exception {
     private const string DefaultDetailTemplate =

@@ -17,7 +17,7 @@ using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Testing.Http;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -94,12 +94,12 @@ public sealed class CatalogQuerySelectorCompatibilityTests
         string projection = scenario == "projection" ? "foreign-projection" : "widgets";
         string tenant = scenario == "scope" ? "tenant-b" : "tenant-a";
         string queryType = scenario == "unknown-query" ? "unknown-query" : "get-widget";
-        var mediator = Substitute.For<IMediator>();
+        var mediator = Substitute.For<IRequestDispatcher>();
         async Task InvokeAsync()
         {
             if (throughController)
             {
-                mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
+                mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
                 {
                     var result = await router.RouteQueryAsync(call.Arg<SubmitQuery>(), call.Arg<CancellationToken>());
                     return new SubmitQueryResult("correlation", result.Payload!.Value);
@@ -135,7 +135,7 @@ public sealed class CatalogQuerySelectorCompatibilityTests
     public async Task EnrolledSelectorNeverSubstitutesForTenantOrPermissionAuthority(bool tenantDenial)
     {
         var authority = Substitute.For<IRouteCatalogAuthority>();
-        var mediator = Substitute.For<IMediator>();
+        var mediator = Substitute.For<IRequestDispatcher>();
         var controller = Controller(authority, mediator, tenantDenial ? TenantValidationResult.Denied("not-member") : TenantValidationResult.Allowed,
             tenantDenial ? RbacValidationResult.Allowed : RbacValidationResult.Denied("no-permission"));
         await Should.ThrowAsync<CommandAuthorizationException>(() => controller.Submit(
@@ -161,7 +161,7 @@ public sealed class CatalogQuerySelectorCompatibilityTests
         await Should.ThrowAsync<RouteCatalogUnavailableException>(() => fixture.Authorities[0].ReadbackAsync());
     }
 
-    private static QueriesController Controller(IRouteCatalogAuthority authority, IMediator mediator,
+    private static QueriesController Controller(IRouteCatalogAuthority authority, IRequestDispatcher mediator,
         TenantValidationResult? tenantResult = null, RbacValidationResult? permissionResult = null)
     {
         var tenant = Substitute.For<ITenantValidator>();

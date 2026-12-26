@@ -433,6 +433,7 @@ Aggregate actors, command routing, event persistence, state rehydration, and DAP
 - `Hexalith.EventStore.Server.Commands` — `CommandRouter`, `DaprCommandStatusStore`, `DaprCommandArchiveStore`
 - `Hexalith.EventStore.Server.Events` — `EventPersister`, `EventStreamReader`, `SnapshotManager`, `EventPublisher`
 - `Hexalith.EventStore.Server.DomainServices` — `DaprDomainServiceInvoker`, `DomainServiceResolver`
+- `Hexalith.EventStore.Server.Pipeline` — `IRequestDispatcher`, `IRequest<TResponse>`, `IRequestHandler<TRequest, TResponse>`, `IPipelineBehavior<TRequest, TResponse>`, `SubmitCommandHandler`, `SubmitQueryHandler`
 - `Hexalith.EventStore.Server.Configuration` — `ServiceCollectionExtensions`, `SnapshotOptions`
 
 **External dependencies:**
@@ -442,7 +443,6 @@ Aggregate actors, command routing, event persistence, state rehydration, and DAP
 | Dapr.Client            | 1.19.1  |
 | Dapr.Actors            | 1.19.1  |
 | Dapr.Actors.AspNetCore | 1.19.1  |
-| MediatR                | 14.2.0  |
 
 ```bash
 $ dotnet add package Hexalith.EventStore.Server

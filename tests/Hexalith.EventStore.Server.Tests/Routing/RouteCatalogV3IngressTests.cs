@@ -20,7 +20,7 @@ using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -72,12 +72,12 @@ public class RouteCatalogV3IngressTests
         services.AddSingleton(commands); services.AddSingleton(queries);
         await using var provider = services.BuildServiceProvider();
         provider.GetRequiredService<IHttpContextAccessor>().HttpContext.ShouldBeNull();
-        var mediator = provider.GetRequiredService<IMediator>();
+        var mediator = provider.GetRequiredService<IRequestDispatcher>();
         var command = original.Declarations.First(declaration => declaration.Kind == "command");
         var query = original.Declarations.First(declaration => declaration.Kind == "query");
-        await Should.ThrowAsync<CommandAuthorizationException>(() => mediator.Send(new SubmitCommand("message", "tenant-a", command.Domain,
+        await Should.ThrowAsync<CommandAuthorizationException>(() => mediator.SendAsync(new SubmitCommand("message", "tenant-a", command.Domain,
             "aggregate", command.MessageType!, "{}"u8.ToArray(), "correlation", "untrusted-background"), TestContext.Current.CancellationToken));
-        await Should.ThrowAsync<CommandAuthorizationException>(() => mediator.Send(new SubmitQuery("tenant-a", query.Domain,
+        await Should.ThrowAsync<CommandAuthorizationException>(() => mediator.SendAsync(new SubmitQuery("tenant-a", query.Domain,
             "aggregate", query.MessageType!, "{}"u8.ToArray(), "correlation", "untrusted-background"), TestContext.Current.CancellationToken));
         await commands.DidNotReceive().Handle(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
         await queries.DidNotReceive().Handle(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());

@@ -11,7 +11,7 @@ using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 using Microsoft.AspNetCore.Mvc;
 using NSubstitute;
 using Shouldly;
@@ -54,8 +54,8 @@ public partial class QueriesControllerTests
             .Returns(scenario == "denied-proof" ? null : scenario == "empty-proof" ? "" : "unit-owner-proof");
         var claims = new List<Claim> { new("sub", "reader") };
         if (scenario is not ("missing-surface" or "forged-header")) claims.Add(new("eventstore:surface", scenario == "ui-surface" ? "ui" : "service"));
-        var mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(new SubmitQueryResult("correlation", JsonSerializer.SerializeToElement(new { })));
+        var mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(new SubmitQueryResult("correlation", JsonSerializer.SerializeToElement(new { })));
         var controller = CreateController(mediator, principal: new ClaimsPrincipal(new ClaimsIdentity(claims, "validated-reader")),
             catalogAuthority: authority, identityAdmission: admission);
         if (scenario == "forged-header") controller.Request.Headers["eventstore:surface"] = "service";
@@ -68,12 +68,12 @@ public partial class QueriesControllerTests
         else if (scenario is "allowed" or "legacy-projection-hint")
         {
             (await controller.Submit(request, null, TestContext.Current.CancellationToken)).ShouldBeOfType<OkObjectResult>();
-            await mediator.Received(1).Send(Arg.Is<SubmitQuery>(query => query.IdentityAdmissionProof == "unit-owner-proof" && query.ProjectionType == null), Arg.Any<CancellationToken>());
+            await mediator.Received(1).SendAsync(Arg.Is<SubmitQuery>(query => query.IdentityAdmissionProof == "unit-owner-proof" && query.ProjectionType == null), Arg.Any<CancellationToken>());
         }
         else if (scenario is "denied-proof" or "empty-proof")
             (await controller.Submit(request, null, TestContext.Current.CancellationToken)).ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(403);
         else (await controller.Submit(request, null, TestContext.Current.CancellationToken)).ShouldBeOfType<ForbidResult>();
-        if (scenario is not ("allowed" or "legacy-projection-hint")) await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        if (scenario is not ("allowed" or "legacy-projection-hint")) await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         bool ownerCalled = scenario is "allowed" or "legacy-projection-hint" or "denied-proof" or "empty-proof";
         await admission.Received(ownerCalled ? 1 : 0).AdmitAsync(Arg.Any<ClaimsPrincipal>(),
             Arg.Is<IdentityAdmissionScope>(scope => scope.TenantId == request.Tenant && scope.Domain == request.Domain

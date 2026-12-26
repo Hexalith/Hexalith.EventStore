@@ -6,12 +6,11 @@ using Dapr.Actors.Runtime;
 
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Server.Actors;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Routing;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -46,7 +45,7 @@ public sealed class TechnicalHttpCorePeerTests
         });
         await fixture.StartAsync(token, services: services =>
         {
-            services.AddMediatR(configuration => configuration.RegisterServicesFromAssemblyContaining<IMediator>());
+            services.AddEventStoreRequestPipeline();
             services.RemoveAll<IRequestHandler<SubmitCommand, SubmitCommandResult>>();
             services.AddSingleton(handler);
             services.AddActors(options => options.Actors.RegisterActor<AggregateActor>());
@@ -150,9 +149,8 @@ public sealed class TechnicalHttpCorePeerTests
         var terminal = new TechnicalHttpCoreCommandHandler(fixture.State);
         await fixture.StartAsync(TestContext.Current.CancellationToken, services: services =>
         {
-            services.AddMediatR(configuration =>
+            services.AddEventStoreRequestPipeline(configuration =>
             {
-                configuration.RegisterServicesFromAssemblyContaining<IMediator>();
                 configuration.AddOpenBehavior(typeof(Hexalith.EventStore.Pipeline.AuthorizationBehavior<,>));
                 configuration.AddOpenBehavior(typeof(Hexalith.EventStore.Pipeline.RouteCatalogEligibilityBehavior<,>));
             });

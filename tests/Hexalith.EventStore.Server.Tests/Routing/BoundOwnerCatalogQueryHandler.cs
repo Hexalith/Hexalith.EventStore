@@ -2,7 +2,7 @@ using System.Text.Json;
 
 using Hexalith.EventStore.Server.Pipeline.Queries;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 namespace Hexalith.EventStore.Server.Tests.Routing;
 

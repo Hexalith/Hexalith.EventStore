@@ -191,6 +191,8 @@ def write_consumer_project(
             using Hexalith.EventStore.Server.Actors;
             using Hexalith.EventStore.Server.Configuration;
             using Hexalith.EventStore.Server.Events;
+            using Hexalith.EventStore.Server.Pipeline;
+            using Microsoft.Extensions.DependencyInjection;
 
             var identity = new AggregateIdentity("tenant-a", "orders", "order-1");
             var options = new EventPublisherOptions();
@@ -211,6 +213,24 @@ def write_consumer_project(
             if (!envelope.ToString().Contains("[REDACTED]", StringComparison.Ordinal)
                 || typeof(IAggregateActor).GetMethod("ProcessCommandAsync") is null)
                 throw new InvalidOperationException("Server EventEnvelope or IAggregateActor contract changed.");
+
+            var pipelineServices = new ServiceCollection();
+            pipelineServices.AddEventStoreRequestPipeline(pipeline =>
+            {
+                pipeline.AddRequestHandler<ProbeRequest, string, ProbeHandler>();
+            });
+            await using ServiceProvider pipelineProvider = pipelineServices.BuildServiceProvider();
+            string pipelineReply = await pipelineProvider.GetRequiredService<IRequestDispatcher>()
+                .SendAsync(new ProbeRequest("ok"));
+            if (pipelineReply != "handled:ok")
+                throw new InvalidOperationException("Server EventStore request pipeline contract changed.");
+
+            file sealed record ProbeRequest(string Value) : IRequest<string>;
+            file sealed class ProbeHandler : IRequestHandler<ProbeRequest, string>
+            {
+                public Task<string> Handle(ProbeRequest request, CancellationToken cancellationToken)
+                    => Task.FromResult($"handled:{request.Value}");
+            }
             """),
         "Hexalith.EventStore.SignalR": textwrap.dedent("""\
             using Hexalith.EventStore.SignalR;

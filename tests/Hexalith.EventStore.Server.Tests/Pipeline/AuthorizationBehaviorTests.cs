@@ -8,7 +8,7 @@ using Hexalith.EventStore.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -412,6 +412,7 @@ public class AuthorizationBehaviorTests {
 
         // Assert
         AuthorizationLogEntry warningLog = _logEntries.First(e => e.Level == LogLevel.Warning);
+        warningLog.Message.ShouldContain("FailureLayer=Pipeline.AuthorizationBehavior");
         warningLog.Message.ShouldContain("test-correlation-id");
         warningLog.Message.ShouldContain("test-tenant");
         warningLog.Message.ShouldContain("test-domain");

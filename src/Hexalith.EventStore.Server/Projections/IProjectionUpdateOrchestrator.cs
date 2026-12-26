@@ -31,7 +31,7 @@ public interface IProjectionUpdateOrchestrator {
 /// </summary>
 /// <remarks>
 /// This is a separate contract from <see cref="IProjectionUpdateOrchestrator"/> on purpose: immediate-mode
-/// callers (event publication, REST controllers, MediatR handlers) inject the orchestrator and would
+/// callers (event publication, REST controllers, pipeline handlers) inject the orchestrator and would
 /// previously have observed <c>DeliverProjectionAsync</c> on it, making accidental polling-mode bypass
 /// trivially reachable. Reaching this gateway now requires a deliberate DI request, which keeps
 /// <see cref="IProjectionUpdateOrchestrator.UpdateProjectionAsync"/> as the only sanctioned entry point

@@ -1,6 +1,6 @@
 using Hexalith.EventStore.Server.Pipeline.Commands;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 using Shouldly;
 
 namespace Hexalith.EventStore.Server.Tests.Routing;

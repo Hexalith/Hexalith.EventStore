@@ -2,7 +2,7 @@ using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.Controllers;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Mvc;
 
@@ -20,7 +20,7 @@ public partial class QueriesControllerTests
     [InlineData("get-tenant-audit")]
     public async Task SingleTenantReadRejectsDifferentScopeAndAggregateBeforeAuthorization(string queryType)
     {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
         IRbacValidator rbacValidator = Substitute.For<IRbacValidator>();
         QueriesController controller = CreateController(mediator, tenantValidator: tenantValidator, rbacValidator: rbacValidator);
@@ -37,7 +37,7 @@ public partial class QueriesControllerTests
     [Fact]
     public async Task SingleTenantReadCanonicalizesMatchingScopeAndAggregateBeforeAuthorization()
     {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         ITenantValidator tenantValidator = Substitute.For<ITenantValidator>();
         tenantValidator.ValidateAsync(Arg.Any<System.Security.Claims.ClaimsPrincipal>(), Arg.Any<string>(),
                 Arg.Any<CancellationToken>(), Arg.Any<string?>())

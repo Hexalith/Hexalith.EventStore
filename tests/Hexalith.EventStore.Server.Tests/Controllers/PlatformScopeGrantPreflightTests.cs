@@ -10,7 +10,7 @@ using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -42,7 +42,7 @@ public sealed class PlatformScopeGrantPreflightTests
         var authority = Substitute.For<IRouteCatalogAuthority>();
         authority.AcquireAsync(Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromException<RouteCatalogDispatchLease>(new RouteCatalogUnavailableException("Unavailable")));
-        var mediator = Substitute.For<IMediator>();
+        var mediator = Substitute.For<IRequestDispatcher>();
         var http = new DefaultHttpContext
         {
             User = new ClaimsPrincipal(new ClaimsIdentity([
@@ -73,7 +73,7 @@ public sealed class PlatformScopeGrantPreflightTests
         var authority = Substitute.For<IRouteCatalogAuthority>();
         authority.AcquireAsync(Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromException<RouteCatalogDispatchLease>(new RouteCatalogUnavailableException("Unavailable")));
-        var mediator = Substitute.For<IMediator>();
+        var mediator = Substitute.For<IRequestDispatcher>();
         var claims = new List<Claim> { new("sub", "administrator"), new("eventstore:permission", "tenants:read"), new("eventstore:permission", "tenants:create") };
         if (tenantGrants)
             claims.AddRange([new("eventstore:tenant", "ACME"), new("eventstore:tenant", "other")]);
@@ -98,7 +98,7 @@ public sealed class PlatformScopeGrantPreflightTests
     public async Task ProvisioningRejectsBeforeCatalog(string type, string target, string json, string code)
     {
         var authority = Substitute.For<IRouteCatalogAuthority>();
-        var mediator = Substitute.For<IMediator>();
+        var mediator = Substitute.For<IRequestDispatcher>();
         var commands = new CommandsController(mediator, new ExtensionMetadataSanitizer(Options.Create(new ExtensionMetadataOptions())),
             NullLogger<CommandsController>.Instance, catalogAuthority: authority)
         {
@@ -118,7 +118,7 @@ public sealed class PlatformScopeGrantPreflightTests
         mediator.ReceivedCalls().ShouldBeEmpty();
     }
 
-    private static Task<IActionResult> SubmitAsync(bool query, HttpContext http, IRouteCatalogAuthority authority, IMediator mediator)
+    private static Task<IActionResult> SubmitAsync(bool query, HttpContext http, IRouteCatalogAuthority authority, IRequestDispatcher mediator)
     {
         if (query)
         {

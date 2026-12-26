@@ -150,7 +150,7 @@ The Command API Gateway (`eventstore`, port 8080) is the system's entry point. I
 
 - **REST endpoints** for submitting commands, querying command status, replaying commands, validating command/query authorization, and executing queries
 - **JWT authentication** with claims transformation for tenant-aware authorization
-- **MediatR pipeline** with validation behaviors (FluentValidation), logging, and command routing
+- **Request pipeline** (`IRequestDispatcher`) with authorization, route-catalog eligibility, structured logging, validation (FluentValidation), and command routing
 - **Rate limiting** to protect against excessive request volumes
 - **Swagger UI** for interactive API exploration (the UI you used in the quickstart)
 - **Optional SignalR hub** for projection change notifications at `/hubs/projection-changes`
@@ -224,7 +224,7 @@ Now that you understand the static topology and each component's role, the seque
 sequenceDiagram
     participant Client as HTTP Client
     participant API as Command API Gateway
-    participant MediatR as MediatR Pipeline
+    participant Pipeline as Request Pipeline
     participant Admission as Idempotency Admission
     participant Router as Command Router
     participant Actor as Aggregate Actor
@@ -232,13 +232,13 @@ sequenceDiagram
     participant Domain as Domain Service (Counter)
 
     Client->>API: POST /api/v1/commands (IncrementCounter)
-    API->>MediatR: Dispatch command
-    MediatR->>MediatR: Authenticate, authorize, validate
+    API->>Pipeline: Dispatch command
+    Pipeline->>Pipeline: Authorize, eligibility, log, validate
     opt opaque idempotencyKey supplied
-        MediatR->>Admission: Protected key + trusted canonical intent
-        Admission-->>MediatR: Exact replay / non-execute / signed fence
+        Pipeline->>Admission: Protected key + trusted canonical intent
+        Admission-->>Pipeline: Exact replay / non-execute / signed fence
     end
-    MediatR->>Router: Route to actor
+    Pipeline->>Router: Route to actor
     Router->>Actor: Invoke fence-bound AggregateActor
     Actor->>Actor: 1. Validate fence + MessageId checkpoint
     Actor->>Actor: 2. Tenant validation
@@ -250,9 +250,9 @@ sequenceDiagram
     Actor->>Sidecar: 5a. Persist events (+ folded snapshot when due)
     Actor->>Sidecar: 5b. Publish events to pub/sub
     Actor-->>Router: Command result
-    Router-->>MediatR: Result
-    MediatR->>Admission: Complete exact result under same fence
-    MediatR-->>API: Result
+    Router-->>Pipeline: Result
+    Pipeline->>Admission: Complete exact result under same fence
+    Pipeline-->>API: Result
     API-->>Client: 202 Accepted + correlation ID
 ```
 

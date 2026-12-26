@@ -97,7 +97,7 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
         const string ForwardedAudience = "owner-query-human";
         const string Actor = "actor-a";
         using RSA key = RSA.Create(2048);
-        MediatR.IMediator mediator = Substitute.For<MediatR.IMediator>();
+        Hexalith.EventStore.Server.Pipeline.IRequestDispatcher mediator = Substitute.For<Hexalith.EventStore.Server.Pipeline.IRequestDispatcher>();
         await using var factory = _factory.WithWebHostBuilder(builder =>
         {
             _ = builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -174,7 +174,7 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
         const string Actor = "actor-a";
         using RSA key = RSA.Create(2048);
         var logs = new CapturingLoggerProvider();
-        MediatR.IMediator mediator = Substitute.For<MediatR.IMediator>();
+        Hexalith.EventStore.Server.Pipeline.IRequestDispatcher mediator = Substitute.For<Hexalith.EventStore.Server.Pipeline.IRequestDispatcher>();
         await using var factory = _factory.WithWebHostBuilder(builder =>
         {
             _ = builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -1181,9 +1181,9 @@ public sealed class DaprInternalAuthenticationHandlerTests : IClassFixture<DaprI
                 WebApplicationFactoryServiceOverrides.UseActivatedDevelopmentRouteCatalog(services);
                 // This legacy HTTP authentication suite isolates catalog activation through the existing
                 // friend-only handler seam; the complete authorization/logging/validation pipeline still runs.
-                services.RemoveAll<MediatR.IRequestHandler<Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommand, Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommandResult>>();
+                services.RemoveAll<Hexalith.EventStore.Server.Pipeline.IRequestHandler<Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommand, Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommandResult>>();
                 // Honor per-host router overrides while keeping submission reads separate from the polling store.
-                services.AddScoped<MediatR.IRequestHandler<Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommand, Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommandResult>>(provider =>
+                services.AddScoped<Hexalith.EventStore.Server.Pipeline.IRequestHandler<Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommand, Hexalith.EventStore.Server.Pipeline.Commands.SubmitCommandResult>>(provider =>
                     new Hexalith.EventStore.Server.Pipeline.SubmitCommandHandler(StatusStore,
                         Substitute.For<ICommandArchiveStore>(), provider.GetRequiredService<ICommandRouter>(),
                         Microsoft.Extensions.Logging.Abstractions.NullLogger<Hexalith.EventStore.Server.Pipeline.SubmitCommandHandler>.Instance));

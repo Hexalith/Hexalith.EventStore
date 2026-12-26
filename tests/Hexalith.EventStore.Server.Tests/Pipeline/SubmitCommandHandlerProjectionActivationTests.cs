@@ -1,6 +1,5 @@
 using Hexalith.EventStore.Client.Projections;
 using Dapr.Client;
-using MediatR;
 
 using Hexalith.EventStore.Client.Tests.Projections;
 using Hexalith.EventStore.Contracts.Commands;
@@ -67,11 +66,11 @@ public sealed partial class SubmitCommandHandlerProjectionActivationTests
             Authority(() => { releases++; return Task.CompletedTask; }), statuses, archives, clock: clock,
             scanBeforeServer: scanBeforeServer, responseDomain: "counter");
         provider.GetRequiredService<IRequestHandler<SubmitCommand, SubmitCommandResult>>().ShouldBeOfType<SubmitCommandHandler>();
-        IMediator mediator = provider.GetRequiredService<IMediator>();
+        IRequestDispatcher requestDispatcher = provider.GetRequiredService<IRequestDispatcher>();
         using var request = new CancellationTokenSource();
 
         SubmitCommandResult result;
-        try { result = await mediator.Send(command, request.Token).WaitAsync(TimeSpan.FromSeconds(5)); }
+        try { result = await requestDispatcher.SendAsync(command, request.Token).WaitAsync(TimeSpan.FromSeconds(5)); }
         catch { resumeReplay.TrySetResult(); throw; }
 
         result.ShouldBe(new SubmitCommandResult(command.CorrelationId, actorResult.ResultPayload, command.MessageId));
@@ -229,9 +228,9 @@ public sealed partial class SubmitCommandHandlerProjectionActivationTests
         services.AddLogging();
         services.AddSingleton(configuration);
         if (dapr is not null) services.AddSingleton(dapr);
-        if (scanBeforeServer) services.AddMediatR(settings => settings.RegisterServicesFromAssemblyContaining<SubmitCommandHandler>());
+        if (scanBeforeServer) services.AddEventStoreRequestPipeline(pipeline => pipeline.AddRequestHandler<SubmitCommand, SubmitCommandResult, SubmitCommandHandler>());
         services.AddEventStoreServer(configuration);
-        if (!scanBeforeServer) services.AddMediatR(settings => settings.RegisterServicesFromAssemblyContaining<SubmitCommandHandler>());
+        if (!scanBeforeServer) services.AddEventStoreRequestPipeline(pipeline => pipeline.AddRequestHandler<SubmitCommand, SubmitCommandResult, SubmitCommandHandler>());
         services.AddSingleton(authority ?? Authority(() => Task.CompletedTask));
         services.AddSingleton(statuses ?? new InMemoryCommandStatusStore());
         services.AddSingleton(archives ?? new InMemoryCommandArchiveStore());

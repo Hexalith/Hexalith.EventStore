@@ -8,7 +8,7 @@ using Hexalith.EventStore.Models;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -25,7 +25,7 @@ namespace Hexalith.EventStore.Server.Tests.Controllers;
 
 /// <summary>
 /// ES-1 DoS-guard tests for <see cref="CommandsController"/>.ParseOptionalResultPayload, exercised
-/// through the public <c>Submit</c> path with a mocked <see cref="IMediator"/> returning a crafted
+/// through the public <c>Submit</c> path with a mocked <see cref="IRequestDispatcher"/> returning a crafted
 /// <see cref="SubmitCommandResult.ResultPayload"/>. Proves the explicit MaxDepth=64 bound and the
 /// pre-parse length cap, the no-payload-content drop warning, and that valid payloads still
 /// round-trip unchanged.
@@ -199,8 +199,8 @@ public class CommandsControllerResultPayloadTests {
 
     private static (CommandsController Controller, CapturingLogger<CommandsController> Logger) CreateController(
         string? resultPayload, ResultPayloadOmissionReason? omissionReason = null) {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("test-correlation-id", resultPayload)
             {
                 ResultPayloadOmissionReason = omissionReason,

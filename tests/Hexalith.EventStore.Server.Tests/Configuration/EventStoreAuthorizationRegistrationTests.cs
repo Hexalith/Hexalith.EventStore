@@ -7,10 +7,9 @@ using Hexalith.EventStore.Extensions;
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Pipeline;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Testing.Fakes;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -255,7 +254,7 @@ public class EventStoreAuthorizationRegistrationTests {
         };
         httpContextAccessor.HttpContext.Items[CorrelationIdMiddleware.HttpContextKey] = "test-correlation-id";
 
-        IMediator mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+        IRequestDispatcher requestDispatcher = scope.ServiceProvider.GetRequiredService<IRequestDispatcher>();
         var command = new SubmitCommand(
             "msg-1",
             "test-tenant",
@@ -267,7 +266,7 @@ public class EventStoreAuthorizationRegistrationTests {
             "test-user");
 
         // Act
-        SubmitCommandResult result = await mediator.Send(command, CancellationToken.None);
+        SubmitCommandResult result = await requestDispatcher.SendAsync(command, CancellationToken.None);
 
         // Assert
         result.CorrelationId.ShouldBe("test-correlation-id");

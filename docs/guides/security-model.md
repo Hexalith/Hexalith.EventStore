@@ -18,7 +18,7 @@ Every command request passes through six security layers before reaching your do
 | 1     | JWT Authentication                         | Token validity, issuer, audience, expiration                  |
 | 2     | Claims Transformation                      | Extracts tenant/domain/permission from JWT custom claims      |
 | 3     | Endpoint Authorization                     | ASP.NET Core `[Authorize]` — user must be authenticated       |
-| 4     | MediatR Pipeline (`AuthorizationBehavior`) | Domain authorization, permission authorization, audit logging |
+| 4     | Request Pipeline (`AuthorizationBehavior`) | Domain authorization, permission authorization, audit logging |
 | 5     | Actor Tenant Validation                    | Tenant matches actor identity BEFORE state rehydration        |
 | 6     | DAPR Access Control                        | Per-app-id allow list, deny-by-default, SPIFFE mTLS           |
 
@@ -28,7 +28,7 @@ sequenceDiagram
     participant L1 as Layer 1<br/>JWT Authentication
     participant L2 as Layer 2<br/>Claims Transformation
     participant L3 as Layer 3<br/>Endpoint Authorization
-    participant L4 as Layer 4<br/>MediatR Pipeline
+    participant L4 as Layer 4<br/>Request Pipeline
     participant L5 as Layer 5<br/>Actor Tenant Validation
     participant L6 as Layer 6<br/>DAPR Access Control
     participant DS as Domain Service
@@ -71,7 +71,7 @@ The diagram shows a command request flowing through six sequential security laye
 
 3. Layer 3 (Endpoint Authorization) applies ASP.NET Core's [Authorize] attribute, rejecting any unauthenticated user with 401.
 
-4. Layer 4 (MediatR Pipeline) runs the AuthorizationBehavior, which checks domain claims and permission claims against the submitted command. Failures return 403 Forbidden and are audit-logged with correlation ID, tenant, domain, command type, and source IP.
+4. Layer 4 (Request Pipeline) runs the AuthorizationBehavior, which checks domain claims and permission claims against the submitted command. Failures return 403 Forbidden and are audit-logged with correlation ID, tenant, domain, command type, and source IP.
 
 5. Layer 5 (Actor Tenant Validation) verifies that the command's tenant matches the actor identity before loading any state from the state store. This prevents tenant escape during actor rebalancing.
 
@@ -279,7 +279,7 @@ The approved Tenants-backed integration shape for this story is the existing DAP
 Every authorization decision is logged with structured fields:
 
 - **Success:** `Debug` level with `CorrelationId`, `CausationId`, `Tenant`, `Domain`, `CommandType`
-- **Failure:** `Warning` level with `SecurityEvent=AuthorizationDenied`, `CorrelationId`, `CausationId`, `TenantClaims`, `Tenant`, `Domain`, `CommandType`, stable reason code/detail, `SourceIp`, `FailureLayer=MediatR.AuthorizationBehavior`
+- **Failure:** `Warning` level with `SecurityEvent=AuthorizationDenied`, `CorrelationId`, `CausationId`, `TenantClaims`, `Tenant`, `Domain`, `CommandType`, stable reason code/detail, `SourceIp`, `FailureLayer=Pipeline.AuthorizationBehavior`
 
 These structured log fields integrate with OpenTelemetry for security monitoring and alerting.
 
@@ -429,7 +429,7 @@ Input validation happens at two layers: the HTTP request validator (`SubmitComma
 
 ### Command Field Validation
 
-All command fields are validated at the API gateway before entering the MediatR pipeline:
+All command fields are validated at the API gateway before entering the request pipeline:
 
 | Field           | Validation Rules                                                                                 | Max Length |
 | --------------- | ------------------------------------------------------------------------------------------------ | ---------- |

@@ -1,10 +1,9 @@
 using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Server.Identity;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -29,7 +28,7 @@ internal sealed class ProviderVerificationControllerActivator : IControllerActiv
         }
 
         return new QueriesController(
-            services.GetRequiredService<IMediator>(),
+            services.GetRequiredService<IRequestDispatcher>(),
             services.GetRequiredService<IETagService>(),
             services.GetRequiredService<ITenantValidator>(),
             services.GetRequiredService<IRbacValidator>(),

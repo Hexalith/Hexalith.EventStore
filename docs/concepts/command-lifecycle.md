@@ -13,7 +13,7 @@ For the separate opt-in path that commits a lifetime result and audit with the e
 When you sent `IncrementCounter` in the quickstart, here is what happened behind the scenes. The command traveled through eight distinct phases, each with a clear responsibility. The pipeline ensures that every command is authenticated and validated, that an eligible opaque-key first writer receives one protected execution, and that resulting events are safely persisted before publication.
 
 1. **REST API Entry Point** — the Command API Gateway receives your HTTP request, authenticates the JWT, and establishes the current-request correlation ID
-2. **MediatR Pipeline** — logging, current tenant/operation authorization, structural validation, and canonical domain validation run before admission-state access
+2. **Request Pipeline** — current tenant/operation authorization, route-catalog eligibility, structured logging, structural validation, and owner command refusal run before admission-state access
 3. **Trusted Admission** — when an opaque `idempotencyKey` is supplied, a registered server adapter derives canonical intent and the tenant/key actor returns replay, conflict, expiry, pending/recovery, or one signed execution fence
 4. **Command Routing** — only an eligible writer may create advisory command state and route a fence-bound command to the aggregate actor
 5. **Actor Activation** — DAPR activates the `AggregateActor` for your specific aggregate, guaranteeing single-threaded processing
@@ -31,7 +31,7 @@ The diagram below traces a single `IncrementCounter` command from the HTTP clien
 sequenceDiagram
     participant Client as HTTP Client
     participant API as Command API
-    participant MediatR as MediatR Pipeline
+    participant Pipeline as Request Pipeline
     participant Handler as SubmitCommandHandler
     participant Admission as Idempotency Admission Actor
     participant Router as CommandRouter
@@ -41,9 +41,9 @@ sequenceDiagram
     participant PubSub as Pub/Sub
 
     Client->>API: POST /api/v1/commands (IncrementCounter)
-    API->>MediatR: Dispatch command
-    MediatR->>MediatR: Log, current authorize, validate
-    MediatR->>Handler: SubmitCommand
+    API->>Pipeline: Dispatch command
+    Pipeline->>Pipeline: Authorize, eligibility, log, validate
+    Pipeline->>Handler: SubmitCommand
     opt opaque idempotencyKey supplied
         Handler->>Admission: Trusted canonical intent + protected key identity
         Admission-->>Handler: Replay / reject / pending / signed current fence
@@ -71,19 +71,19 @@ sequenceDiagram
     Actor-->>Router: Exact command result
     Router-->>Handler: Result
     Handler->>Admission: Complete exact result under current fence
-    Handler-->>MediatR: Result
-    MediatR-->>API: Result
+    Handler-->>Pipeline: Result
+    Pipeline-->>API: Result
     API-->>Client: 202 Accepted + messageId + Location
 ```
 
 <details>
 <summary>Diagram text description</summary>
 
-The sequence begins when an HTTP Client submits IncrementCounter. The MediatR pipeline authenticates, currently authorizes, and validates the command before the SubmitCommandHandler can inspect admission state. When an opaque idempotency key is present, a registered server adapter creates canonical intent and the tenant/key admission actor either returns a non-executing classification or grants one signed current fence. The handler validates executable authority before writing advisory state or projection-activation work, then the CommandRouter invokes the fence-bound AggregateActor through DAPR.
+The sequence begins when an HTTP Client submits IncrementCounter. The request pipeline authenticates, currently authorizes, checks route-catalog eligibility, logs, and validates the command before the SubmitCommandHandler can inspect admission state. When an opaque idempotency key is present, a registered server adapter creates canonical intent and the tenant/key admission actor either returns a non-executing classification or grants one signed current fence. The handler validates executable authority before writing advisory state or projection-activation work, then the CommandRouter invokes the fence-bound AggregateActor through DAPR.
 
 Inside the AggregateActor pipeline, the actor first validates the signed fence and exact stable `MessageId` checkpoint, then validates tenant identity, rehydrates state, invokes the domain service, and persists and publishes the result. The exact logical outcome is returned to the handler and finalized by the admission actor under the same fence.
 
-The result propagates back through the CommandRouter, SubmitCommandHandler, MediatR Pipeline, and Command API, which responds to the client with HTTP 202 Accepted, a `messageId` and a `Location` header for status tracking. The response also carries `correlationId` for tracing.
+The result propagates back through the CommandRouter, SubmitCommandHandler, Request Pipeline, and Command API, which responds to the client with HTTP 202 Accepted, a `messageId` and a `Location` header for status tracking. The response also carries `correlationId` for tracing.
 
 `EventStore:Projections:WorkerBackedResponsesEnabled` explicitly opts a qualified deployment into returning accepted event-bearing commands without awaiting full projection replay. It defaults to `false`. Enable it only for a fresh store with a qualified cohort of current writers; the switch itself proves no writer inventory. The existing Tenants owned same-source catalog profile enables it for that fresh cohort. Mixed old/current writers and rollback after adoption remain unqualified: old writers can discard the additive activation revision counter, and the existing delivery-writer v2 marker does not prove support for this counter.
 
@@ -92,7 +92,6 @@ The result propagates back through the CommandRouter, SubmitCommandHandler, Medi
 Deferral requires the exact durable outbox and its actual running hosted activation worker. A missing, unstarted, stopped or disabled worker, missing Dapr or outbox, or absent opt-in retains awaited request-path replay and its catalog lease. Write-ahead activation remains mandatory before actor routing. After a real accepted event-bearing result, bounded independent cleanup restores activation before acknowledgement, even if the caller canceled; caller cancellation still applies to the response. Unknown-outcome reconciliation restores the same durable work before admission completion. A failed required restoration never acknowledges the command.
 
 The worker owns bounded concurrent attempts and drains them at shutdown. Each attempt acquires its own complete catalog lease through all committed named and legacy outputs and conditional cleanup. A held aggregate occupies its slot while other slots and later scans continue. Conditional activation cleanup compares its sampled revision; a durable shard revision high-water mark survives removal and recreation to fence stale cleanup. Closed scan, delivery and defer failure/recovery logs expose acknowledged-path delivery problems without payload or exception-message logging.
-
 
 </details>
 
@@ -129,15 +128,17 @@ The `Location` response header points to `/api/v1/commands/status/01J00000000000
 
 Before the command reaches the pipeline, three things happen at the entry point: an HTTP request correlation ID is established for tracing, the JWT is checked with a 3-layer tenant authorization (the token must carry `eventstore:tenant`, `eventstore:domain`, and `eventstore:permission` claims), and the user ID is extracted from the JWT `sub` claim. Rate limiting and [OpenAPI/Swagger UI](https://swagger.io/tools/swagger-ui/) are also available at this layer — the quickstart Swagger UI you used lives here.
 
-With your command accepted, it enters the MediatR pipeline.
+With your command accepted, it enters the EventStore request pipeline.
 
-## Phase 2: The MediatR Pipeline
+## Phase 2: The Request Pipeline
 
-The [MediatR](https://github.com/jbogard/MediatR) pipeline runs three behaviors in order, each acting as a filter before the command reaches the handler:
+The EventStore-owned request pipeline (`IRequestDispatcher`) runs five behaviors in order before the command reaches `SubmitCommandHandler`:
 
-1. **LoggingBehavior** (outermost) — creates an [OpenTelemetry](https://opentelemetry.io/) Activity for distributed tracing and logs the command with structured logging, including duration tracking
-2. **AuthorizationBehavior** — validates JWT claims (`eventstore:tenant`, `eventstore:domain`, `eventstore:permission`) against the command's routing coordinates. A missing or mismatched claim stops the command here.
-3. **ValidationBehavior** — runs [FluentValidation](https://docs.fluentvalidation.net/) rules against the command. If validation fails, the pipeline returns an [RFC 7807](https://datatracker.ietf.org/doc/html/rfc7807) problem details response with structured error information — no further processing occurs.
+1. **AuthorizationBehavior** (outermost) — validates JWT claims (`eventstore:tenant`, `eventstore:domain`, `eventstore:permission`) against the command's routing coordinates so unauthorized requests are denied before pipeline entry logs fire.
+2. **RouteCatalogEligibilityBehavior** — enforces route-catalog surface eligibility and holds the active generation lease across gateway effects.
+3. **LoggingBehavior** — creates an [OpenTelemetry](https://opentelemetry.io/) Activity for distributed tracing and logs structured pipeline entry, exit, rejection, and error events with duration tracking.
+4. **ValidationBehavior** — runs [FluentValidation](https://docs.fluentvalidation.net/) rules against the command. If validation fails, the pipeline returns an [RFC 7807](https://datatracker.ietf.org/doc/html/rfc7807) problem details response with structured error information — no further processing occurs.
+5. **OwnerCommandRefusalBehavior** — refuses configured owner-governed domains before any admission or actor write occurs.
 
 Having passed all checks, the command moves to routing.
 

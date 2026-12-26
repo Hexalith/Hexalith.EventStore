@@ -6,10 +6,9 @@ using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Effects;
 using Hexalith.EventStore.Middleware;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Validation;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -32,8 +31,8 @@ public sealed class CommandsControllerTrustedEffectNamespaceTests
     [InlineData(true, true)]
     public async Task ReservedEffectIdentifierIsRejectedBeforeAdmission(bool reservedMessageId, bool reservedIdempotencyKey)
     {
-        IMediator mediator = Substitute.For<IMediator>();
-        CommandsController controller = CreateController(mediator);
+        IRequestDispatcher requestDispatcher = Substitute.For<IRequestDispatcher>();
+        CommandsController controller = CreateController(requestDispatcher);
         var identity = new EffectIdentity(
             "tenant-a", "works", "source-1", 1,
             EffectKindCatalog.DateResume, "works", "target-1", 0);
@@ -51,7 +50,7 @@ public sealed class CommandsControllerTrustedEffectNamespaceTests
         IActionResult result = await controller.Submit(request, CancellationToken.None);
 
         _ = result.ShouldBeOfType<BadRequestObjectResult>();
-        await mediator.DidNotReceiveWithAnyArgs().Send(default!, default);
+        await requestDispatcher.DidNotReceiveWithAnyArgs().SendAsync<SubmitCommandResult>(default!, default);
     }
 
     /// <summary>The reserved prefix is invalid even when the suffix is not a complete effect ID.</summary>
@@ -66,20 +65,20 @@ public sealed class CommandsControllerTrustedEffectNamespaceTests
         var validation = new SubmitCommandRequestValidator().Validate(request);
         validation.Errors.ShouldContain(error => error.PropertyName == property);
 
-        IMediator mediator = Substitute.For<IMediator>();
-        IActionResult result = await CreateController(mediator).Submit(request, TestContext.Current.CancellationToken);
+        IRequestDispatcher requestDispatcher = Substitute.For<IRequestDispatcher>();
+        IActionResult result = await CreateController(requestDispatcher).Submit(request, TestContext.Current.CancellationToken);
         result.ShouldBeOfType<BadRequestObjectResult>();
-        mediator.ReceivedCalls().ShouldBeEmpty();
+        requestDispatcher.ReceivedCalls().ShouldBeEmpty();
     }
 
     /// <summary>An ordinary identifier still reaches gateway admission.</summary>
     [Fact]
     public async Task OrdinaryIdentifierReachesAdmission()
     {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher requestDispatcher = Substitute.For<IRequestDispatcher>();
+        _ = requestDispatcher.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("correlation-1"));
-        CommandsController controller = CreateController(mediator);
+        CommandsController controller = CreateController(requestDispatcher);
         var request = new SubmitCommandRequest(
             MessageId: "message-1",
             Tenant: "tenant-a",
@@ -93,13 +92,13 @@ public sealed class CommandsControllerTrustedEffectNamespaceTests
         IActionResult result = await controller.Submit(request, CancellationToken.None);
 
         _ = result.ShouldBeOfType<AcceptedResult>();
-        await mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        await requestDispatcher.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
-    private static CommandsController CreateController(IMediator mediator)
+    private static CommandsController CreateController(IRequestDispatcher requestDispatcher)
     {
         ExtensionMetadataSanitizer sanitizer = new(Options.Create(new ExtensionMetadataOptions()));
-        var controller = new CommandsController(mediator, sanitizer, NullLogger<CommandsController>.Instance, []);
+        var controller = new CommandsController(requestDispatcher, sanitizer, NullLogger<CommandsController>.Instance, []);
         var httpContext = new DefaultHttpContext
         {
             User = new ClaimsPrincipal(new ClaimsIdentity([

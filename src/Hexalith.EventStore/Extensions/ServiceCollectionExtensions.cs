@@ -19,6 +19,8 @@ using Hexalith.EventStore.Pipeline;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Server.Pipeline;
+using Hexalith.EventStore.Server.Pipeline.Commands;
+using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Services;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
@@ -522,16 +524,17 @@ public static class EventStoreServiceCollectionExtensions {
             _ = options.AddOperationTransformer<CommandExampleTransformer>();
         });
 
-        _ = services.AddMediatR(cfg => {
-            _ = cfg.RegisterServicesFromAssemblyContaining<SubmitCommandHandler>();
+        _ = services.AddEventStoreRequestPipeline(pipeline => {
+            _ = pipeline.AddRequestHandler<SubmitCommand, SubmitCommandResult, SubmitCommandHandler>();
+            _ = pipeline.AddRequestHandler<SubmitQuery, SubmitQueryResult, SubmitQueryHandler>();
             // Authorization runs first so denied requests never reach LoggingBehavior's
-            // "MediatR pipeline entry" log — the rejection is logged by AuthorizationBehavior
+            // "Request pipeline entry" log — the rejection is logged by AuthorizationBehavior
             // itself, and pipeline entry/exit logs are reserved for requests that passed auth.
-            _ = cfg.AddOpenBehavior(typeof(AuthorizationBehavior<,>));
-            _ = cfg.AddOpenBehavior(typeof(RouteCatalogEligibilityBehavior<,>));
-            _ = cfg.AddOpenBehavior(typeof(LoggingBehavior<,>));
-            _ = cfg.AddOpenBehavior(typeof(ValidationBehavior<,>));
-            _ = cfg.AddBehavior<OwnerCommandRefusalBehavior>();
+            _ = pipeline.AddOpenBehavior(typeof(AuthorizationBehavior<,>));
+            _ = pipeline.AddOpenBehavior(typeof(RouteCatalogEligibilityBehavior<,>));
+            _ = pipeline.AddOpenBehavior(typeof(LoggingBehavior<,>));
+            _ = pipeline.AddOpenBehavior(typeof(ValidationBehavior<,>));
+            _ = pipeline.AddBehavior<SubmitCommand, SubmitCommandResult, OwnerCommandRefusalBehavior>();
         });
 
         _ = services.AddValidatorsFromAssemblyContaining<SubmitCommandRequestValidator>();

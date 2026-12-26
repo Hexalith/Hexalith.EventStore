@@ -16,7 +16,7 @@ using Hexalith.EventStore.Server.Actors.Authorization;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -47,7 +47,7 @@ public class CommandsControllerTenantTests {
     [InlineData("")]
     public async Task Submit_AdditionalTenantHeader_RejectsBeforeDispatch(string headerTenant)
     {
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(CreateAuthenticatedPrincipal("test-tenant"));
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(CreateAuthenticatedPrincipal("test-tenant"));
         controller.Request.Headers["X-Hexalith-Tenant"] = headerTenant;
 
         (await controller.Submit(CreateTestRequest(), CancellationToken.None)).ShouldBeOfType<BadRequestObjectResult>();
@@ -58,10 +58,10 @@ public class CommandsControllerTenantTests {
     [Fact]
     public async Task Submit_GlobalAdministratorCommandCapturesAuthenticatedSubjectWithoutReceiptOrExtensionFallback()
     {
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(CreateAuthenticatedPrincipal("test-tenant"));
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(CreateAuthenticatedPrincipal("test-tenant"));
         await controller.Submit(CreateTestRequest(domain: "global-administrators", commandType: "set-global-administrator",
             extensions: new() { ["subject"] = "spoofed" }), TestContext.Current.CancellationToken);
-        await mediator.Received(1).Send(Arg.Is<SubmitCommand>(command => command.AuthenticatedSubject == "test-user"
+        await mediator.Received(1).SendAsync(Arg.Is<SubmitCommand>(command => command.AuthenticatedSubject == "test-user"
             && command.HumanAuthority == null), Arg.Any<CancellationToken>());
     }
 
@@ -82,9 +82,9 @@ public class CommandsControllerTenantTests {
             Extensions: extensions,
             IdempotencyKey: idempotencyKey);
 
-    private static (CommandsController Controller, IMediator Mediator) CreateControllerWithMediator(ClaimsPrincipal? principal = null) {
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+    private static (CommandsController Controller, IRequestDispatcher Mediator) CreateControllerWithMediator(ClaimsPrincipal? principal = null) {
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("test-correlation-id"));
 
         ExtensionMetadataSanitizer sanitizer = new(Options.Create(new ExtensionMetadataOptions()));
@@ -149,15 +149,14 @@ public class CommandsControllerTenantTests {
         _ = services.AddSingleton<ITenantValidator>(tenantValidator);
         _ = services.AddSingleton<IRbacValidator>(rbacValidator);
         _ = services.AddTransient<IRequestHandler<SubmitCommand, SubmitCommandResult>, PipelineTestSubmitCommandHandler>();
-        _ = services.AddMediatR(cfg => {
-            _ = cfg.RegisterServicesFromAssemblyContaining<PipelineTestSubmitCommandHandler>();
+        _ = services.AddEventStoreRequestPipeline(cfg => {
             _ = cfg.AddOpenBehavior(typeof(AuthorizationBehavior<,>));
         });
 
         ServiceProvider provider = services.BuildServiceProvider();
-        IMediator mediator = provider.GetRequiredService<IMediator>();
+        IRequestDispatcher requestDispatcher = provider.GetRequiredService<IRequestDispatcher>();
         ExtensionMetadataSanitizer sanitizer = new(Options.Create(new ExtensionMetadataOptions()));
-        var controller = new CommandsController(mediator, sanitizer, NullLogger<CommandsController>.Instance);
+        var controller = new CommandsController(requestDispatcher, sanitizer, NullLogger<CommandsController>.Instance);
 
         httpContext = new DefaultHttpContext {
             RequestServices = provider,
@@ -200,28 +199,28 @@ public class CommandsControllerTenantTests {
     public async Task Submit_ValidRequest_DelegatesToMediatR() {
         // Arrange — controller should delegate all auth to MediatR pipeline
         ClaimsPrincipal principal = CreateAuthenticatedPrincipal("test-tenant");
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(principal);
         SubmitCommandRequest request = CreateTestRequest();
 
         // Act
         _ = await controller.Submit(request, CancellationToken.None);
 
         // Assert — MediatR.Send was called exactly once
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task Submit_ValidRequest_SendsCorrectCommandToMediatR() {
         // Arrange
         ClaimsPrincipal principal = CreateAuthenticatedPrincipal("test-tenant");
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(principal);
         SubmitCommandRequest request = CreateTestRequest(tenant: "test-tenant", domain: "test-domain", commandType: "CreateOrder");
 
         // Act
         _ = await controller.Submit(request, CancellationToken.None);
 
         // Assert — verify command fields are passed through correctly
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitCommand>(cmd =>
                 cmd.Tenant == "test-tenant" &&
                 cmd.Domain == "test-domain" &&
@@ -234,12 +233,12 @@ public class CommandsControllerTenantTests {
     public async Task Submit_OpaqueIdempotencyKey_SendsExactValueToMediatR() {
         const string opaqueKey = "caller opaque/key:with spaces?yes";
         ClaimsPrincipal principal = CreateAuthenticatedPrincipal("test-tenant");
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(principal);
         SubmitCommandRequest request = CreateTestRequest(idempotencyKey: opaqueKey);
 
         _ = await controller.Submit(request, CancellationToken.None);
 
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitCommand>(command => command.IdempotencyKey == opaqueKey),
             Arg.Any<CancellationToken>());
     }
@@ -248,9 +247,9 @@ public class CommandsControllerTenantTests {
     public async Task Submit_NonGlobalAdministratorPrincipal_LeavesTrustedAdminFlagUnset() {
         // Arrange
         ClaimsPrincipal principal = CreateAuthenticatedPrincipal("test-tenant");
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(principal);
         SubmitCommand? capturedCommand = null;
-        _ = mediator.Send(Arg.Do<SubmitCommand>(cmd => capturedCommand = cmd), Arg.Any<CancellationToken>())
+        _ = mediator.SendAsync(Arg.Do<SubmitCommand>(cmd => capturedCommand = cmd), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("test-correlation-id"));
         SubmitCommandRequest request = CreateTestRequest(
             extensions: new Dictionary<string, string> {
@@ -261,7 +260,7 @@ public class CommandsControllerTenantTests {
         _ = await controller.Submit(request, CancellationToken.None);
 
         // Assert
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
         _ = capturedCommand.ShouldNotBeNull();
         capturedCommand.IsGlobalAdmin.ShouldBeFalse();
         _ = capturedCommand.Extensions.ShouldNotBeNull();
@@ -272,9 +271,9 @@ public class CommandsControllerTenantTests {
     public async Task Submit_GlobalAdministratorPrincipal_SetsTrustedAdminFlag() {
         // Arrange
         ClaimsPrincipal principal = await CreateGlobalAdministratorPrincipalAsync("test-tenant");
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(principal);
         SubmitCommand? capturedCommand = null;
-        _ = mediator.Send(Arg.Do<SubmitCommand>(cmd => capturedCommand = cmd), Arg.Any<CancellationToken>())
+        _ = mediator.SendAsync(Arg.Do<SubmitCommand>(cmd => capturedCommand = cmd), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("test-correlation-id"));
         SubmitCommandRequest request = CreateTestRequest(
             extensions: new Dictionary<string, string> {
@@ -285,7 +284,7 @@ public class CommandsControllerTenantTests {
         _ = await controller.Submit(request, CancellationToken.None);
 
         // Assert
-        _ = await mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await mediator.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
         _ = capturedCommand.ShouldNotBeNull();
         capturedCommand.IsGlobalAdmin.ShouldBeTrue();
         _ = capturedCommand.Extensions.ShouldNotBeNull();
@@ -295,21 +294,21 @@ public class CommandsControllerTenantTests {
     [Fact]
     public async Task Submit_NoTenantClaims_RefusesBeforeMediatR() {
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "test-user")], "test"));
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(principal);
         SubmitCommandRequest request = CreateTestRequest();
 
         // Act
         IActionResult result = await controller.Submit(request, CancellationToken.None);
 
         _ = result.ShouldBeOfType<ForbidResult>();
-        _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task Submit_MissingSubClaim_ReturnsUnauthorizedAndDoesNotCallMediator() {
         // Arrange
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim("eventstore:tenant", "test-tenant")], "test"));
-        (CommandsController controller, IMediator mediator) = CreateControllerWithMediator(principal);
+        (CommandsController controller, IRequestDispatcher mediator) = CreateControllerWithMediator(principal);
         SubmitCommandRequest request = CreateTestRequest();
 
         // Act
@@ -317,7 +316,7 @@ public class CommandsControllerTenantTests {
 
         // Assert
         _ = result.ShouldBeOfType<UnauthorizedResult>();
-        _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        _ = await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -360,8 +359,8 @@ public class CommandsControllerTenantTests {
     [Fact]
     public async Task Submit_MediatRThrowsCommandAuthorizationException_Propagates() {
         // Arrange — MediatR pipeline (behavior) throws auth exception
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new CommandAuthorizationException("test-tenant", "test-domain", "CreateOrder", "Tenant access denied."));
 
         ExtensionMetadataSanitizer sanitizer = new(Options.Create(new ExtensionMetadataOptions()));

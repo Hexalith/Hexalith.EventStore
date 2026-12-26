@@ -18,7 +18,7 @@ using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.Testing.Fakes;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Authorization;
@@ -38,8 +38,8 @@ public sealed class WorkloadGatewayControllerTests
     [Fact]
     public async Task ExplicitRetryRequiresTheBoundWorkloadAndOnlyTheVersionedOperation()
     {
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("original", MessageId: "successor"));
         SubmitCommandRequest request = WorkloadRetry.Request(CommandRequest());
         CommandsController controller = CommandController(mediator, "tenant-a", "operator-1");
@@ -55,7 +55,7 @@ public sealed class WorkloadGatewayControllerTests
         {
             Extensions = new() { [WorkloadRetry.ExtensionKey] = WorkloadRetry.Retry, ["eligible"] = "true" },
         }, token)).ShouldBeOfType<ForbidResult>();
-        await mediator.Received(1).Send(Arg.Is<SubmitCommand>(c => c.Extensions!.Count == 3
+        await mediator.Received(1).SendAsync(Arg.Is<SubmitCommand>(c => c.Extensions!.Count == 3
             && c.Extensions[WorkloadRetry.ExtensionKey] == WorkloadRetry.Retry
             && c.Extensions[EventStoreGatewayVerifiedOrigin.ActorExtensionKey] == "operator-1"), Arg.Any<CancellationToken>());
     }
@@ -66,8 +66,8 @@ public sealed class WorkloadGatewayControllerTests
         var registry = new Hexalith.EventStore.Server.Commands.IdempotencyIntentAdapterRegistry(
             Hexalith.Tenants.Server.Routing.TenantIntentAdapters.Create(), new());
         var intents = new List<byte[]>();
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(call =>
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             intents.Add(registry.Resolve(call.Arg<SubmitCommand>()).CanonicalIntent);
             return new SubmitCommandResult("correlation-1");
@@ -92,7 +92,7 @@ public sealed class WorkloadGatewayControllerTests
         (await actorless.SubmitWorkload(SubjectSensitiveRequest(), TestContext.Current.CancellationToken)).ShouldBeOfType<ForbidResult>();
         await Should.ThrowAsync<InvalidOperationException>(() => actorless.SubmitWorkload(SubjectSensitiveRequest() with { Extensions = null }, TestContext.Current.CancellationToken));
         intents.Count.ShouldBe(2);
-        await mediator.Received(1).Send(Arg.Is<SubmitCommand>(command => command.AuthenticatedSubject == null), Arg.Any<CancellationToken>());
+        await mediator.Received(1).SendAsync(Arg.Is<SubmitCommand>(command => command.AuthenticatedSubject == null), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -108,8 +108,8 @@ public sealed class WorkloadGatewayControllerTests
         var registry = new Hexalith.EventStore.Server.Commands.IdempotencyIntentAdapterRegistry(
             Hexalith.Tenants.Server.Routing.TenantIntentAdapters.Create(), new());
         var intents = new List<byte[]>();
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(call =>
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             intents.Add(registry.Resolve(call.Arg<SubmitCommand>()).CanonicalIntent);
             return new SubmitCommandResult("correlation-1");
@@ -164,8 +164,8 @@ public sealed class WorkloadGatewayControllerTests
     [Fact]
     public async Task Submit_stamps_verified_workload_and_bound_actor()
     {
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("correlation-1"));
         CommandsController controller = CommandController(mediator, "tenant-a", "operator-1");
 
@@ -174,7 +174,7 @@ public sealed class WorkloadGatewayControllerTests
         result.ShouldBeOfType<AcceptedResult>();
         controller.Response.Headers.Location.ToString().ShouldBe(
             "https://localhost/api/v1/commands/status/workload/tenant-a/message-123");
-        await mediator.Received(1).Send(Arg.Is<SubmitCommand>(command =>
+        await mediator.Received(1).SendAsync(Arg.Is<SubmitCommand>(command =>
             command.UserId == "operator-1"
             && command.Extensions != null
             && command.Extensions[EventStoreGatewayVerifiedOrigin.ExtensionKey] == "timesheets"
@@ -185,7 +185,7 @@ public sealed class WorkloadGatewayControllerTests
     [Fact]
     public async Task Submit_rejects_cross_tenant_or_caller_supplied_origin_before_dispatch()
     {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         CommandsController controller = CommandController(mediator, "tenant-b");
         (await controller.SubmitWorkload(CommandRequest(), CancellationToken.None))
             .ShouldBeOfType<ForbidResult>();
@@ -202,7 +202,7 @@ public sealed class WorkloadGatewayControllerTests
         };
         (await controller.SubmitWorkload(forged, CancellationToken.None))
             .ShouldBeOfType<BadRequestObjectResult>();
-        await mediator.DidNotReceiveWithAnyArgs().Send(default!, default);
+        await mediator.DidNotReceiveWithAnyArgs().SendAsync<SubmitCommandResult>(default!, default);
     }
 
     [Fact]
@@ -216,8 +216,8 @@ public sealed class WorkloadGatewayControllerTests
             ["Authentication:BoundStreamRead:PublicKeys:chatbot"] = publicKey,
             ["Authentication:BoundCommand:AllowedDomains:chatbot"] = "chatbot",
         }).Build();
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("correlation-1"));
         var controller = new CommandsController(mediator,
             new ExtensionMetadataSanitizer(Options.Create(new ExtensionMetadataOptions())),
@@ -249,7 +249,7 @@ public sealed class WorkloadGatewayControllerTests
             BoundWorkloadCommandProof.Issue(bound, "chatbot", generatedSigningMaterial, DateTimeOffset.UtcNow);
 
         (await controller.SubmitBoundWorkload(bound, CancellationToken.None)).ShouldBeOfType<AcceptedResult>();
-        await mediator.Received(1).Send(Arg.Is<SubmitCommand>(submitted =>
+        await mediator.Received(1).SendAsync(Arg.Is<SubmitCommand>(submitted =>
             submitted.UserId == "actor-alpha" && submitted.Extensions != null &&
             submitted.Extensions[EventStoreGatewayVerifiedOrigin.ExtensionKey] == "chatbot" &&
             submitted.Extensions[EventStoreGatewayVerifiedOrigin.ActorExtensionKey] == "actor-alpha" &&
@@ -267,7 +267,7 @@ public sealed class WorkloadGatewayControllerTests
         {
             Command = command with { Extensions = new Dictionary<string, string> { ["actorId"] = "actor-other" } },
         }, CancellationToken.None)).ShouldBeOfType<ForbidResult>();
-        await mediator.Received(1).Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
+        await mediator.Received(1).SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -369,7 +369,7 @@ public sealed class WorkloadGatewayControllerTests
         (await controller.ReadWorkloadStreamAsync(exact)).ShouldBeOfType<ForbidResult>();
     }
 
-    private static CommandsController CommandController(IMediator mediator, string tenant, string? actor = null)
+    private static CommandsController CommandController(IRequestDispatcher mediator, string tenant, string? actor = null)
     {
         var controller = new CommandsController(mediator,
             new ExtensionMetadataSanitizer(Options.Create(new ExtensionMetadataOptions())),

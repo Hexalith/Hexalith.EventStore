@@ -15,7 +15,7 @@ using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -105,10 +105,10 @@ public sealed class BoundOwnerCatalogAdmissionTests
         if (scenario != "missing-surface") claims.Add(new(RouteCatalogSurfacePolicy.ClaimType, scenario == "human-surface" ? "ui" : "service"));
         context.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "validated-workload"));
         accessor.HttpContext = context;
-        IMediator realMediator = provider.GetRequiredService<IMediator>();
-        IMediator bridge = Substitute.For<IMediator>();
+        IRequestDispatcher realMediator = provider.GetRequiredService<IRequestDispatcher>();
+        IRequestDispatcher bridge = Substitute.For<IRequestDispatcher>();
         SubmitQuery? dispatched = null;
-        bridge.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(call =>
+        bridge.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             var query = call.Arg<SubmitQuery>();
             dispatched = query;
@@ -126,7 +126,7 @@ public sealed class BoundOwnerCatalogAdmissionTests
                 foreach (var item in context.Items) copied.Items[item.Key] = item.Value;
                 accessor.HttpContext = copied;
             }
-            return realMediator.Send(query, call.Arg<CancellationToken>());
+            return realMediator.SendAsync(query, call.Arg<CancellationToken>());
         });
         var controller = new QueriesController(authority, bridge, Substitute.For<IETagService>(), new ClaimsTenantValidator(), new ClaimsRbacValidator(),
             NullLogger<QueriesController>.Instance, configuration: configuration) { ControllerContext = new() { HttpContext = context } };
@@ -155,7 +155,7 @@ public sealed class BoundOwnerCatalogAdmissionTests
         if (dispatched is not null)
         {
             accessor.HttpContext = context;
-            await Should.ThrowAsync<CommandAuthorizationException>(() => realMediator.Send(dispatched));
+            await Should.ThrowAsync<CommandAuthorizationException>(() => realMediator.SendAsync(dispatched));
             leases.ShouldBe(0);
         }
     }

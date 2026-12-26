@@ -6,9 +6,8 @@ using System.Net.Http.Json;
 using System.Text.Json;
 
 using Hexalith.EventStore.IntegrationTests.Helpers;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;

@@ -16,10 +16,9 @@ using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Pipeline;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Queries;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -61,7 +60,7 @@ public partial class QueriesController : ControllerBase {
             && action.ControllerTypeInfo.AsType() == typeof(QueriesController);
     }
 
-    private IMediator mediator { get; }
+    private IRequestDispatcher requestDispatcher { get; }
     private ITenantValidator tenantValidator { get; }
     private IRbacValidator rbacValidator { get; }
     private ILogger<QueriesController> logger { get; }
@@ -75,7 +74,7 @@ public partial class QueriesController : ControllerBase {
     /// <remarks>The <c>eTagService</c> parameter is retained only for constructor compatibility and is not called during query submission.</remarks>
     public QueriesController(
         Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority authority,
-        IMediator mediator,
+        IRequestDispatcher requestDispatcher,
         IETagService eTagService,
         ITenantValidator tenantValidator,
         IRbacValidator rbacValidator,
@@ -84,7 +83,7 @@ public partial class QueriesController : ControllerBase {
         IConfiguration? configuration = null,
         WorkloadAssertionValidator? assertionValidator = null,
         IOptionsMonitor<WorkloadAuthenticationOptions>? workloadOptions = null)
-        : this(mediator, eTagService, tenantValidator, rbacValidator, logger, identityAdmission, configuration, assertionValidator, workloadOptions, authority)
+        : this(requestDispatcher, eTagService, tenantValidator, rbacValidator, logger, identityAdmission, configuration, assertionValidator, workloadOptions, authority)
     {
         ArgumentNullException.ThrowIfNull(authority);
     }
@@ -92,7 +91,7 @@ public partial class QueriesController : ControllerBase {
     /// <summary>Explicit friend-only composition seam for existing isolated protocol tests.</summary>
     /// <remarks>The <c>eTagService</c> parameter is retained only for constructor compatibility and is not called during query submission.</remarks>
     internal QueriesController(
-        IMediator mediator,
+        IRequestDispatcher requestDispatcher,
         IETagService eTagService,
         ITenantValidator tenantValidator,
         IRbacValidator rbacValidator,
@@ -103,7 +102,7 @@ public partial class QueriesController : ControllerBase {
         IOptionsMonitor<WorkloadAuthenticationOptions>? workloadOptions = null,
         Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority? catalogAuthority = null)
     {
-        this.mediator = mediator;
+        this.requestDispatcher = requestDispatcher;
         _ = eTagService; // Retained for constructor compatibility.
         this.tenantValidator = tenantValidator;
         this.rbacValidator = rbacValidator;
@@ -216,7 +215,7 @@ public partial class QueriesController : ControllerBase {
                 SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(submitted)), catalogLease.Snapshot.RootDigest, catalogLease.Snapshot.Epoch);
         }
         SubmitQueryResult result;
-        try { result = await mediator.Send(submitted, cancellationToken).ConfigureAwait(false); }
+        try { result = await requestDispatcher.SendAsync(submitted, cancellationToken).ConfigureAwait(false); }
         finally
         {
             if (hadPriorAdmission) HttpContext.Items[BoundOwnerCatalogAdmissionKey] = priorAdmission;
@@ -419,7 +418,7 @@ public partial class QueriesController : ControllerBase {
             Audience: dualPrincipal.Audience,
             DelegationId: dualPrincipal.DelegationId) { IdentityAdmissionProof = identityProof, CallerAuthority = callerAuthority };
 
-        SubmitQueryResult result = await mediator.Send(query, cancellationToken).ConfigureAwait(false);
+        SubmitQueryResult result = await requestDispatcher.SendAsync(query, cancellationToken).ConfigureAwait(false);
 
         QueryResponseMetadata producerMetadata = NormalizeProducerMetadata(result.Metadata);
         bool projectionBacked = producerMetadata.Provenance == QueryResponseProvenance.ProjectionBacked;

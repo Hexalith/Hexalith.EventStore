@@ -1,11 +1,10 @@
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.ErrorHandling;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
-
-using MediatR;
 
 namespace Hexalith.EventStore.Pipeline;
 
@@ -19,7 +18,7 @@ public sealed class RouteCatalogEligibilityBehavior<TRequest, TResponse>(IHttpCo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(next);
         if (services.GetService<IRouteCatalogAuthority>() is not { } authority
-            || request is not SubmitCommand && request is not SubmitQuery) return await next().ConfigureAwait(false);
+            || request is not SubmitCommand && request is not SubmitQuery) return await next(cancellationToken).ConfigureAwait(false);
         var (kind, tenant, domain, discriminator) = request switch
         {
             SubmitCommand command => ("command", command.Tenant, command.Domain, command.CommandType),
@@ -48,6 +47,6 @@ public sealed class RouteCatalogEligibilityBehavior<TRequest, TResponse>(IHttpCo
             if (!(operation.Ingress == "internal" && workload) && !RouteCatalogSurfacePolicy.Allows(operation, context.User, verifiedOrigin))
                 throw new CommandAuthorizationException(tenant, domain, discriminator, "The authenticated surface cannot invoke this operation.");
         }
-        return await next().ConfigureAwait(false);
+        return await next(cancellationToken).ConfigureAwait(false);
     }
 }

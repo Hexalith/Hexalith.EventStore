@@ -9,7 +9,9 @@ using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.Validation;
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
+using Hexalith.EventStore.Server.Pipeline.Commands;
+using Hexalith.EventStore.Server.Pipeline.Queries;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,12 +26,12 @@ public sealed class IdentityGatewayDenialTests
     [Fact]
     public async Task IdentityCommandWithoutProvider_DeniesBeforeMediator()
     {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         var controller = new CommandsController(mediator, new(Options.Create(new ExtensionMetadataOptions())), NullLogger<CommandsController>.Instance)
             { ControllerContext = Context() };
         var request = new SubmitCommandRequest("01HX0000000000000000000001", "tenant-a", "party", "party-1", "ProvisionAgentParty", JsonSerializer.SerializeToElement(new { logicalId = "logical" }));
         (await controller.Submit(request, TestContext.Current.CancellationToken)).ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(403);
-        await mediator.DidNotReceiveWithAnyArgs().Send(default!, default);
+        await mediator.DidNotReceiveWithAnyArgs().SendAsync<SubmitCommandResult>(default!, default);
     }
 
     [Theory]
@@ -37,7 +39,7 @@ public sealed class IdentityGatewayDenialTests
     [InlineData(true, "party-other")]
     public async Task IdentityQueryMissingProviderOrForeignEntity_DeniesBeforeAdmissionAndMediator(bool install, string entity)
     {
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         ITenantValidator tenants = Substitute.For<ITenantValidator>();
         tenants.ValidateAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<string>(), Arg.Any<CancellationToken>(), Arg.Any<string?>()).Returns(TenantValidationResult.Allowed);
         IRbacValidator rbac = Substitute.For<IRbacValidator>();
@@ -47,7 +49,7 @@ public sealed class IdentityGatewayDenialTests
             { ControllerContext = Context() };
         var request = new SubmitQueryRequest("tenant-a", "party", "party-1", "ResolvePartyIdentity", Payload: JsonSerializer.SerializeToElement(new { tenantId = "tenant-a", partyId = "party-1" }), EntityId: entity);
         (await controller.Submit(request, null, TestContext.Current.CancellationToken)).ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(403);
-        await mediator.DidNotReceiveWithAnyArgs().Send(default!, default);
+        await mediator.DidNotReceiveWithAnyArgs().SendAsync<SubmitQueryResult>(default!, default);
         await admission.DidNotReceiveWithAnyArgs().AdmitAsync(default!, default!, default!, default);
     }
 

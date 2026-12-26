@@ -12,7 +12,7 @@ using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.Server.Tests.Projections;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -99,7 +99,7 @@ public sealed class ProjectionCurrentAuthorityTests
         var request = new BoundOwnerQueryRequest(new(fixture.Identity.TenantId, fixture.Identity.Domain, fixture.Identity.AggregateId,
             InspectProjectionCurrentQuery.QueryType, Payload: JsonSerializer.SerializeToElement(new InspectProjectionCurrentQuery(selection), JsonSerializerOptions.Web)), "actor")
         { OriginatingQuery = original, OriginatingAssertion = assertion };
-        var controller = new QueriesController(Substitute.For<IMediator>(), Substitute.For<IETagService>(),
+        var controller = new QueriesController(Substitute.For<IRequestDispatcher>(), Substitute.For<IETagService>(),
             Substitute.For<ITenantValidator>(), Substitute.For<IRbacValidator>(), NullLogger<QueriesController>.Instance,
             configuration: builder.Configuration, assertionValidator: app.Services.GetRequiredService<WorkloadAssertionValidator>())
         { ControllerContext = new() { HttpContext = new DefaultHttpContext { RequestServices = app.Services,

@@ -5,7 +5,7 @@ using Hexalith.EventStore.Server.Pipeline.Commands;
 
 namespace Hexalith.EventStore.Validation;
 /// <summary>
-/// MediatR-level validator for <see cref="SubmitCommand"/>.
+/// Pipeline-level validator for <see cref="SubmitCommand"/>.
 /// Provides defense-in-depth validation after the HTTP request DTO has been mapped.
 /// </summary>
 public class SubmitCommandValidator : AbstractValidator<SubmitCommand> {

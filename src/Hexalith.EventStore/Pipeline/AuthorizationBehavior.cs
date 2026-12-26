@@ -3,11 +3,10 @@ using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Contracts.Authorization;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.Middleware;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
-
-using MediatR;
 
 namespace Hexalith.EventStore.Pipeline;
 
@@ -32,14 +31,14 @@ public partial class AuthorizationBehavior<TRequest, TResponse>(
             (tenant, domain, messageType, messageCategory, aggregateId) = (query.Tenant, query.Domain, query.QueryType, "query", query.AggregateId);
         }
         else {
-            return await next().ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
         }
 
-        // Internal service calls (e.g. TenantBootstrapHostedService) send commands via MediatR
+        // Internal service calls (e.g. TenantBootstrapHostedService) send commands via the request pipeline
         // without an HTTP request context. Skip API-level authorization for these — domain-level
         // RBAC in aggregate Handle methods still applies.
         if (httpContextAccessor.HttpContext is not { } httpContext) {
-            return await next().ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
         }
         System.Security.Claims.ClaimsPrincipal user = httpContext.User
             ?? throw new InvalidOperationException("HttpContext.User is not available in AuthorizationBehavior.");
@@ -82,7 +81,7 @@ public partial class AuthorizationBehavior<TRequest, TResponse>(
                 domain,
                 messageType);
 
-            return await next().ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
         }
 
         // Tenant validation (moved from controller — Layer 4 consolidation)
@@ -136,7 +135,7 @@ public partial class AuthorizationBehavior<TRequest, TResponse>(
             domain,
             messageType);
 
-        return await next().ConfigureAwait(false);
+        return await next(cancellationToken).ConfigureAwait(false);
     }
 
     private static string EnsureReasonNamesTenant(string? tenant, string reason) {
@@ -176,7 +175,7 @@ public partial class AuthorizationBehavior<TRequest, TResponse>(
             string messageType,
             string reason,
             string? sourceIp,
-            string failureLayer = "MediatR.AuthorizationBehavior",
+            string failureLayer = "Pipeline.AuthorizationBehavior",
             string securityEvent = "AuthorizationDenied");
     }
 }

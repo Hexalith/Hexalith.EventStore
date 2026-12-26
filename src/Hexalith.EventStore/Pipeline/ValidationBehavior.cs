@@ -2,14 +2,13 @@ using FluentValidation;
 using FluentValidation.Results;
 
 using Hexalith.EventStore.Middleware;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
-
-using MediatR;
 
 namespace Hexalith.EventStore.Pipeline;
 
 /// <summary>
-/// MediatR pipeline behavior that validates requests using FluentValidation.
+/// Request pipeline behavior that validates requests using FluentValidation.
 /// </summary>
 public partial class ValidationBehavior<TRequest, TResponse>(
     IEnumerable<IValidator<TRequest>> validators,
@@ -22,7 +21,7 @@ public partial class ValidationBehavior<TRequest, TResponse>(
         ArgumentNullException.ThrowIfNull(next);
 
         if (!validators.Any()) {
-            return await next().ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
         }
 
         string correlationId = GetCorrelationId();
@@ -57,7 +56,7 @@ public partial class ValidationBehavior<TRequest, TResponse>(
         }
 
         Log.ValidationPassed(logger, correlationId, causationId, commandType, tenant, domain, aggregateId);
-        return await next().ConfigureAwait(false);
+        return await next(cancellationToken).ConfigureAwait(false);
     }
 
     private string GetCorrelationId() {

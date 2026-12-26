@@ -3,15 +3,14 @@ using System.Diagnostics;
 
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Server.Diagnostics;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Telemetry;
 using Hexalith.EventStore.Telemetry;
 
-using MediatR;
-
 namespace Hexalith.EventStore.Pipeline;
 /// <summary>
-/// Outermost MediatR pipeline behavior that logs structured entry/exit with correlation ID,
+/// Request pipeline behavior that logs structured entry/exit with correlation ID,
 /// command metadata, and duration. Also creates OpenTelemetry activities for tracing.
 /// </summary>
 public partial class LoggingBehavior<TRequest, TResponse>(
@@ -60,7 +59,7 @@ public partial class LoggingBehavior<TRequest, TResponse>(
         long startTimestamp = Stopwatch.GetTimestamp();
 
         try {
-            TResponse response = await next().ConfigureAwait(false);
+            TResponse response = await next(cancellationToken).ConfigureAwait(false);
 
             TimeSpan elapsed = Stopwatch.GetElapsedTime(startTimestamp);
 
@@ -109,7 +108,7 @@ public partial class LoggingBehavior<TRequest, TResponse>(
         [LoggerMessage(
             EventId = 1000,
             Level = LogLevel.Information,
-            Message = "MediatR pipeline entry: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, SourceIp={SourceIp}, Endpoint={Endpoint}, UserId={UserId}, ReceivedAtUtc={ReceivedAtUtc}, Stage=PipelineEntry")]
+            Message = "Request pipeline entry: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, SourceIp={SourceIp}, Endpoint={Endpoint}, UserId={UserId}, ReceivedAtUtc={ReceivedAtUtc}, Stage=PipelineEntry")]
         public static partial void PipelineEntry(
             ILogger logger,
             string correlationId,
@@ -126,7 +125,7 @@ public partial class LoggingBehavior<TRequest, TResponse>(
         [LoggerMessage(
             EventId = 1001,
             Level = LogLevel.Information,
-            Message = "MediatR pipeline exit: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, DurationMs={DurationMs}, Stage=PipelineExit")]
+            Message = "Request pipeline exit: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, DurationMs={DurationMs}, Stage=PipelineExit")]
         public static partial void PipelineExit(
             ILogger logger,
             string correlationId,
@@ -140,7 +139,7 @@ public partial class LoggingBehavior<TRequest, TResponse>(
         [LoggerMessage(
             EventId = 1002,
             Level = LogLevel.Error,
-            Message = "MediatR pipeline error: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, ExceptionType={ExceptionType}, SafeDiagnostic={SafeDiagnostic}, DurationMs={DurationMs}, Stage=PipelineError")]
+            Message = "Request pipeline error: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, ExceptionType={ExceptionType}, SafeDiagnostic={SafeDiagnostic}, DurationMs={DurationMs}, Stage=PipelineError")]
         public static partial void PipelineError(
             ILogger logger,
             string correlationId,
@@ -156,7 +155,7 @@ public partial class LoggingBehavior<TRequest, TResponse>(
         [LoggerMessage(
             EventId = 1003,
             Level = LogLevel.Warning,
-            Message = "MediatR pipeline rejection: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, RejectionType={RejectionType}, DurationMs={DurationMs}, Stage=PipelineRejection")]
+            Message = "Request pipeline rejection: CorrelationId={CorrelationId}, CausationId={CausationId}, CommandType={CommandType}, Tenant={Tenant}, Domain={Domain}, AggregateId={AggregateId}, RejectionType={RejectionType}, DurationMs={DurationMs}, Stage=PipelineRejection")]
         public static partial void PipelineRejection(
             ILogger logger,
             string correlationId,

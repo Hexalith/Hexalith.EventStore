@@ -158,9 +158,9 @@ public sealed class RestrictedHumanGatewayTests
         var router = Substitute.For<ICommandRouter>();
         router.RouteCommandAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(call => new CommandProcessingResult(true) { StatusVersion = call.Arg<SubmitCommand>().StatusVersion });
         var handler = new SubmitCommandHandler(status, archive, router, NullLogger<SubmitCommandHandler>.Instance);
-        var mediator = Substitute.For<MediatR.IMediator>();
+        var mediator = Substitute.For<Hexalith.EventStore.Server.Pipeline.IRequestDispatcher>();
         var token = TestContext.Current.CancellationToken;
-        mediator.Send(Arg.Any<SubmitCommand>(), token).Returns(call => handler.Handle(call.Arg<SubmitCommand>(), token));
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), token).Returns(call => handler.Handle(call.Arg<SubmitCommand>(), token));
         using var provider = new ServiceCollection().AddSingleton(archive).BuildServiceProvider();
         var http = new DefaultHttpContext
         {
@@ -259,8 +259,8 @@ public sealed class RestrictedHumanGatewayTests
 
     private static async Task<IActionResult> SubmitAsync(HttpContext http, SubmitCommandHandler handler, string? key = null)
     {
-        var mediator = Substitute.For<MediatR.IMediator>();
-        mediator.Send(Arg.Any<SubmitCommand>(), http.RequestAborted)
+        var mediator = Substitute.For<Hexalith.EventStore.Server.Pipeline.IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitCommand>(), http.RequestAborted)
             .Returns(call => handler.Handle(call.Arg<SubmitCommand>(), http.RequestAborted));
         var controller = new CommandsController(mediator, new Hexalith.EventStore.Validation.ExtensionMetadataSanitizer(
             Options.Create(new Hexalith.EventStore.Configuration.ExtensionMetadataOptions())), NullLogger<CommandsController>.Instance)

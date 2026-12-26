@@ -29,14 +29,13 @@ using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Routing;
 using Hexalith.EventStore.Server.Tests.Routing;
 using Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
+using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.ServiceDefaults;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
-
-using MediatR;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
@@ -229,14 +228,14 @@ public sealed partial class RouteCatalogHostedLiveTests
                         new QueryRouter(actors, provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<QueryRouter>>(), Substitute.For<IProjectionLifecycleGateway>(),
                             catalogAuthority: provider.GetRequiredService<IRouteCatalogAuthority>()), registry, Substitute.For<IDomainQueryInvoker>(),
                         provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<HandlerAwareQueryRouter>>()));
-                    IMediator mediator = Substitute.For<IMediator>();
-                    mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
+                    IRequestDispatcher requestDispatcher = Substitute.For<IRequestDispatcher>();
+                    requestDispatcher.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>()).Returns(async call =>
                     {
                         using var scope = applications[0]!.Services.CreateScope();
                         var result = await scope.ServiceProvider.GetRequiredService<IQueryRouter>().RouteQueryAsync(call.Arg<SubmitQuery>(), call.Arg<CancellationToken>());
                         return new SubmitQueryResult(call.Arg<SubmitQuery>().CorrelationId, result.Payload!.Value, result.ProjectionType, result.Metadata);
                     });
-                    builder.Services.AddSingleton(mediator);
+                    builder.Services.AddSingleton(requestDispatcher);
                 }
                 else if (index == 1)
                 {

@@ -12,8 +12,7 @@ using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Server.Governed;
 using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
-
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
@@ -202,6 +201,7 @@ public static class EventStoreServerServiceCollectionExtensions {
             .ValidateOnStart();
         // Keep the published handler constructor unchanged. Runtime composition supplies the
         // private ownership seam explicitly, without adding a competing public DI constructor.
+        _ = services.AddEventStoreRequestPipeline();
         services.TryAddTransient<SubmitCommandHandler>(provider => new SubmitCommandHandler(
             provider.GetRequiredService<ICommandStatusStore>(), provider.GetRequiredService<ICommandArchiveStore>(),
             provider.GetRequiredService<ICommandRouter>(), provider.GetService<ICommandActivityTracker>(),
@@ -211,7 +211,7 @@ public static class EventStoreServerServiceCollectionExtensions {
             provider.GetService<IConfiguration>(), provider.GetRequiredService<Hexalith.EventStore.ServiceDefaults.Routing.IRouteCatalogAuthority>(),
             provider.GetService<ProjectionActivationWorkerCapability>(), provider.GetService<GovernedCommandDomains>(),
             provider.GetRequiredService<ICommandPreAdmissionAuthorizer>()));
-        // MediatR's assembly scan may precede server registration. Replace only that
+        // Gateway pipeline registration may precede server registration. Replace only that
         // known default descriptor; consumer concrete and request-handler overrides win.
         foreach (ServiceDescriptor descriptor in services.Where(static descriptor =>
             descriptor.ServiceType == typeof(IRequestHandler<SubmitCommand, SubmitCommandResult>)
@@ -219,6 +219,7 @@ public static class EventStoreServerServiceCollectionExtensions {
                 && descriptor.Lifetime == ServiceLifetime.Transient).ToArray())
             services.Remove(descriptor);
         services.TryAddTransient<IRequestHandler<SubmitCommand, SubmitCommandResult>>(provider => provider.GetRequiredService<SubmitCommandHandler>());
+        services.TryAddTransient<IRequestHandler<SubmitQuery, SubmitQueryResult>, SubmitQueryHandler>();
         services.TryAddTransient<IProjectionPollerDeliveryGateway, ProjectionUpdateOrchestrator>();
         services.TryAddTransient<IProjectionRebuildOrchestrator, ProjectionUpdateOrchestrator>();
         services.TryAddTransient<INamedProjectionDispatchCoordinator, NamedProjectionDispatchCoordinator>();

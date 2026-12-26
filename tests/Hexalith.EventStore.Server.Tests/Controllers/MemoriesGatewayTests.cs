@@ -20,7 +20,7 @@ using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.Validation;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -44,7 +44,7 @@ public sealed class MemoriesGatewayTests
     private const string MessageId = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     private const string ReadPath = "/api/v1/streams/read/workload";
     private const string CommandPath = "/api/v1/commands/bound/workload";
-    private readonly IMediator _mediator = Substitute.For<IMediator>();
+    private readonly IRequestDispatcher _mediator = Substitute.For<IRequestDispatcher>();
     private readonly IActorProxyFactory _proxies = Substitute.For<IActorProxyFactory>();
 
     /// <summary>One key authorizes separately signed commands and full native reads for each allowed domain.</summary>
@@ -58,7 +58,7 @@ public sealed class MemoriesGatewayTests
         await using WebApplication app = await StartGatewayAsync(key);
         using HttpClient client = app.GetTestClient();
         var envelope = ArrangeNativeStream(domain);
-        _mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(new SubmitCommandResult("correlation-1"));
+        _mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>()).Returns(new SubmitCommandResult("correlation-1"));
 
         string signingKey = Convert.ToBase64String(key.ExportPkcs8PrivateKey());
         var read = new StreamReadRequest(Tenant, domain, envelope.AggregateId) { RequireNativeProof = true };
@@ -71,7 +71,7 @@ public sealed class MemoriesGatewayTests
         _mediator.ReceivedCalls().ShouldBeEmpty();
         using var accepted = await PostAsync(client, CommandPath, command, commandProof);
         accepted.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        await _mediator.Received(1).Send(Arg.Is<SubmitCommand>(c => c.Domain == domain && c.Tenant == Tenant
+        await _mediator.Received(1).SendAsync(Arg.Is<SubmitCommand>(c => c.Domain == domain && c.Tenant == Tenant
             && c.UserId == command.PrincipalId), Arg.Any<CancellationToken>());
 
         using var wrongPurpose = await PostAsync(client, ReadPath, read, commandProof);

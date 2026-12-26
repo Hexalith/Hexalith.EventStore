@@ -1,9 +1,9 @@
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 namespace Hexalith.EventStore.Server.Pipeline.Commands;
 /// <summary>
-/// MediatR command for submitting a domain command through the pipeline.
+/// Pipeline command for submitting a domain command through the request pipeline.
 /// </summary>
 public record SubmitCommand(
     string MessageId,

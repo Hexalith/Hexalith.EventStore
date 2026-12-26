@@ -14,6 +14,20 @@
       "approval_pr_url": "https://github.com/Hexalith/Hexalith.EventStore/pull/438",
       "preserves_inventory": true,
       "preserves_evidence": true
+    },
+    {
+      "proposal_id": "BCP-2026-0324",
+      "status": "draft",
+      "target_major": 8,
+      "affected_surface_ids": [
+        "api:Hexalith.EventStore.Gateway",
+        "api:Hexalith.EventStore.Server",
+        "nuget:Hexalith.EventStore.Gateway",
+        "nuget:Hexalith.EventStore.Server"
+      ],
+      "migration_path": "Story 3.24 (OR30): Remove MediatR (15.0.0, RPL-1.5/commercial) from Hexalith.EventStore.Server, Hexalith.EventStore.Gateway, and Hexalith.EventStore host. Replace using MediatR with using Hexalith.EventStore.Server.Pipeline; replace MediatR.IMediator with IRequestDispatcher (calling SendAsync instead of Send); replace MediatR.IRequest<TResponse>, MediatR.IRequestHandler<TRequest, TResponse>, MediatR.IPipelineBehavior<TRequest, TResponse>, and MediatR.RequestHandlerDelegate<TResponse> with their Hexalith.EventStore.Server.Pipeline equivalents; replace services.AddMediatR(...) with services.AddEventStoreRequestPipeline(...); remove LuckyPennySoftware.MediatR.License log-level filters; update log/alert queries referencing 'MediatR pipeline ...' to 'Request pipeline ...' and FailureLayer='MediatR.AuthorizationBehavior' to 'Pipeline.AuthorizationBehavior'. See docs/architecture/breaking-change-proposals/BCP-2026-0324-mediatr-removal.md.",
+      "preserves_inventory": true,
+      "preserves_evidence": true
     }
   ],
   "deprecations": [

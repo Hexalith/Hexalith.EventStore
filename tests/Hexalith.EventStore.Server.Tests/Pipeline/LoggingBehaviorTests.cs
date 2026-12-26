@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using Hexalith.EventStore.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -84,14 +84,14 @@ public class LoggingBehaviorTests : IDisposable {
         // Assert
         _logEntries.Count.ShouldBeGreaterThanOrEqualTo(2);
 
-        LogEntry entryLog = _logEntries.First(e => e.Message.Contains("pipeline entry"));
+        LogEntry entryLog = _logEntries.First(e => e.Message.Contains("Request pipeline entry"));
         entryLog.Level.ShouldBe(LogLevel.Information);
         entryLog.Message.ShouldContain("test-correlation-id");
         entryLog.Message.ShouldContain("CreateOrder");
         entryLog.Message.ShouldContain("test-tenant");
         entryLog.Message.ShouldContain("test-domain");
 
-        LogEntry exitLog = _logEntries.First(e => e.Message.Contains("pipeline exit"));
+        LogEntry exitLog = _logEntries.First(e => e.Message.Contains("Request pipeline exit"));
         exitLog.Level.ShouldBe(LogLevel.Information);
         exitLog.Message.ShouldContain("test-correlation-id");
         exitLog.Message.ShouldContain("CreateOrder");
@@ -120,6 +120,7 @@ public class LoggingBehaviorTests : IDisposable {
             () => _behavior.Handle(command, CreateFailingDelegate(), CancellationToken.None));
 
         LogEntry errorLog = _logEntries.First(e => e.Level == LogLevel.Error);
+        errorLog.Message.ShouldContain("Request pipeline error");
         errorLog.Message.ShouldContain("test-correlation-id");
         errorLog.Message.ShouldContain("test-tenant");
         errorLog.Message.ShouldContain("test-domain");
@@ -127,6 +128,34 @@ public class LoggingBehaviorTests : IDisposable {
         errorLog.Message.ShouldContain("InvalidOperationException");
         errorLog.Message.ShouldContain("Protected data diagnostic details were redacted.");
         errorLog.Message.ShouldNotContain("Handler failed");
+    }
+
+    [Fact]
+    public async Task LoggingBehavior_DomainCommandRejected_LogsWarningRejectionAndMarksActivityOk() {
+        // Arrange
+        SubmitCommand command = CreateTestCommand();
+        static RequestHandlerDelegate<SubmitCommandResult> CreateRejectedDelegate() =>
+            new((_) => throw new DomainCommandRejectedException(
+                "test-correlation-id",
+                "test-tenant",
+                "OrderAlreadyExists",
+                "Duplicate order."));
+
+        // Act & Assert
+        _ = await Should.ThrowAsync<DomainCommandRejectedException>(
+            () => _behavior.Handle(command, CreateRejectedDelegate(), CancellationToken.None));
+
+        LogEntry rejectionLog = _logEntries.First(e => e.Level == LogLevel.Warning);
+        rejectionLog.Message.ShouldContain("Request pipeline rejection");
+        rejectionLog.Message.ShouldContain("test-correlation-id");
+        rejectionLog.Message.ShouldContain("OrderAlreadyExists");
+        rejectionLog.Message.ShouldContain("Stage=PipelineRejection");
+
+        Activity? activity = _capturedActivities.FirstOrDefault(
+            a => a.OperationName == "EventStore.Submit"
+                && Equals(a.GetTagItem("eventstore.correlation_id"), "test-correlation-id"));
+        _ = activity.ShouldNotBeNull();
+        activity.Status.ShouldBe(ActivityStatusCode.Ok);
     }
 
     [Fact]

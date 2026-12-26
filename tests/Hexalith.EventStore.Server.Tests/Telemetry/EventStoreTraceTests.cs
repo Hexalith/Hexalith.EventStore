@@ -10,7 +10,7 @@ using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.Server.Telemetry;
 using Hexalith.EventStore.Telemetry;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -189,8 +189,8 @@ public class EventStoreTraceTests {
                 FailureReason: null,
                 TimeoutDuration: null));
 
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
 
         ILogger<ReplayController> logger = Substitute.For<ILogger<ReplayController>>();
@@ -247,7 +247,7 @@ public class EventStoreTraceTests {
                 FailureReason: null,
                 TimeoutDuration: null));
 
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         ILogger<ReplayController> logger = Substitute.For<ILogger<ReplayController>>();
 
         var controller = new ReplayController(archiveStore, statusStore, mediator, logger) {

@@ -20,7 +20,7 @@ using Hexalith.EventStore.Server.Tests.Actors;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
 using Hexalith.EventStore.Testing.Fakes;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -699,8 +699,8 @@ public class DeadLetterOriginTracingTests {
             new CommandStatusRecord(CommandStatus.Rejected, DateTimeOffset.UtcNow, envelope.AggregateId, null, null, null, null),
             CancellationToken.None);
 
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(callInfo => new SubmitCommandResult(callInfo.Arg<SubmitCommand>().CorrelationId));
 
         var replayController = new ReplayController(archiveStore, statusStore, mediator, new TestLogger<ReplayController>([])) {
@@ -721,7 +721,7 @@ public class DeadLetterOriginTracingTests {
 
         // Assert — replay generates a new correlation ID for tracking
         _ = result.ShouldBeOfType<AcceptedResult>();
-        _ = await mediator.Received(1).Send(
+        _ = await mediator.Received(1).SendAsync(
             Arg.Is<SubmitCommand>(c => c.CorrelationId != deadLetterCorrelationId),
             Arg.Any<CancellationToken>());
     }
@@ -749,7 +749,7 @@ public class DeadLetterOriginTracingTests {
             new ArchivedCommand(envelope.TenantId, envelope.Domain, envelope.AggregateId, envelope.CommandType, envelope.Payload, envelope.Extensions, DateTimeOffset.UtcNow),
             CancellationToken.None);
 
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         var replayController = new ReplayController(archiveStore, statusStore, mediator, new TestLogger<ReplayController>([])) {
             ControllerContext = new ControllerContext {
                 HttpContext = new DefaultHttpContext {

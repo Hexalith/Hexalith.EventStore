@@ -10,7 +10,7 @@ using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Queries;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -36,8 +36,8 @@ public sealed class BoundOwnerQueryControllerTests
             ["Authentication:BoundStreamRead:PublicKeys:chatbot"] = publicKey,
             ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] = "tenants:ResolveTenantOwnerAuthority",
         }).Build();
-        IMediator mediator = Substitute.For<IMediator>();
-        mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult("corr-1", JsonSerializer.SerializeToElement(new { allowed = true }), null, null));
         var controller = new QueriesController(mediator, Substitute.For<IETagService>(),
             Substitute.For<ITenantValidator>(), Substitute.For<IRbacValidator>(),
@@ -60,7 +60,7 @@ public sealed class BoundOwnerQueryControllerTests
         controller.Request.Headers[BoundOwnerQueryProof.HeaderName] = BoundOwnerQueryProof.Issue(request, "chatbot", privateKey, DateTimeOffset.UtcNow);
 
         (await controller.SubmitBoundOwnerAuthorityAsync(request, CancellationToken.None)).ShouldBeOfType<OkObjectResult>();
-        _ = await mediator.Received(1).Send(Arg.Is<SubmitQuery>(value => value.UserId == "user-a"
+        _ = await mediator.Received(1).SendAsync(Arg.Is<SubmitQuery>(value => value.UserId == "user-a"
             && value.AuthenticatedWorkloadId == "chatbot" && value.OriginalActorId == "user-a"
             && value.Tenant == "tenant-a"), Arg.Any<CancellationToken>());
         (await controller.SubmitBoundOwnerAuthorityAsync(request with { PrincipalId = "user-b" }, CancellationToken.None))
@@ -76,7 +76,7 @@ public sealed class BoundOwnerQueryControllerTests
             new Claim(EventStoreWorkloadAuthenticationDefaults.WorkloadClaimType, "chatbot"),
         ], "workload"));
         (await controller.SubmitBoundOwnerAuthorityAsync(request, CancellationToken.None)).ShouldBeOfType<ForbidResult>();
-        await mediator.Received(1).Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        await mediator.Received(1).SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
     }
 
     /// <summary>Verifies that <c>SubmitBoundOwnerAuthorityAsync</c> preserves <c>Cache-Control: no-store</c> and suppresses ETag emission even for projection-backed responses with a strong producer validator.</summary>
@@ -94,8 +94,8 @@ public sealed class BoundOwnerQueryControllerTests
         }).Build();
 
         string producerETag = SelfRoutingETag.GenerateNew("tenants");
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult(
                 "corr-1",
                 JsonSerializer.SerializeToElement(new { allowed = true }),
@@ -187,8 +187,8 @@ public sealed class BoundOwnerQueryControllerTests
                 "tenants:ResolveTenantOwnerAuthority, folders:AuthorizeFolderRead",
         }).Build();
 
-        IMediator mediator = Substitute.For<IMediator>();
-        _ = mediator.Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
+        _ = mediator.SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitQueryResult("corr-1", JsonSerializer.SerializeToElement(new { allowed = true }), null, null));
 
         QueriesController controller = CreateBoundController(mediator, config, "chatbot");
@@ -208,14 +208,14 @@ public sealed class BoundOwnerQueryControllerTests
         if (expectedAllowed)
         {
             _ = result.ShouldBeOfType<OkObjectResult>();
-            _ = await mediator.Received(1).Send(
+            _ = await mediator.Received(1).SendAsync(
                 Arg.Is<SubmitQuery>(q => q.Domain == requestDomain && q.QueryType == requestQueryType),
                 Arg.Any<CancellationToken>());
         }
         else
         {
             _ = result.ShouldBeOfType<ForbidResult>();
-            _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+            _ = await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
             controller.HttpContext.Items.ContainsKey(
                 Hexalith.EventStore.Pipeline.AuthorizationBehavior<SubmitQuery, SubmitQueryResult>.PrevalidatedAuthorizationContextKey)
                 .ShouldBeFalse();
@@ -267,7 +267,7 @@ public sealed class BoundOwnerQueryControllerTests
             ["Authentication:BoundOwnerQuery:AllowedQueries:chatbot"] = configuredAllowlist,
         }).Build();
 
-        IMediator mediator = Substitute.For<IMediator>();
+        IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         QueriesController controller = CreateBoundController(mediator, config, "chatbot");
         var request = new BoundOwnerQueryRequest(
             new SubmitQueryRequest(
@@ -283,13 +283,13 @@ public sealed class BoundOwnerQueryControllerTests
         IActionResult result = await controller.SubmitBoundOwnerAuthorityAsync(request, TestContext.Current.CancellationToken);
 
         _ = result.ShouldBeOfType<ForbidResult>();
-        _ = await mediator.DidNotReceive().Send(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
+        _ = await mediator.DidNotReceive().SendAsync(Arg.Any<SubmitQuery>(), Arg.Any<CancellationToken>());
         controller.HttpContext.Items.ContainsKey(
             Hexalith.EventStore.Pipeline.AuthorizationBehavior<SubmitQuery, SubmitQueryResult>.PrevalidatedAuthorizationContextKey)
             .ShouldBeFalse();
     }
 
-    private static QueriesController CreateBoundController(IMediator mediator, IConfiguration configuration, string caller)
+    private static QueriesController CreateBoundController(IRequestDispatcher mediator, IConfiguration configuration, string caller)
         => new(
             mediator,
             Substitute.For<IETagService>(),

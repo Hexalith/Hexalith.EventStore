@@ -235,10 +235,10 @@ public class AuthorizationIntegrationTests
 
         // LoggingBehavior entry should NOT have fired (proving pre-pipeline rejection)
         var pipelineLogs = _factory.LogProvider.GetEntries()
-            .Where(e => e.Message.Contains("MediatR pipeline entry"))
+            .Where(e => e.Message.Contains("Request pipeline entry"))
             .ToList();
 
-        pipelineLogs.ShouldBeEmpty("Tenant rejection should happen before MediatR pipeline entry");
+        pipelineLogs.ShouldBeEmpty("Tenant rejection should happen before request pipeline entry");
     }
 
     [Fact]

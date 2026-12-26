@@ -3,12 +3,11 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 using Hexalith.EventStore.Contracts.Queries;
-
-using MediatR;
+using Hexalith.EventStore.Server.Pipeline;
 
 namespace Hexalith.EventStore.Server.Pipeline.Queries;
 /// <summary>
-/// MediatR request for submitting a query through the pipeline.
+/// Pipeline request for submitting a query through the request pipeline.
 /// </summary>
 public record SubmitQuery(
     string Tenant,

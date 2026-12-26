@@ -254,8 +254,8 @@ internal sealed class ProviderVerificationHost : IAsyncDisposable
 
         // Commands retain the Server's isolated-protocol seam. Queries retain production controller
         // catalog admission, supplied below with only the two declared synthetic tenant scopes.
-        services.RemoveAll<MediatR.IRequestHandler<SubmitCommand, SubmitCommandResult>>();
-        services.AddScoped<MediatR.IRequestHandler<SubmitCommand, SubmitCommandResult>>(provider =>
+        services.RemoveAll<Hexalith.EventStore.Server.Pipeline.IRequestHandler<SubmitCommand, SubmitCommandResult>>();
+        services.AddScoped<Hexalith.EventStore.Server.Pipeline.IRequestHandler<SubmitCommand, SubmitCommandResult>>(provider =>
             new Hexalith.EventStore.Server.Pipeline.SubmitCommandHandler(
                 provider.GetRequiredService<ICommandStatusStore>(),
                 provider.GetRequiredService<ICommandArchiveStore>(),
