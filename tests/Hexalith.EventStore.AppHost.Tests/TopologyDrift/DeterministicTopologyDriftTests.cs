@@ -190,8 +190,8 @@ public sealed class DeterministicTopologyDriftTests
         using JsonDocument provenance = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(declaration)!, "provenance.json")));
         JsonElement release = provenance.RootElement.GetProperty("eventstore");
         release.GetProperty("repository").GetString().ShouldBe("Hexalith.EventStore");
-        release.GetProperty("version").GetString().ShouldBe("7.5.1");
-        release.GetProperty("commit").GetString().ShouldBe("964bf9c0576b0918533f045e5fd0177106a284df");
+        release.GetProperty("version").GetString().ShouldBe("7.6.0");
+        release.GetProperty("commit").GetString().ShouldBe("7642e92e54ded6f5337a0ab8f86929b34c1ce515");
         release.GetProperty("source").GetString().ShouldBe(PlatformDescriptorTopologyProjector.ModuleManifestRelativePath);
         release.GetProperty("sha256").GetString().ShouldBe(releasedDigest);
         platformDescriptor.SourceFileDigests[PlatformDescriptorTopologyProjector.PlatformDescriptorRelativePath].ShouldBe(releasedDigest);

@@ -471,14 +471,14 @@ internal static class ApprovedTopologyExceptionCatalog
     /// (<c>references/Hexalith.Platform/.../Declarations/eventstore.json</c>) against
     /// <c>module/hexalith.module-manifest.v2.json</c>.
     /// </summary>
-    /// <returns>The single operation absent from the pinned EventStore 7.5.1 declaration.</returns>
+    /// <returns>The single operation absent from the pinned EventStore 7.6.0 declaration.</returns>
     public static IReadOnlyList<BoundedTopologyException> GetPlatformDescriptorVsManifestExceptions()
         =>
         [
             new BoundedTopologyException(
                 ExceptionId: "PLAT-004",
                 Owner: "Hexalith Platform composition owner",
-                Rationale: "EventStore 7.5.1 predates the Memories bound stream read. Retire on Platform declaration refresh.",
+                Rationale: "EventStore 7.6.0 predates the Memories bound stream read. Retire on Platform declaration refresh.",
                 Source: PlatformDescriptorTopologyProjector.PlatformSourceName,
                 Resource: "eventstore<-memories:POST:/api/v1/streams/read/workload",
                 Field: "aclRule",

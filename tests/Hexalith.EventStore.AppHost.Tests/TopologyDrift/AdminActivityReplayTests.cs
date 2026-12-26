@@ -273,7 +273,7 @@ public sealed class AdminActivityReplayTests
         }
         else
         {
-            // Reconstruct the released 7.5.1 expectation independently of the exception catalog.
+            // Reconstruct the released 7.6.0 expectation independently of the exception catalog.
             // Require the complete new grant in the owner manifest and its absence on Platform.
             TopologyProjection manifest = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
             var read = new AclRuleTopologyEntry(
