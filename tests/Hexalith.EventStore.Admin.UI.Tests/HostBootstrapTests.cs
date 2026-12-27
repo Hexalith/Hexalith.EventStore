@@ -35,7 +35,7 @@ public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> 
     public async Task BlazorServerHost_BootstrapsWithoutErrors() {
         WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder =>
             builder.UseSetting("DAPR_HTTP_PORT", "3500"));
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = await CreateBrowserAsync(factory);
 
         await JwtHostConformance.CheckHumanAsync(factory.Services, "https://localhost/dev-issuer", "eventstore-admin", TestKey);
         using var invalid = new HttpRequestMessage(HttpMethod.Get, "https://localhost/");
@@ -48,20 +48,61 @@ public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> 
         response.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
     }
 
+    /// <summary>The client and its readiness check must use the same local listener.</summary>
     [Fact]
-    public async Task DaprSubscribeProbe_ReturnsEmptySubscriptionListWithoutHttpsRedirect() {
-        WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder =>
-            builder.UseSetting("DAPR_HTTP_PORT", "3500"));
-        HttpClient client = factory.CreateClient(new WebApplicationFactoryClientOptions {
-            AllowAutoRedirect = false,
+    public void BlankDaprEndpointUsesConfiguredPort()
+    {
+        using var factory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("DAPR_HTTP_ENDPOINT", " ");
+            builder.UseSetting("DAPR_HTTP_PORT", "3508");
         });
+        using var client = factory.Services.GetRequiredService<IHttpClientFactory>().CreateClient("AdminApi");
+        client.BaseAddress.ShouldBe(new Uri("http://localhost:3508"));
+    }
 
-        HttpResponseMessage response = await client.GetAsync("/dapr/subscribe");
+    /// <summary>The anonymous probe cannot select the protected Recovery page.</summary>
+    [Fact]
+    public async Task OnlyExactProbesAreAnonymousAsync()
+    {
+        using var factory = _factory.WithWebHostBuilder(builder => builder.UseSetting("DAPR_HTTP_PORT", "3500"));
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        foreach (string path in new[] { "/alive", "/health", "/ready" })
+        {
+            using var response = await client.GetAsync(path);
+            if (path == "/alive")
+            {
+                response.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+                (await response.Content.ReadAsStringAsync()).ShouldBe("Healthy");
+                continue;
+            }
 
-        response.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
-        response.Content.Headers.ContentType?.MediaType.ShouldBe("application/json");
-        string content = await response.Content.ReadAsStringAsync();
-        content.ShouldBe("[]");
+            ((int)response.StatusCode).ShouldBeOneOf(200, 503);
+            using System.Text.Json.JsonDocument report = System.Text.Json.JsonDocument.Parse(
+                await response.Content.ReadAsByteArrayAsync());
+            System.Text.Json.JsonElement results = report.RootElement.GetProperty("results");
+            results.TryGetProperty("self", out _).ShouldBe(path == "/health");
+            results.TryGetProperty("dapr-downstream", out _).ShouldBeTrue();
+        }
+        foreach (string path in new[] { "/", "/recovery", "/health/dead-letters" })
+        {
+            using var response = await client.GetAsync(path);
+            response.StatusCode.ShouldBe(System.Net.HttpStatusCode.Unauthorized);
+            (await response.Content.ReadAsByteArrayAsync()).ShouldBeEmpty();
+        }
+        using var browser = await CreateBrowserAsync(factory);
+        using var recovery = await browser.GetAsync("/recovery");
+        recovery.StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+        recovery.Content.Headers.ContentType!.MediaType.ShouldBe("text/html");
+    }
+
+    private static async Task<HttpClient> CreateBrowserAsync(WebApplicationFactory<Program> factory)
+    {
+        var client = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+        string token = await scope.ServiceProvider.GetRequiredService<AdminApiAccessTokenProvider>().GetAccessTokenAsync();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        return client;
     }
 
     [Fact]
@@ -90,7 +131,7 @@ public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> 
     public async Task CompatibilityRoutes_RespondWithoutAmbiguousRouteConflicts(string path) {
         WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder =>
             builder.UseSetting("DAPR_HTTP_PORT", "3500"));
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = await CreateBrowserAsync(factory);
 
         HttpResponseMessage response = await client.GetAsync(path);
 
@@ -107,7 +148,7 @@ public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> 
         string? forbiddenEcho) {
         WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder =>
             builder.UseSetting("DAPR_HTTP_PORT", "3500"));
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = await CreateBrowserAsync(factory);
 
         HttpResponseMessage response = await client.GetAsync(path);
 
@@ -125,7 +166,7 @@ public class HostBootstrapTests : IClassFixture<WebApplicationFactory<Program>> 
     public async Task FrontComposerShellStylesheetAsset_IsServedByStaticAssets() {
         WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder =>
             builder.UseSetting("DAPR_HTTP_PORT", "3500"));
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = await CreateBrowserAsync(factory);
 
         HttpResponseMessage response = await client.GetAsync(
             "/_content/Hexalith.FrontComposer.Shell/Hexalith.FrontComposer.Shell.bundle.scp.css");

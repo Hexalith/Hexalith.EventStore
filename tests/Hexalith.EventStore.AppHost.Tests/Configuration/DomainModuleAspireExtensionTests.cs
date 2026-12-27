@@ -189,6 +189,29 @@ public class DomainModuleAspireExtensionTests {
         GetReferencedComponentNames(sidecar).ShouldBe(["pubsub", "statestore"]);
     }
 
+    [Theory]
+    [InlineData(null, "/alive")]
+    [InlineData("", "/alive")]
+    [InlineData("   ", "/alive")]
+    [InlineData(" /custom ", "/custom")]
+    public void AddAspireDaprDomainModule_NormalizesBlankOrPaddedAppHealthPath(string? configuredPath, string expectedPath) {
+        IDistributedApplicationBuilder builder = DistributedApplication.CreateBuilder();
+        HexalithEventStoreResources eventStoreResources = CreateEventStoreResources(builder);
+        IResourceBuilder<ProjectResource> domainModule = builder.AddProject<EventStoreProjectMetadata>("normalized-domain");
+
+        _ = domainModule.AddAspireDaprDomainModule(new AspireDaprDomainModuleOptions(
+            "normalized-domain",
+            AspireDaprInfrastructureMode.Shared) {
+            SharedComponents = new AspireDaprSharedComponents(eventStoreResources.StateStore, eventStoreResources.PubSub),
+            EnableAppHealthCheck = true,
+            AppHealthCheckPath = configuredPath,
+        });
+
+        DaprSidecarOptions options = GetOptions(GetSidecar(domainModule));
+        options.EnableAppHealthCheck.ShouldBe(true);
+        options.AppHealthCheckPath.ShouldBe(expectedPath);
+    }
+
     private static HexalithEventStoreResources CreateEventStoreResources(IDistributedApplicationBuilder builder) {
         IResourceBuilder<IDaprComponentResource> stateStore = builder.AddDaprComponent("statestore", "state.redis");
         IResourceBuilder<IDaprComponentResource> pubSub = builder.AddDaprPubSub("pubsub");

@@ -48,6 +48,10 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
     internal Uri OperationsSidecarEndpoint => (_app ?? throw new InvalidOperationException("Test infrastructure was not initialized."))
         .GetEndpoint(PrivateAuthenticationInfrastructure.ProofOperations + "-dapr-cli", "http");
 
+    /// <summary>Resolves the application or sidecar HTTP listener allocated by the private AppHost.</summary>
+    internal Uri GetHttpEndpoint(string resource) => (_app ?? throw new InvalidOperationException("Test infrastructure was not initialized."))
+        .GetEndpoint(resource, "http");
+
     public IDatabase RedisDatabase => (_redis ?? throw new InvalidOperationException(
         "Redis multiplexer not initialized. Ensure InitializeAsync has completed.")).GetDatabase();
 
@@ -141,7 +145,7 @@ public sealed class AspirePubSubProofTestFixture : IAsyncLifetime {
                 .ConfigureAwait(false);
             string administratorToken = TestJwtTokenGenerator.GenerateToken(
                 subject: "fixture-admin",
-                role: "GlobalAdministrator");
+                globalAdministrator: true);
             await _writerProtocolLease.ActivateAsync(
                 _eventStoreClient,
                 administratorToken,

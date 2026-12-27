@@ -107,7 +107,8 @@
             currentPath += "/" + part;
             if (RouteLabels.TryGetValue(part, out string? displayName))
             {
-                _segments.Add(new BreadcrumbSegment(displayName, currentPath, false, false));
+                string href = currentPath.Equals("/health", StringComparison.OrdinalIgnoreCase) ? "/recovery" : currentPath;
+                _segments.Add(new BreadcrumbSegment(displayName, href, false, false));
             }
             else
             {

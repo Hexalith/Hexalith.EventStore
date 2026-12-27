@@ -27,19 +27,19 @@ public class ReadinessEndpointTests {
 
     [Fact]
     public void ReadyTagPredicate_MatchesDaprChecks() {
-        // Verify that a "ready" tag predicate matches exactly the 6 DAPR checks
+        // Verify that a "ready" tag predicate matches only required DAPR checks
         // (dapr-actor-placement added in 2c37ae2c; dapr-secretstore added in Story 7.6).
         HealthCheckServiceOptions options = GetHealthCheckOptions();
         static bool predicate(HealthCheckRegistration r) => r.Tags.Contains("ready");
 
         var readyChecks = options.Registrations.Where(predicate).ToList();
 
-        readyChecks.Count.ShouldBe(6);
+        readyChecks.Count.ShouldBe(4);
         readyChecks.ShouldContain(r => r.Name == "dapr-sidecar");
         readyChecks.ShouldContain(r => r.Name == "dapr-actor-placement");
         readyChecks.ShouldContain(r => r.Name == "dapr-statestore");
-        readyChecks.ShouldContain(r => r.Name == "dapr-pubsub");
-        readyChecks.ShouldContain(r => r.Name == "dapr-configstore");
+        readyChecks.ShouldNotContain(r => r.Name == "dapr-pubsub");
+        readyChecks.ShouldNotContain(r => r.Name == "dapr-configstore");
         readyChecks.ShouldContain(r => r.Name == "dapr-secretstore");
     }
 
@@ -96,7 +96,7 @@ public class ReadinessEndpointTests {
 
     [Fact]
     public void PubSubDown_ResultsInDegradedStatus() {
-        // Pub/sub has failureStatus: Degraded -> /ready returns 200 Degraded
+        // Pub/sub has failureStatus: Degraded -> /health returns 200 Degraded
         HealthCheckServiceOptions options = GetHealthCheckOptions();
         HealthCheckRegistration pubsub = options.Registrations.First(r => r.Name == "dapr-pubsub");
 
@@ -105,7 +105,7 @@ public class ReadinessEndpointTests {
 
     [Fact]
     public void ConfigStoreDown_ResultsInDegradedStatus() {
-        // Config store has failureStatus: Degraded -> /ready returns 200 Degraded
+        // Config store has failureStatus: Degraded -> /health returns 200 Degraded
         HealthCheckServiceOptions options = GetHealthCheckOptions();
         HealthCheckRegistration configStore = options.Registrations.First(r => r.Name == "dapr-configstore");
 
@@ -168,8 +168,8 @@ public class ReadinessEndpointTests {
         // Live-only checks (for /alive)
         options.Registrations.Where(r => r.Tags.Contains("live")).Count().ShouldBe(1);
 
-        // Ready-only checks (for /ready): 6 DAPR checks (dapr-secretstore added in Story 7.6).
-        options.Registrations.Where(r => r.Tags.Contains("ready")).Count().ShouldBe(6);
+        // Ready-only checks (for /ready): optional pub/sub and configuration observe health only.
+        options.Registrations.Where(r => r.Tags.Contains("ready")).Count().ShouldBe(4);
 
         // No check has both tags
         options.Registrations.Where(r => r.Tags.Contains("live") && r.Tags.Contains("ready")).ShouldBeEmpty();

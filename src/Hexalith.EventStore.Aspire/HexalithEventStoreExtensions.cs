@@ -13,7 +13,6 @@ namespace Hexalith.EventStore.Aspire;
 /// to an Aspire distributed application.
 /// </summary>
 public static class HexalithEventStoreExtensions {
-    private const string DaprAppHealthCheckPath = "/alive";
     private const string DefaultOperationalStateStoreName = "operational-statestore";
     /// <summary>
     /// Adds the Hexalith EventStore topology to the distributed application builder.
@@ -422,7 +421,8 @@ public static class HexalithEventStoreExtensions {
 
         stateStore.Resource.Annotations.Add(new EventStoreRedisBackendAnnotation(resolvedStateStoreComponentPath, LocalDaprRedisHost));
 
-        _ = eventStore.WithEnvironment("EventStore__CommandStatus__StateStoreName", effectiveOperationalStateStoreName)
+        _ = eventStore.WithEnvironment("EventStore__Actors__StateStoreName", stateStoreComponentName)
+            .WithEnvironment("EventStore__CommandStatus__StateStoreName", effectiveOperationalStateStoreName)
             .WithEnvironment("EventStore__Projections__CheckpointStateStoreName", effectiveOperationalStateStoreName)
             .WithEnvironment("EventStore__Projections__ReadModelStateStoreName", effectiveOperationalStateStoreName)
             .WithEnvironment("EventStore__Publisher__PubSubName", pubSubComponentName)
@@ -442,16 +442,14 @@ public static class HexalithEventStoreExtensions {
         _ = eventStore
             .WithDaprSidecar(sidecar => {
                 IResourceBuilder<IDaprSidecarResource> configured = sidecar
-                    .WithOptions(new DaprSidecarOptions {
+                    .WithOptions(DaprAppHealth.Receiver(new DaprSidecarOptions {
                         AppId = "eventstore",
                         DaprHttpPort = eventStoreDaprHttpPort,
                         Config = resolvedEventStoreDaprConfigPath,
                         PlacementHostAddress = normalizedPlacementHostAddress,
                         SchedulerHostAddress = normalizedSchedulerHostAddress,
-                        EnableAppHealthCheck = true,
-                        AppHealthCheckPath = DaprAppHealthCheckPath,
                         ResourcesPaths = resiliencyPaths,
-                    })
+                    }))
                     .WithReference(stateStore);
                 if (operationalStateStore is not null) {
                     configured = configured.WithReference(operationalStateStore);
@@ -489,15 +487,13 @@ public static class HexalithEventStoreExtensions {
             }
 
             _ = adminServer.WithDaprSidecar(sidecar => sidecar
-                .WithOptions(new DaprSidecarOptions {
+                .WithOptions(DaprAppHealth.Receiver(new DaprSidecarOptions {
                     AppId = "eventstore-admin",
                     Config = resolvedAdminServerDaprConfigPath,
                     PlacementHostAddress = normalizedPlacementHostAddress,
                     SchedulerHostAddress = normalizedSchedulerHostAddress,
-                    EnableAppHealthCheck = true,
-                    AppHealthCheckPath = DaprAppHealthCheckPath,
                     ResourcesPaths = resiliencyPaths,
-                })
+                }))
                 .WithReference(operationalStateStore ?? stateStore));
 
             if (!builder.ExecutionContext.IsPublishMode && resolvedResiliencyConfigPath is not null) {

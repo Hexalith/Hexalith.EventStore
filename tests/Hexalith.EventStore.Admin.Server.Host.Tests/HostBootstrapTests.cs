@@ -637,6 +637,47 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
     }
 
     [Fact]
+    public async Task CompatibilityStoreReadinessFailsRedactedAndRecoversIndependentlyOfAlive() {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        const string configuredStore = "admin-custom-store";
+        const string secretError = "postgres://admin:super-secret@db.internal:5432/events";
+        await using WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder => {
+            _ = builder.UseSetting("AdminServer:StateStoreName", configuredStore);
+            _ = builder.ConfigureServices(services => {
+                ServiceDescriptor? existing = services.FirstOrDefault(d => d.ServiceType == typeof(DaprClient));
+                if (existing is not null) {
+                    _ = services.Remove(existing);
+                }
+
+                _ = services.AddSingleton(daprClient);
+            });
+        });
+        using HttpClient client = factory.CreateClient();
+
+        daprClient.GetStateAsync<string>(configuredStore, "__health_check__", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<string>(new InvalidOperationException(secretError)));
+
+        using HttpResponseMessage failedReady = await client.GetAsync("/ready");
+        string failedBody = await failedReady.Content.ReadAsStringAsync();
+        using HttpResponseMessage alive = await client.GetAsync("/alive");
+
+        failedReady.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        failedBody.ShouldNotContain(secretError);
+        failedBody.ShouldNotContain("InvalidOperationException");
+        alive.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        daprClient.GetStateAsync<string>(configuredStore, "__health_check__", cancellationToken: Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult("ok"));
+
+        using HttpResponseMessage recoveredReady = await client.GetAsync("/ready");
+        recoveredReady.StatusCode.ShouldBe(HttpStatusCode.OK);
+        _ = await daprClient.Received(2).GetStateAsync<string>(
+            configuredStore,
+            "__health_check__",
+            cancellationToken: Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task ProductionPipeline_LeavesProbesAnonymousAndProtectedAdminRouteChallenged()
     {
         await using var factory = new ProductionAdminServerHostFactory();

@@ -1,8 +1,9 @@
-using Hexalith.EventStore.Client.Registration;
-
 using Dapr.Actors.Client;
 using Dapr.Actors.Runtime;
+using Dapr.Client;
 
+using Hexalith.EventStore.Client.Registration;
+using Hexalith.EventStore.HealthChecks;
 using Hexalith.EventStore.Operations.Actors;
 using Hexalith.EventStore.Operations.Configuration;
 using Hexalith.EventStore.Operations.Endpoints;
@@ -10,9 +11,10 @@ using Hexalith.EventStore.Operations.Replay;
 using Hexalith.EventStore.Operations.Routing;
 using Hexalith.EventStore.Operations.Security;
 using Hexalith.EventStore.Operations.Telemetry;
-using Hexalith.EventStore.ServiceDefaults;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
+using Hexalith.EventStore.ServiceDefaults;
 
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -26,7 +28,23 @@ _ = DaprAppChannelSecurity.ValidateConfiguration(
     builder.Configuration[DaprAppChannelSecurity.ConfigurationKey]);
 
 builder.AddServiceDefaults();
+builder.Services.AddEventStoreDaprReadiness();
 builder.Services.AddDaprClient();
+builder.Services.AddKeyedSingleton(
+    DaprActorPlacementProbe.HttpClientKey,
+    static (_, _) => DaprActorPlacementProbe.CreateHttpClient());
+builder.Services.AddSingleton<IDaprActorPlacementProbe>(static sp => new DaprActorPlacementProbe(
+    sp.GetRequiredKeyedService<HttpClient>(DaprActorPlacementProbe.HttpClientKey),
+    sp.GetRequiredService<IConfiguration>()));
+string operationsActorStore = builder.Configuration["EventStore:Actors:StateStoreName"] is { } configuredActorStore
+    && !string.IsNullOrWhiteSpace(configuredActorStore)
+    ? configuredActorStore.Trim()
+    : "operations-statestore";
+builder.Services.AddHealthChecks()
+    .AddCheck<DaprActorPlacementHealthCheck>("dapr-actor-placement", tags: ["ready"], timeout: TimeSpan.FromSeconds(3))
+    .Add(new HealthCheckRegistration("dapr-actor-store",
+        sp => new DaprStateStoreHealthCheck(sp.GetRequiredService<DaprClient>(), operationsActorStore),
+        HealthStatus.Unhealthy, ["ready"], TimeSpan.FromSeconds(3)));
 builder.Services.AddOperationsHttpSecurity();
 builder.Services.AddDevelopmentOperationsCatalog(builder.Configuration);
 builder.Services.AddHttpClient();

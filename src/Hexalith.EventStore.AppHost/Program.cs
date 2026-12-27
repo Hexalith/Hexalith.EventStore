@@ -160,7 +160,7 @@ string resiliencyConfigPath = DaprComponentPathResolver.ResolveConfiguredOrDefau
     "EventStore:ResiliencyConfigPath");
 
 bool testSubscriberEnabled = bool.TryParse(builder.Configuration["EnablePubSubTestSubscriber"]?.Trim(), out bool parsed) && parsed;
-bool includeTestSubscriber = testSubscriberEnabled && builder.Environment.IsDevelopment();
+bool includeTestSubscriber = builder.ExecutionContext.IsRunMode && testSubscriberEnabled && builder.Environment.IsDevelopment();
 
 // Local non-production OpenBao secret store (AD-24, Story 7.6).
 // Provisioned in run mode unless EnableOpenBao=false; never provisioned in publish mode.
@@ -339,6 +339,12 @@ if (tenants is not null && tenantsApi is not null) {
     // gives it the administrator's own credentials instead.
     if (security is null) {
         ConfigureLocalSymmetricValidation(configuredTenants, localSigningKey!);
+        _ = tenantsApi
+            .WithEnvironment("EventStore__Authentication__Authority", string.Empty)
+            .WithEnvironment("EventStore__Authentication__Issuer", "hexalith-dev")
+            .WithEnvironment("EventStore__Authentication__Audience", HexalithEventStoreSecurityOptions.DefaultAudience)
+            .WithEnvironment("EventStore__Authentication__AllowedAlgorithms__0", "HS256")
+            .WithEnvironment("EventStore__Authentication__SigningKey", localSigningKey!);
     }
 
     // The external-facing Tenants REST API host reaches EventStore through DAPR service
@@ -557,12 +563,12 @@ if (includeTestSubscriber) {
         new DaprComponentOptions { LocalPath = daprResources.SubscriberProofStatePath! });
     IResourceBuilder<ProjectResource> testSubscriber = builder.AddProject<Projects.Hexalith_EventStore_TestSubscriber>("eventstore-test-subscriber")
         .WithDaprSidecar(sidecar => sidecar
-            .WithOptions(new DaprSidecarOptions {
+            .WithOptions(DaprAppHealth.Receiver(new DaprSidecarOptions {
                 AppId = "eventstore-test-subscriber",
                 PlacementHostAddress = daprPlacementHostAddress,
                 SchedulerHostAddress = daprSchedulerHostAddress,
                 ResourcesPaths = ImmutableHashSet.Create(StringComparer.Ordinal, daprResources.ResiliencyResourcesPath!),
-            })
+            }))
             .WithReference(eventStoreResources.PubSub)
             .WithReference(subscriberProofState))
         .WaitFor(eventStore);
@@ -570,6 +576,42 @@ if (includeTestSubscriber) {
     _ = testSubscriber
         .WithEventStoreAppChannelToken(testSubscriberChannel)
         .WithEnvironment("EVENTSTORE_TEST_SUBSCRIBER_TOPIC", testSubscriberTopic);
+}
+
+// Peer applications must start before a shared route catalog can commit. Keep infrastructure
+// waits (OpenBao, identity provider) healthy-gated, and report peer readiness independently.
+foreach (ProjectResource project in builder.Resources.OfType<ProjectResource>().ToArray())
+{
+    // mDNS retains the old address when a receiver restarts. Reuse its internal port
+    // so callers never alternate between the new sidecar and a dead address.
+    if (builder.ExecutionContext.IsRunMode)
+    {
+        int? receiverPort = project.Name switch
+        {
+            "eventstore" => 21001,
+            "eventstore-admin" => 21002,
+            "sample" => 21003,
+            "tenants" => 21004,
+            "eventstore-test-subscriber" => 21005,
+            _ => null,
+        };
+        if (receiverPort.HasValue)
+        {
+            var sidecar = project.Annotations.OfType<DaprSidecarAnnotation>().Single().Sidecar;
+            var annotation = sidecar.Annotations.OfType<DaprSidecarOptionsAnnotation>().Single();
+            sidecar.Annotations[sidecar.Annotations.IndexOf(annotation)] =
+                new DaprSidecarOptionsAnnotation(annotation.Options with { DaprInternalGrpcPort = receiverPort });
+        }
+    }
+
+    var resource = builder.CreateResourceBuilder(project);
+    foreach (var wait in project.Annotations.OfType<WaitAnnotation>()
+        .Where(static wait => wait.WaitType == WaitType.WaitUntilHealthy && wait.Resource is ProjectResource).ToArray())
+    {
+        project.Annotations.Remove(wait);
+        resource.WaitForStart(builder.CreateResourceBuilder(wait.Resource));
+    }
+    resource.WithHttpHealthCheck("/ready", statusCode: 200, endpointName: "http");
 }
 
 await builder.Build().RunAsync().ConfigureAwait(false);

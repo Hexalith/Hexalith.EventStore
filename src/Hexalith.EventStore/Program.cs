@@ -14,8 +14,15 @@ WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 builder.Services.AddDaprClient();
+static string ConfiguredStoreName(string? configured, string fallback)
+    => string.IsNullOrWhiteSpace(configured) ? fallback : configured.Trim();
+
 builder.Services.AddHealthChecks()
-    .AddEventStoreDaprHealthChecks()
+    .AddEventStoreDaprHealthChecks(
+        stateStoreName: ConfiguredStoreName(builder.Configuration["EventStore:CommandStatus:StateStoreName"], "statestore"),
+        pubSubName: ConfiguredStoreName(builder.Configuration["EventStore:Publisher:PubSubName"], "pubsub"),
+        configStoreName: ConfiguredStoreName(builder.Configuration["EventStore:RateLimiting:ConfigurationStoreName"], "configstore"),
+        actorStoreName: ConfiguredStoreName(builder.Configuration["EventStore:Actors:StateStoreName"], "statestore"))
     .AddEventStoreAppChannelTokenHealthCheck();
 builder.Services.AddEventStore();
 builder.Services.AddSingleton(new JwtResourceReceiver(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerDefaults.AuthenticationScheme));

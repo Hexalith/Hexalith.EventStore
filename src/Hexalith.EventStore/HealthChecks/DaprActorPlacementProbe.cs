@@ -1,6 +1,8 @@
 
 using System.Text.Json;
 
+using Hexalith.EventStore.ServiceDefaults;
+
 namespace Hexalith.EventStore.HealthChecks;
 
 /// <summary>
@@ -15,8 +17,14 @@ namespace Hexalith.EventStore.HealthChecks;
 /// The configured <c>DAPR_API_TOKEN</c> authenticates this request without changing shared client headers.
 /// </remarks>
 public sealed class DaprActorPlacementProbe : IDaprActorPlacementProbe {
+    /// <summary>Gets the keyed service name of the dedicated single-sample metadata probe HTTP client.</summary>
+    internal const string HttpClientKey = "EventStore.ActorPlacementProbe";
+
+    /// <summary>Gets the upper bound in bytes accepted for a DAPR <c>/v1.0/metadata</c> response.</summary>
+    internal const int MaxMetadataBytes = 256 * 1024;
+
     private readonly HttpClient _httpClient;
-    private readonly string _metadataUri;
+    private readonly IConfiguration _configuration;
     private readonly string? _apiToken;
 
     /// <summary>
@@ -26,33 +34,35 @@ public sealed class DaprActorPlacementProbe : IDaprActorPlacementProbe {
     /// <param name="configuration">Application configuration providing the DAPR HTTP endpoint.</param>
     public DaprActorPlacementProbe(HttpClient httpClient, IConfiguration configuration) {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        ArgumentNullException.ThrowIfNull(configuration);
-
-        string? configuredEndpoint = configuration["DAPR_HTTP_ENDPOINT"];
-        string? configuredPort = configuration["DAPR_HTTP_PORT"];
-        string endpoint = !string.IsNullOrWhiteSpace(configuredEndpoint)
-            ? configuredEndpoint
-            : $"http://localhost:{(!string.IsNullOrWhiteSpace(configuredPort) ? configuredPort : "3500")}";
-        _metadataUri = $"{endpoint.TrimEnd('/')}/v1.0/metadata";
+        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _apiToken = configuration["DAPR_API_TOKEN"];
     }
 
+    /// <summary>Creates a single-sample, non-redirecting, bounded HTTP client independent of application resilience defaults.</summary>
+    /// <returns>A configured <see cref="HttpClient"/> for local sidecar metadata probes.</returns>
+    internal static HttpClient CreateHttpClient()
+        => new(new SocketsHttpHandler {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            UseProxy = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        }) { MaxResponseContentBufferSize = MaxMetadataBytes };
+
     /// <inheritdoc/>
     public async Task<DaprActorPlacementStatus> CheckAsync(CancellationToken cancellationToken) {
-        using var request = new HttpRequestMessage(HttpMethod.Get, _metadataUri);
-        if (!string.IsNullOrWhiteSpace(_apiToken))
-        {
+        string metadataUri = $"{DaprHttpOrigin.Resolve(_configuration)}/v1.0/metadata";
+        using var request = new HttpRequestMessage(HttpMethod.Get, metadataUri);
+        if (!string.IsNullOrWhiteSpace(_apiToken)) {
             request.Headers.Add("dapr-api-token", _apiToken);
         }
+
         using HttpResponseMessage response = await _httpClient
-            .SendAsync(request, cancellationToken)
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         _ = response.EnsureSuccessStatusCode();
 
-        string json = await response.Content
-            .ReadAsStringAsync(cancellationToken)
+        using JsonDocument document = await ParseBoundedJsonAsync(response.Content, cancellationToken)
             .ConfigureAwait(false);
-        using var document = JsonDocument.Parse(json);
 
         if (!document.RootElement.TryGetProperty("actorRuntime", out JsonElement actorRuntime)
             || actorRuntime.ValueKind != JsonValueKind.Object) {
@@ -71,5 +81,29 @@ public sealed class DaprActorPlacementProbe : IDaprActorPlacementProbe {
             : null;
 
         return new DaprActorPlacementStatus(MetadataReachable: true, hostReady, placement, runtimeStatus);
+    }
+
+    private static async Task<JsonDocument> ParseBoundedJsonAsync(HttpContent content, CancellationToken cancellationToken) {
+        Stream stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false)) {
+            using var buffer = new MemoryStream();
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            while (true) {
+                int read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+                if (read == 0) {
+                    break;
+                }
+
+                total += read;
+                if (total > MaxMetadataBytes) {
+                    throw new InvalidDataException($"DAPR metadata response exceeded the {MaxMetadataBytes}-byte limit.");
+                }
+
+                buffer.Write(chunk, 0, read);
+            }
+
+            return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+        }
     }
 }

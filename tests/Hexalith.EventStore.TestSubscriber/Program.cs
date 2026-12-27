@@ -17,6 +17,8 @@ string topic = builder.Configuration["EVENTSTORE_TEST_SUBSCRIBER_TOPIC"]?.Trim()
     ?? "tenant-a.counter.events";
 string route = "/events/" + topic.Replace('.', '-');
 _ = builder.AddEventStoreDomainService();
+builder.Services.AddHealthChecks().AddEventStoreDomainStateStoreHealthCheck(
+    "subscriber", ProofCounterHandler.EffectStore, tags: ["ready"]);
 _ = builder.Services.AddEventStoreDevelopmentRouteCatalogBootstrap(builder.Configuration, async (services, cancellationToken) =>
 {
     var fence = services.GetRequiredService<FiniteRouteCatalogReceiver>();

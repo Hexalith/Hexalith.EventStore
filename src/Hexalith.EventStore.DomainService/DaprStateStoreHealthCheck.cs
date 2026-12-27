@@ -72,6 +72,7 @@ public static class DaprStateStoreHealthCheckExtensions {
             EventStoreDomainTelemetry.StateStoreHealthCheckName(domain),
             sp => new DaprStateStoreHealthCheck(sp.GetRequiredService<DaprClient>(), stateStoreName, probeKey),
             failureStatus,
-            tags));
+            tags,
+            TimeSpan.FromSeconds(3)));
     }
 }

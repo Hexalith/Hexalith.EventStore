@@ -85,6 +85,7 @@ public sealed class AppHostSidecarArgumentParityTests
 
             // Verify environment bindings for separated non-actor stores.
             IReadOnlyDictionary<string, object> eventStoreEnv = await EvaluateEnvironmentAsync(builder, "eventstore").ConfigureAwait(true);
+            eventStoreEnv["EventStore__Actors__StateStoreName"].ShouldBe("statestore");
             eventStoreEnv["EventStore__CommandStatus__StateStoreName"].ShouldBe("operational-statestore");
             eventStoreEnv["EventStore__Projections__CheckpointStateStoreName"].ShouldBe("operational-statestore");
             eventStoreEnv["EventStore__Projections__ReadModelStateStoreName"].ShouldBe("operational-statestore");
@@ -100,6 +101,8 @@ public sealed class AppHostSidecarArgumentParityTests
 
             // Render effective `dapr run` CLI arguments for every sidecar resource without triggering Program.RunAsync.
             Dictionary<string, string[]> sidecarArgs = await RenderDaprRunArgsAsync(builder).ConfigureAwait(true);
+
+            AssertProbeMatrix(builder, sidecarArgs, subscriber: false);
 
             // 1. eventstore: statestore + operational-statestore + pubsub + openbao + resiliency, port 3501, /alive, ACL.
             string[] eventStoreCli = sidecarArgs["eventstore"];
@@ -180,6 +183,7 @@ public sealed class AppHostSidecarArgumentParityTests
 
             Dictionary<string, string[]> sidecarArgs = await RenderDaprRunArgsAsync(builder).ConfigureAwait(true);
 
+            AssertProbeMatrix(builder, sidecarArgs, subscriber: true);
             sidecarArgs.ShouldContainKey("eventstore-test-subscriber");
             string[] subscriberCli = sidecarArgs["eventstore-test-subscriber"];
             AssertSingleFlag(subscriberCli, "--app-id", "eventstore-test-subscriber");
@@ -239,6 +243,7 @@ public sealed class AppHostSidecarArgumentParityTests
                 .ConfigureAwait(true);
 
             builder.ExecutionContext.IsPublishMode.ShouldBeTrue();
+            AssertProbeMatrix(builder, null, subscriber: false);
 
             DaprComponentResource[] components = builder.Resources.OfType<DaprComponentResource>().ToArray();
             components.Select(static c => c.Name).Order(StringComparer.Ordinal).ShouldBe(
@@ -266,6 +271,65 @@ public sealed class AppHostSidecarArgumentParityTests
         }
     }
 
+    private static void AssertProbeMatrix(IDistributedApplicationTestingBuilder builder,
+        Dictionary<string, string[]>? commands, bool subscriber)
+    {
+        string[] receivers = ["eventstore", "eventstore-admin", "sample", "tenants", "eventstore-test-subscriber"];
+        List<string> expected = ["eventstore", "eventstore-admin", "eventstore-admin-ui", "sample", "sample-api", "sample-blazor-ui"];
+        if (builder.ExecutionContext.IsRunMode) expected.AddRange(["tenants", "tenants-api"]);
+        if (subscriber) expected.Add("eventstore-test-subscriber");
+        var projects = builder.Resources.OfType<ProjectResource>().ToArray();
+        projects.Select(project => project.Name).Order().ShouldBe(expected.Order());
+        if (commands is not null) commands.Keys.Order().ShouldBe(expected.Order());
+        foreach (var project in projects)
+        {
+            string id = project.Name;
+            bool receiver = receivers.Contains(id);
+            var sidecar = project.Annotations.OfType<DaprSidecarAnnotation>().Single().Sidecar;
+            var options = sidecar.Annotations.OfType<DaprSidecarOptionsAnnotation>().Single().Options;
+            options.AppId.ShouldBe(id);
+            int? internalPort = receiver && builder.ExecutionContext.IsRunMode ? 21001 + Array.IndexOf(receivers, id) : null;
+            options.DaprInternalGrpcPort.ShouldBe(internalPort);
+            (options.EnableAppHealthCheck == true).ShouldBe(receiver);
+            options.AppHealthCheckPath.ShouldBe(receiver ? "/alive" : null);
+            options.AppHealthProbeInterval.ShouldBe(receiver ? 5 : null);
+            options.AppHealthProbeTimeout.ShouldBe(receiver ? 500 : null);
+            options.AppHealthThreshold.ShouldBe(receiver ? 3 : null);
+            const string scheme = "http";
+            project.Annotations.OfType<HealthCheckAnnotation>().ShouldHaveSingleItem().Key
+                .ShouldBe($"{id}_{scheme}_/ready_200_check");
+            project.Annotations.OfType<EndpointAnnotation>().Single(endpoint => endpoint.Name == scheme)
+                .UriScheme.ShouldBe(scheme);
+            var waits = project.Annotations.OfType<WaitAnnotation>().Where(wait => wait.Resource is ProjectResource).ToArray();
+            string[] peers = id switch
+            {
+                "eventstore" or "eventstore-admin" => [],
+                "eventstore-admin-ui" => ["eventstore-admin"],
+                _ => ["eventstore"],
+            };
+            waits.Select(wait => wait.Resource.Name).ShouldBe(peers);
+            waits.ShouldAllBe(wait => wait.WaitType == WaitType.WaitUntilStarted);
+            if (commands is null) continue;
+            string[] args = commands[id];
+            var http = project.Annotations.OfType<EndpointAnnotation>().Single(endpoint => endpoint.Name == "http");
+            AssertSingleFlag(args, "--app-port", http.AllocatedEndpoint!.Port.ToString(CultureInfo.InvariantCulture));
+            if (receiver)
+            {
+                AssertSingleFlag(args, "--app-protocol", "http");
+                AssertSingleFlag(args, "--dapr-internal-grpc-port", internalPort!.Value.ToString(CultureInfo.InvariantCulture));
+                AssertSingleFlag(args, "--app-health-check-path", "/alive");
+                AssertSingleFlag(args, "--app-health-probe-interval", "5");
+                AssertSingleFlag(args, "--app-health-probe-timeout", "500");
+                AssertSingleFlag(args, "--app-health-threshold", "3");
+                args.Count(arg => arg == "--enable-app-health-check").ShouldBe(1);
+            }
+            else
+            {
+                args.ShouldNotContain(arg => arg.Contains("app-health", StringComparison.Ordinal));
+            }
+        }
+    }
+
     private static async Task<Dictionary<string, string[]>> RenderDaprRunArgsAsync(
         IDistributedApplicationTestingBuilder builder)
     {
@@ -284,6 +348,14 @@ public sealed class AppHostSidecarArgumentParityTests
 
         Dictionary<string, string[]> result = new(StringComparer.Ordinal);
         int syntheticPort = 45000;
+        foreach (var endpoint in model.Resources.OfType<ProjectResource>()
+            .SelectMany(project => project.Annotations.OfType<EndpointAnnotation>()))
+        {
+            int port = endpoint.Port ?? syntheticPort++;
+            endpoint.AllocatedEndpoint = new AllocatedEndpoint(endpoint, "127.0.0.1", port,
+                targetPortExpression: (endpoint.TargetPort ?? port).ToString(CultureInfo.InvariantCulture));
+        }
+
         foreach (ExecutableResource executable in model.Resources
             .OfType<ExecutableResource>()
             .Where(static resource => resource.Name.EndsWith("-dapr-cli", StringComparison.Ordinal)))
@@ -315,7 +387,7 @@ public sealed class AppHostSidecarArgumentParityTests
             int appIdIndex = Array.IndexOf(args, "--app-id");
             if (appIdIndex >= 0 && appIdIndex + 1 < args.Length)
             {
-                result[args[appIdIndex + 1]] = args;
+                result.Add(args[appIdIndex + 1], args);
             }
         }
 

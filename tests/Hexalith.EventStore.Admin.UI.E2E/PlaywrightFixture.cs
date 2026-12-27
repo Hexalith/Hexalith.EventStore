@@ -1,6 +1,7 @@
 using System.Net;
 
 using Hexalith.EventStore.Admin.UI;
+using Hexalith.EventStore.ServiceDefaults;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -24,6 +25,7 @@ namespace Hexalith.EventStore.Admin.UI.E2E;
 public sealed class PlaywrightFixture : IAsyncLifetime
 {
     private WebApplication? _app;
+    private readonly string _session = Guid.NewGuid().ToString("N");
     private IPlaywright? _playwright;
     private IBrowser? _browser;
     private E2EAdminApiHandler? _adminApi;
@@ -52,7 +54,7 @@ public sealed class PlaywrightFixture : IAsyncLifetime
 
         // Lightweight replacement for AddServiceDefaults — just health checks, no
         // service discovery or resilience handlers that require Aspire infrastructure.
-        builder.Services.AddHealthChecks();
+        builder.AddDefaultHealthChecks();
 
         // Reuse the same service registrations as production Program.cs
         builder.AddAdminUI();
@@ -65,11 +67,20 @@ public sealed class PlaywrightFixture : IAsyncLifetime
 
         _app = builder.Build();
 
+        // Emulate the authenticated ingress for HTTP and WebSocket upgrades.
+        // Keep the bearer on this host and leave anonymous requests untouched.
+        string authorization = await E2EAuthenticationSettings.AuthorizationAsync(_app.Services).ConfigureAwait(false);
+        _app.Use(async (http, next) =>
+        {
+            if (http.Request.Cookies["E2ESession"] == _session)
+            {
+                http.Request.Headers.Authorization = authorization;
+            }
+            await next(http).ConfigureAwait(false);
+        });
         _app.UseAdminUI();
 
-        // Map health endpoints (lightweight replacement for MapDefaultEndpoints)
-        _app.MapHealthChecks("/health");
-        _app.MapHealthChecks("/alive");
+        _app.MapDefaultEndpoints();
 
         await _app.StartAsync().ConfigureAwait(false);
 
@@ -81,8 +92,8 @@ public sealed class PlaywrightFixture : IAsyncLifetime
 
         // Verify the server is listening
         using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        HttpResponseMessage response = await httpClient.GetAsync(BaseUrl).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound)
+        HttpResponseMessage response = await httpClient.GetAsync(BaseUrl + "/alive").ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK || await response.Content.ReadAsStringAsync().ConfigureAwait(false) != "Healthy")
         {
             throw new InvalidOperationException(
                 $"Admin.UI did not respond successfully. Status: {response.StatusCode}");
@@ -120,6 +131,15 @@ public sealed class PlaywrightFixture : IAsyncLifetime
             BaseURL = BaseUrl,
             IgnoreHTTPSErrors = true,
         }).ConfigureAwait(false);
+
+        await context.AddCookiesAsync([new Microsoft.Playwright.Cookie
+        {
+            Name = "E2ESession",
+            Value = _session,
+            Url = BaseUrl,
+            HttpOnly = true,
+            SameSite = SameSiteAttribute.Strict,
+        }]).ConfigureAwait(false);
 
         IPage page = await context.NewPageAsync().ConfigureAwait(false);
         return (context, page);

@@ -166,17 +166,24 @@ Production operational and application secrets are resolved through the canonica
     ```
 
 2. Seed operational and application secrets in OpenBao under `secret/data/dapr/*` per `deploy/dapr/openbao-secret-contract.yaml`, apply the per-app HCL policies under `deploy/dapr/openbao/policies/`, and provision only bootstrap inputs (`vaultTokenMountPath` projected token or documented bootstrap Kubernetes Secret `openbao-bootstrap-token`, plus per-app `APP_API_TOKEN` and `DAPR_API_TOKEN`). Mount `APP_API_TOKEN` into the EventStore application container and configure `dapr.io/app-token-secret: "app-api-token"`. Keep the application port private to the sidecar. A configured token is required for internal authentication outside Development and does not replace sidecar mTLS or ACLs.
-3. Configure DAPR annotations on your application pods with the config that matches each receiving sidecar:
+3. Configure DAPR annotations and probes on your application pods with the config that matches each workload:
 
     ```yaml
     annotations:
         dapr.io/enabled: "true"
         dapr.io/app-id: "eventstore"
+        dapr.io/app-port: "8080"
+        dapr.io/app-protocol: "http"
         dapr.io/config: "accesscontrol"
         dapr.io/app-token-secret: "app-api-token"
+        dapr.io/enable-app-health-check: "true"
+        dapr.io/app-health-check-path: "/alive"
+        dapr.io/app-health-probe-interval: "5"
+        dapr.io/app-health-probe-timeout: "500"
+        dapr.io/app-health-threshold: "3"
     ```
 
-    Use `dapr.io/config: "accesscontrol-eventstore-admin"` for the `eventstore-admin` workload and `dapr.io/config: "accesscontrol-sample"` for the `sample` workload.
+    Use `dapr.io/config: "accesscontrol-eventstore-admin"` for the `eventstore-admin` workload and `dapr.io/config: "accesscontrol-sample"` for the `sample` workload. Only inbound receivers (`eventstore`, `eventstore-admin`, `sample`) enable DAPR app-health polling on `/alive`; outbound-only workloads (`eventstore-admin-ui`, `sample-api`, `sample-blazor-ui`) omit all `dapr.io/*app-health*` annotations. Apply and verify Kubernetes `startupProbe`, `livenessProbe` (`/alive`), `readinessProbe` (`/ready`), and DAPR annotations with [the probe renderer and validator](../docs/operations/health-probes.md#render-and-verify-the-deployment).
 
 ### Azure Container Apps (Aspire Publisher — Nonconforming for AD-24)
 
@@ -241,75 +248,11 @@ aspire publish --apphost src/Hexalith.EventStore.AppHost/Hexalith.EventStore.App
 
 **Generated output:** `docker-compose.yaml` + `.env` file containing parameterized placeholders for container images, ports, and secrets.
 
-**Generated services include:** `eventstore`, `eventstore-admin`, `sample`, and `docker-dashboard`; additional AppHost project resources are generated too. The run-only Keycloak `security` resource is never published. Published hosts and UIs use the explicit external OIDC/client parameters above.
+The publisher emits six application services and a dashboard. Local Keycloak, Tenants and the proof subscriber stay outside this deployment. Configure external OIDC. Supply separate Dapr sidecars for `eventstore`, `eventstore-admin`, `sample`, `eventstore-admin-ui`, `sample-api` and `sample-blazor-ui`.
 
-**DAPR sidecar handling:** `CommunityToolkit.Aspire.Hosting.Dapr` is a local dev orchestration tool. The Docker Compose publisher does **NOT** generate DAPR sidecar containers. To add DAPR support:
-
-1. Copy production DAPR components from `deploy/dapr/` into a `dapr-components/` directory mounted as a volume. Place `accesscontrol.yaml`, `accesscontrol.eventstore-admin.yaml`, and `accesscontrol.sample.yaml` (DAPR `Configuration` resources, `kind: Configuration`) in a separate `dapr-config/` directory to avoid DAPR loading them as components.
-2. Resolve environment variable placeholders in the `.env` file with production values.
-3. Add sidecar containers via a `docker-compose.override.yml` file (keeps Aspire-generated `docker-compose.yaml` unchanged and reviewable):
-
-**Reference override file pattern (`docker-compose.override.yml`):**
-
-```yaml
-services:
-    eventstore-dapr:
-        image: "daprio/daprd:1.18.0"
-        network_mode: "service:eventstore"
-        volumes:
-            - ./dapr-components:/components
-            - ./dapr-config:/config
-        command:
-            [
-                "./daprd",
-                "-app-id",
-                "eventstore",
-                "-app-port",
-                "8080",
-                "-components-path",
-                "/components",
-                "-config",
-                "/config/accesscontrol.yaml",
-            ]
-    eventstore-admin-dapr:
-        image: "daprio/daprd:1.18.0"
-        network_mode: "service:eventstore-admin"
-        volumes:
-            - ./dapr-components:/components
-            - ./dapr-config:/config
-        command:
-            [
-                "./daprd",
-                "-app-id",
-                "eventstore-admin",
-                "-app-port",
-                "8090",
-                "-components-path",
-                "/components",
-                "-config",
-                "/config/accesscontrol.eventstore-admin.yaml",
-            ]
-    sample-dapr:
-        image: "daprio/daprd:1.18.0"
-        network_mode: "service:sample"
-        volumes:
-            - ./dapr-components:/components
-            - ./dapr-config:/config
-        command:
-            [
-                "./daprd",
-                "-app-id",
-                "sample",
-                "-app-port",
-                "8080",
-                "-components-path",
-                "/components",
-                "-config",
-                "/config/accesscontrol.sample.yaml",
-            ]
-```
-
-Pin the DAPR sidecar image to a specific version (e.g., `1.18.0`) — avoid mutable tags like `latest` (see [CI/CD Image Tagging](#cicd-image-tagging)).
+1. Mount the approved components and per-application ACLs separately. Keep credentials outside the manifest. Pin the sidecar image.
+2. Follow the [Compose sidecar example](../docs/guides/deployment-docker-compose.md#deploy-the-application). Set each application listener to HTTP port 8080. Start its sidecar when the container starts.
+3. Run `docker compose config` with the generated file, resolved environment and override. Pipe the output through [the probe renderer and validator](../docs/operations/health-probes.md#render-and-verify-the-deployment) before promotion. Only the three receivers poll `/alive`. All six application health checks observe `/ready`.
 
 ### Kubernetes Publisher
 
@@ -331,11 +274,11 @@ aspire publish --apphost src/Hexalith.EventStore.AppHost/Hexalith.EventStore.App
 
 **Note:** `EnableKeycloak=false` is required because the Kubernetes publisher does not support bind mounts (used by Keycloak's realm import). For production Kubernetes deployments, use an external OIDC provider instead of Keycloak (see [External OIDC Configuration](#external-oidc-configuration-for-production)).
 
-**Generated output:** Helm chart with `Chart.yaml`, `values.yaml`, and templates containing Deployments, Services, and ConfigMaps for `eventstore`, `eventstore-admin`, and `sample`.
+**Generated output:** Helm chart with `Chart.yaml`, `values.yaml`, and templates containing Deployments, Services, and ConfigMaps for the six published workloads (`eventstore`, `eventstore-admin`, `sample`, `eventstore-admin-ui`, `sample-api`, and `sample-blazor-ui`). Local Keycloak, Tenants, and the proof subscriber stay outside this deployment.
 
-**DAPR annotation handling:** The Kubernetes publisher does **NOT** auto-generate DAPR annotations on pod templates. To add DAPR support:
+**DAPR annotation and probe handling:** The Kubernetes publisher does **NOT** auto-generate DAPR annotations or Kubernetes workload probes on pod templates. To add DAPR and probe support:
 
-1. Add DAPR annotations to each Deployment's pod template:
+1. Render the Helm chart and pipe it through `python3 deploy/probes.py k8s` (then validate with `--check`) as documented in [the probe renderer and validator](../docs/operations/health-probes.md#render-and-verify-the-deployment). This adds `dapr.io/enabled`, `dapr.io/app-id`, `dapr.io/app-port: "8080"`, `dapr.io/app-protocol: "http"`, `startupProbe` / `livenessProbe` (`/alive`), `readinessProbe` (`/ready`), and the five `/alive` DAPR app-health annotations (`enable-app-health-check`, `app-health-check-path`, `app-health-probe-interval`, `app-health-probe-timeout`, `app-health-threshold`) on the three inbound receivers only (`eventstore`, `eventstore-admin`, `sample`). Add per-workload ACL config and app-channel token annotations:
 
     ```yaml
     spec:
@@ -345,11 +288,17 @@ aspire publish --apphost src/Hexalith.EventStore.AppHost/Hexalith.EventStore.App
                     dapr.io/enabled: "true"
                     dapr.io/app-id: "eventstore"
                     dapr.io/app-port: "8080"
+                    dapr.io/app-protocol: "http"
                     dapr.io/config: "accesscontrol"
                     dapr.io/app-token-secret: "app-api-token"
+                    dapr.io/enable-app-health-check: "true"
+                    dapr.io/app-health-check-path: "/alive"
+                    dapr.io/app-health-probe-interval: "5"
+                    dapr.io/app-health-probe-timeout: "500"
+                    dapr.io/app-health-threshold: "3"
     ```
 
-    Use `dapr.io/config: "accesscontrol-eventstore-admin"` for the `eventstore-admin` workload and `dapr.io/config: "accesscontrol-sample"` for the `sample` workload.
+    Use `dapr.io/config: "accesscontrol-eventstore-admin"` for the `eventstore-admin` workload and `dapr.io/config: "accesscontrol-sample"` for the `sample` workload. See [dapr-annotations-example.yaml](../samples/deploy/kubernetes/dapr-annotations-example.yaml) for the complete reference block.
 
     **Breaking upgrade step: EventStore app-channel token.** Outside `Development`, the EventStore gateway no longer admits an internal Dapr caller from the `dapr-caller-app-id` header alone. Each caller in `Authentication:DaprInternal:AllowedCallers` must present a `dapr-api-token` header that matches the `APP_API_TOKEN` secret, and `dapr-app-channel-token` readiness is Unhealthy while callers are allow-listed and the secret is missing. The AppHost publish path does not generate this wiring, because the Kubernetes publisher emits no Dapr annotations. Add the `dapr.io/app-token-secret` annotation above to the `eventstore` pod template. Also add an `APP_API_TOKEN` environment variable to the `eventstore` container from the same Secret (`secretKeyRef` name `app-api-token`, key `token`); see `samples/deploy/kubernetes/secrets-template.yaml`. Until both are deployed, existing Staging and Production internal callers receive `401 Unauthorized`.
 

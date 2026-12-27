@@ -193,6 +193,7 @@ Create directories for DAPR component definitions and sidecar configuration, the
 $ mkdir -p publish-output/docker/dapr-components
 $ mkdir -p publish-output/docker/dapr-config
 $ cp src/Hexalith.EventStore.AppHost/DaprComponents/statestore.yaml publish-output/docker/dapr-components/
+$ cp src/Hexalith.EventStore.AppHost/DaprComponents/operational-statestore.yaml publish-output/docker/dapr-components/
 $ cp src/Hexalith.EventStore.AppHost/DaprComponents/pubsub.yaml publish-output/docker/dapr-components/
 $ cp src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.yaml publish-output/docker/dapr-config/
 $ cp src/Hexalith.EventStore.AppHost/DaprComponents/accesscontrol.eventstore-admin.yaml publish-output/docker/dapr-config/
@@ -210,20 +211,45 @@ $ cp src/Hexalith.EventStore.AppHost/DaprComponents/subscription-sample-counter.
 >   value: "redis:6379"
 > ```
 >
-> Apply this change to every component file in your `dapr-components/` directory (at minimum `statestore.yaml` and `pubsub.yaml`; also any optional `configstore.yaml` you add for dynamic domain service configuration — see [DAPR Component Reference: Configuration Store](dapr-component-reference.md#configuration-store)).
+> Apply this change to every component file in your `dapr-components/` directory (at minimum `statestore.yaml`, `operational-statestore.yaml` and `pubsub.yaml`; also any optional `configstore.yaml` you add for dynamic domain service configuration — see [DAPR Component Reference: Configuration Store](dapr-component-reference.md#configuration-store)).
 
-> Keep `actorStateStore: "true"`, `keyPrefix: "none"`, and the `eventstore` / `eventstore-admin` / `tenants` state-store scopes intact when rewriting only the Docker Redis host.
+> Keep the actor store `statestore` scoped to `eventstore` alone. The gateway and Admin share `operational-statestore` for non-actor state. Preserve each file's database, key prefix and actor settings.
 
 ### Step 2: Add DAPR Sidecar Containers
 
-Add the following service definitions to the generated `docker-compose.yaml`. Each DAPR sidecar shares the network namespace of its application container via `network_mode`. Also append `- APP_API_TOKEN=${EVENTSTORE_APP_API_TOKEN}` to the existing `environment` list of the generated `eventstore` service, so the app compares the `dapr-api-token` header with the same token that `eventstore-dapr` sends:
+Save the following as a Compose override alongside the generated manifest.
+Compose shares the network namespace without injecting Dapr ports. Set the
+HTTP port on each application and use the same channel credential on the
+gateway and its sidecar. Supply a distinct `SAMPLE_APP_API_TOKEN` to the sample
+and its own sidecar only. Keep all six application listener variables in
+`.env` at 8080. Supply the channel credential through your runtime environment.
 
 ```yaml
 services:
     # ... (existing generated services above)
+    eventstore:
+        environment:
+            DAPR_HTTP_PORT: "3500"
+            APP_API_TOKEN: ${EVENTSTORE_APP_API_TOKEN}
+    eventstore-admin:
+        environment:
+            DAPR_HTTP_PORT: "3500"
+    eventstore-admin-ui:
+        environment:
+            DAPR_HTTP_PORT: "3500"
+    sample:
+        environment:
+            DAPR_HTTP_PORT: "3500"
+            APP_API_TOKEN: ${SAMPLE_APP_API_TOKEN}
+    sample-api:
+        environment:
+            DAPR_HTTP_PORT: "3500"
+    sample-blazor-ui:
+        environment:
+            DAPR_HTTP_PORT: "3500"
 
     eventstore-dapr:
-        image: "daprio/daprd:latest"
+        image: "daprio/daprd:1.19.3"
         network_mode: "service:eventstore"
         depends_on:
             - eventstore
@@ -236,20 +262,26 @@ services:
         command:
             [
                 "./daprd",
-                "-app-id",
+                "--app-id",
                 "eventstore",
-                "-app-port",
+                "--app-port",
                 "8080",
-                "-placement-host-address",
+                "--app-protocol", "http",
+                "--enable-app-health-check",
+                "--app-health-check-path", "/alive",
+                "--app-health-probe-interval", "5",
+                "--app-health-probe-timeout", "500",
+                "--app-health-threshold", "3",
+                "--placement-host-address",
                 "placement:50006",
-                "-components-path",
+                "--resources-path",
                 "/components",
-                "-config",
+                "--config",
                 "/config/accesscontrol.yaml",
             ]
 
     eventstore-admin-dapr:
-        image: "daprio/daprd:latest"
+        image: "daprio/daprd:1.19.3"
         network_mode: "service:eventstore-admin"
         depends_on:
             - eventstore-admin
@@ -259,19 +291,27 @@ services:
         command:
             [
                 "./daprd",
-                "-app-id",
+                "--app-id",
                 "eventstore-admin",
-                "-app-port",
-                "8090",
-                "-components-path",
+                "--app-port",
+                "8080",
+                "--app-protocol", "http",
+                "--enable-app-health-check",
+                "--app-health-check-path", "/alive",
+                "--app-health-probe-interval", "5",
+                "--app-health-probe-timeout", "500",
+                "--app-health-threshold", "3",
+                "--resources-path",
                 "/components",
-                "-config",
+                "--config",
                 "/config/accesscontrol.eventstore-admin.yaml",
             ]
 
     sample-dapr:
-        image: "daprio/daprd:latest"
+        image: "daprio/daprd:1.19.3"
         network_mode: "service:sample"
+        environment:
+            APP_API_TOKEN: ${SAMPLE_APP_API_TOKEN}
         depends_on:
             - sample
         volumes:
@@ -280,18 +320,44 @@ services:
         command:
             [
                 "./daprd",
-                "-app-id",
+                "--app-id",
                 "sample",
-                "-placement-host-address",
+                "--app-port",
+                "8080",
+                "--app-protocol", "http",
+                "--enable-app-health-check",
+                "--app-health-check-path", "/alive",
+                "--app-health-probe-interval", "5",
+                "--app-health-probe-timeout", "500",
+                "--app-health-threshold", "3",
+                "--placement-host-address",
                 "placement:50006",
-                "-components-path",
+                "--resources-path",
                 "/components",
-                "-config",
+                "--config",
                 "/config/accesscontrol.sample.yaml",
             ]
 
+    eventstore-admin-ui-dapr:
+        image: "daprio/daprd:1.19.3"
+        network_mode: "service:eventstore-admin-ui"
+        depends_on: [eventstore-admin-ui]
+        command: ["./daprd", "--app-id", "eventstore-admin-ui", "--app-port", "8080", "--app-protocol", "http"]
+
+    sample-api-dapr:
+        image: "daprio/daprd:1.19.3"
+        network_mode: "service:sample-api"
+        depends_on: [sample-api]
+        command: ["./daprd", "--app-id", "sample-api", "--app-port", "8080", "--app-protocol", "http"]
+
+    sample-blazor-ui-dapr:
+        image: "daprio/daprd:1.19.3"
+        network_mode: "service:sample-blazor-ui"
+        depends_on: [sample-blazor-ui]
+        command: ["./daprd", "--app-id", "sample-blazor-ui", "--app-port", "8080", "--app-protocol", "http"]
+
     placement:
-        image: "daprio/placement:latest"
+        image: "daprio/placement:1.19.3"
         ports:
             - "50006:50006"
         command: ["./placement", "-port", "50006"]
@@ -482,6 +548,10 @@ Events are stored as documents in the configured Cosmos DB container. Each docum
 
 ## Verify System Health
 
+Use the [workload probe matrix and renderer](../operations/health-probes.md) to
+apply and verify health settings across the complete publish graph before promotion.
+The examples below show only part of the graph.
+
 Once the containers are running, verify the system is healthy using the built-in health check endpoints.
 
 ### Full Health Check
@@ -506,7 +576,7 @@ Expected response (HTTP 200): `Healthy`
 $ curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/alive
 ```
 
-Returns `200` if the application process is responsive. Use this for Docker health checks or orchestrator liveness probes.
+Returns `200` if the application process is responsive. Use this for orchestrator liveness. Compose observes `/ready`.
 
 ### Readiness Probe
 
@@ -516,7 +586,7 @@ $ curl -s http://localhost:8080/ready
 
 Returns `200` when the application is ready to accept traffic (all `"ready"`-tagged health checks pass). Returns `503` if any readiness check fails. Use this for load balancer health checks.
 
-> **Health status codes:** `Healthy` and `Degraded` both return HTTP 200. `Unhealthy` returns HTTP 503. A degraded pub/sub or config store does not prevent the system from accepting commands — only the sidecar and state store are critical.
+> **Health status codes:** `Healthy` and `Degraded` both return HTTP 200. `Unhealthy` returns HTTP 503. A degraded pub/sub or config store does not prevent the system from accepting commands — the gateway also requires placement, declared secrets, the route catalog and the active writer protocol.
 
 ## Send a Test Command
 

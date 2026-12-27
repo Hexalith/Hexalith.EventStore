@@ -51,13 +51,21 @@ environment wiring; the quickstart neither prints them nor asks you to configure
 
 Once the application starts, the terminal output includes the Aspire dashboard URL. Open it in your browser — the dashboard shows all running services and their endpoints.
 
+The ordinary Development graph starts without a committed route catalog or
+writer activation. The gateway reports 503 on `/ready` and cannot accept a
+command in that state. Use [the local probe procedure](../operations/health-probes.md#verify-a-local-run)
+to check startup, dependency failure and recovery.
+
 ## Send a Command
 
-The public command API requires authentication. For the clean-clone local flow, use the sample UI:
+Continue on an activated deployment where the gateway, domain and sample UI
+report 200 on `/ready`. An authenticated proxy alone cannot activate the catalog.
+
+The public command API and sample UI require authentication.
 Aspire supplies that resource with its generated tenant identity and the UI obtains and caches its
 token without displaying the password or signing key.
 
-1. In the Aspire dashboard, open the `sample-blazor-ui` resource.
+1. Use the [authenticated browser proxy](../operations/health-probes.md#open-a-protected-ui) for the `sample-blazor-ui` endpoint shown in Aspire. Opening its URL directly returns 401.
 2. Open any of the three counter pattern pages.
 3. In **Send Commands**, select **Increment**.
 4. Confirm that the page shows the green `Last command: increment-counter` acknowledgement.
@@ -82,7 +90,7 @@ time.
 
 You can also check the **Structured Logs** tab in the Aspire dashboard to see detailed log entries from each service.
 
-If you open the sample Blazor UI from the dashboard, you'll see the complementary read side in action: it uses the query API to fetch projection data and can subscribe to projection change notifications to refresh when new events land. The UI includes three concrete refresh patterns: persistent notification, silent reload, and selective component refresh.
+If you open the sample Blazor UI through the proxy, you'll see the complementary read side in action: it uses the query API to fetch projection data and can subscribe to projection change notifications to refresh when new events land. The UI includes three concrete refresh patterns: persistent notification, silent reload, and selective component refresh.
 
 The green command feedback shown by the sample UI means the HTTP command submission was accepted. It does not prove final domain processing or projection completion. Use the command status endpoint, Aspire traces, logs, and query results when you need end-to-end proof. See [Sample Blazor UI](../guides/sample-blazor-ui.md) for the pattern trade-offs and smoke-test evidence format.
 

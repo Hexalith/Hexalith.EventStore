@@ -16,6 +16,12 @@ eventstore_annotations:
   dapr.io/enabled: "true"
   dapr.io/app-id: "eventstore"
   dapr.io/app-port: "8080"
+  dapr.io/app-protocol: "http"
+  dapr.io/enable-app-health-check: "true"
+  dapr.io/app-health-check-path: "/alive"
+  dapr.io/app-health-probe-interval: "5"
+  dapr.io/app-health-probe-timeout: "500"
+  dapr.io/app-health-threshold: "3"
   dapr.io/config: "accesscontrol"
   dapr.io/app-token-secret: "app-api-token"
   dapr.io/sidecar-cpu-request: "100m"
@@ -53,6 +59,7 @@ eventstore_probes:
       path: /alive
       port: 8080
   readinessProbe:
+    timeoutSeconds: 5
     httpGet:
       path: /ready
       port: 8080
@@ -65,11 +72,26 @@ sample_annotations:
   dapr.io/enabled: "true"
   dapr.io/app-id: "sample"
   dapr.io/app-port: "8080"
-  dapr.io/config: "accesscontrol"
+  dapr.io/app-protocol: "http"
+  dapr.io/enable-app-health-check: "true"
+  dapr.io/app-health-check-path: "/alive"
+  dapr.io/app-health-probe-interval: "5"
+  dapr.io/app-health-probe-timeout: "500"
+  dapr.io/app-health-threshold: "3"
+  dapr.io/config: "accesscontrol-sample"
+  dapr.io/app-token-secret: "sample-app-api-token"
   dapr.io/sidecar-cpu-request: "100m"
   dapr.io/sidecar-memory-request: "128Mi"
   dapr.io/sidecar-cpu-limit: "300m"
   dapr.io/sidecar-memory-limit: "256Mi"
+
+# Use a dedicated bootstrap secret for the sample app and its sidecar only.
+sample_app_channel_env:
+  - name: APP_API_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: sample-app-api-token
+        key: token
 
 # Location: spec.template.spec.containers[0].resources
 sample_resources:
@@ -93,6 +115,7 @@ sample_probes:
       path: /alive
       port: 8080
   readinessProbe:
+    timeoutSeconds: 5
     httpGet:
       path: /ready
       port: 8080

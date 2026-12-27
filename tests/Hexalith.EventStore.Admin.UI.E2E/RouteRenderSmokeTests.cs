@@ -35,7 +35,7 @@ public class RouteRenderSmokeTests
     [InlineData("/commands", "Commands")]
     [InlineData("/events", "Events")]
     [InlineData("/streams", "Streams")]
-    [InlineData("/health", "Health")]
+    [InlineData("/recovery", "Health")]
     [InlineData("/health/dead-letters", "Dead Letters")]
     [InlineData("/dapr", "DAPR Infrastructure")]
     [InlineData("/dapr/actors", "DAPR Actor Inspector")]

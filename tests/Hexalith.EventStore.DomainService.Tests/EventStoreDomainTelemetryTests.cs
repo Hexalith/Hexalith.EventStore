@@ -132,7 +132,8 @@ public sealed class EventStoreDomainTelemetryTests {
         using ServiceProvider provider = services.BuildServiceProvider();
         HealthCheckServiceOptions options = provider.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value;
 
-        options.Registrations.ShouldContain(r => r.Name == "dapr-statestore-tenants");
+        HealthCheckRegistration registration = options.Registrations.Single(r => r.Name == "dapr-statestore-tenants");
+        registration.Timeout.ShouldBe(TimeSpan.FromSeconds(3));
     }
 
     [Fact]

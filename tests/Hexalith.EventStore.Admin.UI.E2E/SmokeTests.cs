@@ -45,7 +45,8 @@ public class SmokeTests : IClassFixture<WebApplicationFactory<Program>>
     {
         // Arrange
         using WebApplicationFactory<Program> factory = CreateSidecarAwareFactory();
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("Authorization", await E2EAuthenticationSettings.AuthorizationAsync(factory.Services));
 
         // Act
         HttpResponseMessage response = await client.GetAsync("/");
@@ -63,7 +64,8 @@ public class SmokeTests : IClassFixture<WebApplicationFactory<Program>>
     {
         // Arrange
         using WebApplicationFactory<Program> factory = CreateSidecarAwareFactory();
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("Authorization", await E2EAuthenticationSettings.AuthorizationAsync(factory.Services));
 
         // Act
         HttpResponseMessage response = await client.GetAsync("/");
@@ -81,7 +83,8 @@ public class SmokeTests : IClassFixture<WebApplicationFactory<Program>>
     {
         // Arrange
         using WebApplicationFactory<Program> factory = CreateSidecarAwareFactory();
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("Authorization", await E2EAuthenticationSettings.AuthorizationAsync(factory.Services));
 
         // Act
         HttpResponseMessage response = await client.GetAsync("/");
@@ -100,7 +103,8 @@ public class SmokeTests : IClassFixture<WebApplicationFactory<Program>>
     {
         // Arrange
         using WebApplicationFactory<Program> factory = CreateSidecarAwareFactory();
-        HttpClient client = factory.CreateClient();
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("Authorization", await E2EAuthenticationSettings.AuthorizationAsync(factory.Services));
 
         // Act — the first request pays cold JIT + Razor / static-asset warmup (~15s
         // observed on a dev box).

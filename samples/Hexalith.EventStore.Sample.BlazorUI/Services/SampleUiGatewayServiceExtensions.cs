@@ -5,6 +5,9 @@ namespace Hexalith.EventStore.Sample.BlazorUI.Services;
 /// <summary>Registers the sample UI's authenticated SDK gateway path through its own Dapr sidecar.</summary>
 public static class SampleUiGatewayServiceExtensions
 {
+    internal static string GatewayAppId(IConfiguration configuration) =>
+        configuration["EventStore:GatewayAppId"] ?? "eventstore";
+
     /// <summary>Uses the configured gateway app ID, preserving the historical default when absent.</summary>
     /// <param name="services">The UI service collection.</param>
     /// <param name="configuration">The UI host configuration.</param>
@@ -19,6 +22,6 @@ public static class SampleUiGatewayServiceExtensions
         services.AddScoped<EventStoreProjectionQueryClient>();
         return services.AddEventStoreGatewayClient(options => options.BaseAddress = new Uri(DaprHttpEndpointResolver.Resolve(configuration)))
             .AddHttpMessageHandler<EventStoreApiAuthorizationHandler>()
-            .AddEventStoreDaprServiceInvocation(configuration["EventStore:GatewayAppId"] ?? "eventstore", configuration["DAPR_API_TOKEN"]);
+            .AddEventStoreDaprServiceInvocation(GatewayAppId(configuration), configuration["DAPR_API_TOKEN"]);
     }
 }

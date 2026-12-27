@@ -181,6 +181,7 @@ internal static class LiveDaprTopologyHarness
     /// <param name="appApiToken">Optional <c>APP_API_TOKEN</c> sent by sidecar to app.</param>
     /// <param name="daprApiToken">Optional <c>DAPR_API_TOKEN</c> required by sidecar on incoming API calls.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="useReceiverTiming">Use deployed timing for traffic gating instead of accelerated inventory discovery.</param>
     /// <returns>A running <see cref="LiveDaprSidecarHandle"/>.</returns>
     public static async Task<LiveDaprSidecarHandle> StartSidecarAsync(
         string daprdPath,
@@ -193,7 +194,8 @@ internal static class LiveDaprTopologyHarness
         string? appHealthCheckPath = null,
         string? appApiToken = null,
         string? daprApiToken = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool useReceiverTiming = false)
     {
         int[] ports = AllocateDistinctPorts(4);
         int httpPort = ports[0];
@@ -251,9 +253,14 @@ internal static class LiveDaprTopologyHarness
             }
 
             args.Add("--app-health-probe-interval");
-            args.Add("1");
+            args.Add(useReceiverTiming ? "5" : "1");
             args.Add("--app-health-threshold");
-            args.Add("1");
+            args.Add(useReceiverTiming ? "3" : "1");
+            if (useReceiverTiming)
+            {
+                args.Add("--app-health-probe-timeout");
+                args.Add("500");
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(configPath))

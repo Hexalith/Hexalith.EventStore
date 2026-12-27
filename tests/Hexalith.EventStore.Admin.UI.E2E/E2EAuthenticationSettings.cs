@@ -1,3 +1,5 @@
+using Hexalith.EventStore.Admin.UI.Services;
+using Microsoft.Extensions.DependencyInjection;
 using System.Security.Cryptography;
 
 namespace Hexalith.EventStore.Admin.UI.E2E;
@@ -5,6 +7,14 @@ namespace Hexalith.EventStore.Admin.UI.E2E;
 /// <summary>Supplies disposable development credentials for the standalone UI hosts.</summary>
 internal static class E2EAuthenticationSettings
 {
+    /// <summary>Issues a human bearer confined to this fixture's disposable host.</summary>
+    internal static async Task<string> AuthorizationAsync(IServiceProvider services)
+    {
+        using var scope = services.CreateScope();
+        return "Bearer " + await scope.ServiceProvider.GetRequiredService<AdminApiAccessTokenProvider>()
+            .GetAccessTokenAsync().ConfigureAwait(false);
+    }
+
     public static Dictionary<string, string?> Create()
         => new()
         {

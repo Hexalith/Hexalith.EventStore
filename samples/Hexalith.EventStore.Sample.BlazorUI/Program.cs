@@ -10,6 +10,7 @@ using Microsoft.FluentUI.AspNetCore.Components;
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
+builder.Services.AddEventStoreDaprReadiness(SampleUiGatewayServiceExtensions.GatewayAppId(builder.Configuration));
 
 // Blazor Server with interactive server-side rendering
 builder.Services.AddRazorComponents()
@@ -20,6 +21,8 @@ builder.Services.AddFluentUIComponents();
 
 // Validate inbound credentials independently of outbound token acquisition.
 builder.Services.AddEventStoreHumanBearer("EventStore:Authentication");
+builder.Services.AddEventStoreHttpHostSecurity();
+builder.Configuration["DisableStaticAssetNotFoundRuntimeFallback"] = "true";
 builder.Services.AddSampleUiGatewayClient(builder.Configuration);
 builder.Services.AddEventStoreDevelopmentCallerCatalog(builder.Configuration, "sample-blazor-ui");
 
@@ -59,19 +62,24 @@ builder.Services.AddHostedService<SignalRClientStartup>();
 // submissions flow through this single typed gateway client — the UI hosts no generic command path.
 
 WebApplication app = builder.Build();
-app.UseEventStoreUiBearer();
-
 if (!app.Environment.IsDevelopment()) {
     _ = app.UseHsts();
 }
 
-app.UseHttpsRedirection();
+app.UseRouting();
+app.UseEventStoreUiBearer();
+app.UseEventStoreHttpHostSecurity();
+app.UseAuthorization();
+
+app.UseWhen(static context => !EventStoreHttpEndpointInventory.IsProbe(context.Request.Path.Value),
+    static branch => branch.UseHttpsRedirection());
 app.UseEventStoreDevelopmentCallerCatalog();
 app.UseAntiforgery();
 
-app.MapStaticAssets();
+app.MapStaticAssets().RequireAuthorization(EventStoreHttpHostSecurityExtensions.HumanPolicy);
 app.MapRazorComponents<Hexalith.EventStore.Sample.BlazorUI.Components.App>()
-    .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode()
+    .RequireAuthorization(EventStoreHttpHostSecurityExtensions.HumanPolicy);
 
 app.MapDefaultEndpoints();
 

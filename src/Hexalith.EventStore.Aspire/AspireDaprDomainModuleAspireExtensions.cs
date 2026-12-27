@@ -77,7 +77,7 @@ public static class AspireDaprDomainModuleAspireExtensions {
             options.ResourcesPaths.Where(static path => !string.IsNullOrWhiteSpace(path)),
             StringComparer.Ordinal);
 
-        return new DaprSidecarOptions {
+        var sidecar = new DaprSidecarOptions {
             AppId = options.AppId,
             Config = options.Config,
             ResourcesPaths = resourcesPaths.ToImmutableHashSet(StringComparer.Ordinal),
@@ -88,5 +88,11 @@ public static class AspireDaprDomainModuleAspireExtensions {
             DaprHttpPort = options.DaprHttpPort,
             AppPort = options.AppPort,
         };
+        string appHealthCheckPath = string.IsNullOrWhiteSpace(options.AppHealthCheckPath)
+            ? "/alive"
+            : options.AppHealthCheckPath.Trim();
+        return options.EnableAppHealthCheck
+            ? DaprAppHealth.Receiver(sidecar, appHealthCheckPath)
+            : sidecar;
     }
 }

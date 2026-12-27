@@ -7,6 +7,14 @@
     <ContainerRepository>eventstore-operations</ContainerRepository>
   </PropertyGroup>
 
+  <!-- Share the web hosts' Dapr probes without referencing the gateway executable. -->
+  <ItemGroup>
+    <Compile Include="../Hexalith.EventStore/HealthChecks/IDaprActorPlacementProbe.cs" Link="HealthChecks/IDaprActorPlacementProbe.cs" />
+    <Compile Include="../Hexalith.EventStore/HealthChecks/DaprActorPlacementProbe.cs" Link="HealthChecks/DaprActorPlacementProbe.cs" />
+    <Compile Include="../Hexalith.EventStore/HealthChecks/DaprActorPlacementHealthCheck.cs" Link="HealthChecks/DaprActorPlacementHealthCheck.cs" />
+    <Compile Include="../Hexalith.EventStore/HealthChecks/DaprStateStoreHealthCheck.cs" Link="HealthChecks/DaprStateStoreHealthCheck.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Hexalith.EventStore.Operations.Tests" />
   </ItemGroup>

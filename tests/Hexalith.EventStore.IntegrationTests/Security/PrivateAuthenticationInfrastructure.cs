@@ -241,6 +241,8 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
                 sidecar.Annotations[sidecar.Annotations.IndexOf(options)] = new DaprSidecarOptionsAnnotation(options.Options with
                 {
                     Config = closedConfiguration,
+                    // Private SQLite discovery is isolated per fixture and never uses local mDNS.
+                    DaprInternalGrpcPort = null,
                     DaprHttpPort = project.Name == "eventstore" ? eventstorePort : null,
                     PlacementHostAddress = transport.PlacementAddress,
                     SchedulerHostAddress = transport.SchedulerAddress,
@@ -258,7 +260,7 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
         var signingKey = builder.AddParameter("proof-operations-signing-key", () => TestJwtTokenGenerator.SigningKey, secret: true);
         var subscriber = builder.CreateResourceBuilder(builder.Resources.OfType<ProjectResource>()
             .Single(project => project.Name == ProofSubscriber));
-        _ = subscriber.WithHttpHealthCheck("/ready")
+        _ = subscriber
             .WithEnvironment("EVENTSTORE_TEST_SUBSCRIBER_NO_EFFECT_CORRELATION_PREFIX", AspirePubSubProofTestFixture.NoEffectCorrelationPrefix)
             .WithEnvironment("EventStore__SubscriberDelivery__DevelopmentOperationsAppId", ProofOperations)
             .WithEnvironment("EventStore__SubscriberDelivery__MaximumDeliveryAttempts", ProofAttempts)
@@ -274,9 +276,10 @@ internal sealed class PrivateAuthenticationInfrastructure : IAsyncDisposable
             "Hexalith.EventStore.Operations.csproj"));
         _ = builder.AddProject(ProofOperations, projectPath)
             .WithHttpEndpoint(name: "http")
-            .WithHttpHealthCheck("/ready")
-            .WithDaprSidecar(sidecar => sidecar.WithOptions(new DaprSidecarOptions { AppId = ProofOperations })
+            .WithHttpHealthCheck("/ready", statusCode: 200, endpointName: "http")
+            .WithDaprSidecar(sidecar => sidecar.WithOptions(DaprAppHealth.Receiver(new DaprSidecarOptions { AppId = ProofOperations }))
                 .WithReference(state).WithReference(pubsub))
+            .WithEnvironment("EventStore__Actors__StateStoreName", "statestore")
             .WithEnvironment("EventStore__RouteCatalog__DevelopmentBootstrap__Role", "operations-receiver")
             .WithEnvironment("EventStoreOperations__IsolatedSubscriberRecovery", "true")
             .WithEnvironment("EventStoreOperations__TopicName", ProofDeadLetterTopic)

@@ -25,6 +25,7 @@ public sealed class RouteCatalogOptInTests
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         _ = builder.AddServiceDefaults();
+        builder.Services.AddHealthChecks().AddCheck("dependency", () => HealthCheckResult.Healthy(), ["ready"]);
         using WebApplication app = builder.Build();
         _ = app.MapDefaultEndpoints();
 

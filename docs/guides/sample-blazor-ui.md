@@ -4,7 +4,7 @@
 
 The sample Blazor UI demonstrates three ways a client can react to projection change notifications. It is a developer-facing demo, not an operations dashboard.
 
-Open the `sample-blazor-ui` resource from the Aspire dashboard after the AppHost is running.
+Once the AppHost is running, open `sample-blazor-ui` through an [authenticated browser proxy](../operations/health-probes.md#open-a-protected-ui). The direct dashboard URL requires a human bearer and returns 401 to anonymous requests.
 
 ## Refresh Patterns
 

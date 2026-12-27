@@ -66,7 +66,7 @@ public static class AdminRouteManifest {
         new(TenantsTabId, "Tenants & Access", "/tenants", 4),
         new(TopologyTabId, "Topology", "/dapr", 5),
         new(StorageTabId, "Storage & Snapshots", "/storage", 6),
-        new(RecoveryTabId, "Recovery", "/health", 7),
+        new(RecoveryTabId, "Recovery", "/recovery", 7),
         new(DeferredTabId, "Deferred & Backlog", "/deferred", 8),
         new(SettingsTabId, "Settings", "/settings", 9),
     ];
@@ -109,7 +109,7 @@ public static class AdminRouteManifest {
         new("/snapshots", StorageTabId, "Snapshots", typeof(Snapshots), AdminRouteKind.CanonicalChild),
 
         // Tab 8: Recovery
-        new("/health", RecoveryTabId, "Health", typeof(Health), AdminRouteKind.CanonicalRoot),
+        new("/recovery", RecoveryTabId, "Health", typeof(Health), AdminRouteKind.CanonicalRoot),
         new("/health/dead-letters", RecoveryTabId, "Dead Letters", typeof(DeadLetters), AdminRouteKind.CanonicalChild),
         new("/consistency", RecoveryTabId, "Consistency", typeof(Consistency), AdminRouteKind.CanonicalChild),
 
@@ -143,6 +143,7 @@ public static class AdminRouteManifest {
     public static IReadOnlyDictionary<string, string> SegmentLabels { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
             ["streams"] = "Streams",
+            ["recovery"] = "Health",
             ["health"] = "Health",
             ["projections"] = "Projections",
             ["types"] = "Type Catalog",
@@ -186,8 +187,8 @@ public static class AdminRouteManifest {
             ["services"] = "/services",
             [StorageTabId] = "/storage",
             ["snapshots"] = "/snapshots",
-            [RecoveryTabId] = "/health",
-            ["health"] = "/health",
+            [RecoveryTabId] = "/recovery",
+            ["health"] = "/recovery",
             ["consistency"] = "/consistency",
             [DeferredTabId] = "/deferred",
             ["backups"] = "/backups",

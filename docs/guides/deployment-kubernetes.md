@@ -304,6 +304,10 @@ Update `values.yaml` with the correct image repository and tag to match the push
 
 ## Add DAPR Annotations and Kubernetes Probes
 
+Use the [workload probe matrix and renderer](../operations/health-probes.md) to
+apply and verify health settings across the complete publish graph before promotion.
+The examples below show only part of the graph.
+
 The Kubernetes publisher does **not** auto-generate DAPR annotations or Kubernetes health probes. You must add these manually to each Deployment's pod template spec in the generated Helm chart templates.
 
 ### eventstore Deployment
@@ -323,6 +327,12 @@ spec:
                 dapr.io/enabled: "true"
                 dapr.io/app-id: "eventstore"
                 dapr.io/app-port: "8080"
+                dapr.io/app-protocol: "http"
+                dapr.io/enable-app-health-check: "true"
+                dapr.io/app-health-check-path: "/alive"
+                dapr.io/app-health-probe-interval: "5"
+                dapr.io/app-health-probe-timeout: "500"
+                dapr.io/app-health-threshold: "3"
                 dapr.io/config: "accesscontrol"
                 # Sidecar sends this secret's token to the app as dapr-api-token.
                 dapr.io/app-token-secret: "app-api-token"
@@ -361,6 +371,7 @@ spec:
                           path: /alive
                           port: 8080
                   readinessProbe:
+                      timeoutSeconds: 5
                       httpGet:
                           path: /ready
                           port: 8080
@@ -387,7 +398,14 @@ spec:
                 dapr.io/enabled: "true"
                 dapr.io/app-id: "sample"
                 dapr.io/app-port: "8080"
-                dapr.io/config: "accesscontrol"
+                dapr.io/app-protocol: "http"
+                dapr.io/enable-app-health-check: "true"
+                dapr.io/app-health-check-path: "/alive"
+                dapr.io/app-health-probe-interval: "5"
+                dapr.io/app-health-probe-timeout: "500"
+                dapr.io/app-health-threshold: "3"
+                dapr.io/config: "accesscontrol-sample"
+                dapr.io/app-token-secret: "sample-app-api-token"
                 dapr.io/sidecar-cpu-request: "100m"
                 dapr.io/sidecar-memory-request: "128Mi"
                 dapr.io/sidecar-cpu-limit: "300m"
@@ -395,7 +413,13 @@ spec:
         spec:
             containers:
                 - name: sample
-                  # ... (existing image, env, ports from generated template)
+                  # Preserve image, ports and other generated environment entries.
+                  env:
+                      - name: APP_API_TOKEN
+                        valueFrom:
+                            secretKeyRef:
+                                name: sample-app-api-token
+                                key: token
                   resources:
                       requests:
                           cpu: "100m"
@@ -414,6 +438,7 @@ spec:
                           path: /alive
                           port: 8080
                   readinessProbe:
+                      timeoutSeconds: 5
                       httpGet:
                           path: /ready
                           port: 8080
@@ -423,7 +448,7 @@ spec:
 
 ## Apply DAPR Components
 
-DAPR components in Kubernetes are applied as Custom Resource Definitions (CRDs), unlike Docker Compose where they are file-mounted. The production components already exist in `deploy/dapr/`.
+DAPR components in Kubernetes are applied as Custom Resource Definitions (CRDs), unlike Docker Compose where they are file-mounted. Use the component examples in `deploy/dapr/` as inputs. Before applying them, scope the actor store `statestore` to `eventstore` only. Provision a distinct non-actor `operational-statestore` for `eventstore` and `eventstore-admin` with shared keys, separate storage and OpenBao-backed credentials. The example actor store alone cannot satisfy the published hosts. Confirm the Dapr injector supplies `DAPR_HTTP_PORT` to every application.
 
 ### Create the Target Namespace
 
@@ -745,7 +770,7 @@ kubectl logs <eventstore-pod> -c daprd -n hexalith | grep "component loaded"
 > kubectl logs <eventstore-pod> -c daprd -n hexalith | Select-String "component loaded"
 > ```
 
-Expected output should show `statestore` and `pubsub` components loaded successfully.
+The gateway metadata must show `statestore`, `operational-statestore` and `pubsub` loaded successfully.
 
 ### Quick Validation Checklist
 

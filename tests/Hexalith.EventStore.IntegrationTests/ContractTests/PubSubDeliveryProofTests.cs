@@ -205,7 +205,10 @@ public sealed class PubSubDeliveryProofTests {
 
     private async Task<EventStoreDomainEventMarkerRecord> ReadMarkerAsync(string messageId)
     {
-        JsonElement marker = await TryReadPersistedJsonAsync(MarkerKey(messageId)) ?? throw new ShouldAssertException($"Persisted marker was not found for {messageId}.");
+        // statestore-subscriber-proof.yaml isolates subscriber records from gateway actor state.
+        IDatabase subscriber = _fixture.RedisDatabase.Multiplexer.GetDatabase(3);
+        JsonElement marker = await TryReadPersistedJsonAsync(MarkerKey(messageId), subscriber)
+            ?? throw new ShouldAssertException($"Persisted marker was not found for {messageId}.");
         var result = marker.Deserialize<EventStoreDomainEventMarkerRecord>(JsonSerializerOptions.Web).ShouldNotBeNull();
         result.Fingerprint.ShouldNotBeNullOrWhiteSpace();
         return result;
@@ -622,8 +625,8 @@ public sealed class PubSubDeliveryProofTests {
     private Task<JsonElement?> TryReadDrainRecordAsync(string aggregateId, string messageId)
         => TryReadPersistedJsonAsync(BuildDrainKey(aggregateId, messageId));
 
-    private async Task<JsonElement?> TryReadPersistedJsonAsync(string key) {
-        IDatabase db = _fixture.RedisDatabase;
+    private async Task<JsonElement?> TryReadPersistedJsonAsync(string key, IDatabase? database = null) {
+        IDatabase db = database ?? _fixture.RedisDatabase;
 
         // DAPR Redis state-store actor records can be stored either as plain string keys or as
         // hashes (depending on DAPR version / cluster topology). Try string first, then hash.

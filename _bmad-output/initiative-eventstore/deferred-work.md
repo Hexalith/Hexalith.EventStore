@@ -7418,3 +7418,8 @@ resolution: Verified in `tools/qualify-dapr-brokers.py` that the Story 3.21 qual
 - source_plan: `_bmad-output/initiative-eventstore/tickets/epic-operators-can-diagnose-recover-and-administer-honestly/tickets/story-state-mutating-admin-audit-result.md`
   summary: Investigate intermittent Dapr port collisions in DaprTestContainerFixture.GetAvailablePorts.
   evidence: The Release run of ManualSnapshotPersistsActorStateAsync stopped before dispatch because daprd could not bind 0.0.0.0:32861. The shared fixture releases its provisional listeners before the sidecar binds. See the local port-conflict.log for the startup trace.
+
+
+## Deferred from: code review (2026-12-27) of story-readiness-and-dapr-app-health-result.md
+
+- Uncommitted `references/Hexalith.Tenants` submodule edits break clean-checkout reproducibility (`references/Hexalith.Tenants`, `src/Hexalith.EventStore.AppHost/Program.cs:342-346`, `scripts/verify_live_probes.py:37-38,116-120`): Resolved 2026-12-27 — rebased onto `Hexalith.Tenants` `origin/main`, pushed `ce73906b78164792458d0b83d1e02fffd49ff787` (including probe-exempt HTTPS redirection and pre-8.2.0 legacy health-writer compatibility), and updated the `references/Hexalith.Tenants` gitlink.

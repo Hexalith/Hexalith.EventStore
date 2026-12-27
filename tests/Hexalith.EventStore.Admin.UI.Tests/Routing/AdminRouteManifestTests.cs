@@ -31,7 +31,7 @@ public class AdminRouteManifestTests : AdminUITestContext {
             ("tenants", "Tenants & Access", "/tenants", 4),
             ("topology", "Topology", "/dapr", 5),
             ("storage", "Storage & Snapshots", "/storage", 6),
-            ("recovery", "Recovery", "/health", 7),
+            ("recovery", "Recovery", "/recovery", 7),
             ("deferred", "Deferred & Backlog", "/deferred", 8),
             ("settings", "Settings", "/settings", 9),
         ]);
@@ -54,7 +54,7 @@ public class AdminRouteManifestTests : AdminUITestContext {
     [InlineData("/services", "topology", typeof(Hexalith.EventStore.Admin.UI.Pages.Services))]
     [InlineData("/storage", "storage", typeof(Storage))]
     [InlineData("/snapshots", "storage", typeof(Snapshots))]
-    [InlineData("/health", "recovery", typeof(Health))]
+    [InlineData("/recovery", "recovery", typeof(Health))]
     [InlineData("/health/dead-letters", "recovery", typeof(DeadLetters))]
     [InlineData("/consistency", "recovery", typeof(Consistency))]
     [InlineData("/deferred", "deferred", typeof(Deferred))]
@@ -98,8 +98,8 @@ public class AdminRouteManifestTests : AdminUITestContext {
     [InlineData("topology", "/dapr")]
     [InlineData("dapr", "/dapr")]
     [InlineData("storage", "/storage")]
-    [InlineData("recovery", "/health")]
-    [InlineData("health", "/health")]
+    [InlineData("recovery", "/recovery")]
+    [InlineData("health", "/recovery")]
     [InlineData("deferred", "/deferred")]
     [InlineData("settings", "/settings")]
     public void ModuleRouteRedirect_RedirectsValidModuleRoutesToCanonicalFlatUrlWithoutLoop(

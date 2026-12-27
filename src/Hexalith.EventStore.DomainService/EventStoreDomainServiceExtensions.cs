@@ -924,6 +924,7 @@ public static class EventStoreDomainServiceExtensions {
 
         // Observability, health checks, service discovery, and HTTP resilience.
         _ = builder.AddServiceDefaults();
+        _ = builder.Services.AddEventStoreDaprReadiness();
 
         // The gateway admits each command once per idempotency key. A shorter attempt followed by a
         // transport retry resubmits a command that is still executing, and that duplicate admission answers

@@ -68,7 +68,7 @@ public class BreadcrumbTests : AdminUITestContext {
 
         string markup = cut.Markup;
         markup.ShouldContain("Home");
-        markup.ShouldContain("Health");
+        cut.Find("a[href='/recovery']").TextContent.ShouldBe("Health");
         markup.ShouldContain("Dead Letters");
     }
 

@@ -429,25 +429,20 @@ $ docker compose ps
     $ docker compose logs -f  # Follow all container logs
     ```
 
-2. Verify health and readiness endpoint paths are correct in `docker-compose.yml`:
+2. Verify readiness endpoint paths match the approved Compose contract in `docker-compose.yml` (containers use Alpine images with `wget`, not `curl`, and orchestrator health checks probe `/ready` on port 8080):
 
     ```yaml
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     ```
 
-3. Increase the health check interval if the application needs more time to initialize:
+3. Validate the rendered Compose file with `python3 deploy/probes.py docker --check` (see [Check application health before promotion](../operations/health-probes.md#render-and-verify-the-deployment)) so stale paths, ports, or sidecar flags fail before promotion.
 
-    ```yaml
-    healthcheck:
-      interval: 60s
-      start_period: 30s
-    ```
-
-4. Verify that dependency containers are healthy before the application starts. Use `depends_on` with health check conditions.
+4. Verify infrastructure containers (Redis, PostgreSQL, OpenBao, identity provider) are healthy before applications start, and use `condition: service_started` (not `service_healthy`) for peer application and sidecar `depends_on` edges so sidecars and peers can initialize without circular readiness deadlocks.
 
 ### Volume Mount Issues
 

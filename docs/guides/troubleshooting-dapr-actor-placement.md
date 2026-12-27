@@ -33,7 +33,7 @@ This guide helps service operators diagnose the failure mode where EventStore qu
 
    A broken host shows `"hostReady": false` and `"placement": "placement: disconnected"`. A healthy host shows `"hostReady": true` and `"placement": "placement: connected"`.
 
-3. **The built-in guardrail:** the `dapr-actor-placement` health check (tag `ready`) reports **Unhealthy** with the message *"DAPR actor host not ready … Actor invocations … will hang until timeout. Check the DAPR placement service."* whenever `hostReady` is `false`. Watch for it on the `eventstore` resource health in the Aspire dashboard or `/health`.
+3. The `dapr-actor-placement` readiness check reports `Unhealthy` when `hostReady` is false. In Development, look for the reason `unavailable` on `/ready`. Production exposes only the aggregate state. Use authorized sidecar diagnostics to investigate placement.
 
 ## Fix
 

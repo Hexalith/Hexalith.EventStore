@@ -24,7 +24,15 @@ internal sealed class TopologyProbeHttpEndpoint : IAsyncDisposable
     private readonly ConcurrentQueue<string> _acceptedEntries = new();
     private readonly ConcurrentQueue<string> _deadLetterEntries = new();
     private readonly ConcurrentQueue<string> _receivedBodies = new();
+    private volatile bool _alive = true;
+    private int _failedSamples;
     private int _aliveProbeCount;
+
+    /// <summary>Changes liveness without closing the channel or restarting the process.</summary>
+    internal bool Alive { get => _alive; set => _alive = value; }
+
+    /// <summary>Counts failed probe responses independently from normal requests.</summary>
+    internal int FailedSamples => Volatile.Read(ref _failedSamples);
     private int _totalProtectedAttempts;
     private int _rejectedUnauthorizedCount;
     private int _rejectedForbiddenOperationCount;
@@ -212,6 +220,12 @@ internal sealed class TopologyProbeHttpEndpoint : IAsyncDisposable
         if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(path, "/alive", StringComparison.Ordinal))
         {
+            if (!Alive)
+            {
+                await WriteJsonResponseAsync(context.Response, 503, "{}", cancellationToken).ConfigureAwait(false);
+                Interlocked.Increment(ref _failedSamples);
+                return;
+            }
             _ = Interlocked.Increment(ref _aliveProbeCount);
             await WriteJsonResponseAsync(context.Response, 200, """{"status":"alive"}""", cancellationToken).ConfigureAwait(false);
             return;

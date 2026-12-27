@@ -50,9 +50,53 @@ public sealed class HttpHostSecurityTests
         await JwtHostConformance.CheckHumanAsync(factory.Services, "sample-issuer", "sample-ui", key);
         using var invalid = new HttpRequestMessage(HttpMethod.Get, "https://localhost/");
         invalid.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Guid.NewGuid().ToString("N"));
-        using var browser = factory.CreateClient();
+        using var browser = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await CheckAnonymousProbesAsync(browser);
+        using var denied = await browser.GetAsync("/");
+        denied.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await denied.Content.ReadAsByteArrayAsync()).ShouldBeEmpty();
         using HttpResponseMessage refused = await browser.SendAsync(invalid, TestContext.Current.CancellationToken);
         refused.StatusCode.ShouldBe(System.Net.HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task BlazorUiEmitsHstsOnRejectedProductionHttpsRequests()
+    {
+        await using var factory = new WebApplicationFactory<BlazorUI::Hexalith.EventStore.Sample.BlazorUI.Services.EventStoreApiAuthorizationHandler>()
+            .WithWebHostBuilder(builder => builder.UseEnvironment("Production")
+                .UseSetting("DAPR_HTTP_PORT", "3500")
+                .UseSetting("EventStore:Authentication:Authority", "https://issuer.example.test/realms/hexalith")
+                .UseSetting("EventStore:Authentication:Issuer", "https://issuer.example.test/realms/hexalith")
+                .UseSetting("EventStore:Authentication:Audience", "sample-ui")
+                .UseSetting("EventStore:Authentication:AllowedAlgorithms:0", "RS256")
+                .UseSetting("EventStore:Authentication:SigningKey", string.Empty));
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://sample.example.test"),
+            AllowAutoRedirect = false,
+        });
+
+        using HttpResponseMessage denied = await client.GetAsync("/", TestContext.Current.CancellationToken);
+        denied.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        denied.Headers.Contains("Strict-Transport-Security").ShouldBeTrue();
+    }
+
+    private static async Task CheckAnonymousProbesAsync(HttpClient client)
+    {
+        foreach (string path in new[] { "/alive", "/health", "/ready" })
+        {
+            using var response = await client.GetAsync("http://localhost" + path);
+            if (path == "/alive")
+            {
+                response.StatusCode.ShouldBe(HttpStatusCode.OK);
+                (await response.Content.ReadAsStringAsync()).ShouldBe("Healthy");
+                continue;
+            }
+
+            ((int)response.StatusCode).ShouldBeOneOf(200, 503);
+            using JsonDocument report = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+            report.RootElement.GetProperty("results").TryGetProperty("self", out _).ShouldBe(path == "/health");
+        }
     }
 
     /// <summary>Verifies generated Api Only Admits Human Bearers.</summary>
@@ -80,6 +124,7 @@ public sealed class HttpHostSecurityTests
             builder.ConfigureTestServices(services => { services.AddSampleApiCommittedCatalog(); services.RemoveAll<IEventStoreGatewayClient>(); services.AddSingleton<IEventStoreGatewayClient>(gateway); });
         });
         using HttpClient client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        if (credential == "anonymous") await CheckAnonymousProbesAsync(client);
         if (credential == "human") await JwtHostConformance.CheckHumanAsync(factory.Services, "story514", "sample-api", Key);
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/tenant-a/counter/counter-1");
         if (credential is "human" or "workload" or "mixed") request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor

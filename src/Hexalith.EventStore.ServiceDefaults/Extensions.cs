@@ -135,7 +135,7 @@ public static class Extensions {
     }
 
     /// <summary>
-    /// Writes a detailed JSON health check response for development environments.
+    /// Writes bounded health state without provider data, descriptions or exception details.
     /// </summary>
     public static async Task WriteHealthCheckJsonResponse(HttpContext httpContext, HealthReport healthReport) {
         ArgumentNullException.ThrowIfNull(httpContext);
@@ -149,26 +149,17 @@ public static class Extensions {
             writer.WriteString("status", healthReport.Status.ToString());
             writer.WriteStartObject("results");
 
-            foreach (KeyValuePair<string, HealthReportEntry> entry in healthReport.Entries) {
-                writer.WriteStartObject(entry.Key);
-                writer.WriteString("status", entry.Value.Status.ToString());
-                writer.WriteString("description", entry.Value.Description);
-                writer.WriteString("duration", entry.Value.Duration.ToString());
-                writer.WriteStartObject("data");
-                foreach (KeyValuePair<string, object> dataEntry in entry.Value.Data) {
-                    writer.WritePropertyName(dataEntry.Key);
-                    try {
-                        byte[] json = JsonSerializer.SerializeToUtf8Bytes(
-                            dataEntry.Value,
-                            dataEntry.Value?.GetType() ?? typeof(object));
-                        writer.WriteRawValue(json);
-                    }
-                    catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException) {
-                        writer.WriteStringValue($"[non-serializable: {dataEntry.Value?.GetType().Name ?? "null"}]");
-                    }
-                }
-
-                writer.WriteEndObject();
+            foreach ((string name, HealthReportEntry entry) in PublicEntries(healthReport))
+            {
+                writer.WriteStartObject(name);
+                writer.WriteString("status", entry.Status.ToString());
+                writer.WriteString("duration", entry.Duration.ToString("c", System.Globalization.CultureInfo.InvariantCulture));
+                writer.WriteString("reason", entry.Status switch
+                {
+                    HealthStatus.Healthy => "ok",
+                    HealthStatus.Degraded => "degraded",
+                    _ => "unavailable",
+                });
                 writer.WriteEndObject();
             }
 
@@ -178,6 +169,28 @@ public static class Extensions {
 
         stream.Position = 0;
         await stream.CopyToAsync(httpContext.Response.Body, httpContext.RequestAborted).ConfigureAwait(false);
+    }
+
+    // A registration can contain a dynamic provider or tenant identifier. Only platform names are public.
+    private static Dictionary<string, HealthReportEntry> PublicEntries(HealthReport report)
+    {
+        Dictionary<string, HealthReportEntry> entries = new(StringComparer.Ordinal);
+        int unknown = 0;
+        foreach ((string name, HealthReportEntry entry) in report.Entries.OrderBy(static pair => pair.Value.Status).Take(64))
+        {
+            string label = name switch
+            {
+                "self" or "dapr-sidecar" or "dapr-actor-placement" or "dapr-statestore" or "dapr-actor-store"
+                or "dapr-pubsub" or "dapr-configstore" or "dapr-secretstore" or "dapr-app-channel-token"
+                or "jwt-contract" or "route-catalog" or "eventstore-owner" or "dapr-downstream"
+                or "eventstore-admin" or "eventstore-extensions" or "eventstore-processes-unresolved"
+                or "eventstore-reminders-unresolved" or "projection-delivery-writer-protocol"
+                or "projection-delivery-unresolved-conflict" => name,
+                _ => $"dependency-{++unknown}",
+            };
+            entries.Add(label, new HealthReportEntry(entry.Status, null, entry.Duration, null, null));
+        }
+        return entries;
     }
 
     public static bool ShouldTraceHttpRequest(HttpContext httpContext) {
@@ -191,6 +204,12 @@ public static class Extensions {
     public static WebApplication MapDefaultEndpoints(this WebApplication app) {
         ArgumentNullException.ThrowIfNull(app);
 
+        var checks = app.Services.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value.Registrations;
+        if (!checks.Any(static check => check.Tags.Contains(ReadinessTag) && !check.Tags.Contains(LivenessTag)))
+        {
+            throw new InvalidOperationException("MapDefaultEndpoints requires a dependency tagged 'ready'.");
+        }
+
         EventStoreServiceDefaultsOptions options = app.Services.GetService<IOptions<EventStoreServiceDefaultsOptions>>()?.Value
             ?? new EventStoreServiceDefaultsOptions();
         IDictionary<HealthStatus, int> statusCodes = new Dictionary<HealthStatus, int> {
@@ -203,17 +222,19 @@ public static class Extensions {
             ResultStatusCodes = statusCodes,
         };
         HealthCheckOptions livenessOptions = new() {
-            Predicate = registration => registration.Tags.Contains(LivenessTag),
+            Predicate = static registration => registration.Name == "self" && registration.Tags.Contains(LivenessTag),
             ResultStatusCodes = statusCodes,
         };
         HealthCheckOptions readinessOptions = new() {
-            Predicate = registration => registration.Tags.Contains(ReadinessTag),
+            Predicate = static registration => registration.Tags.Contains(ReadinessTag) && !registration.Tags.Contains(LivenessTag),
             ResultStatusCodes = statusCodes,
         };
 
         if (app.Environment.IsDevelopment() && options.DevelopmentHealthResponseWriter is not null) {
-            healthOptions.ResponseWriter = options.DevelopmentHealthResponseWriter;
-            readinessOptions.ResponseWriter = options.DevelopmentHealthResponseWriter;
+            var writer = options.DevelopmentHealthResponseWriter;
+            healthOptions.ResponseWriter = writer == WriteHealthCheckJsonResponse ? writer
+                : (context, report) => writer(context, new HealthReport(PublicEntries(report), report.Status, report.TotalDuration));
+            readinessOptions.ResponseWriter = healthOptions.ResponseWriter;
         }
 
         if (app.Services.GetService<OwnerReadinessObservation>() is { } observation)

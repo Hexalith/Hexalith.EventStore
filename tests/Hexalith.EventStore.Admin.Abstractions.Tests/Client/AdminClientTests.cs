@@ -121,7 +121,14 @@ public sealed class AdminClientTests
         {
             HttpResponseMessage reply = new((HttpStatusCode)status)
             {
-                Content = new StringContent("""{"detail":"Bearer SENTINEL","reasonCode":"SENTINEL","traceId":"https://SENTINEL","etag":"SENTINEL","field":"tenantId"}""",
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    detail = "Bearer " + $"SENTINEL-{Guid.NewGuid():N}",
+                    reasonCode = "SENTINEL",
+                    traceId = "https://SENTINEL",
+                    etag = "SENTINEL",
+                    field = "tenantId",
+                }),
                     Encoding.UTF8, "application/problem+json"),
             };
             reply.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(7));

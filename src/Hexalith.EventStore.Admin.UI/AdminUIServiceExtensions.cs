@@ -28,7 +28,8 @@ namespace Hexalith.EventStore.Admin.UI;
 /// Extracted from Program.cs for testability with Playwright E2E fixtures.
 /// </summary>
 public static class AdminUIServiceExtensions {
-    private const string DaprSubscribePath = "/dapr/subscribe";
+    internal static string AdminServerAppId(IConfiguration configuration) =>
+        configuration["EventStore:AdminServer:AppId"] ?? "eventstore-admin";
 
     /// <summary>
     /// Registers all Admin.UI services (Blazor, FluentUI, authentication, API clients, SignalR).
@@ -49,7 +50,9 @@ public static class AdminUIServiceExtensions {
 
         // Authentication & authorization
         _ = builder.Services.AddEventStoreHumanBearer("EventStore:Authentication");
-        _ = builder.Services.AddAuthorization();
+        _ = builder.Services.AddEventStoreHttpHostSecurity();
+        // Serve only the build manifest, without the unclassified development catch-all.
+        builder.Configuration["DisableStaticAssetNotFoundRuntimeFallback"] = "true";
         _ = builder.Services.AddCascadingAuthenticationState();
         _ = builder.Services.AddScoped<DevelopmentAdminRoleState>();
         _ = builder.Services.AddScoped<AuthenticationStateProvider, TokenAuthenticationStateProvider>();
@@ -148,8 +151,7 @@ public static class AdminUIServiceExtensions {
         // the global AddServiceDiscovery() default a no-op (no handler-ordering
         // conflict). DAPR forwards the Authorization bearer header unchanged, so
         // Admin.Server JWT/RBAC/tenant enforcement is preserved.
-        string daprHttpEndpoint = builder.Configuration["DAPR_HTTP_ENDPOINT"]
-            ?? $"http://localhost:{builder.Configuration["DAPR_HTTP_PORT"] ?? "3500"}";
+        string daprHttpEndpoint = DaprHttpOrigin.Resolve(builder.Configuration);
         string? daprApiToken = builder.Configuration["DAPR_API_TOKEN"];
         _ = builder.Services.AddAdminClient(client => {
             client.BaseAddress = new Uri(daprHttpEndpoint);
@@ -158,7 +160,7 @@ public static class AdminUIServiceExtensions {
             // Standard resilience disables HttpClient.Timeout; retain Admin's independent outer bound.
             .ConfigureHttpClient(static client => client.Timeout = TimeSpan.FromSeconds(30))
             .AddHttpMessageHandler<AdminApiAuthorizationHandler>()
-            .AddEventStoreDaprServiceInvocation(builder.Configuration["EventStore:AdminServer:AppId"] ?? "eventstore-admin", daprApiToken);
+            .AddEventStoreDaprServiceInvocation(AdminServerAppId(builder.Configuration), daprApiToken);
 
         return builder;
     }
@@ -212,16 +214,8 @@ public static class AdminUIServiceExtensions {
             _ = app.UseHsts();
         }
 
-        _ = app.MapGet(DaprSubscribePath, static () => Results.Json(Array.Empty<object>()))
-            .ExcludeFromDescription();
-
-        _ = app.UseWhen(
-            static context => !IsDaprSubscribeRequest(context),
-            static branch => {
-                _ = branch.UseHttpsRedirection();
-            });
-        _ = app.UseAntiforgery();
-
+        // This UI is an outbound-only Dapr client. There is no subscription discovery endpoint.
+        _ = app.UseRouting();
         _ = app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
         _ = app.Use(static async (context, next) => {
             await next(context).ConfigureAwait(false);
@@ -231,20 +225,20 @@ public static class AdminUIServiceExtensions {
             }
         });
 
-        _ = app.MapStaticAssets();
-
         _ = app.UseEventStoreUiBearer();
+        _ = app.UseEventStoreHttpHostSecurity();
         _ = app.UseAuthorization();
+        _ = app.UseWhen(static context => !EventStoreHttpEndpointInventory.IsProbe(context.Request.Path.Value),
+            static branch => branch.UseHttpsRedirection());
+        _ = app.UseAntiforgery();
 
+        _ = app.MapStaticAssets().RequireAuthorization(EventStoreHttpHostSecurityExtensions.HumanPolicy);
         _ = app.MapRazorComponents<Hexalith.EventStore.Admin.UI.Components.App>()
-            .AddInteractiveServerRenderMode();
+            .AddInteractiveServerRenderMode()
+            .RequireAuthorization(EventStoreHttpHostSecurityExtensions.HumanPolicy);
 
         return app;
     }
-
-    private static bool IsDaprSubscribeRequest(HttpContext context)
-        => HttpMethods.IsGet(context.Request.Method)
-            && string.Equals(context.Request.Path.Value, DaprSubscribePath, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Starts the SignalR connection gracefully. Polling handles data refresh if SignalR is unavailable.

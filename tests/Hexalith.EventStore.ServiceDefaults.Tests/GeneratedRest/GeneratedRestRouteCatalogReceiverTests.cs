@@ -113,7 +113,7 @@ public sealed class GeneratedRestRouteCatalogReceiverTests
             builder.Configuration[DaprAppChannelToken.ConfigurationKey] = channel;
             builder.Services.AddSingleton<GeneratedRestRouteCatalogReceiver>();
             builder.Services.AddSingleton<GeneratedRestProbeState>();
-            builder.Services.AddHealthChecks();
+            builder.Services.AddHealthChecks().AddCheck("dependency", () => Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy(), ["ready"]);
             builder.Services.AddScoped<GeneratedRouteCatalogFilter>();
             builder.Services.AddControllers(options => options.Filters.AddService<GeneratedRouteCatalogFilter>()).AddApplicationPart(typeof(GeneratedRestProbeController).Assembly);
             RouteContractDeclaration declaration = GeneratedRestProbeDeclarations.Routes.Single();

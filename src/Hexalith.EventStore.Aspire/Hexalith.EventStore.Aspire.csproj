@@ -40,7 +40,9 @@
   </Target>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Hexalith.EventStore.AppHost" />
     <InternalsVisibleTo Include="Hexalith.EventStore.AppHost.Tests" />
+    <InternalsVisibleTo Include="Hexalith.EventStore.IntegrationTests" />
     <InternalsVisibleTo Include="Hexalith.EventStore.Server.LiveSidecar.Tests" />
   </ItemGroup>
 

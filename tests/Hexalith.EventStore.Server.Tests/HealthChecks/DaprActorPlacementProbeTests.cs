@@ -79,6 +79,45 @@ public class DaprActorPlacementProbeTests {
     public void Constructor_NullConfiguration_ThrowsArgumentNullException()
         => Should.Throw<ArgumentNullException>(() => new DaprActorPlacementProbe(new HttpClient(), null!));
 
+    [Fact]
+    public async Task CheckAsync_TrimsConfiguredPortAndRejectsMalformedEndpoint() {
+        Uri? requestedUri = null;
+        var handler = new CapturingHandler(HttpStatusCode.OK, ConnectedMetadata, uri => requestedUri = uri);
+        IConfiguration paddedPort = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["DAPR_HTTP_PORT"] = " 4802 " })
+            .Build();
+        var paddedProbe = new DaprActorPlacementProbe(new HttpClient(handler), paddedPort);
+
+        DaprActorPlacementStatus status = await paddedProbe.CheckAsync(CancellationToken.None);
+
+        status.HostReady.ShouldBeTrue();
+        requestedUri.ShouldBe(new Uri("http://localhost:4802/v1.0/metadata"));
+
+        IConfiguration invalidEndpoint = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["DAPR_HTTP_ENDPOINT"] = "http://localhost:4802/extra" })
+            .Build();
+        var invalidProbe = new DaprActorPlacementProbe(new HttpClient(handler), invalidEndpoint);
+
+        _ = await Should.ThrowAsync<InvalidOperationException>(() => invalidProbe.CheckAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CheckAsync_OversizedMetadataPayload_ThrowsInvalidDataException() {
+        string oversized = "{\"actorRuntime\":{\"hostReady\":true,\"padding\":\"" + new string('a', DaprActorPlacementProbe.MaxMetadataBytes + 128) + "\"}}";
+        DaprActorPlacementProbe probe = CreateProbe(HttpStatusCode.OK, oversized);
+
+        _ = await Should.ThrowAsync<InvalidDataException>(() => probe.CheckAsync(CancellationToken.None));
+    }
+
+    private sealed class CapturingHandler(HttpStatusCode status, string json, Action<Uri?> capture) : HttpMessageHandler {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
+            capture(request.RequestUri);
+            return Task.FromResult(new HttpResponseMessage(status) {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
     private sealed class StubHandler(HttpStatusCode status, string json) : HttpMessageHandler {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(new HttpResponseMessage(status) {

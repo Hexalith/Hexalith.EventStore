@@ -30,6 +30,8 @@ if (compatibility)
 {
     builder.Services.AddDaprClient();
     builder.Services.AddAdminApi(builder.Configuration);
+    builder.Services.AddHealthChecks().AddCheck<AdminStoreReadinessCheck>(
+        "dapr-statestore", tags: ["ready"], timeout: TimeSpan.FromSeconds(3));
     if (technicalAdmin) builder.Services.AddEventStoreDevelopmentAdminCatalog(builder.Configuration);
     else builder.Services.AddEventStoreDevelopmentCallerCatalog(builder.Configuration, "eventstore-admin");
     builder.Services.AddHttpContextAccessor();

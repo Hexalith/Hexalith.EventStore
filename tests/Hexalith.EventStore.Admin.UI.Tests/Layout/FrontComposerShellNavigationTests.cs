@@ -39,7 +39,7 @@ public class FrontComposerShellNavigationTests : AdminUITestContext {
     [InlineData("/services", AdminRouteManifest.TopologyTabId)]
     [InlineData("/storage", AdminRouteManifest.StorageTabId)]
     [InlineData("/snapshots", AdminRouteManifest.StorageTabId)]
-    [InlineData("/health", AdminRouteManifest.RecoveryTabId)]
+    [InlineData("/recovery", AdminRouteManifest.RecoveryTabId)]
     [InlineData("/health/dead-letters", AdminRouteManifest.RecoveryTabId)]
     [InlineData("/consistency", AdminRouteManifest.RecoveryTabId)]
     [InlineData("/deferred", AdminRouteManifest.DeferredTabId)]

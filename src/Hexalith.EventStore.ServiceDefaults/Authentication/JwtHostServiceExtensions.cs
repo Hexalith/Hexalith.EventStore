@@ -23,7 +23,7 @@ public static class JwtHostServiceExtensions
         return services.AddEventStoreJwtInventory();
     }
 
-    /// <summary>Leaves anonymous UI navigation available but rejects invalid or mixed inbound credentials.</summary>
+    /// <summary>Rejects invalid or mixed credentials before UI endpoint authorization.</summary>
     public static WebApplication UseEventStoreUiBearer(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);

@@ -24,6 +24,12 @@ public static class ReadDiagnosticsPrivacy
     {
         ArgumentNullException.ThrowIfNull(context);
         string path = (context.Request.Path.Value ?? string.Empty).TrimEnd('/');
+        // HealthCheckService normally logs provider descriptions and exceptions, including on timeouts.
+        if (Authentication.EventStoreHttpEndpointInventory.IsProbe(path.ToLowerInvariant()))
+        {
+            return true;
+        }
+
         if (HttpMethods.IsPost(context.Request.Method)
             && (IsPublicQuery(context) || path.Equals("/query", StringComparison.OrdinalIgnoreCase)
                 || path.Equals("/api/v1/queries/owner-authority/workload", StringComparison.OrdinalIgnoreCase)
