@@ -10,14 +10,14 @@
       "rollForward": false
     },
     "hexalith.eventstore.admin.cli": {
-      "version": "7.1.0",
+      "version": "8.0.0",
       "commands": [
         "eventstore-admin"
       ],
       "rollForward": false
     },
     "hexalith.builds.module.cli": {
-      "version": "6.21.0",
+      "version": "6.25.1",
       "commands": [
         "hexalith-module"
       ],
