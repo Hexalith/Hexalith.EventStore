@@ -112,19 +112,54 @@ public class AdminApiClient : IDisposable
             _ => "Admin API request failed.",
         };
 
-        if (result.Status is not int status)
+        string identity = result.OperationId is null ? string.Empty : $" Operation ID {result.OperationId}.";
+        if (result.AuditId is not null)
         {
-            throw new AdminApiException(title);
+            identity += $" Audit ID {result.AuditId}.";
         }
 
-        string message = $"{title} HTTP {status}.";
+        if (result.CorrelationId is not null)
+        {
+            identity += $" Correlation ID {result.CorrelationId}.";
+        }
+
+        if (result.Status is not int status)
+        {
+            throw new AdminApiException(title + identity);
+        }
+
+        if (result.Outcome == AdminOutcome.Deferred)
+        {
+            status = AdminDeferredOperationProblem.StatusCode;
+        }
+
+        string message = $"{title} HTTP {status}." + identity;
         if (result.ReasonCode is not null)
         {
             message += $" Reason: {result.ReasonCode}.";
         }
 
-        throw result.Fields.Count == 0
-            ? new AdminApiException(message, status)
-            : new AdminApiException(message, status, new AdminApiProblemDetails(type, title, status, null, result.Fields));
+        if (result.Fields.Count == 0 && result.AuditId is null && result.OperationId is null)
+        {
+            throw new AdminApiException(message, status);
+        }
+
+        Dictionary<string, string> fields = new(result.Fields);
+        if (result.OperationId is not null)
+        {
+            fields["operationId"] = result.OperationId;
+        }
+
+        if (result.AuditId is not null)
+        {
+            fields["auditId"] = result.AuditId;
+        }
+
+        if (result.CorrelationId is not null)
+        {
+            fields["correlationId"] = result.CorrelationId;
+        }
+
+        throw new AdminApiException(message, status, new AdminApiProblemDetails(type, title, result.Status, null, fields));
     }
 }

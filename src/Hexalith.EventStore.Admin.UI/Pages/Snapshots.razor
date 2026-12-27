@@ -472,7 +472,7 @@
             _apiUnavailable = true;
             _apiErrorMessage = $"Unable to load snapshot policies ({(int?)ex.StatusCode ?? 0}).";
         }
-        catch (ServiceUnavailableException)
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException or ArgumentException)
         {
             _apiUnavailable = true;
             _apiErrorMessage = "The admin backend service may be unavailable. Check DAPR sidecar connectivity.";
@@ -599,9 +599,9 @@
                 _createTenantId!, _createDomain!, _createAggregateType!,
                 _createIntervalEvents!.Value, _loadCts?.Token ?? default);
 
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync("Snapshot policy created.");
+                await ToastService.ShowReceiptAsync(result, "Snapshot policy created.");
                 if (_createDialog is not null) { await _createDialog.HideAsync().ConfigureAwait(false); }
                 _showCreateDialog = false;
                 await LoadDataAsync();
@@ -611,7 +611,7 @@
                 await ToastService.ShowErrorAsync(result?.Message ?? "Failed to create policy.");
             }
         }
-        catch (ServiceUnavailableException)
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException or ArgumentException)
         {
             await ToastService.ShowErrorAsync("Admin service unavailable. Try again later.");
         }
@@ -684,9 +684,9 @@
                 _editPolicy.TenantId, _editPolicy.Domain, _editPolicy.AggregateType,
                 _editIntervalEvents!.Value, _loadCts?.Token ?? default);
 
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync("Snapshot policy updated.");
+                await ToastService.ShowReceiptAsync(result, "Snapshot policy updated.");
                 if (_editDialog is not null) { await _editDialog.HideAsync().ConfigureAwait(false); }
                 _showEditDialog = false;
                 _editPolicy = null;
@@ -697,7 +697,7 @@
                 await ToastService.ShowErrorAsync(result?.Message ?? "Failed to update policy.");
             }
         }
-        catch (ServiceUnavailableException)
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException or ArgumentException)
         {
             await ToastService.ShowErrorAsync("Admin service unavailable. Try again later.");
         }
@@ -764,9 +764,9 @@
                 _deletePolicy.TenantId, _deletePolicy.Domain, _deletePolicy.AggregateType,
                 _loadCts?.Token ?? default);
 
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync("Policy deleted.");
+                await ToastService.ShowReceiptAsync(result, "Policy deleted.");
                 if (_deleteDialog is not null) { await _deleteDialog.HideAsync().ConfigureAwait(false); }
                 _showDeleteDialog = false;
                 _deletePolicy = null;
@@ -777,7 +777,7 @@
                 await ToastService.ShowErrorAsync(result?.Message ?? "Failed to delete policy.");
             }
         }
-        catch (ServiceUnavailableException)
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException or ArgumentException)
         {
             await ToastService.ShowErrorAsync("Admin service unavailable. Try again later.");
         }
@@ -860,9 +860,9 @@
                 _snapshotTenantId!, _snapshotDomain!, _snapshotAggregateId!,
                 _loadCts?.Token ?? default);
 
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync(result.Message ?? "Manual snapshot created.");
+                await ToastService.ShowReceiptAsync(result, result.Message ?? "Manual snapshot created.");
                 await CloseCreateSnapshotDialogAsync();
             }
             else
@@ -870,7 +870,7 @@
                 await ToastService.ShowWarningAsync(result?.Message ?? "Manual snapshot creation did not complete.");
             }
         }
-        catch (ServiceUnavailableException)
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException or ArgumentException)
         {
             await ToastService.ShowErrorAsync("Admin service unavailable. Try again later.");
         }

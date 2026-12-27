@@ -26,7 +26,7 @@ public class AdminProjectionApiClientTests {
 
         AdminProjectionApiClient client = CreateClient(httpClient);
 
-        IReadOnlyList<ProjectionStatus> result = await client.ListProjectionsAsync(null);
+        IReadOnlyList<ProjectionStatus> result = await client.ListProjectionsAsync("tenant-a");
 
         result.Count.ShouldBe(1);
         result[0].Name.ShouldBe("Counter");
@@ -34,14 +34,12 @@ public class AdminProjectionApiClientTests {
     }
 
     [Fact]
-    public async Task ListProjectionsAsync_ReturnsEmpty_WhenApiReturnsError() {
+    public async Task ListProjectionsAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminProjectionApiClient client = CreateClient(httpClient);
 
-        IReadOnlyList<ProjectionStatus> result = await client.ListProjectionsAsync(null);
-
-        result.ShouldBeEmpty();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.ListProjectionsAsync("tenant-a"));
     }
 
     [Fact]
@@ -51,6 +49,6 @@ public class AdminProjectionApiClientTests {
         AdminProjectionApiClient client = CreateClient(httpClient);
 
         _ = await Should.ThrowAsync<ForbiddenAccessException>(
-            () => client.ListProjectionsAsync(null));
+            () => client.ListProjectionsAsync("tenant-a"));
     }
 }

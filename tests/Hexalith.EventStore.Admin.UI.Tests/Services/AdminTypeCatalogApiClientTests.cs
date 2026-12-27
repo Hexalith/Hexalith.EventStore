@@ -1,6 +1,7 @@
 using System.Net;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.TypeCatalog;
+using Hexalith.EventStore.Admin.UI.Services.Exceptions;
 using Hexalith.EventStore.Testing.Http;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -33,14 +34,12 @@ public class AdminTypeCatalogApiClientTests {
     }
 
     [Fact]
-    public async Task ListEventTypesAsync_ReturnsEmpty_WhenApiReturnsError() {
+    public async Task ListEventTypesAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminTypeCatalogApiClient client = CreateClient(httpClient);
 
-        IReadOnlyList<EventTypeInfo> result = await client.ListEventTypesAsync(null);
-
-        result.ShouldBeEmpty();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.ListEventTypesAsync(null));
     }
 
     // === ListCommandTypesAsync ===

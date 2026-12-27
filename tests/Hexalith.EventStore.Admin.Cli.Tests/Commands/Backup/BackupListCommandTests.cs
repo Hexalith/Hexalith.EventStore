@@ -74,7 +74,7 @@ public class BackupListCommandTests {
         // Act
         int exitCode;
         using (client) {
-            exitCode = await BackupListCommand.ExecuteAsync(client, options, null, CancellationToken.None);
+            exitCode = await BackupListCommand.ExecuteAsync(client, options, "tenant-a", CancellationToken.None);
         }
 
         // Assert

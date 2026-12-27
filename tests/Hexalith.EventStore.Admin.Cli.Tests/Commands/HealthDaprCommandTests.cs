@@ -14,6 +14,14 @@ public class HealthDaprCommandTests {
     private static readonly DateTimeOffset _testTime = new(2026, 3, 25, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task HealthDaprCommand_MissingStatusCannotPass() {
+        using HttpClient http = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, """[{"componentName":"store","componentType":"state.redis"}]""");
+        using AdminApiClient client = new(http);
+        int exit = await HealthDaprCommand.ExecuteAsync(client, CreateOptions("table"), null, TestContext.Current.CancellationToken);
+        exit.ShouldBe(ExitCodes.Error);
+    }
+
+    [Fact]
     public async Task HealthDaprCommand_ReturnsComponentTable() {
         // Arrange
         List<DaprComponentHealth> components =

@@ -26,7 +26,7 @@ public static class ProjectionListCommand {
     /// Creates the projection list subcommand wired to the shared global options.
     /// </summary>
     public static Command Create(GlobalOptionsBinding binding) {
-        Option<string?> tenantOption = new("--tenant", "-T") { Description = "Filter by tenant identifier" };
+        Option<string?> tenantOption = new("--tenant", "-T") { Required = true, Description = "Tenant identifier" };
 
         Command command = new("list", "List projections and their statuses");
         command.Options.Add(tenantOption);

@@ -70,7 +70,7 @@ public class ProjectionListCommandTests {
         // Act
         int exitCode;
         using (client) {
-            exitCode = await ProjectionListCommand.ExecuteAsync(client, options, null, CancellationToken.None);
+            exitCode = await ProjectionListCommand.ExecuteAsync(client, options, "tenant-a", CancellationToken.None);
         }
 
         // Assert

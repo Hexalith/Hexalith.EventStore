@@ -10,7 +10,7 @@ public class AdminDaprApiClient(IHttpClientFactory httpClientFactory, ILogger<Ad
 
     /// <summary>Delegates to the shared Topology facet.</summary>
     public virtual Task<IReadOnlyList<DaprComponentDetail>> GetComponentsAsync(CancellationToken ct = default)
-        => AdminUiAdapter.RequireAsync(_api.Client.Topology.GetComponentsAsync(ct), ct, fallback: []);
+        => AdminUiAdapter.RequireAsync(_api.Client.Topology.GetComponentsAsync(ct), ct);
 
     /// <summary>Delegates to the shared Topology facet.</summary>
     public virtual Task<DaprSidecarInfo?> GetSidecarInfoAsync(CancellationToken ct = default)

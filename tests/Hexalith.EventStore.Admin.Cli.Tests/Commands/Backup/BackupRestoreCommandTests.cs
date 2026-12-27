@@ -77,8 +77,17 @@ public class BackupRestoreCommandTests {
         GlobalOptions options = CreateOptions("table");
         using AdminApiClient client = new(options, handler);
 
-        int exitCode = await BackupRestoreCommand.ExecuteAsync(client, options, "bkp-notfound", null, false, CancellationToken.None);
-
-        exitCode.ShouldBe(ExitCodes.Error);
+        TextWriter original = Console.Error;
+        using StringWriter stderr = new();
+        try {
+            Console.SetError(stderr);
+            int exitCode = await BackupRestoreCommand.ExecuteAsync(client, options, "bkp-notfound", null, false, "tenant-a", CancellationToken.None);
+            exitCode.ShouldBe(ExitCodes.Error);
+            handler.CallCount.ShouldBe(1);
+            stderr.ToString().ShouldContain("Backup 'bkp-notfound' not found.");
+        }
+        finally {
+            Console.SetError(original);
+        }
     }
 }

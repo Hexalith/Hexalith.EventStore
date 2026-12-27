@@ -1,4 +1,4 @@
-
+using Hexalith.EventStore.Admin.Abstractions.Models.DeadLetters;
 
 namespace Hexalith.EventStore.Admin.Abstractions.Client;
 
@@ -11,7 +11,7 @@ public sealed class AdminBacklogClient
     internal AdminBacklogClient(AdminTransport transport) => _transport = transport;
 
     /// <summary>Calls DeadLetters.GetDeadLetterCount through the shared Admin transport.</summary>
-    public Task<AdminResult<int>> GetDeadLetterCountAsync(string? tenantId = null, CancellationToken ct = default)
-        => _transport.SendAsync<int>("dead-letters.count.read", ct,
-            [("tenantId", tenantId)]);
+    public Task<AdminResult<DeadLetterSummary>> GetDeadLetterSummaryAsync(string tenantId, CancellationToken ct = default)
+        => _transport.SendAsync<DeadLetterSummary>("dead-letters.count.read", ct,
+            [("tenantId", tenantId), ("detailed", true)], valid: tenantId is not null);
 }

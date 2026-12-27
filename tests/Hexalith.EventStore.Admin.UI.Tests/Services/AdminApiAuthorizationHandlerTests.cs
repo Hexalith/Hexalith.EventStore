@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Admin.Abstractions.Client;
 using System.Security.Cryptography;
 
 using Microsoft.Extensions.Configuration;
@@ -46,7 +47,7 @@ public class AdminApiAuthorizationHandlerTests {
     }
 
     [Fact]
-    public async Task SendAsync_ThrowsUnauthorizedAccessException_OnUnauthorizedResponse() {
+    public async Task SendAsync_PreservesDeniedResponseForSharedClient() {
         Microsoft.Extensions.Configuration.IConfiguration config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> {
                 ["EventStore:Authentication:Issuer"] = "hexalith-dev",
@@ -67,12 +68,10 @@ public class AdminApiAuthorizationHandlerTests {
             InnerHandler = new UnauthorizedHandler(),
         };
 
-        using var client = new HttpClient(handler);
-
-        UnauthorizedAccessException exception = await Should.ThrowAsync<UnauthorizedAccessException>(
-            () => client.GetAsync("https://localhost/api/test"));
-
-        exception.Message.ShouldContain("unauthorized");
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("https://localhost") };
+        var result = await new AdminClient(client).Health.GetSystemHealthAsync(TestContext.Current.CancellationToken);
+        result.Outcome.ShouldBe(AdminOutcome.Denied);
+        result.CorrelationId.ShouldBe("corr-401");
     }
 
     private sealed class TestHandler : HttpMessageHandler {
@@ -104,6 +103,10 @@ public class AdminApiAuthorizationHandlerTests {
 
     private sealed class UnauthorizedHandler : HttpMessageHandler {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
+        {
+            HttpResponseMessage response = new(System.Net.HttpStatusCode.Unauthorized);
+            response.Headers.Add("X-Correlation-ID", "corr-401");
+            return Task.FromResult(response);
+        }
     }
 }

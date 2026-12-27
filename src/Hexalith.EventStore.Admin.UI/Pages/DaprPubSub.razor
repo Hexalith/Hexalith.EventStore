@@ -436,7 +436,13 @@
 
         async Task FetchDeadLetterCountAsync()
         {
-            try { deadLetterResult = await DeadLetterClient.GetDeadLetterCountAsync(_cts.Token); }
+            try
+            {
+                string? tenant = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(NavigationManager.ToAbsoluteUri(NavigationManager.Uri).Query)["tenant"];
+                deadLetterResult = string.IsNullOrEmpty(tenant)
+                    ? await DeadLetterClient.GetDeadLetterCountAsync(_cts.Token)
+                    : await DeadLetterClient.GetDeadLetterCountAsync(tenant, _cts.Token);
+            }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { Logger.LogWarning(ex, "Failed to fetch dead-letter count"); }
         }

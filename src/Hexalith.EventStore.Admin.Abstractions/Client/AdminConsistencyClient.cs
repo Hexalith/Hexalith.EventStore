@@ -20,7 +20,7 @@ public sealed class AdminConsistencyClient
     /// <summary>Calls Consistency.GetChecks through the shared Admin transport.</summary>
     public Task<AdminResult<IReadOnlyList<ConsistencyCheckSummary>>> GetChecksAsync(string? tenantId = null, CancellationToken ct = default)
         => _transport.SendAsync<IReadOnlyList<ConsistencyCheckSummary>>("consistency.checks.list", ct,
-            [("tenantId", tenantId)]);
+            [("tenantId", tenantId)], valid: tenantId is not null);
 
     /// <summary>Calls Consistency.TriggerCheck through the shared Admin transport.</summary>
     public Task<AdminResult<AdminOperationResult>> TriggerCheckAsync(string? tenantId, string? domain, IReadOnlyList<ConsistencyCheckType> checkTypes, CancellationToken ct = default)

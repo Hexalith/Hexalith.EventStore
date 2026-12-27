@@ -9,9 +9,13 @@ public class AdminDeadLetterApiClient(IHttpClientFactory httpClientFactory, ILog
 {
     private readonly AdminUiAdapter _api = new(httpClientFactory, logger);
 
-    /// <summary>Delegates to the shared Backlog facet.</summary>
+    /// <summary>Without tenant scope, no count is available.</summary>
     public virtual Task<int?> GetDeadLetterCountAsync(CancellationToken ct = default)
-        => AdminUiAdapter.CountAsync(_api.Client.Backlog.GetDeadLetterCountAsync(null, ct), ct, optional: true);
+        => Task.FromResult<int?>(null);
+
+    /// <summary>Gets the authorized count for the selected tenant.</summary>
+    public virtual async Task<int?> GetDeadLetterCountAsync(string tenantId, CancellationToken ct = default)
+        => (await AdminUiAdapter.RequireAsync(_api.Client.Backlog.GetDeadLetterSummaryAsync(tenantId, ct), ct).ConfigureAwait(false)).Count;
 
     /// <summary>Delegates to the shared Recovery facet.</summary>
     public virtual Task<PagedResult<DeadLetterEntry>> GetDeadLettersAsync(

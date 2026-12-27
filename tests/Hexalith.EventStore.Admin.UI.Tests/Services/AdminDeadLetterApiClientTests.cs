@@ -21,23 +21,24 @@ public class AdminDeadLetterApiClientTests {
 
     [Fact]
     public async Task GetDeadLetterCountAsync_ReturnsCount_WhenApiResponds() {
-        string json = "3";
+        string json = """{"count":3,"oldestAge":null}""";
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, json);
 
         AdminDeadLetterApiClient client = CreateClient(httpClient);
 
-        int? result = await client.GetDeadLetterCountAsync();
+        int? result = await client.GetDeadLetterCountAsync("acme");
 
         _ = result.ShouldNotBeNull();
         result.Value.ShouldBe(3);
     }
 
     [Fact]
-    public async Task GetDeadLetterCountAsync_ReturnsNull_WhenApiReturnsError() {
+    public async Task GetDeadLetterCountAsync_DistinguishesMissingScopeFromUnavailable() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminDeadLetterApiClient client = CreateClient(httpClient);
 
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.GetDeadLetterCountAsync("acme"));
         int? result = await client.GetDeadLetterCountAsync();
 
         result.ShouldBeNull();
@@ -52,7 +53,7 @@ public class AdminDeadLetterApiClientTests {
 
         AdminDeadLetterApiClient client = CreateClient(httpClient);
 
-        PagedResult<DeadLetterEntry> result = await client.GetDeadLettersAsync();
+        PagedResult<DeadLetterEntry> result = await client.GetDeadLettersAsync("tenant-a");
 
         _ = result.ShouldNotBeNull();
         result.TotalCount.ShouldBe(1);
@@ -67,7 +68,7 @@ public class AdminDeadLetterApiClientTests {
         AdminDeadLetterApiClient client = CreateClient(httpClient);
 
         _ = await Should.ThrowAsync<ServiceUnavailableException>(
-            () => client.GetDeadLettersAsync());
+            () => client.GetDeadLettersAsync("tenant-a"));
     }
 
     [Fact]
@@ -77,7 +78,7 @@ public class AdminDeadLetterApiClientTests {
         AdminDeadLetterApiClient client = CreateClient(httpClient);
 
         _ = await Should.ThrowAsync<UnauthorizedAccessException>(
-            () => client.GetDeadLettersAsync());
+            () => client.GetDeadLettersAsync("tenant-a"));
     }
 
     [Fact]
@@ -87,6 +88,6 @@ public class AdminDeadLetterApiClientTests {
         AdminDeadLetterApiClient client = CreateClient(httpClient);
 
         _ = await Should.ThrowAsync<ForbiddenAccessException>(
-            () => client.GetDeadLettersAsync());
+            () => client.GetDeadLettersAsync("tenant-a"));
     }
 }

@@ -47,7 +47,7 @@ public sealed class AdminTenantsClient
         => _transport.SendAsync<AdminOperationResult>(AdminMutationAuditCatalog.TenantsUserAdd, ct,
             [("tenantId", tenantId)],
             body: new AddTenantUserRequest(userId, role),
-            valid: AdminInput.Text(userId) && AdminInput.Text(role));
+            valid: AdminInput.Text(userId) && IsRole(role));
 
     /// <summary>Calls Tenants.RemoveUserFromTenant through the shared Admin transport.</summary>
     public Task<AdminResult<AdminOperationResult>> RemoveUserFromTenantAsync(string tenantId, string userId, CancellationToken ct = default)
@@ -61,5 +61,8 @@ public sealed class AdminTenantsClient
         => _transport.SendAsync<AdminOperationResult>(AdminMutationAuditCatalog.TenantsUserChangeRole, ct,
             [("tenantId", tenantId)],
             body: new ChangeTenantUserRoleRequest(userId, newRole),
-            valid: AdminInput.Text(userId) && AdminInput.Text(newRole));
+            valid: AdminInput.Text(userId) && IsRole(newRole));
+
+    private static bool IsRole(string? role)
+        => role is not null && AdminInput.Text(role) && role.Trim().ToLowerInvariant() is "tenantowner" or "tenantcontributor" or "tenantreader";
 }

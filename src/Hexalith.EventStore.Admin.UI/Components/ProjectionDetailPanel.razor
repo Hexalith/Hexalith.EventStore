@@ -391,9 +391,9 @@
             AdminOperationResult? opResult = await ApiClient
                 .PauseProjectionAsync(TenantId, ProjectionName)
                 .ConfigureAwait(false);
-            if (opResult?.Success == true)
+            if (opResult.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync("Projection paused successfully");
+                await ToastService.ShowReceiptAsync(opResult, "Projection paused successfully");
             }
             else
             {
@@ -422,9 +422,9 @@
             AdminOperationResult? opResult = await ApiClient
                 .ResumeProjectionAsync(TenantId, ProjectionName)
                 .ConfigureAwait(false);
-            if (opResult?.Success == true)
+            if (opResult.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync("Projection resumed successfully");
+                await ToastService.ShowReceiptAsync(opResult, "Projection resumed successfully");
             }
             else
             {
@@ -539,7 +539,7 @@
             return;
         }
 
-        if (opResult?.Success != true)
+        if (!opResult.ShouldRefresh())
         {
             _isOperating = false;
             _operatingAction = null;
@@ -550,7 +550,7 @@
 
         try
         {
-            await ToastService.ShowSuccessAsync($"Reset request accepted (Operation: {opResult.OperationId})").ConfigureAwait(false);
+            await ToastService.ShowReceiptAsync(opResult, $"Reset request accepted (Operation: {opResult.OperationId})").ConfigureAwait(false);
             if (_resetDialog is not null)
             {
                 await _resetDialog.HideAsync().ConfigureAwait(false);
@@ -681,7 +681,7 @@
             return;
         }
 
-        if (opResult?.Success != true)
+        if (!opResult.ShouldRefresh())
         {
             _isOperating = false;
             _operatingAction = null;
@@ -692,7 +692,7 @@
 
         try
         {
-            await ToastService.ShowSuccessAsync($"Replay request accepted (Operation: {opResult.OperationId})").ConfigureAwait(false);
+            await ToastService.ShowReceiptAsync(opResult, $"Replay request accepted (Operation: {opResult.OperationId})").ConfigureAwait(false);
             if (_replayDialog is not null)
             {
                 await _replayDialog.HideAsync().ConfigureAwait(false);

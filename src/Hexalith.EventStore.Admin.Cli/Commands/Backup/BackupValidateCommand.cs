@@ -23,7 +23,7 @@ public static class BackupValidateCommand {
     /// </summary>
     public static Command Create(GlobalOptionsBinding binding) {
         Argument<string> backupIdArg = BackupArguments.BackupId();
-        Option<string?> tenantOption = new("--tenant") { Description = "Explicit tenant identifier" };
+        Option<string?> tenantOption = new("--tenant") { Required = true, Description = "Explicit tenant identifier" };
 
         Command command = new("validate", "Validate a backup's integrity");
         command.Arguments.Add(backupIdArg);

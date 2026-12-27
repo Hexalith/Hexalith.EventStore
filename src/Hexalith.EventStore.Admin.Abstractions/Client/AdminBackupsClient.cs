@@ -16,7 +16,7 @@ public sealed class AdminBackupsClient
     /// <summary>Calls Backups.GetBackupJobs through the shared Admin transport.</summary>
     public Task<AdminResult<IReadOnlyList<BackupJob>>> GetBackupJobsAsync(string? tenantId = null, CancellationToken ct = default)
         => _transport.SendAsync<IReadOnlyList<BackupJob>>("backups.jobs.list", ct,
-            [("tenantId", tenantId)]);
+            [("tenantId", tenantId)], valid: tenantId is not null);
 
     /// <summary>Calls Backups.TriggerBackup through the shared Admin transport.</summary>
     public Task<AdminResult<AdminOperationResult>> TriggerBackupAsync(string tenantId, string? description = null, bool includeSnapshots = true, CancellationToken ct = default)
@@ -33,7 +33,7 @@ public sealed class AdminBackupsClient
     public Task<AdminResult<AdminOperationResult>> TriggerRestoreAsync(string backupId, DateTimeOffset? pointInTime = null, bool dryRun = false, string? tenantId = null, CancellationToken ct = default)
         => _transport.SendAsync<AdminOperationResult>("backups.restore.deferred", ct,
             [("backupId", backupId), ("pointInTime", pointInTime), ("dryRun", dryRun), ("tenantId", tenantId)],
-            valid: tenantId is not null);
+            valid: tenantId is not null && !(pointInTime > DateTimeOffset.UtcNow));
 
     /// <summary>Calls Backups.ExportStream through the shared Admin transport.</summary>
     public Task<AdminResult<StreamExportResult>> ExportStreamAsync(StreamExportRequest request, CancellationToken ct = default)

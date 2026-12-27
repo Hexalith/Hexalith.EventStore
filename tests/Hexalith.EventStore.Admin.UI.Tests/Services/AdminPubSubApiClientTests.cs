@@ -31,14 +31,12 @@ public class AdminPubSubApiClientTests {
     }
 
     [Fact]
-    public async Task GetPubSubOverviewAsync_ReturnsNull_WhenApiReturnsError() {
+    public async Task GetPubSubOverviewAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminPubSubApiClient client = CreateClient(httpClient);
 
-        DaprPubSubOverview? result = await client.GetPubSubOverviewAsync();
-
-        result.ShouldBeNull();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.GetPubSubOverviewAsync());
     }
 
     [Fact]

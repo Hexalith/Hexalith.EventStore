@@ -16,7 +16,7 @@ public sealed class AdminProjectionsClient
     /// <summary>Calls Projections.ListProjections through the shared Admin transport.</summary>
     public Task<AdminResult<IReadOnlyList<ProjectionStatus>>> ListProjectionsAsync(string? tenantId, CancellationToken ct = default)
         => _transport.SendAsync<IReadOnlyList<ProjectionStatus>>("projections.list", ct,
-            [("tenantId", tenantId)]);
+            [("tenantId", tenantId)], valid: tenantId is not null);
 
     /// <summary>Calls Projections.GetProjectionDetail through the shared Admin transport.</summary>
     public Task<AdminResult<ProjectionDetail>> GetProjectionDetailAsync(string tenantId, string projectionName, CancellationToken ct = default)

@@ -48,14 +48,12 @@ public class AdminActorApiClientTests {
     }
 
     [Fact]
-    public async Task GetActorRuntimeInfoAsync_ReturnsNull_WhenApiReturnsError() {
+    public async Task GetActorRuntimeInfoAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminActorApiClient client = CreateClient(httpClient);
 
-        DaprActorRuntimeInfo? result = await client.GetActorRuntimeInfoAsync();
-
-        result.ShouldBeNull();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.GetActorRuntimeInfoAsync());
     }
 
     [Fact]

@@ -12,17 +12,17 @@ public class AdminTypeCatalogApiClient(IHttpClientFactory httpClientFactory, ILo
     public virtual Task<IReadOnlyList<EventTypeInfo>> ListEventTypesAsync(
         string? domain,
         CancellationToken ct = default)
-        => AdminUiAdapter.RequireAsync(_api.Client.Types.ListEventTypesAsync(domain, ct), ct, fallback: []);
+        => AdminUiAdapter.RequireAsync(_api.Client.Types.ListEventTypesAsync(domain, ct), ct);
 
     /// <summary>Delegates to the shared Types facet.</summary>
     public virtual Task<IReadOnlyList<CommandTypeInfo>> ListCommandTypesAsync(
         string? domain,
         CancellationToken ct = default)
-        => AdminUiAdapter.RequireAsync(_api.Client.Types.ListCommandTypesAsync(domain, ct), ct, fallback: []);
+        => AdminUiAdapter.RequireAsync(_api.Client.Types.ListCommandTypesAsync(domain, ct), ct);
 
     /// <summary>Delegates to the shared Types facet.</summary>
     public virtual Task<IReadOnlyList<AggregateTypeInfo>> ListAggregateTypesAsync(
         string? domain,
         CancellationToken ct = default)
-        => AdminUiAdapter.RequireAsync(_api.Client.Types.ListAggregateTypesAsync(domain, ct), ct, fallback: []);
+        => AdminUiAdapter.RequireAsync(_api.Client.Types.ListAggregateTypesAsync(domain, ct), ct);
 }

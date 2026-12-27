@@ -26,7 +26,7 @@ public static class BackupListCommand {
     /// Creates the backup list subcommand wired to the shared global options.
     /// </summary>
     public static Command Create(GlobalOptionsBinding binding) {
-        Option<string?> tenantOption = new("--tenant", "-T") { Description = "Filter by tenant identifier" };
+        Option<string?> tenantOption = new("--tenant", "-T") { Required = true, Description = "Tenant identifier" };
 
         Command command = new("list", "List backup jobs");
         command.Options.Add(tenantOption);

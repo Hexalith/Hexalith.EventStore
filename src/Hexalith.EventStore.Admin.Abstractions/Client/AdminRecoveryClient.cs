@@ -15,7 +15,7 @@ public sealed class AdminRecoveryClient
     /// <summary>Calls DeadLetters.ListDeadLetters through the shared Admin transport.</summary>
     public Task<AdminResult<PagedResult<DeadLetterEntry>>> GetDeadLettersAsync(string? tenantId = null, int count = 100, string? continuationToken = null, CancellationToken ct = default)
         => _transport.SendAsync<PagedResult<DeadLetterEntry>>("dead-letters.list", ct,
-            [("tenantId", tenantId), ("count", count), ("continuationToken", continuationToken)]);
+            [("tenantId", tenantId), ("count", count), ("continuationToken", continuationToken)], valid: tenantId is not null);
 
     /// <summary>Calls DeadLetters.RetryDeadLetters through the shared Admin transport.</summary>
     public Task<AdminResult<AdminOperationResult>> RetryDeadLettersAsync(string tenantId, IReadOnlyList<string> messageIds, CancellationToken ct = default)

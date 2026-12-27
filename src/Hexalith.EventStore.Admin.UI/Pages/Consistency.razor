@@ -25,7 +25,7 @@
     <div>
         <h1 style="margin: 0;">Consistency</h1>
         <p style="margin: 4px 0 0; color: var(--colorNeutralForeground3); font-size: 13px;">
-            Scope: @FormatTenantScope(_tenantFilter) / @FormatDomainScope(_domainFilter)
+            Scope: @(_tenantFilter ?? "Select a tenant") / @FormatDomainScope(_domainFilter)
         </p>
     </div>
     <div style="display: flex; gap: 8px;">
@@ -341,8 +341,8 @@
                                    RequiredPermission="@Text["PermissionOperator"]" />
                 <FluentTextInput @bind-Value="_triggerTenantId"
                                  Immediate="true"
-                                 Label="@(_canUseOpaqueChecks ? "Tenant ID (optional, all tenants when empty)" : "Tenant ID")"
-                                 Required="@(!_canUseOpaqueChecks)"
+                                 Label="Tenant ID"
+                                 Required="true"
                                  Style="width: 100%; margin-bottom: 12px;"
                                  aria-label="Tenant ID" />
                 <FluentTextInput @bind-Value="_triggerDomain"
@@ -472,8 +472,7 @@
 
     private string? NormalizedTriggerDomain => NormalizeScope(_triggerDomain);
 
-    // Non-Admin scope is narrowed server-side to a tenant the dialog cannot name, so require it explicitly.
-    private bool IsTriggerTenantMissing => !_canUseOpaqueChecks && NormalizedTriggerTenantId is null;
+    private bool IsTriggerTenantMissing => NormalizedTriggerTenantId is null;
 
     private ConsistencySummary CurrentSummary => ConsistencySummary.From(_filteredChecks);
 
@@ -644,7 +643,11 @@
             await SetLoadFailureAsync(authorizationGeneration, listGeneration,
                 $"Unable to load consistency checks ({(int?)ex.StatusCode ?? 0}).").ConfigureAwait(false);
         }
-        catch (ServiceUnavailableException)
+        catch (ArgumentException)
+        {
+            await SetLoadFailureAsync(authorizationGeneration, listGeneration, "Enter a valid tenant ID to view consistency checks.").ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException)
         {
             await SetLoadFailureAsync(authorizationGeneration, listGeneration,
                 "Unable to load consistency checks. The admin backend may be unavailable.").ConfigureAwait(false);
@@ -883,7 +886,7 @@
     private void OpenTriggerDialog()
     {
         if (_isAnyDialogOpen) { return; }
-        _triggerTenantId = string.Empty;
+        _triggerTenantId = _tenantFilter ?? string.Empty;
         _triggerDomain = string.Empty;
         _checkSequenceContinuity = true;
         _checkSnapshotIntegrity = true;
@@ -939,7 +942,7 @@
             {
                 result = await ConsistencyApi.TriggerCheckAsync(tenantId, domain, checkTypes).ConfigureAwait(false);
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
             {
                 _ = ex;
                 await ToastService.ShowErrorAsync("The consistency check request is invalid.").ConfigureAwait(false);
@@ -947,9 +950,9 @@
                 return;
             }
 
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync("Consistency check request accepted.").ConfigureAwait(false);
+                await ToastService.ShowReceiptAsync(result, "Consistency check request accepted.").ConfigureAwait(false);
                 if (_triggerDialog is not null) { await _triggerDialog.HideAsync().ConfigureAwait(false); }
                 _showTriggerDialog = false;
                 await LoadDataAsync();
@@ -959,7 +962,11 @@
                 await ToastService.ShowErrorAsync(result?.Message ?? "Failed to trigger consistency check.");
             }
         }
-        catch (ServiceUnavailableException)
+        catch (AdminApiProblemException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            await ToastService.ShowErrorAsync("A consistency check is already active. Refresh to check its status.");
+        }
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException)
         {
             await ToastService.ShowErrorAsync("Admin service unavailable. Try again later.");
         }
@@ -1030,9 +1037,9 @@
         {
             AdminOperationResult? result = await ConsistencyApi.CancelCheckAsync(_cancelCheckId);
 
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync("Consistency cancellation request accepted.").ConfigureAwait(false);
+                await ToastService.ShowReceiptAsync(result, "Consistency cancellation request accepted.").ConfigureAwait(false);
                 if (_cancelDialog is not null) { await _cancelDialog.HideAsync().ConfigureAwait(false); }
                 _showCancelDialog = false;
                 _cancelCheckId = null;
@@ -1043,7 +1050,7 @@
                 await ToastService.ShowErrorAsync(result?.Message ?? "Failed to cancel consistency check.");
             }
         }
-        catch (ServiceUnavailableException)
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException)
         {
             await ToastService.ShowErrorAsync("Admin service unavailable. Try again later.");
         }
@@ -1171,7 +1178,7 @@
 
     private string FormatTriggerTenantScope(string? tenantId)
         => string.IsNullOrWhiteSpace(tenantId)
-            ? _canUseOpaqueChecks ? "All tenants" : "Tenant ID required"
+            ? "Tenant ID required"
             : tenantId;
 
     private string FormatTenantScope(string? tenantId)

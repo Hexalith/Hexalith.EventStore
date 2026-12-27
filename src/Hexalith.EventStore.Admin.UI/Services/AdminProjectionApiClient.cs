@@ -13,7 +13,7 @@ public class AdminProjectionApiClient(IHttpClientFactory httpClientFactory, ILog
     public virtual Task<IReadOnlyList<ProjectionStatus>> ListProjectionsAsync(
         string? tenantId,
         CancellationToken ct = default)
-        => AdminUiAdapter.RequireAsync(_api.Client.Projections.ListProjectionsAsync(tenantId, ct), ct, fallback: []);
+        => AdminUiAdapter.RequireAsync(_api.Client.Projections.ListProjectionsAsync(tenantId, ct), ct);
 
     /// <summary>Delegates to the shared Projections facet.</summary>
     public virtual Task<ProjectionDetail?> GetProjectionDetailAsync(

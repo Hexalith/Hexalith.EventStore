@@ -45,9 +45,16 @@ public sealed class AdminStreamsClient
 
     /// <summary>Calls Streams.BisectAggregateState through the shared Admin transport.</summary>
     public Task<AdminResult<BisectResult>> BisectAsync(string tenantId, string domain, string aggregateId, long goodSequence, long badSequence, IReadOnlyList<string>? fieldPaths, CancellationToken ct = default)
-        => _transport.SendAsync<BisectResult>("streams.bisect.read", ct,
+    {
+        if (fieldPaths is not null && (fieldPaths.Count > 64 || fieldPaths.Any(p => !AdminInput.Text(p) || p.Contains(','))))
+        {
+            return Task.FromResult(new AdminResult<BisectResult>(AdminOutcome.Validation));
+        }
+
+        return _transport.SendAsync<BisectResult>("streams.bisect.read", ct,
             [("tenantId", tenantId), ("domain", domain), ("aggregateId", aggregateId), ("good", goodSequence), ("bad", badSequence), ("fields", fieldPaths is { Count: > 0 } ? string.Join(",", fieldPaths) : null)],
-            valid: goodSequence >= 0 && badSequence > goodSequence && (fieldPaths is null || (fieldPaths.Count <= 64 && fieldPaths.All(p => AdminInput.Text(p) && !p.Contains(',')))));
+            valid: goodSequence >= 0 && badSequence > goodSequence);
+    }
 
     /// <summary>Calls Streams.GetEventStepFrame through the shared Admin transport.</summary>
     public Task<AdminResult<EventStepFrame>> GetEventStepFrameAsync(string tenantId, string domain, string aggregateId, long sequenceNumber, CancellationToken ct = default)

@@ -222,6 +222,32 @@ public class ConsistencyPageTests : AdminUITestContext {
         cut.Markup.ShouldContain("Metadata Consistency");
     }
 
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData("pending")]
+    [InlineData("indeterminate")]
+    public async Task Trigger_PendingReceiptRefreshesWithoutResubmission(string state)
+    {
+        SetupChecks([]);
+        _ = _mockConsistencyApi.TriggerCheckAsync(
+                "tenant-a", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(false, "business-id", "Awaiting audit evidence for operation audit-op.", null) { State = state });
+        IRenderedComponent<Consistency> cut = Render<Consistency>();
+        cut.WaitForAssertion(() => cut.Find("#consistency-trigger-button"), TimeSpan.FromSeconds(5));
+        await cut.Find("#consistency-trigger-button").ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
+        await cut.InvokeAsync(() => InvokePrivateAsync(cut.Instance, "OnTriggerConfirm"));
+        _ = _mockConsistencyApi.DidNotReceive().TriggerCheckAsync(
+            Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
+
+        SetPrivateField(cut.Instance, "_triggerTenantId", "tenant-a");
+        await cut.InvokeAsync(() => InvokePrivateAsync(cut.Instance, "OnTriggerConfirm"));
+        _ = await _mockConsistencyApi.Received(1).TriggerCheckAsync(
+            "tenant-a", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
+        TestToastService toast = Services.GetRequiredService<TestToastService>();
+        toast.LastOptions!.Message!.ToString()!.ShouldContain("audit-op");
+        toast.LastOptions.Intent.ShouldBe(ToastIntent.Info);
+    }
+
     [Fact]
     public async Task Consistency_CallsTriggerApi_OnConfirm() {
         // Arrange
@@ -241,6 +267,7 @@ public class ConsistencyPageTests : AdminUITestContext {
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("Start Check"), TimeSpan.FromSeconds(5));
 
         // Click Start Check
+        SetPrivateField(cut.Instance, "_triggerTenantId", "tenant-a");
         IRenderedComponent<FluentButton> startBtn = cut.FindComponents<FluentButton>()
             .First(b => b.Markup.Contains("Start Check"));
         await startBtn.InvokeAsync(startBtn.Instance.OnClick.InvokeAsync);
@@ -430,7 +457,7 @@ public class ConsistencyPageTests : AdminUITestContext {
 
         // Assert
         cut.WaitForAssertion(() => {
-            cut.Markup.ShouldContain("Scope: All tenants / All domains");
+            cut.Markup.ShouldContain("Scope: Select a tenant / All domains");
             cut.Markup.ShouldContain("orders");
         }, TimeSpan.FromSeconds(5));
         _ = _mockConsistencyApi.Received().GetChecksAsync(null, Arg.Any<CancellationToken>());
@@ -651,10 +678,11 @@ public class ConsistencyPageTests : AdminUITestContext {
         await cut.Find("#consistency-trigger-button")
             .ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
 
+        SetPrivateField(cut.Instance, "_triggerTenantId", "tenant-a");
         await cut.InvokeAsync(() => InvokePrivateAsync(cut.Instance, "OnTriggerConfirm"));
 
         _ = await _mockConsistencyApi.Received(1).TriggerCheckAsync(
-            null, null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
+            "tenant-a", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
         TestToastService toast = Services.GetRequiredService<TestToastService>();
         string message = toast.LastOptions?.Message?.ToString() ?? string.Empty;
         message.ShouldBe(forbidden
@@ -680,10 +708,11 @@ public class ConsistencyPageTests : AdminUITestContext {
         await cut.Find("#consistency-trigger-button")
             .ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
 
+        SetPrivateField(cut.Instance, "_triggerTenantId", "tenant-a");
         await cut.InvokeAsync(() => InvokePrivateAsync(cut.Instance, "OnTriggerConfirm"));
 
         _ = await _mockConsistencyApi.Received(1).TriggerCheckAsync(
-            null, null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
+            "tenant-a", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
         TestToastService toast = Services.GetRequiredService<TestToastService>();
         string message = toast.LastOptions?.Message?.ToString() ?? string.Empty;
         message.ShouldBe("The consistency check request is invalid.");
@@ -744,6 +773,7 @@ public class ConsistencyPageTests : AdminUITestContext {
         cut.WaitForAssertion(() => cut.Find(selector), TimeSpan.FromSeconds(5));
         await cut.Find(selector).ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
 
+        SetPrivateField(cut.Instance, "_triggerTenantId", "tenant-a");
         await cut.InvokeAsync(() => InvokePrivateAsync(
             cut.Instance,
             action == "trigger" ? "OnTriggerConfirm" : "OnCancelConfirm"));
@@ -770,11 +800,12 @@ public class ConsistencyPageTests : AdminUITestContext {
         await cut.Find("#consistency-trigger-button")
             .ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
 
+        SetPrivateField(cut.Instance, "_triggerTenantId", "tenant-a");
         _ = await Should.ThrowAsync<InvalidOperationException>(
             () => cut.InvokeAsync(() => InvokePrivateAsync(cut.Instance, "OnTriggerConfirm")));
 
         _ = await _mockConsistencyApi.Received(1).TriggerCheckAsync(
-            null, null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
+            "tenant-a", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
         toast.CapturedOptions.Select(option => option.Message?.ToString()).ShouldBe([
             "Consistency check request accepted.",
         ]);
@@ -841,6 +872,7 @@ public class ConsistencyPageTests : AdminUITestContext {
         cut.WaitForAssertion(() => cut.Markup.ShouldContain("Start Check"), TimeSpan.FromSeconds(5));
 
         // Click Start Check
+        SetPrivateField(cut.Instance, "_triggerTenantId", "tenant-a");
         IRenderedComponent<FluentButton> startBtn = cut.FindComponents<FluentButton>()
             .First(b => b.Markup.Contains("Start Check"));
         await startBtn.InvokeAsync(startBtn.Instance.OnClick.InvokeAsync);

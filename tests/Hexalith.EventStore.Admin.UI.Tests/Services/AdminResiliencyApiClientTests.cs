@@ -31,14 +31,12 @@ public class AdminResiliencyApiClientTests {
     }
 
     [Fact]
-    public async Task GetResiliencySpecAsync_ReturnsNull_WhenApiReturnsError() {
+    public async Task GetResiliencySpecAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminResiliencyApiClient client = CreateClient(httpClient);
 
-        DaprResiliencySpec? result = await client.GetResiliencySpecAsync();
-
-        result.ShouldBeNull();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.GetResiliencySpecAsync());
     }
 
     [Fact]

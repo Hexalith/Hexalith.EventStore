@@ -912,7 +912,7 @@
                 return;
             }
 
-            if (createResult?.Success != true)
+            if (!createResult.ShouldRefresh())
             {
                 await ToastService.ShowErrorAsync("Failed to create tenant.").ConfigureAwait(false);
                 return;
@@ -920,7 +920,7 @@
 
             try
             {
-                await ToastService.ShowSuccessAsync($"Create request accepted for tenant {tenantId}; refresh to confirm completion.").ConfigureAwait(false);
+                await ToastService.ShowReceiptAsync(createResult, $"Create request accepted for tenant {tenantId}; refresh to confirm completion.").ConfigureAwait(false);
                 if (_createDialog is not null)
                 {
                     await _createDialog.HideAsync().ConfigureAwait(false);
@@ -1025,10 +1025,10 @@
         try
         {
             AdminOperationResult? result = await action(_operationCts.Token);
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowInfoAsync(
-                    $"{actionName} request accepted; final tenant status is unknown until the tenant list confirms it. Refresh to check status. Operation ID: {result.OperationId}.");
+                await ToastService.ShowInfoAsync(result.Success ?
+                    $"{actionName} request accepted; final tenant status is unknown until the tenant list confirms it. Refresh to check status. Operation ID: {result.OperationId}." : result.Message);
                 await CloseLifecycleDialogAsync().ConfigureAwait(false);
                 await LoadDataAsync();
             }
@@ -1107,9 +1107,9 @@
         {
             AdminOperationResult? result = await TenantApi.AddUserToTenantAsync(
                 _expandedTenantId, userId, _addUserRole, _operationCts.Token);
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync($"Add-user request accepted for {userId}; refresh to confirm completion.").ConfigureAwait(false);
+                await ToastService.ShowReceiptAsync(result, $"Add-user request accepted for {userId}; refresh to confirm completion.").ConfigureAwait(false);
                 if (_addUserDialog is not null)
                 {
                     await _addUserDialog.HideAsync().ConfigureAwait(false);
@@ -1186,9 +1186,9 @@
         {
             AdminOperationResult? result = await TenantApi.RemoveUserFromTenantAsync(
                 _expandedTenantId, _removeUserTarget.UserId, _operationCts.Token);
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync($"Remove-user request accepted for {_removeUserTarget.UserId}; refresh to confirm completion.").ConfigureAwait(false);
+                await ToastService.ShowReceiptAsync(result, $"Remove-user request accepted for {_removeUserTarget.UserId}; refresh to confirm completion.").ConfigureAwait(false);
                 if (_removeUserDialog is not null)
                 {
                     await _removeUserDialog.HideAsync().ConfigureAwait(false);
@@ -1267,9 +1267,9 @@
         {
             AdminOperationResult? result = await TenantApi.ChangeUserRoleAsync(
                 _expandedTenantId, _changeRoleTarget.UserId, _changeRoleNewRole, _operationCts.Token);
-            if (result?.Success == true)
+            if (result.ShouldRefresh())
             {
-                await ToastService.ShowSuccessAsync($"Change-role request accepted for {_changeRoleTarget.UserId}; refresh to confirm completion.").ConfigureAwait(false);
+                await ToastService.ShowReceiptAsync(result, $"Change-role request accepted for {_changeRoleTarget.UserId}; refresh to confirm completion.").ConfigureAwait(false);
                 if (_changeRoleDialog is not null)
                 {
                     await _changeRoleDialog.HideAsync().ConfigureAwait(false);

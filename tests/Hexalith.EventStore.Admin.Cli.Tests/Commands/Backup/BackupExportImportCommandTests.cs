@@ -9,6 +9,7 @@ using Hexalith.EventStore.Testing.Http;
 
 namespace Hexalith.EventStore.Admin.Cli.Tests.Commands.Backup;
 
+[Collection("ConsoleTests")]
 public class BackupExportImportCommandTests : IDisposable {
     private readonly List<string> _tempFiles = [];
 
@@ -101,20 +102,29 @@ public class BackupExportImportCommandTests : IDisposable {
     [Fact]
     public async Task BackupImportStreamCommand_SpoofedSuccess_ReturnsErrorAndUnavailableMessage() {
         AdminOperationResult result = new(true, "op-1", "Imported", null);
-        (AdminApiClient client, AdminResponseHandler handler) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
+        MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = System.Net.Http.Json.JsonContent.Create(result),
+        });
+        using AdminApiClient client = new(options, handler);
 
         string tempFile = Path.GetTempFileName();
         _tempFiles.Add(tempFile);
         await File.WriteAllTextAsync(tempFile, "[{\"type\":\"OrderCreated\"}]");
 
-        int exitCode;
-        using (client) {
-            exitCode = await BackupImportStreamCommand.ExecuteAsync(client, options, "acme", tempFile, CancellationToken.None);
+        TextWriter original = Console.Error;
+        using StringWriter stderr = new();
+        try {
+            Console.SetError(stderr);
+            int exitCode = await BackupImportStreamCommand.ExecuteAsync(client, options, "acme", tempFile, CancellationToken.None);
+            exitCode.ShouldBe(ExitCodes.Error);
+            handler.CallCount.ShouldBe(1);
+            stderr.ToString().ShouldContain(AdminDeferredOperationProblem.UnavailableDetail);
+            stderr.ToString().ShouldNotContain("Imported");
         }
-
-        exitCode.ShouldBe(ExitCodes.Error);
-        _ = handler.LastRequest.ShouldNotBeNull();
+        finally {
+            Console.SetError(original);
+        }
     }
 
     [Fact]

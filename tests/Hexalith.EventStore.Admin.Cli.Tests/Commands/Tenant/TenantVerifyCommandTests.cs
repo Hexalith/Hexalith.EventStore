@@ -29,6 +29,14 @@ public class TenantVerifyCommandTests {
     }
 
     [Fact]
+    public async Task TenantVerifyCommand_MissingStatusCannotPass() {
+        using HttpClient http = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, """{"tenantId":"acme","name":"Acme"}""");
+        using AdminApiClient client = new(http);
+        int exit = await TenantVerifyCommand.ExecuteAsync(client, CreateOptions("table"), "acme", false, TestContext.Current.CancellationToken);
+        exit.ShouldBe(ExitCodes.Error);
+    }
+
+    [Fact]
     public async Task TenantVerifyCommand_Active_ReturnsPass() {
         // Arrange
         TenantDetail detail = CreateTestDetail(TenantStatusType.Active);

@@ -2,10 +2,16 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Admin.Abstractions.Audit;
+using Hexalith.EventStore.Admin.Abstractions.Models;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Admin.Abstractions.Models.Dapr;
+using Hexalith.EventStore.Admin.Abstractions.Models.Health;
+using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
+using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
@@ -21,14 +27,33 @@ internal sealed class AdminTransport(HttpClient client)
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver
+        {
+            Modifiers =
+            {
+                static info =>
+                {
+                    foreach (JsonPropertyInfo property in info.Properties)
+                    {
+                        // Older sidecars omit provenance. The zero value means NotConfigured.
+                        if (property.AssociatedParameter is { IsNullable: true }
+                            || info.Type == typeof(DaprSidecarInfo) && property.PropertyType == typeof(RemoteMetadataStatus))
+                        {
+                            property.IsRequired = false;
+                        }
+                    }
+                },
+            },
+        },
         NumberHandling = JsonNumberHandling.Strict,
         Converters = { new EventDetailJsonConverter(), new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
     private static readonly JsonSerializerOptions Strict = new(Json)
     {
-        RespectRequiredConstructorParameters = true,
-        RespectNullableAnnotations = true,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
     };
 
     /// <summary>Validates and binds a typed facet operation.</summary>
@@ -114,10 +139,12 @@ internal sealed class AdminTransport(HttpClient client)
             {
                 Status = status,
                 AuditId = auditId,
-                OperationId = operationId ?? operation,
+                OperationId = operation ?? operationId,
                 CorrelationId = Header(response, Correlation) ?? correlation,
             };
 
+            bool terminalFailure = mutation && status == 422 && state == "failed" && operation == operationId
+                && MessageIdGrammar.IsValid(auditId, 2) && typeof(T) == typeof(AdminOperationResult);
             if (status is not (200 or 202) || route?.OperationKind == AdminAuditOperationKind.Deferred501)
             {
                 AdminOutcome outcome = status switch
@@ -134,6 +161,13 @@ internal sealed class AdminTransport(HttpClient client)
                     _ => AdminOutcome.Unknown,
                 };
                 Dictionary<string, string> fields = await AdminProblems.ReadAsync(response.Content, status, deadline.Token).ConfigureAwait(false);
+                if (terminalFailure && fields.GetValueOrDefault("state") == "failed"
+                    && fields.GetValueOrDefault("success") == "false" && fields.GetValueOrDefault("auditId") == auditId
+                    && AdminInput.Identifier(fields.GetValueOrDefault("operationId")))
+                {
+                    outcome = AdminOutcome.Failed;
+                }
+
                 if (outcome == AdminOutcome.Deferred)
                 {
                     AdminProblems.Deferred(route, fields);
@@ -163,11 +197,38 @@ internal sealed class AdminTransport(HttpClient client)
                 return result;
             }
 
-            bool strict = typeof(T) == typeof(AdminAuditDetail) || typeof(T) == typeof(IReadOnlyList<BackupJob>)
-                || typeof(T) == typeof(IReadOnlyList<CompactionJob>);
-            T? value = await response.Content.ReadFromJsonAsync<T>(strict ? Strict : Json, deadline.Token).ConfigureAwait(false);
-            if (value is null || value is IReadOnlyList<BackupJob> backups && backups.Any(b => b is null || !AdminInput.Text(b.BackupId) || !Enum.IsDefined(b.Status))
-                || value is IReadOnlyList<CompactionJob> jobs && jobs.Any(j => j is null || !AdminInput.Text(j.OperationId) || !Enum.IsDefined(j.Status)))
+            T? value;
+            if (mutation && status == 202 && (typeof(T) == typeof(RestoredBackupAdmissionResult)
+                || typeof(T) == typeof(CryptoShreddingWorkflowDecision)))
+            {
+                // A coordinator receipt can replace the domain reply on the same route.
+                JsonElement payload = await response.Content.ReadFromJsonAsync<JsonElement>(Json, deadline.Token).ConfigureAwait(false);
+                if (payload.ValueKind != JsonValueKind.Object)
+                {
+                    return result with { Outcome = AdminOutcome.Malformed };
+                }
+
+                if (payload.TryGetProperty("operationId", out _))
+                {
+                    AdminOperationResult? alternate = payload.Deserialize<AdminOperationResult>(Json);
+                    if (state is not ("accepted" or "pending" or "indeterminate") || alternate?.State != state
+                        || alternate.AuditId != auditId || operationId != operation || !MessageIdGrammar.IsValid(auditId, 2)
+                        || !AdminInput.Identifier(alternate.OperationId))
+                    {
+                        return result with { Outcome = AdminOutcome.Malformed };
+                    }
+
+                    return result with { Outcome = state == "accepted" ? AdminOutcome.Accepted : AdminOutcome.EvidencePending };
+                }
+
+                value = payload.Deserialize<T>(Strict);
+            }
+            else
+            {
+                value = await ReadValueAsync<T>(response.Content, deadline.Token).ConfigureAwait(false);
+            }
+
+            if (value is null || !Valid(value))
             {
                 return result with { Outcome = AdminOutcome.Malformed };
             }
@@ -184,8 +245,14 @@ internal sealed class AdminTransport(HttpClient client)
 
             AdminOperationResult? receipt = value as AdminOperationResult;
             bool confirmed = status == 200 && state == "succeeded" && MessageIdGrammar.IsValid(auditId, 2)
-                && operationId == operation && (receipt is null || receipt.Success && receipt.AuditId == auditId
-                    && receipt.State is null or "succeeded" && receipt.ErrorCode is null);
+                && operationId == operation && value switch
+                {
+                    AdminOperationResult submitted => submitted.Success && submitted.AuditId == auditId
+                        && submitted.State is null or "succeeded" && submitted.ErrorCode is null,
+                    RestoredBackupAdmissionResult admission => admission.State == RestoredBackupAdmissionState.Accepted
+                        && admission.ReasonCode == RestoredBackupAdmissionResult.AcceptedCode,
+                    _ => false,
+                };
             AdminOutcome decision = confirmed ? AdminOutcome.Succeeded
                 : state is "failed" or "denied" or "cancelled" || receipt?.State is "failed" or "denied" or "cancelled" ? AdminOutcome.Failed
                 : state is "pending" or "indeterminate" || receipt?.State is "pending" or "indeterminate" ? AdminOutcome.EvidencePending
@@ -198,9 +265,10 @@ internal sealed class AdminTransport(HttpClient client)
                     return result with { Outcome = AdminOutcome.Malformed };
                 }
 
-                result = result with { AuditId = auditId ?? receipt.AuditId, OperationId = operationId ?? receipt.OperationId };
+                result = result with { AuditId = auditId ?? receipt.AuditId, OperationId = operation ?? operationId ?? receipt.OperationId };
                 value = (T)(object)(receipt with
                 {
+                    AuditId = result.AuditId,
                     Success = confirmed,
                     State = decision switch
                     {
@@ -241,6 +309,51 @@ internal sealed class AdminTransport(HttpClient client)
             return result with { Outcome = timedOut ? AdminOutcome.Timeout : AdminOutcome.Unavailable, Retryable = !mutation };
         }
     }
+
+    private sealed record Snapshot(string TenantId, string Domain, string AggregateId, long SequenceNumber,
+        DateTimeOffset Timestamp, string? StateJson = null, AdminRedactedContent? State = null);
+
+    private static async Task<T?> ReadValueAsync<T>(HttpContent content, CancellationToken ct)
+    {
+        if (typeof(T) == typeof(AggregateStateSnapshot))
+        {
+            Snapshot snapshot = await content.ReadFromJsonAsync<Snapshot>(Strict, ct).ConfigureAwait(false) ?? throw new JsonException();
+            if ((snapshot.State is null) == (snapshot.StateJson is null))
+            {
+                throw new JsonException();
+            }
+
+            return (T)(object)(snapshot.State is null
+                ? new AggregateStateSnapshot(snapshot.TenantId, snapshot.Domain, snapshot.AggregateId, snapshot.SequenceNumber, snapshot.Timestamp, snapshot.StateJson!)
+                : AggregateStateSnapshot.WithRedactedState(snapshot.TenantId, snapshot.Domain, snapshot.AggregateId, snapshot.SequenceNumber, snapshot.Timestamp, snapshot.State));
+        }
+
+        bool strict = typeof(T) == typeof(AdminAuditDetail) || typeof(T) == typeof(IReadOnlyList<BackupJob>)
+            || typeof(T) == typeof(IReadOnlyList<CompactionJob>) || typeof(T) == typeof(RestoredBackupAdmissionResult)
+            || typeof(T) == typeof(CryptoShreddingWorkflowDecision);
+        return await content.ReadFromJsonAsync<T>(strict ? Strict : Json, ct).ConfigureAwait(false);
+    }
+
+    private static bool Valid<T>(T value) => value switch
+    {
+        IReadOnlyList<BackupJob> backups => backups.All(b => b is not null && AdminInput.Text(b.BackupId) && Enum.IsDefined(b.Status)),
+        IReadOnlyList<CompactionJob> jobs => jobs.All(j => j is not null && AdminInput.Text(j.OperationId) && Enum.IsDefined(j.Status)),
+        RestoredBackupAdmissionResult admission => Enum.IsDefined(admission.State) && Enum.IsDefined(admission.NextAction)
+            && AdminInput.Identifier(admission.AdmissionId) && AdminInput.Tenant(admission.TenantId),
+        CryptoShreddingWorkflowDecision workflow => Enum.IsDefined(workflow.State) && Enum.IsDefined(workflow.NextAction)
+            && AdminInput.Identifier(workflow.Identity?.WorkflowId),
+        DaprSidecarInfo sidecar => Enum.IsDefined(sidecar.RemoteMetadataStatus),
+        TenantDetail tenant => Enum.IsDefined(tenant.Status),
+        IReadOnlyList<TenantSummary> tenants => tenants.All(t => t is not null && Enum.IsDefined(t.Status)),
+        SystemHealthReport report => Enum.IsDefined(report.OverallStatus) && Valid(report.DaprComponents)
+            && Enum.IsDefined(report.TotalEventCountStatus) && Enum.IsDefined(report.EventsPerSecondStatus)
+            && Enum.IsDefined(report.ErrorPercentageStatus) && Enum.IsDefined(report.InventorySourceStatus)
+            && Enum.IsDefined(report.LocalSidecarMetadataStatus),
+        IReadOnlyList<DaprComponentHealth> components => components.All(c => c is not null && Enum.IsDefined(c.Status)
+            && Enum.IsDefined(c.Source) && Enum.IsDefined(c.HealthEvidenceSource)),
+        IReadOnlyList<object> items => items.All(item => item is not null),
+        _ => true,
+    };
 
     private static string? Header(HttpResponseMessage response, string name)
     {

@@ -15,7 +15,7 @@ public sealed class AdminHealthClient
     public Task<AdminResult<DaprComponentHealthTimeline>> GetHealthHistoryAsync(DateTimeOffset from, DateTimeOffset to, string? component = null, CancellationToken ct = default)
         => _transport.SendAsync<DaprComponentHealthTimeline>("health.dapr-history.read", ct,
             [("from", from), ("to", to), ("component", component)],
-            valid: from <= to);
+            valid: from <= to && to - from <= TimeSpan.FromDays(7));
 
     /// <summary>Calls Health.GetSystemHealth through the shared Admin transport.</summary>
     public Task<AdminResult<SystemHealthReport>> GetSystemHealthAsync(CancellationToken ct = default)

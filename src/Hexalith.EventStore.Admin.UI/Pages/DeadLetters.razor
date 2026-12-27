@@ -585,7 +585,13 @@
             _apiErrorMessage = $"Unable to load dead-letter entries ({(int?)ex.StatusCode ?? 0}).";
             UpdateFilteredEntries();
         }
-        catch (ServiceUnavailableException)
+        catch (ArgumentException)
+        {
+            _apiUnavailable = true;
+            _apiErrorMessage = "Enter a valid tenant ID to view dead letters.";
+            UpdateFilteredEntries();
+        }
+        catch (Exception failure) when (failure is ServiceUnavailableException or AdminApiProblemException or System.Text.Json.JsonException or TimeoutException)
         {
             _apiUnavailable = true;
             _apiErrorMessage = "The admin backend service may be unavailable. Check DAPR sidecar connectivity.";
@@ -947,6 +953,7 @@
         _bulkProgressCurrent = 0;
 
         int successCount = 0;
+        bool awaitingEvidence = false;
         int failCount = 0;
         bool denied = false;
         List<BulkActionFailureItem> failures = [];
@@ -966,8 +973,14 @@
                         group.Select(e => e.MessageId).ToList(),
                         ct);
 
-                    if (result?.Success == true)
+                    if (result.ShouldRefresh())
                     {
+                        if (!result.Success)
+                        {
+                            awaitingEvidence = true;
+                            await ToastService.ShowInfoAsync(result.Message).ConfigureAwait(false);
+                        }
+
                         successCount += group.Count();
                     }
                     else
@@ -1008,9 +1021,12 @@
             string capitalizedAction = char.ToUpperInvariant(actionName[0]) + actionName[1..];
             if (failCount == 0)
             {
-                // Full success
-                await ToastService.ShowSuccessAsync(
-                    $"{capitalizedAction} request accepted for {successCount} dead-letter command(s).").ConfigureAwait(false);
+                if (!awaitingEvidence)
+                {
+                    await ToastService.ShowSuccessAsync(
+                        $"{capitalizedAction} request accepted for {successCount} dead-letter command(s).").ConfigureAwait(false);
+                }
+
                 _selectedKeys = [];
                 await CloseAllDialogsAsync().ConfigureAwait(false);
                 await LoadDataAsync().ConfigureAwait(false);

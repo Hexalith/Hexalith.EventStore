@@ -37,7 +37,7 @@ else if (_hasError)
 {
     <IssueBanner Visible="true"
                  Title="Unable to load projections"
-                 Description="Service may be unavailable."
+                 Description="@(string.IsNullOrEmpty(_tenantFilter) ? "Select a tenant to view projections." : "Service may be unavailable.")"
                  ActionLabel="Retry"
                  OnAction="OnRetry" />
 }

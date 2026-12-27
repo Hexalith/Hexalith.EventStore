@@ -103,14 +103,12 @@ public class AdminStreamApiClientTests {
     }
 
     [Fact]
-    public async Task GetSystemHealthAsync_ReturnsNull_WhenApiReturnsError() {
+    public async Task GetSystemHealthAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminStreamApiClient client = CreateClient(httpClient);
 
-        SystemHealthReport? result = await client.GetSystemHealthAsync();
-
-        result.ShouldBeNull();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.GetSystemHealthAsync());
     }
 
     [Fact]

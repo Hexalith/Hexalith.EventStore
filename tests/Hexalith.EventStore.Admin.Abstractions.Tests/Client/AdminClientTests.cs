@@ -263,6 +263,78 @@ public sealed class AdminClientTests
         }
     }
 
+    /// <summary>A pending admission is domain data, distinct from a generic coordinator receipt.</summary>
+    [Fact]
+    public async Task PendingAdmissionPreservesDomainValue()
+    {
+        RestoredBackupAdmissionResult pending = new(Id, RestoredBackupAdmissionState.Pending, "a", "orders", null, 1, 2,
+            "manifest", 1, KeyReferencePolicy.NoKeyReference, null, null, "pending", CryptoShreddingNextAction.None,
+            null, null, "operator", DateTimeOffset.UnixEpoch, false);
+        using HttpClient http = new(new MockHttpMessageHandler(request =>
+        {
+            HttpResponseMessage response = new(HttpStatusCode.Accepted) { Content = JsonContent.Create(pending) };
+            response.Headers.Add(AdminAuditHeaders.AuditState, "pending");
+            response.Headers.Add(AdminAuditHeaders.AuditId, Id);
+            response.Headers.Add(AdminAuditHeaders.OperationId, request.Headers.GetValues(AdminAuditHeaders.IdempotencyKey).Single());
+            return response;
+        })) { BaseAddress = new Uri("https://admin.test") };
+        var result = await new AdminClient(http).Backups.SubmitAdmissionDecisionAsync("a", Id, RestoredBackupAdmissionState.Quarantined, TestContext.Current.CancellationToken);
+        result.Outcome.ShouldBe(AdminOutcome.EvidencePending);
+        result.Value.ShouldBe(pending);
+    }
+
+    /// <summary>Unauthorised extensions and non-JSON responses cannot masquerade as diagnostics.</summary>
+    [Theory]
+    [InlineData("text/plain", "key-invalidated", null)]
+    [InlineData("application/json", "key-invalidated", "key-invalidated")]
+    [InlineData("application/problem+json", "deferred-validation", "deferred-validation")]
+    [InlineData("application/problem+json", "quarantined", "quarantined")]
+    public async Task PreservesOnlyKnownReasons(string media, string reason, string? expected)
+    {
+        using HttpClient http = new(new MockHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { reasonCode = reason, detail = "SENTINEL" }), Encoding.UTF8, media),
+        })) { BaseAddress = new Uri("https://admin.test") };
+        var result = await new AdminClient(http).Health.GetSystemHealthAsync(TestContext.Current.CancellationToken);
+        result.Outcome.ShouldBe(AdminOutcome.Conflict);
+        result.ReasonCode.ShouldBe(expected);
+        JsonSerializer.Serialize(result).ShouldNotContain("SENTINEL");
+    }
+
+    /// <summary>Even an unknown-length response has a strict upper read bound.</summary>
+    [Fact]
+    public async Task OversizedStreamStopsAtBoundWithoutLosingStatus()
+    {
+        using CountedStream data = new();
+        using HttpClient http = new(new MockHttpMessageHandler(_ =>
+        {
+            HttpResponseMessage response = new(HttpStatusCode.Forbidden) { Content = new StreamContent(data) };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/problem+json");
+            response.Content.Headers.ContentLength = null;
+            response.Headers.Add("X-Correlation-ID", Id);
+            return response;
+        })) { BaseAddress = new Uri("https://admin.test") };
+        var result = await new AdminClient(http).Health.GetSystemHealthAsync(TestContext.Current.CancellationToken);
+        result.Outcome.ShouldBe(AdminOutcome.Denied);
+        result.CorrelationId.ShouldBe(Id);
+        result.Fields.ShouldBeEmpty();
+        data.BytesRead.ShouldBe(65_537);
+    }
+
+    private sealed class CountedStream : MemoryStream
+    {
+        internal CountedStream() : base(new byte[131072]) { }
+        internal int BytesRead { get; private set; }
+        public override bool CanSeek => false;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int read = await base.ReadAsync(buffer, cancellationToken);
+            BytesRead += read;
+            return read;
+        }
+    }
+
     private static object? Sample(ParameterInfo p)
     {
         DateTimeOffset now = DateTimeOffset.UnixEpoch;

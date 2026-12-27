@@ -47,7 +47,7 @@ public class AdminConsistencyApiClientTests {
 
         AdminConsistencyApiClient client = CreateClient(httpClient);
 
-        IReadOnlyList<ConsistencyCheckSummary> result = await client.GetChecksAsync();
+        IReadOnlyList<ConsistencyCheckSummary> result = await client.GetChecksAsync("tenant-a");
 
         result.Count.ShouldBe(1);
         result[0].CheckId.ShouldBe("chk-1");
@@ -63,6 +63,6 @@ public class AdminConsistencyApiClientTests {
         AdminConsistencyApiClient client = CreateClient(httpClient);
 
         _ = await Should.ThrowAsync<ServiceUnavailableException>(
-            () => client.GetChecksAsync());
+            () => client.GetChecksAsync("tenant-a"));
     }
 }

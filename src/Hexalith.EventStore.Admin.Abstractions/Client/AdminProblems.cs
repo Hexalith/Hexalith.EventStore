@@ -3,6 +3,7 @@ using System.Text.Json;
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Contracts.Problems;
+using Hexalith.EventStore.Contracts.Security;
 
 namespace Hexalith.EventStore.Admin.Abstractions.Client;
 
@@ -36,10 +37,17 @@ internal static class AdminProblems
         AdminAuditReasonCodes.InvalidCursor,
         AdminAuditReasonCodes.TargetNotFound,
         AdminAuditReasonCodes.TargetConflict,
-        "missing-key", "provider-unavailable", "DLQ_INVALID_STATE", "Deferred", "NotFound", "invalid-request",
+        "DLQ_INVALID_STATE", "Deferred", "NotFound", "invalid-request",
         AdminDeferredOperationProblem.ReasonCodeOperationDeferred,
         AdminDeferredOperationProblem.ReasonCodeHealthHistoryDisabled,
     };
+
+    static AdminProblems()
+    {
+        Reasons.UnionWith(Enum.GetValues<UnreadableProtectedDataReason>().Select(UnreadableProtectedDataReasonCodes.From));
+        Reasons.UnionWith(Enum.GetValues<RestoredBackupAdmissionState>().Select(RestoredBackupAdmissionResult.ReasonCodeFor));
+        Reasons.UnionWith(Enum.GetValues<CryptoShreddingWorkflowState>().Select(CryptoShreddingWorkflowDecision.ReasonCodeFor));
+    }
 
     /// <summary>Returns a known machine reason, never arbitrary operator text.</summary>
     internal static string? Reason(string? value) => value is not null && Reasons.Contains(value) ? value : null;
@@ -48,7 +56,9 @@ internal static class AdminProblems
     internal static async Task<Dictionary<string, string>> ReadAsync(HttpContent content, int status, CancellationToken ct)
     {
         const int max = 65_536;
-        if (content.Headers.ContentLength is 0 or > max)
+        string? media = content.Headers.ContentType?.MediaType;
+        if (content.Headers.ContentLength is 0 or > max || media is null
+            || !(media.Equals("application/json", StringComparison.OrdinalIgnoreCase) || media.EndsWith("+json", StringComparison.OrdinalIgnoreCase)))
         {
             return [];
         }
@@ -93,7 +103,9 @@ internal static class AdminProblems
                     "type" when value is UnreadableProtectedDataProblem.TypeUri or AdminAuditProblem.TypeUriConflict
                         or AdminAuditProblem.TypeUriUnavailable or AdminAuditProblem.TypeUriValidation => value,
                     "action" when AdminMutationAuditCatalog.TryGetByActionName(value, out _) => value,
-                    "auditState" when value is "accepted" or "pending" or "indeterminate" or "failed" or "denied" or "cancelled" => value,
+                    "state" when status == 422 && value == "failed" => value,
+                    "success" when status == 422 && element.ValueKind == JsonValueKind.False => "false",
+                    "auditState" when value is "succeeded" or "accepted" or "pending" or "indeterminate" or "failed" or "denied" or "cancelled" => value,
                     "retryable" or "permanent" when element.ValueKind is JsonValueKind.True or JsonValueKind.False => element.GetRawText(),
                     "metadataVersion" or "retryAfter" when element.ValueKind == JsonValueKind.Number
                         && element.TryGetInt32(out int number) && number is >= 0 and <= 86400 => element.GetRawText(),

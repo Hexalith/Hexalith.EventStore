@@ -9,6 +9,7 @@ using Hexalith.EventStore.Testing.Http;
 
 namespace Hexalith.EventStore.Admin.Cli.Tests.Commands.Projection;
 
+[Collection("ConsoleTests")]
 public class ProjectionPauseCommandTests {
     private static GlobalOptions CreateOptions(string format = "table")
         => new("http://localhost:5002", null, format, null);
@@ -19,6 +20,30 @@ public class ProjectionPauseCommandTests {
         AdminResponseHandler handler = AdminResponseHandler.Create(responseBody, statusCode);
         GlobalOptions options = CreateOptions();
         return (new AdminApiClient(options, handler), handler);
+    }
+
+    [Fact]
+    public async Task DisconnectedMutationShowsRefreshIdentityOnce() {
+        string? operation = null;
+        MockHttpMessageHandler handler = new(request => {
+            operation = request.Headers.GetValues(Abstractions.Audit.AdminAuditHeaders.IdempotencyKey).Single();
+            throw new HttpRequestException("SENTINEL");
+        });
+        GlobalOptions options = CreateOptions();
+        using AdminApiClient client = new(options, handler);
+        TextWriter original = Console.Error;
+        using StringWriter stderr = new();
+        try {
+            Console.SetError(stderr);
+            int exit = await ProjectionPauseCommand.ExecuteAsync(client, options, "acme", "counter-view", TestContext.Current.CancellationToken);
+            exit.ShouldBe(ExitCodes.Error);
+            handler.CallCount.ShouldBe(1);
+            stderr.ToString().ShouldContain(operation.ShouldNotBeNull());
+            stderr.ToString().ShouldNotContain("SENTINEL");
+        }
+        finally {
+            Console.SetError(original);
+        }
     }
 
     [Fact]

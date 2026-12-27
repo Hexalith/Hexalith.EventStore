@@ -135,7 +135,7 @@ public class AdminHealthHistoryApiClientTests {
     public async Task GetHealthHistoryAsync_Distinguishes400TimeoutPollyCancellationAndMalformedJson() {
         using (HttpClient badRequest = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.BadRequest, """{"title":"Time range too large","detail":"Maximum queryable range is 7 days."}""")) {
             AdminApiProblemException ex = await Should.ThrowAsync<AdminApiProblemException>(() =>
-                CreateClient(badRequest).GetHealthHistoryAsync(DateTimeOffset.UtcNow.AddDays(-10), DateTimeOffset.UtcNow));
+                CreateClient(badRequest).GetHealthHistoryAsync(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
             ex.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
             ex.Detail.ShouldNotContain("Maximum queryable");
             ex.Title.ShouldNotContain("Time range");

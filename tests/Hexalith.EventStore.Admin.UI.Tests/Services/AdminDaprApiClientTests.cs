@@ -33,15 +33,13 @@ public class AdminDaprApiClientTests {
     }
 
     [Fact]
-    public async Task GetComponentsAsync_ReturnsEmpty_WhenApiReturnsError() {
+    public async Task GetComponentsAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminDaprApiClient client = CreateClient(httpClient);
 
         // InternalServerError triggers HttpRequestException which is caught
-        IReadOnlyList<DaprComponentDetail> result = await client.GetComponentsAsync();
-
-        result.ShouldBeEmpty();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.GetComponentsAsync());
     }
 
     [Fact]
@@ -90,14 +88,12 @@ public class AdminDaprApiClientTests {
     }
 
     [Fact]
-    public async Task GetSidecarInfoAsync_ReturnsNull_WhenApiReturnsError() {
+    public async Task GetSidecarInfoAsync_ThrowsUnavailable_WhenApiReturnsError() {
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.InternalServerError, "{}");
 
         AdminDaprApiClient client = CreateClient(httpClient);
 
-        DaprSidecarInfo? result = await client.GetSidecarInfoAsync();
-
-        result.ShouldBeNull();
+        await Should.ThrowAsync<ServiceUnavailableException>(() => client.GetSidecarInfoAsync());
     }
 
     [Fact]

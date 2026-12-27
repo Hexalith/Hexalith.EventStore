@@ -24,17 +24,12 @@ internal sealed class AdminUiAdapter
     internal AdminClient Client => _client.Value;
 
     /// <summary>Maps a required read.</summary>
-    internal static async Task<T> RequireAsync<T>(Task<AdminResult<T>> call, CancellationToken ct, T? fallback = null) where T : class
+    internal static async Task<T> RequireAsync<T>(Task<AdminResult<T>> call, CancellationToken ct) where T : class
     {
         AdminResult<T> result = await call.ConfigureAwait(false);
         if (result.Value is not null)
         {
             return result.Value;
-        }
-
-        if (fallback is not null && result.Status == 500)
-        {
-            return fallback;
         }
 
         throw Error(result, ct);
@@ -50,7 +45,7 @@ internal sealed class AdminUiAdapter
             return result.Value;
         }
 
-        if (optional && (result.Status == 404 || result.Status == 500 && !tenantCommand) && !result.Fields.ContainsKey("type"))
+        if (optional && result.Outcome == AdminOutcome.NotFound && !result.Fields.ContainsKey("type"))
         {
             return null;
         }
@@ -61,13 +56,6 @@ internal sealed class AdminUiAdapter
         }
 
         throw Error(result, ct, recovery);
-    }
-
-    /// <summary>Maps the optional numeric backlog count.</summary>
-    internal static async Task<int?> CountAsync(Task<AdminResult<int>> call, CancellationToken ct, bool optional)
-    {
-        AdminResult<int> result = await call.ConfigureAwait(false);
-        return result.Outcome == AdminOutcome.Read ? result.Value : optional && result.Status == 500 ? null : throw Error(result, ct);
     }
 
     /// <summary>Maps a closed outcome to the existing UI exception contract.</summary>

@@ -15,7 +15,7 @@ public class AdminTenantApiClient(IHttpClientFactory httpClientFactory, ILogger<
 
     /// <summary>Delegates to the shared Tenants facet.</summary>
     public virtual Task<TenantDetail?> GetTenantDetailAsync(string tenantId, CancellationToken ct = default)
-        => AdminUiAdapter.OptionalAsync(_api.Client.Tenants.GetTenantDetailAsync(tenantId, ct), ct, optional: true, tenantCommand: true);
+        => AdminUiAdapter.OptionalAsync(_api.Client.Tenants.GetTenantDetailAsync(tenantId, ct), ct, optional: true);
 
     /// <summary>Delegates to the shared Tenants facet.</summary>
     public virtual Task<IReadOnlyList<TenantUser>> GetTenantUsersAsync(string tenantId, CancellationToken ct = default)
