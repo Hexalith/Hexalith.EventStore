@@ -640,7 +640,7 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
     public async Task CompatibilityStoreReadinessFailsRedactedAndRecoversIndependentlyOfAlive() {
         DaprClient daprClient = Substitute.For<DaprClient>();
         const string configuredStore = "admin-custom-store";
-        const string secretError = "postgres://admin:super-secret@db.internal:5432/events";
+        string providerDetail = "provider-detail-" + Guid.NewGuid().ToString("N");
         await using WebApplicationFactory<Program> factory = _factory.WithWebHostBuilder(builder => {
             _ = builder.UseSetting("AdminServer:StateStoreName", configuredStore);
             _ = builder.ConfigureServices(services => {
@@ -655,14 +655,14 @@ public class HostBootstrapTests : IClassFixture<HostBootstrapTests.AdminServerHo
         using HttpClient client = factory.CreateClient();
 
         daprClient.GetStateAsync<string>(configuredStore, "__health_check__", cancellationToken: Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<string>(new InvalidOperationException(secretError)));
+            .Returns(Task.FromException<string>(new InvalidOperationException(providerDetail)));
 
         using HttpResponseMessage failedReady = await client.GetAsync("/ready");
         string failedBody = await failedReady.Content.ReadAsStringAsync();
         using HttpResponseMessage alive = await client.GetAsync("/alive");
 
         failedReady.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
-        failedBody.ShouldNotContain(secretError);
+        failedBody.ShouldNotContain(providerDetail);
         failedBody.ShouldNotContain("InvalidOperationException");
         alive.StatusCode.ShouldBe(HttpStatusCode.OK);
 

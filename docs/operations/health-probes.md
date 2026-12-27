@@ -1,8 +1,8 @@
 # Check application health before promotion
 
 Use HTTP GET on the application listener. Only the exact paths `/alive`, `/ready`
-and `/health` are anonymous probes. The Admin UI Recovery page requires a human
-bearer at `/recovery`. Its dead letters page stays at `/health/dead-letters`.
+and `/health` are anonymous probes. The Admin UI Recovery page requires authenticated
+human access at `/recovery`. Its dead letters page stays at `/health/dead-letters`.
 
 - `/alive` checks the process. A failed Kubernetes liveness probe can trigger a
   restart after its failure threshold. Startup allows 30 samples two seconds apart.

@@ -62,7 +62,7 @@ public sealed class DefaultHealthEndpointResponseWriterTests {
         foreach (HealthReport report in capturedReports) {
             report.Entries.Keys.ShouldContain("dapr-sidecar");
             report.Entries.Keys.ShouldContain("dependency-1");
-            report.Entries.Keys.ShouldNotContain("tenant-secret-check");
+            report.Entries.Keys.ShouldNotContain("tenant-private-check");
             foreach (HealthReportEntry entry in report.Entries.Values) {
                 entry.Description.ShouldBeNull();
                 entry.Exception.ShouldBeNull();
@@ -221,11 +221,11 @@ public sealed class DefaultHealthEndpointResponseWriterTests {
                 tags: ["ready"]);
         if (addCustomPrivateCheck) {
             _ = healthChecks.AddCheck(
-                "tenant-secret-check",
+                "tenant-private-check",
                 static () => HealthCheckResult.Unhealthy(
-                    "secret-provider-detail",
-                    new InvalidOperationException("raw-secret"),
-                    new Dictionary<string, object>(StringComparer.Ordinal) { ["token"] = "secret-token" }),
+                    "private-provider-detail",
+                    new InvalidOperationException("raw-diagnostic"),
+                    new Dictionary<string, object>(StringComparer.Ordinal) { ["providerDetail"] = "opaque-diagnostic-marker" }),
                 tags: ["ready"]);
         }
         if (configure is not null) {

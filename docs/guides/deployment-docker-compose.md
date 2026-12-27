@@ -213,7 +213,7 @@ $ cp src/Hexalith.EventStore.AppHost/DaprComponents/subscription-sample-counter.
 >
 > Apply this change to every component file in your `dapr-components/` directory (at minimum `statestore.yaml`, `operational-statestore.yaml` and `pubsub.yaml`; also any optional `configstore.yaml` you add for dynamic domain service configuration — see [DAPR Component Reference: Configuration Store](dapr-component-reference.md#configuration-store)).
 
-> Keep the actor store `statestore` scoped to `eventstore` alone. The gateway and Admin share `operational-statestore` for non-actor state. Preserve each file's database, key prefix and actor settings.
+> Keep the actor store `statestore` scoped to `eventstore` alone. The gateway and Admin share `operational-statestore` for non-actor state. Preserve each file's database, `keyPrefix: "none"`, and actor settings.
 
 ### Step 2: Add DAPR Sidecar Containers
 
