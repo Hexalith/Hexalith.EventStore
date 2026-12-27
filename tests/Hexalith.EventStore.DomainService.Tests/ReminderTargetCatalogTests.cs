@@ -6,6 +6,7 @@ using Hexalith.EventStore.Contracts.Reminders;
 using Hexalith.EventStore.DomainService.Tests.Fixtures;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -162,12 +163,18 @@ public sealed class ReminderTargetCatalogTests
         await harness.CreateRegistrar().ConvergeAsync(target);
         harness.Status.CompletePass(harness.Time.Now, 0, [ReminderTestHarness.ActorId(target)], harness.Status.BeginPass());
         harness.Time.Advance(TimeSpan.FromHours(2));
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var environment = Substitute.For<Microsoft.Extensions.Hosting.IHostEnvironment>();
+        environment.EnvironmentName.Returns("Development");
+        var filter = new ReminderCallbackTokenFilter(environment, new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+            Options.Create(harness.Options), NullLogger<ReminderCallbackTokenFilter>.Instance);
+        var health = new ReminderReadinessHealthCheck(harness.Status, filter);
+        var entered = new TaskCompletionSource<(int Receipts, HealthCheckResult Readiness)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var catalog = Substitute.For<IReminderTargetCatalog>();
         catalog.ListAsync(Arg.Any<string?>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
-            entered.TrySetResult();
+            // The test continuation can resume after the deadline has already closed the pass.
+            entered.TrySetResult((harness.Submitter.Receipts.Count, await health.CheckHealthAsync(new HealthCheckContext())));
             if (nonCooperative) await release.Task;
             else await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
             return new ProcessSourcePage([], null);
@@ -178,17 +185,11 @@ public sealed class ReminderTargetCatalogTests
         try
         {
             Task<ReminderReconciliationPass> running = reconciler.RunPassAsync(CancellationToken.None);
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            harness.Submitter.Receipts.ShouldHaveSingleItem();
-            harness.Status.Snapshot().PassPending.ShouldBeTrue();
-            harness.Status.Snapshot().IncompleteScans.ShouldBeGreaterThan(0);
-            var environment = Substitute.For<Microsoft.Extensions.Hosting.IHostEnvironment>();
-            environment.EnvironmentName.Returns("Development");
-            var filter = new ReminderCallbackTokenFilter(environment, new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
-                Options.Create(harness.Options), NullLogger<ReminderCallbackTokenFilter>.Instance);
-            var health = new ReminderReadinessHealthCheck(harness.Status, filter);
-            (await health.CheckHealthAsync(new Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckContext())).Status
-                .ShouldBe(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Degraded);
+            var pending = await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            pending.Receipts.ShouldBe(1);
+            pending.Readiness.Data["passPending"].ShouldBeOfType<bool>().ShouldBeTrue();
+            pending.Readiness.Data["incompleteScans"].ShouldBeOfType<int>().ShouldBeGreaterThan(0);
+            pending.Readiness.Status.ShouldBe(HealthStatus.Degraded);
             (await running.WaitAsync(TimeSpan.FromSeconds(3))).Incomplete.ShouldBeGreaterThan(0);
             harness.Store.Snapshot<ReminderCatalogDiscoveryState>(harness.Options.StateStoreName,
                 ReminderStateKeys.TenantRegistry(harness.Options.ActorTypeName) + ":catalog")!.Complete.ShouldBeFalse();
@@ -206,12 +207,12 @@ public sealed class ReminderTargetCatalogTests
         harness.Options.CatalogOperationTimeout = TimeSpan.FromSeconds(30);
         harness.Options.CatalogServiceBudget = TimeSpan.FromMilliseconds(100);
         harness.Status.CompletePass(harness.Time.Now, 0, [], harness.Status.BeginPass());
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<ReminderRuntimeSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task BlockAsync(string key)
         {
             if (!key.EndsWith(":catalog", StringComparison.Ordinal)) return;
-            entered.TrySetResult();
+            entered.TrySetResult(harness.Status.Snapshot());
             await release.Task;
         }
         if (blockRead) harness.CoordinatorStore.BeforeReadAsync = BlockAsync;
@@ -226,9 +227,9 @@ public sealed class ReminderTargetCatalogTests
         try
         {
             Task<ReminderReconciliationPass> running = reconciler.RunPassAsync(CancellationToken.None);
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            harness.Status.Snapshot().PassPending.ShouldBeTrue();
-            harness.Status.Snapshot().IncompleteScans.ShouldBeGreaterThan(0);
+            ReminderRuntimeSnapshot pending = await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            pending.PassPending.ShouldBeTrue();
+            pending.IncompleteScans.ShouldBeGreaterThan(0);
             (await running.WaitAsync(TimeSpan.FromSeconds(2))).Incomplete.ShouldBeGreaterThan(0);
             elapsed.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(2));
             harness.Status.Snapshot().IncompleteScans.ShouldBeGreaterThan(0);
