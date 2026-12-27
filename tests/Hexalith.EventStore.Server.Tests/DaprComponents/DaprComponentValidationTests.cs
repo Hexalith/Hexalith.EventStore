@@ -408,7 +408,8 @@ public class DaprComponentValidationTests {
         joined.ShouldContain("Authoritative local source: `src/Hexalith.EventStore.AppHost/DaprComponents/statestore.yaml`");
         joined.ShouldContain("`DaprComponentOptions.LocalPath`");
         joined.ShouldContain("`keyPrefix: \"none\"`");
-        joined.ShouldContain("`eventstore` / `eventstore-admin` / `tenants` state-store scopes");
+        joined.ShouldContain("Keep the actor store `statestore` scoped to `eventstore` alone.");
+        joined.ShouldContain("operational-statestore");
     }
 
     [Fact]
