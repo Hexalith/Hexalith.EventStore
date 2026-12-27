@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
@@ -223,7 +225,8 @@ public class AdminStorageController(
                 AdminMutationAuditCatalog.StorageSnapshotCreate,
                 AdminAuditScopeKind.Tenant,
                 tenantId,
-                AdminAuditSanitizer.BuildTargetIdentity("stream", domain, aggregateId));
+                AdminAuditSanitizer.BuildTargetIdentity("stream", domain, aggregateId),
+                RequestParameterDiscriminator: JsonSerializer.Serialize(new { domain, aggregateId }));
 
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,
@@ -276,7 +279,7 @@ public class AdminStorageController(
                 tenantId,
                 AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", domain, aggregateType),
                 EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", tenantId, domain, aggregateType),
-                RequestParameterDiscriminator: intervalEvents.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                RequestParameterDiscriminator: JsonSerializer.Serialize(new { domain, aggregateType, intervalEvents }));
 
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,
@@ -325,7 +328,8 @@ public class AdminStorageController(
                 AdminAuditScopeKind.Tenant,
                 tenantId,
                 AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", domain, aggregateType),
-                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", tenantId, domain, aggregateType));
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("snapshot-policy", tenantId, domain, aggregateType),
+                RequestParameterDiscriminator: JsonSerializer.Serialize(new { domain, aggregateType }));
 
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,

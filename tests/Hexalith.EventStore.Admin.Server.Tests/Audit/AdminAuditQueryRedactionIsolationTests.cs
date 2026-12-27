@@ -178,6 +178,7 @@ public sealed class AdminAuditQueryRedactionIsolationTests {
         HttpResponseMessage missingDetail = await tenantAReader.GetAsync($"/api/v1/admin/audit/{UniqueIdHelper.GenerateSortableUniqueStringId()}?tenantId=tenant-a", TestContext.Current.CancellationToken);
         crossTenantDetail.StatusCode.ShouldBe(HttpStatusCode.NotFound);
         missingDetail.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        host.AuditStateClient.ReadKeys.ShouldNotContain(AdminAuditKeys.Record(auditIdB));
         (await crossTenantDetail.Content.ReadAsStringAsync()).ShouldNotContain("tenant-b");
 
         HttpResponseMessage crossTenantOp = await tenantAReader.GetAsync($"/api/v1/admin/audit/operations/{opIdB}?tenantId=tenant-a", TestContext.Current.CancellationToken);

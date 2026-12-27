@@ -221,13 +221,18 @@ public static class DomainProjectionOwnerProof
             string.Equals(handler.ProjectionType, registration.ProjectionType, StringComparison.OrdinalIgnoreCase))];
         IAsyncDomainProjectionHandler[] siblings = [.. named.Where(handler =>
             !string.Equals(handler.ProjectionType, registration.ProjectionType, StringComparison.OrdinalIgnoreCase))];
-        return registration.Capability.IsSupported && registration.Capability.HandlerSemantics == "full-replay-v1"
+        return registration.Capability.IsSupported
             && legacy.Length == 1 && legacy[0].Domain == registration.Domain
             && legacy[0].GetType() == declaration.ResponseOnlyLegacyHandlerType
             && owners is [{ } owner] && owner.Domain == registration.Domain
             && owner.ProjectionType == registration.ProjectionType && owner.GetType() == declaration.OwnerHandlerType
-            && owner is IAsyncDomainProjectionRebuildHandler { RebuildSemantics: DomainProjectionRebuildSemantics.FullReplay }
             && owner is IAsyncDomainProjectionReconciliationHandler
+            && (registration.Capability.HandlerSemantics switch
+            {
+                "full-replay-v1" => owner is IAsyncDomainProjectionRebuildHandler { RebuildSemantics: DomainProjectionRebuildSemantics.FullReplay },
+                "shared-epoch-v1" => owner is IAsyncDomainSharedProjectionEpochHandler { EpochEnabled: true, RequireVerifiedDispatch: true },
+                _ => false,
+            })
             && declaration.NamedSiblings is { } declared && named.Length == 1 + declared.Count
             && siblings.Select(static handler => handler.ProjectionType).Distinct(StringComparer.OrdinalIgnoreCase).Count() == siblings.Length
             && siblings.All(handler => handler.Domain == registration.Domain && declared.Any(pair =>

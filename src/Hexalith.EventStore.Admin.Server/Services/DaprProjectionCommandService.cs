@@ -114,6 +114,7 @@ public sealed class DaprProjectionCommandService : IProjectionCommandService {
                 httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
+            httpRequest.Options.Set(AdminMutationTransport.SingleAttempt, true);
             HttpClient httpClient = _httpClientFactory.CreateClient();
             using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false);
             if (!httpResponse.IsSuccessStatusCode) {
@@ -121,6 +122,11 @@ public sealed class DaprProjectionCommandService : IProjectionCommandService {
             }
 
             AdminOperationResult? result = await httpResponse.Content.ReadFromJsonAsync<AdminOperationResult>(cts.Token).ConfigureAwait(false);
+
+            if (httpResponse.StatusCode == HttpStatusCode.Accepted && result?.ErrorCode == "operation-in-flight"
+                && !string.IsNullOrWhiteSpace(result.OperationId) && result.OperationId != ErrorNoOperation) {
+                return result with { State = "pending" };
+            }
 
             return result ?? new AdminOperationResult(false, ErrorNoOperation, "Null response from EventStore", "NULL_RESPONSE");
         }

@@ -2,7 +2,6 @@ using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Consistency;
-using Hexalith.EventStore.Admin.Abstractions.Models.Projections;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Helpers;
@@ -11,6 +10,7 @@ using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Problems;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Contracts.Security;
+using Hexalith.EventStore.Contracts.Streams;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -265,10 +265,7 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
-        // SubmitCryptoShreddingWorkflow binds DomainOperationId = request.Identity.WorkflowId (preserves ':').
-        string? workflowId = !string.IsNullOrWhiteSpace(record.OperationId)
-            ? record.OperationId
-            : ExtractSuffixAfterPrefix(record.TargetIdentity, "crypto-shredding:");
+        string? workflowId = ExtractSuffixAfterPrefix(record.EvidenceReference, "workflow:") ?? record.OperationId;
         if (string.IsNullOrWhiteSpace(workflowId)) {
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
@@ -278,10 +275,9 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
             () => _daprClient.GetStateAsync<CryptoShreddingWorkflowDecision>(_options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct),
             ct).ConfigureAwait(false);
 
-        if (existing is null) {
-            return record.State == AdminAuditState.Accepted
-                ? new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.NoEffectObserved, AdminAuditReasonCodes.Accepted)
-                : new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
+        // A scope decision can already exist even when the workflow-id write was interrupted.
+        if (existing is null || existing.Identity.WorkflowId != workflowId || existing.Identity.TenantId != record.TenantId) {
+            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
         string evidenceRef = $"workflow:{existing.Identity.WorkflowId}";
@@ -326,35 +322,35 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
-        string indexKey = $"admin:projections:{record.TenantId}";
-        List<ProjectionStatus>? projections = await RouteCatalogRemoteExecution.InvokeAsync(
-            () => _daprClient.GetStateAsync<List<ProjectionStatus>>(_options.StateStoreName, indexKey, ConsistencyMode.Strong, cancellationToken: ct),
-            ct).ConfigureAwait(false);
+        // The rebuild endpoint uses the projection name as its domain and a wildcard aggregate.
+        string? operationId = record.CachedOutcome?.OperationId;
+        if (string.IsNullOrWhiteSpace(operationId) || record.CachedOutcome?.State != "pending") {
+            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
+        }
 
-        ProjectionStatus? status = projections?.FirstOrDefault(p =>
-            string.Equals(p.Name, projectionName, StringComparison.Ordinal));
-        if (status is null || status.LastProcessedUtc < record.RequestedAtUtc) {
+        string key = $"projection-rebuild-checkpoints:{record.TenantId}:{projectionName}:{projectionName}:*";
+        ProjectionRebuildCheckpoint? checkpoint = await RouteCatalogRemoteExecution.InvokeAsync(
+            () => _daprClient.GetStateAsync<ProjectionRebuildCheckpoint>(_options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct),
+            ct).ConfigureAwait(false);
+        if (checkpoint is null || checkpoint.Tenant != record.TenantId || checkpoint.Domain != projectionName
+            || checkpoint.ProjectionName != projectionName || !string.IsNullOrWhiteSpace(checkpoint.AggregateId)
+            || checkpoint.OperationId != operationId || checkpoint.UpdatedAt < record.RequestedAtUtc || !Enum.IsDefined(checkpoint.Status)) {
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
         string evidenceRef = $"projection-rebuild:{record.TenantId}/{projectionName}";
-        return status.Status switch {
-            ProjectionStatusType.Running => new AdminAuditEvidenceResolution(
-                AdminAuditEvidenceDisposition.Succeeded,
-                AdminAuditReasonCodes.ReconciledSucceeded,
-                evidenceRef,
-                new AdminAuditCachedOutcome(true, record.OperationId, "succeeded", null, "Projection rebuild completed.", StatusCodes.Status200OK)),
-            ProjectionStatusType.Error => new AdminAuditEvidenceResolution(
-                AdminAuditEvidenceDisposition.Failed,
-                AdminAuditReasonCodes.ReconciledFailed,
-                evidenceRef,
-                new AdminAuditCachedOutcome(false, record.OperationId, "failed", "ProjectionError", "Projection entered an error state.", StatusCodes.Status422UnprocessableEntity)),
-            ProjectionStatusType.Rebuilding => new AdminAuditEvidenceResolution(
-                AdminAuditEvidenceDisposition.Pending,
-                AdminAuditReasonCodes.ReconciledPending,
-                evidenceRef,
-                new AdminAuditCachedOutcome(true, record.OperationId, "pending", null, "Projection rebuild in progress.", StatusCodes.Status202Accepted)),
-            _ => new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved, evidenceRef),
+        return checkpoint.Status switch {
+            ProjectionRebuildStatus.Succeeded => new AdminAuditEvidenceResolution(
+                AdminAuditEvidenceDisposition.Succeeded, AdminAuditReasonCodes.ReconciledSucceeded, evidenceRef,
+                new AdminAuditCachedOutcome(true, operationId, "succeeded", null, "Projection rebuild completed.", StatusCodes.Status200OK)),
+            ProjectionRebuildStatus.Failed => new AdminAuditEvidenceResolution(
+                AdminAuditEvidenceDisposition.Failed, AdminAuditReasonCodes.ReconciledFailed, evidenceRef,
+                new AdminAuditCachedOutcome(false, operationId, "failed", "ProjectionError", "Projection rebuild failed.", StatusCodes.Status422UnprocessableEntity)),
+            ProjectionRebuildStatus.Canceled => new AdminAuditEvidenceResolution(
+                AdminAuditEvidenceDisposition.Cancelled, AdminAuditReasonCodes.ReconciledCancelled, evidenceRef,
+                new AdminAuditCachedOutcome(false, operationId, "cancelled", "Cancelled", "Projection rebuild cancelled.", StatusCodes.Status409Conflict)),
+            _ => new AdminAuditEvidenceResolution(
+                AdminAuditEvidenceDisposition.Pending, AdminAuditReasonCodes.ReconciledPending, evidenceRef, record.CachedOutcome),
         };
     }
 
@@ -368,14 +364,15 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
             () => _daprClient.GetStateAsync<ScopedStorageIndex<SnapshotJob>>(_options.StateStoreName, indexKey, ConsistencyMode.Strong, cancellationToken: ct),
             ct).ConfigureAwait(false);
 
-        if (index?.Items is null) {
+        if (index?.Items is null || !StorageIndexScopeValidator.TryValidateSnapshotJobs(index, record.TenantId, out _)) {
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
         string? jobId = ExtractSuffixAfterPrefix(record.EvidenceReference, "snapshot-job:");
         SnapshotJob? match = index.Items.FirstOrDefault(item =>
-            (!string.IsNullOrWhiteSpace(jobId) && string.Equals(item.OperationId, jobId, StringComparison.Ordinal))
-            || string.Equals(item.OperationId, record.OperationId, StringComparison.Ordinal));
+            !string.IsNullOrWhiteSpace(jobId) && item.OperationId == jobId
+            && item.StartedAtUtc >= record.RequestedAtUtc
+            && AdminAuditSanitizer.BuildTargetIdentity("stream", item.Domain, item.AggregateId) == record.TargetIdentity);
         if (match is null) {
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }

@@ -1,6 +1,6 @@
 {
-  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
-  "baseline_tag": "v6.0.0",
+  "baseline_commit": "2ecaf16cdea445be8310d0a1666528f8ddfd50a5",
+  "baseline_tag": "v8.0.0",
   "schema_version": 1,
   "surfaces": {
     "nuget:Hexalith.EventStore.Admin.Abstractions": {
@@ -40,6 +40,7 @@
         "Dapr.Client",
         "Hexalith.EventStore.Admin.Abstractions",
         "Hexalith.EventStore.Contracts",
+        "Hexalith.EventStore.ServiceDefaults",
         "Hexalith.Tenants.Contracts",
         "Microsoft.AspNetCore.OpenApi",
         "Swashbuckle.AspNetCore.SwaggerUI",
@@ -132,7 +133,6 @@
         "Hexalith.EventStore.Contracts",
         "Hexalith.EventStore.Server",
         "Hexalith.EventStore.ServiceDefaults",
-        "MediatR",
         "Microsoft.AspNetCore.Authentication.JwtBearer",
         "Microsoft.AspNetCore.OpenApi",
         "Microsoft.AspNetCore.SignalR.StackExchangeRedis",
@@ -168,7 +168,6 @@
         "Hexalith.EventStore.Client",
         "Hexalith.EventStore.Contracts",
         "Hexalith.EventStore.DomainService",
-        "MediatR",
         "Microsoft.Extensions.Http.Resilience"
       ],
       "package_id": "Hexalith.EventStore.Server",

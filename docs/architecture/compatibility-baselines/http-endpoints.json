@@ -1,6 +1,6 @@
 {
-  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
-  "baseline_tag": "v6.0.0",
+  "baseline_commit": "2ecaf16cdea445be8310d0a1666528f8ddfd50a5",
+  "baseline_tag": "v8.0.0",
   "schema_version": 1,
   "surfaces": {
     "http:admin-openapi": {
@@ -676,6 +676,12 @@
         "path": "/api/v1/admin/projections/{tenantId}/source-guard/{domain}/{aggregateId}/{projectionName}/activate"
       },
       {
+        "action": "PublishFirstOwnerAsync",
+        "controller": "AdminProjectionRebuildController",
+        "method": "POST",
+        "path": "/api/v1/admin/projections/{tenantId}/source-guard/{domain}/{aggregateId}/{projectionName}/publish-first-owner"
+      },
+      {
         "action": "QualifySourceGuardAsync",
         "controller": "AdminProjectionRebuildController",
         "method": "POST",
@@ -952,6 +958,18 @@
         "path": "/api/v1/trusted-effects"
       },
       {
+        "action": "Ready",
+        "controller": "AdminReadyController",
+        "method": "GET",
+        "path": "/internal/admin/v1/ready"
+      },
+      {
+        "action": "ActivityAsync",
+        "controller": "AdminActivityController",
+        "method": "GET",
+        "path": "/internal/admin/v1/streams/activity"
+      },
+      {
         "action": "OnProjectionChanged",
         "controller": "ProjectionNotificationController",
         "method": "POST",
@@ -960,6 +978,7 @@
     ],
     "http:headers": {
       "custom_hexalith_headers": [
+        "X-Hexalith-Authorization-Decision",
         "X-Hexalith-Authorization-Denial",
         "X-Hexalith-Bound-Governed-Command-Proof",
         "X-Hexalith-Bound-Owner-Query-Proof",
@@ -984,6 +1003,7 @@
         "X-Hexalith-Runtime-Proof-Token",
         "X-Hexalith-Scope",
         "X-Hexalith-Served-At",
+        "X-Hexalith-Surface",
         "X-Hexalith-Tenant",
         "X-Hexalith-Warning-Codes",
         "X-Hexalith-Workload-Assertion"

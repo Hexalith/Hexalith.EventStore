@@ -8,6 +8,12 @@ Guide to the manifest-driven Hexalith.EventStore NuGet package set — their pur
 
 Native AOT and IL trimming are not supported for these packages. See [Native AOT and IL Trimming Posture](aot-and-trimming-posture.md).
 
+## Supported EventStore versions
+
+All applications must be compatible with the EventStore v8 contracts. The minimum supported package version is **8.0.0**, including transitive EventStore dependencies. If you are upgrading an older application, align its EventStore packages on the same supported release, then restore, build and test the application.
+
+The [release compatibility policy](../architecture/breaking-change-proposals/README.md) uses the signed 8.0.0 packages as its reference. The version floor applies to EventStore packages only.
+
 ## Package Overview
 
 The current `tools/release-packages.json` manifest contains 14 packages, all versioned and validated as one release inventory. The package IDs are the rows in this table; packages outside this manifest are not release outputs.

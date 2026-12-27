@@ -22,14 +22,28 @@ internal sealed class RouteCatalogDevelopmentRedis : IAsyncDisposable
     internal string ContainerId => _containerId ?? throw new InvalidOperationException("The owned Redis has not started.");
     public string Endpoint { get; private set; } = "";
 
-    public async Task StartAsync()
+    public async Task StartAsync(bool persistent = false)
     {
         _docker = await RouteCatalogDocker.CaptureAsync();
-        string[] storage = Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_RUNTIME_PROFILE") == "1.19.1"
+        string[] storage = !persistent && Environment.GetEnvironmentVariable("EVENTSTORE_DAPR_RUNTIME_PROFILE") == "1.19.1"
             ? ["--tmpfs", "/data"] : [];
         _containerId = (await RunAsync(["run", "--detach", "--rm", "--pull", "never", "--name", "catalog-redis-" + _owner,
-            "--label", OwnerLabel + "=" + _owner, "--publish", "127.0.0.1::6379", .. storage, Image, "redis-server", "--save", "", "--appendonly", "no"])).Trim();
-        using var inspection = JsonDocument.Parse(await RunAsync(["inspect", _containerId]));
+            "--label", OwnerLabel + "=" + _owner, "--publish", "127.0.0.1::6379", .. storage, Image, "redis-server", "--save", "", "--appendonly", persistent ? "yes" : "no"])).Trim();
+        await WaitForRedisAsync();
+    }
+
+    /// <summary>Restarts only this instance and resolves the new Docker port before returning.</summary>
+    internal async Task RestartAsync()
+    {
+        using var inspection = JsonDocument.Parse(await RunAsync(["inspect", ContainerId]));
+        RequireOwnership(inspection.RootElement[0]);
+        await RunAsync(["restart", ContainerId]);
+        await WaitForRedisAsync();
+    }
+
+    private async Task WaitForRedisAsync()
+    {
+        using var inspection = JsonDocument.Parse(await RunAsync(["inspect", ContainerId]));
         JsonElement owned = inspection.RootElement[0];
         RequireOwnership(owned);
         JsonElement binding = owned.GetProperty("NetworkSettings").GetProperty("Ports").GetProperty("6379/tcp")[0];
@@ -41,7 +55,7 @@ internal sealed class RouteCatalogDevelopmentRedis : IAsyncDisposable
         {
             try
             {
-                if ((await RunAsync(["exec", _containerId, "redis-cli", "ping"])).Trim() == "PONG"
+                if ((await RunAsync(["exec", ContainerId, "redis-cli", "ping"])).Trim() == "PONG"
                     && await IsHostLoopbackRedisReadyAsync(port))
                 {
                     return;
@@ -75,7 +89,7 @@ internal sealed class RouteCatalogDevelopmentRedis : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_containerId is null) return;
-        using var inspection = JsonDocument.Parse(await RunAsync(["inspect", _containerId]));
+        using var inspection = JsonDocument.Parse(await RunAsync(["inspect", ContainerId]));
         RequireOwnership(inspection.RootElement[0]);
         string container = _containerId;
         await RunAsync(["rm", "--force", container]);

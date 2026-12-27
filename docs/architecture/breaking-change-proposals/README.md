@@ -4,8 +4,10 @@ This directory governs SemVer-major breaking changes and public-surface deprecat
 
 ## Authority & Governance
 
-- **Baseline anchor:** Signed `v6.0.0` (`c1faa0bf14cf189b24453d50611c8613e58be545`, `net11.0`; `Hexalith.EventStore.RestApi.Generators` stays `netstandard2.0`).
-- **Enforcement:** `tools/public_surface_compatibility.py` and `tools/verify-release-api-compatibility.py` (bound by `.releaserc.json` `prepareCmd` and offline CI `scripts/ci-product-checks.py`).
+- **Baseline anchor:** Signed `v8.0.0` (`2ecaf16cdea445be8310d0a1666528f8ddfd50a5`, `net11.0`; `Hexalith.EventStore.RestApi.Generators` stays `netstandard2.0`).
+- **Application support.** All applications must use EventStore 8.0.0 or later and remain compatible with the v8 contracts. The release gate starts at the signed 8.0.0 packages. Earlier applications must migrate before upgrading. No earlier release is a compatibility target.
+- **Enforcement.** Run `python3 tools/public_surface_compatibility.py check 8.1.0` for source checks and `python3 tools/verify-release-api-compatibility.py <package-directory> 8.1.0` for a packed candidate, substituting the actual candidate version. The latter authenticates all 14 baseline packages, compares public surfaces and assemblies, then runs the isolated consumers.
+- **Historical proposals.** The registry retains earlier decisions for traceability. The approved Admin actor lookup migration is part of the v8 baseline. Its approval applies only to the unchanged snapshot. Any new incompatible change requires a later major and a new approved proposal.
 - **Approval control:** Standard GitHub pull request + green required CI checks on the exact commit SHA + explicit maintainer PR approval/merge (`_bmad-output/initiative-eventstore/sprint-change-proposal-2026-11-29.md`).
 
 ## Schema (`registry.json`)
@@ -13,13 +15,13 @@ This directory governs SemVer-major breaking changes and public-surface deprecat
 ```json
 {
   "schema_version": 1,
-  "baseline_tag": "v6.0.0",
-  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v8.0.0",
+  "baseline_commit": "2ecaf16cdea445be8310d0a1666528f8ddfd50a5",
   "proposals": [
     {
       "proposal_id": "BCP-YYYY-NNNN",
       "status": "approved",
-      "target_major": 7,
+      "target_major": 9,
       "affected_surface_ids": ["api:Hexalith.EventStore.Testing.Integration"],
       "migration_path": "Concrete consumer migration steps.",
       "approval_pr_url": "https://github.com/Hexalith/Hexalith.EventStore/pull/1234",

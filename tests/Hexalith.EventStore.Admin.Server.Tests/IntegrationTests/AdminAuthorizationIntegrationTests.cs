@@ -261,11 +261,11 @@ public class AdminAuthorizationIntegrationTests : IDisposable {
         IConsistencyCommandService commands = _host.GetService<IConsistencyCommandService>();
         _ = commands.TriggerCheckAsync("tenant-b", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>())
             .Returns(new AdminOperationResult(true, "check-1", "Accepted", null));
-        using var content = new StringContent("""{"tenantId":"TENANT-B","checkTypes":[]}""", Encoding.UTF8, "application/json");
+        using var content = new StringContent("""{"tenantId":"TENANT-B","checkTypes":[0]}""", Encoding.UTF8, "application/json");
         using HttpResponseMessage response = await _client.PostAsync("/api/v1/admin/consistency/checks", content);
 
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        _ = commands.Received(1).TriggerCheckAsync("tenant-b", null, Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>());
+        _ = commands.Received(1).TriggerCheckAsync("tenant-b", null, Arg.Is<IReadOnlyList<ConsistencyCheckType>>(types => types.Count == 1 && types[0] == ConsistencyCheckType.SequenceContinuity), Arg.Any<CancellationToken>());
     }
 
     [Theory]

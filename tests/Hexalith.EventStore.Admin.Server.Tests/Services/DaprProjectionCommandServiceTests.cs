@@ -76,6 +76,15 @@ public class DaprProjectionCommandServiceTests {
     }
 
     [Fact]
+    public async Task ResetProjectionAsync_AcceptedInFlightIsPending() {
+        (DaprProjectionCommandService service, TestHttpMessageHandler handler) = CreateService();
+        handler.SetupJsonResponse(new AdminOperationResult(false, "op-1", "Running", "operation-in-flight"), HttpStatusCode.Accepted);
+        AdminOperationResult result = await service.ResetProjectionAsync("tenant1", "OrderSummary", 0);
+        result.State.ShouldBe("pending");
+        result.OperationId.ShouldBe("op-1");
+    }
+
+    [Fact]
     public async Task ResetProjectionAsync_DelegatesToEventStore() {
         var expected = new AdminOperationResult(true, "op-1", null, null);
         (DaprProjectionCommandService service, TestHttpMessageHandler handler) = CreateService();

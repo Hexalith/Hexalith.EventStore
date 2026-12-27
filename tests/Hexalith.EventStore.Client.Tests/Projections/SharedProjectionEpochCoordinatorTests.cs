@@ -16,6 +16,55 @@ public sealed class SharedProjectionEpochCoordinatorTests {
         "widget-index",
         ["ordinary-dispatch"]);
 
+    [Fact]
+    public async Task VerifiedHeadOverflowPreventsPromotionOfStagedGeneration()
+    {
+        var store = new InMemoryReadModelStore();
+        var coordinator = new SharedProjectionEpochCoordinator(store, store);
+        _ = await coordinator.RegisterWriterAsync(s_scope, "ordinary-dispatch");
+        _ = await coordinator.BeginAsync(s_scope, "empty", "inventory", new Dictionary<string, long>());
+        await coordinator.StageAsync(s_scope, "empty", [Write(1)]);
+
+        // Start near the reserve so the test exercises the real capacity check without
+        // thousands of quadratic state writes.
+        var entry = await store.GetAsync<SharedProjectionEpochState>(s_scope.StoreName, s_scope.StateKey);
+        var held = new Dictionary<string, long>(StringComparer.Ordinal);
+        var state = entry.Value! with { DeferredHeads = held };
+        int budget = 504 * 1024 - JsonSerializer.SerializeToUtf8Bytes(state).Length;
+        for (int i = 0; budget >= 517; i++, budget -= 517)
+            held.Add(i.ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(512, 'x'), 1);
+        (await store.TrySaveAsync(s_scope.StoreName, s_scope.StateKey, state, entry.ETag!)).ShouldBeTrue();
+        for (int i = 0; i < 2; i++)
+            (await coordinator.RegisterVerifiedWriterAsync(s_scope, "ordinary-dispatch", new string((char)('a' + i), 512),
+                1, TestContext.Current.CancellationToken)).ShouldBeNull();
+
+        await Should.ThrowAsync<SharedProjectionCapacityExceededException>(() => coordinator.CommitAsync(s_scope, "empty"));
+        var status = await new SharedProjectionEpochCoordinator(store, store).GetStatusAsync(s_scope);
+        status.IsCapacityLimited.ShouldBeTrue();
+        status.ActiveGeneration.ShouldBe(0);
+        status.IsBuilding.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task StaleFoldRechecksConcurrentWinnerWithoutSuppressingCurrentHeadFailure()
+    {
+        var store = new InMemoryReadModelStore();
+        var coordinator = new SharedProjectionEpochCoordinator(store, store);
+        var lease = await coordinator.RegisterWriterAsync(s_scope, "ordinary-dispatch");
+        (await coordinator.JournalAsync(s_scope, lease, Delivery(1, 1))).ShouldBe(SharedProjectionJournalResult.Journaled);
+        await Should.ThrowAsync<InvalidOperationException>(() => coordinator.CatchUpAsync(s_scope,
+            (_, _, _) => throw new InvalidOperationException("invalid current head")));
+
+        var winner = new SharedProjectionEpochCoordinator(store, store);
+        (await coordinator.CatchUpAsync(s_scope, async (_, _, token) =>
+        {
+            (await winner.CatchUpAsync(s_scope, Fold(winner), token)).ShouldBe(1);
+            throw new InvalidOperationException("already materialized by another worker");
+        })).ShouldBe(0);
+        (await coordinator.ReadAsync<Counter>(s_scope, "index")).Value!.Value.ShouldBe(1);
+        (await coordinator.GetStatusAsync(s_scope)).PendingDeliveryCount.ShouldBe(0);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

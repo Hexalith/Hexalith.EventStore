@@ -29,8 +29,10 @@ public sealed record SharedProjectionEpochStatus(
     /// <summary>Whether legacy state has consumed the space reserved for emergency conflict evidence.</summary>
     public bool IsCapacityLimited { get; init; }
 
+    internal bool HasDeferredHeads { get; init; }
+
     /// <summary>Whether accepted contents remain readable but unresolved identity evidence prevents current readiness.</summary>
-    public bool IsDegraded => PendingFoldFailures.Count > 0 || ParkingEvidenceOverflow is not null
+    public bool IsDegraded => HasDeferredHeads || PendingFoldFailures.Count > 0 || ParkingEvidenceOverflow is not null
         || ParkingEvidence.Any(item => item.ResolvedByOperationId is null) || IsCapacityLimited || DeliveryConflictOverflow is not null || DeliveryConflicts.Any(conflict => !conflict.IsResolved);
 
     /// <summary>The tenant identity of the session retained by a global projection scope.</summary>

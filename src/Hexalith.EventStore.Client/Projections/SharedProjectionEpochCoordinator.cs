@@ -54,6 +54,22 @@ public sealed partial class SharedProjectionEpochCoordinator
         SharedProjectionScope scope,
         string writerId,
         CancellationToken cancellationToken = default)
+        => (await RegisterWriterCoreAsync(scope, writerId, null, 0, cancellationToken).ConfigureAwait(false))!;
+
+    // Register or defer in one epoch observation. A deferred caller retries the original
+    // verified request. Neither its first event nor its head is an accepted checkpoint.
+    internal Task<SharedProjectionLease?> RegisterVerifiedWriterAsync(SharedProjectionScope scope, string writerId,
+        string sourceStream, long headPosition, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceStream);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(headPosition);
+        if (Encoding.UTF8.GetByteCount(sourceStream) > ReadModelBatchScope.MaxComponentByteLength)
+            throw new ArgumentOutOfRangeException(nameof(sourceStream));
+        return RegisterWriterCoreAsync(scope, writerId, sourceStream, headPosition, cancellationToken);
+    }
+
+    private async Task<SharedProjectionLease?> RegisterWriterCoreAsync(SharedProjectionScope scope, string writerId,
+        string? sourceStream, long headPosition, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ValidateWriter(scope, writerId);
@@ -64,6 +80,23 @@ public sealed partial class SharedProjectionEpochCoordinator
             ValidateState(current);
             ValidateBoundary(current, scope);
             ThrowIfOffboarded(current);
+            if (sourceStream is not null && (current.OwnerSequenceHandoffPending
+                || current.Phase is SharedProjectionEpochPhase.Capturing or SharedProjectionEpochPhase.Building or SharedProjectionEpochPhase.Aborting))
+            {
+                if (current.DeferredHeadOverflow || current.DeferredHeads?.GetValueOrDefault(sourceStream) >= headPosition)
+                    return null;
+                // Already accepted deliveries are fenced by their journal or covered by the selected owner.
+                var checkpoint = await ReadOwnerCheckpointAsync(scope, current, sourceStream, cancellationToken).ConfigureAwait(false);
+                if (checkpoint?.Position >= headPosition || current.OwnerSequenceHandoffPending
+                    && await GetCapturedPositionAsync(scope, current, sourceStream, cancellationToken).ConfigureAwait(false) >= headPosition)
+                    return null;
+
+                var deferred = DeferHead(current, sourceStream, headPosition);
+                if (await SaveAsync(scope, deferred, entry.ETag, cancellationToken).ConfigureAwait(false))
+                    return null;
+                continue;
+            }
+
             if (current.RegisteredWriters.Contains(writerId, StringComparer.Ordinal))
             {
                 return new SharedProjectionLease(scope.ComputeHash(), writerId, current.Epoch);
@@ -793,9 +826,11 @@ public sealed partial class SharedProjectionEpochCoordinator
 
             long? captured = await GetCapturedPositionAsync(scope, state, delivery.SourceStream, cancellationToken)
                 .ConfigureAwait(false);
-            if (scope.CopyOnWrite && captured is null && delivery.OwnerSequenceNumber > 0)
+            if ((scope.CopyOnWrite || state.ActiveGeneration < state.Epoch)
+                && captured is null && delivery.OwnerSequenceNumber > 0)
             {
-                // A later generation may inherit this owner without capturing it again.
+                // Copy-on-write can inherit this owner. An abort also keeps the prior
+                // generation selected after clearing the abandoned capture inventory.
                 // Only its retained original identity proof can acknowledge that replay;
                 // an advanced checkpoint alone does not prove historical delivery bytes.
                 SharedProjectionCheckpoint? inheritedOwner = await ReadOwnerCheckpointAsync(
@@ -930,6 +965,10 @@ public sealed partial class SharedProjectionEpochCoordinator
                 || state.Journal.Sum(item => (long)item.CanonicalPayload.Length + item.Checkpoint.Length)
                     + (chunked ? 0 : delivery.CanonicalPayload.Length + delivery.Checkpoint.Length) > MaxJournalBytes)
             {
+                var held = DeferHead(state, delivery.SourceStream, delivery.VerifiedHeadPosition);
+                if (!ReferenceEquals(held, state)
+                    && !await SaveAsync(scope, held, entry.ETag, cancellationToken).ConfigureAwait(false))
+                    continue;
                 return SharedProjectionJournalResult.Backpressure;
             }
 
@@ -955,14 +994,31 @@ public sealed partial class SharedProjectionEpochCoordinator
                 delivery.ControlIndexIntent,
                 PayloadChunks: payloadChunks,
                 PayloadReady: !chunked,
-                OwnerSequenceNumber: delivery.OwnerSequenceNumber);
-            SharedProjectionEpochState updated = state with
+                OwnerSequenceNumber: delivery.OwnerSequenceNumber)
+            {
+                ObservedAt = delivery.VerifiedHeadPosition > 0 ? delivery.ObservedAt ?? _timeProvider.GetUtcNow() : null,
+            };
+            // A partial prefix can be drained before the caller retries its tail.
+            // Retain the verified head even across an empty journal and a restart.
+            var tracked = delivery.VerifiedHeadPosition > delivery.EnvelopePosition
+                ? DeferHead(state, delivery.SourceStream, delivery.VerifiedHeadPosition) : state;
+            SharedProjectionEpochState updated = tracked with
             {
                 Journal = [.. state.Journal, journaled],
+                // Transfer readiness to the durable journal in this same CAS. A shorter
+                // retry must never release the fence on a later verified head.
+                DeferredHeads = delivery.VerifiedHeadPosition == delivery.EnvelopePosition
+                    && tracked.DeferredHeads?.TryGetValue(delivery.SourceStream, out long pending) == true
+                    && delivery.EnvelopePosition >= pending
+                    ? WithoutDeferredHead(tracked.DeferredHeads, delivery.SourceStream) : tracked.DeferredHeads,
                 RetainedControlIndexNames = retainedControlIndexes,
             };
-            if (JsonSerializer.SerializeToUtf8Bytes(updated).Length > MaxEpochStateBytes)
+            if (JsonSerializer.SerializeToUtf8Bytes(updated).Length > EpochStateLimit(updated))
             {
+                var held = DeferHead(state, delivery.SourceStream, delivery.VerifiedHeadPosition);
+                if (!ReferenceEquals(held, state)
+                    && !await SaveAsync(scope, held, entry.ETag, cancellationToken).ConfigureAwait(false))
+                    continue;
                 return SharedProjectionJournalResult.Backpressure;
             }
 
@@ -1777,6 +1833,8 @@ public sealed partial class SharedProjectionEpochCoordinator
             }
 
             RequireOperation(state, operationId, SharedProjectionEpochPhase.Building);
+            if (state.DeferredHeadOverflow)
+                throw new SharedProjectionCapacityExceededException();
             if (state.StageFingerprint is null)
             {
                 throw new InvalidOperationException("The shared rebuild manifest has not been durably staged.");
@@ -1790,9 +1848,24 @@ public sealed partial class SharedProjectionEpochCoordinator
 
             await ApplyControlIndexAsync(scope, state.StageControlIndexIntent, cancellationToken).ConfigureAwait(false);
 
+            // A later authoritative capture can subsume a deferred append. Abort
+            // keeps the old selection and must retain any uncovered heads.
+            var remaining = state.DeferredHeads;
+            if (state.DeferredHeads is { } held)
+            {
+                remaining = new Dictionary<string, long>(held, StringComparer.Ordinal);
+                foreach (var head in held)
+                {
+                    if (await GetCapturedPositionAsync(scope, state, head.Key, cancellationToken).ConfigureAwait(false) >= head.Value)
+                        remaining.Remove(head.Key);
+                }
+                if (remaining.Count == 0) remaining = null;
+            }
+
             SharedProjectionEpochState updated = state with
             {
                 ActiveGeneration = state.Epoch,
+                DeferredHeads = remaining,
                 Phase = state.Journal.Length == 0 && !requireOwnerSequenceHandoff
                     ? SharedProjectionEpochPhase.Open
                     : SharedProjectionEpochPhase.CatchingUp,
@@ -1917,6 +1990,17 @@ public sealed partial class SharedProjectionEpochCoordinator
             }
 
             SharedProjectionJournalEntry head = state.Journal[0];
+            async Task<bool> HasAdvancedAsync()
+            {
+                var current = await RequireStateAsync(scope, cancellationToken).ConfigureAwait(false);
+                ValidateBoundary(current, scope);
+                if (current.Epoch != state.Epoch || current.ActiveGeneration != state.ActiveGeneration) return false;
+                var next = current.Journal.FirstOrDefault();
+                return next is null || next.Digest != head.Digest
+                    || head.PreparedChunks is null && (next.Prepared is not null || next.PreparedChunks is not null)
+                    || !head.PreparedReady && next.PreparedReady;
+            }
+
             if (!head.PayloadReady)
             {
                 throw new InvalidOperationException("The shared projection delivery chunks are reserved but not acknowledged; source redelivery must complete them.");
@@ -2044,6 +2128,13 @@ public sealed partial class SharedProjectionEpochCoordinator
 
                     parked = true;
                 }
+                catch (InvalidOperationException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Another worker can prepare and apply this head between our epoch read
+                    // and the fold's model reads. Discard only an obsolete computation.
+                    if (await HasAdvancedAsync().ConfigureAwait(false)) continue;
+                    throw;
+                }
 
                 ArgumentNullException.ThrowIfNull(operations);
                 if (operations.Any(item => item is null)
@@ -2110,6 +2201,11 @@ public sealed partial class SharedProjectionEpochCoordinator
                         && failure.SourcePosition == parkedFailure.SourcePosition)
                     {
                         replayOperations = failure.CreateParkingMutations(parkedFailure.FailureCount);
+                    }
+                    catch (InvalidOperationException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        if (await HasAdvancedAsync().ConfigureAwait(false)) continue;
+                        throw;
                     }
                     byte[] replayBytes = JsonSerializer.SerializeToUtf8Bytes(
                         replayOperations.Select(SharedProjectionMutation.FromOperation).ToArray());
@@ -2635,7 +2731,8 @@ public sealed partial class SharedProjectionEpochCoordinator
             ParkingEvidence = state.ParkingEvidence.ToArray(),
             ParkingEvidenceOverflow = state.ParkingEvidenceOverflow,
             PendingFoldFailures = [.. state.Journal.Where(item => item.Failure is not null).Select(item => item.Failure!)],
-            IsCapacityLimited = IsConflictEvidenceCapacityLimited(state),
+            HasDeferredHeads = state.DeferredHeads is { Count: > 0 },
+            IsCapacityLimited = state.DeferredHeadOverflow || IsConflictEvidenceCapacityLimited(state),
         };
     }
 
@@ -3270,7 +3367,7 @@ public sealed partial class SharedProjectionEpochCoordinator
             payload.CanonicalPayload.ToArray(),
             payload.Checkpoint.ToArray(),
             head.PreparedControlIndexIntent,
-            head.OwnerSequenceNumber);
+            head.OwnerSequenceNumber) { ObservedAt = head.ObservedAt };
         if (!string.Equals(ComputeDeliveryDigest(delivery), head.Digest, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The shared projection delivery payload conflicts with its journaled digest.");
@@ -3639,8 +3736,7 @@ public sealed partial class SharedProjectionEpochCoordinator
         string? etag,
         CancellationToken cancellationToken)
     {
-        int limit = state.DeliveryConflictOverflow is null && state.ParkingEvidenceOverflow is null ? MaxEpochStateBytes - ConflictEvidenceReserveBytes : MaxEpochStateBytes;
-        if (JsonSerializer.SerializeToUtf8Bytes(state).Length > limit)
+        if (JsonSerializer.SerializeToUtf8Bytes(state).Length > EpochStateLimit(state))
         {
             throw new InvalidOperationException("The shared projection epoch exceeds its bounded state-store limit or conflict reserve.");
         }
@@ -3657,11 +3753,33 @@ public sealed partial class SharedProjectionEpochCoordinator
         return await _store.TrySaveAsync(scope.StoreName, scope.StateKey, state, etag ?? string.Empty, cancellationToken).ConfigureAwait(false);
     }
 
+    private static int EpochStateLimit(SharedProjectionEpochState state)
+        => state.DeliveryConflictOverflow is null && state.ParkingEvidenceOverflow is null && !state.DeferredHeadOverflow
+            ? MaxEpochStateBytes - ConflictEvidenceReserveBytes : MaxEpochStateBytes;
+
     private static bool IsConflictEvidenceCapacityLimited(SharedProjectionEpochState state)
         => JsonSerializer.SerializeToUtf8Bytes(state).Length > MaxEpochStateBytes - ConflictEvidenceReserveBytes;
 
+    private static SharedProjectionEpochState DeferHead(SharedProjectionEpochState state, string sourceStream, long position)
+    {
+        if (position <= 0 || state.DeferredHeadOverflow || state.DeferredHeads?.GetValueOrDefault(sourceStream) >= position)
+            return state;
+        var heads = new Dictionary<string, long>(state.DeferredHeads ?? [], StringComparer.Ordinal) { [sourceStream] = position };
+        var deferred = state with { DeferredHeads = heads };
+        return IsConflictEvidenceCapacityLimited(deferred) ? state with { DeferredHeadOverflow = true } : deferred;
+    }
+
+    private static Dictionary<string, long>? WithoutDeferredHead(Dictionary<string, long> heads, string sourceStream)
+    {
+        if (heads.Count == 1) return null;
+        var remaining = new Dictionary<string, long>(heads, StringComparer.Ordinal);
+        remaining.Remove(sourceStream);
+        return remaining;
+    }
+
     private static bool HasConflictReadinessIssue(SharedProjectionEpochState state)
-        => state.Journal.Any(item => item.Failure is not null)
+        => state.DeferredHeadOverflow || state.DeferredHeads is { Count: > 0 }
+            || state.Journal.Any(item => item.Failure is not null)
             || state.ParkingEvidenceOverflow is not null || state.ParkingEvidence.Any(item => item.ResolvedByOperationId is null)
             || state.DeliveryConflictOverflow is not null || IsConflictEvidenceCapacityLimited(state)
             || state.DeliveryConflicts.Any(conflict => !conflict.IsResolved);
@@ -3694,6 +3812,8 @@ public sealed partial class SharedProjectionEpochCoordinator
             || state.CopyOnWriteAnchorGeneration > state.ActiveGeneration
             || state.CaptureHighWatermarks is null || state.ConsumerCheckpoints is null
             || state.RequiredWriters is null || state.RegisteredWriters is null
+            || state.DeferredHeads?.Any(head => head.Value <= 0 || string.IsNullOrWhiteSpace(head.Key)
+                || Encoding.UTF8.GetByteCount(head.Key) > ReadModelBatchScope.MaxComponentByteLength) == true
             || state.Journal is null || state.StageKeys is null || state.DeliveryConflicts is null
             || state.ParkingEvidence is null || state.ParkingEvidence.Length > MaxJournalEntries
             || state.ParkingEvidence.Any(item => !IsValidParking(state, item))

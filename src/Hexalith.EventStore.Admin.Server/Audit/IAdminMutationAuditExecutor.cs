@@ -23,7 +23,7 @@ internal interface IAdminMutationAuditExecutor {
     Task<IActionResult> ExecuteAsync(
         HttpContext httpContext,
         AdminMutationAuditContext mutationContext,
-        Func<string, CancellationToken, Task<AdminMutationExecutionOutcome>> executeMutationAsync,
+        Func<string, AdminAuditRecord?, CancellationToken, Task<AdminMutationExecutionOutcome>> executeMutationAsync,
         Func<AdminAuditRecord, CancellationToken, Task<IActionResult>>? mapConvergedResultAsync = null,
         CancellationToken ct = default);
 }

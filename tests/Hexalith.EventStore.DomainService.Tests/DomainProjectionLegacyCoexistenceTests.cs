@@ -11,6 +11,40 @@ namespace Hexalith.EventStore.DomainService.Tests;
 
 public sealed class DomainProjectionLegacyCoexistenceTests
 {
+    /// <summary>Checks the opt-ins required for a shared writer to coexist with a legacy response handler.</summary>
+    [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, false, false)]
+    public void SharedCoexistenceRequiresAnActiveVerifiedOwnerWithReconciliation(
+        bool enabled, bool verified, bool reconciles, bool expected)
+    {
+        var legacy = Substitute.For<IDomainProjectionHandler>();
+        legacy.Domain.Returns("widget");
+        var owner = reconciles
+            ? Substitute.For<IAsyncDomainSharedProjectionEpochHandler, IAsyncDomainProjectionReconciliationHandler>()
+            : Substitute.For<IAsyncDomainSharedProjectionEpochHandler>();
+        owner.Domain.Returns("widget");
+        owner.ProjectionType.Returns("detail");
+        owner.EpochEnabled.Returns(enabled);
+        owner.RequireVerifiedDispatch.Returns(verified);
+        var registration = new DomainProjectionOwnerProofRegistration("widget", "detail",
+            new(1, 1, 1, "shared-epoch-v1", "projection-owner-proof/v1", "source-sequence-position/v1", "shared-applied/v1"),
+            new("store", "detail"))
+        {
+            LegacyCoexistence = new(owner.GetType(), legacy.GetType()),
+        };
+        using var provider = new ServiceCollection().AddSingleton(legacy)
+            .AddSingleton<IAsyncDomainProjectionHandler>(owner).BuildServiceProvider();
+        DomainProjectionOwnerProof.SupportsEnrollment(provider, registration).ShouldBe(expected);
+        DomainProjectionOwnerProof.SupportsEnrollment(provider, registration with { LegacyCoexistence = null }).ShouldBeFalse();
+        DomainProjectionOwnerProof.SupportsEnrollment(provider, registration with
+        {
+            Capability = registration.Capability with { AppliedReceiptRecovery = null },
+        }).ShouldBeFalse();
+    }
+
     [Theory]
     [InlineData("exact", true)]
     [InlineData("exact-with-sibling", true)]

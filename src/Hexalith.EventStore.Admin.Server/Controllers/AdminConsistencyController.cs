@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Consistency;
@@ -104,13 +106,17 @@ public class AdminConsistencyController(
         try {
             ArgumentNullException.ThrowIfNull(request);
             IReadOnlyList<ConsistencyCheckType> checkTypes = request.CheckTypes ?? [];
+            if (checkTypes.Count == 0 || checkTypes.Any(static type => !Enum.IsDefined(type))) {
+                return new AdminAuditDeniedBadRequestResult(nameof(AdminConsistencyController), nameof(TriggerCheck), request.TenantId);
+            }
+
             AdminMutationAuditContext auditContext = new(
                 AdminMutationAuditCatalog.ConsistencyCheckTrigger,
                 AdminAuditScopeKind.Tenant,
                 request.TenantId,
                 AdminAuditSanitizer.BuildTargetIdentity("consistency-check", request.Domain ?? "all"),
                 SafeOnCrashResume: false,
-                RequestParameterDiscriminator: string.Join(',', checkTypes.OrderBy(static t => t)));
+                RequestParameterDiscriminator: JsonSerializer.Serialize(new { request.Domain, CheckTypes = checkTypes.OrderBy(static t => t) }));
 
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,

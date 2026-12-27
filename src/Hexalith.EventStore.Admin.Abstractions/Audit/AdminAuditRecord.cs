@@ -176,23 +176,35 @@ public sealed record AdminAuditRecord(
             return false;
         }
 
-        if (History[^1].ToState != State) {
+        if (History[^1]?.ToState != State) {
             rejectionReason = "Latest history transition must match the current audit state.";
             return false;
         }
 
+        AdminAuditState? previous = null;
+        DateTimeOffset previousTime = RequestedAtUtc;
         foreach (AdminAuditTransition entry in History) {
-            if (!Enum.IsDefined(entry.ToState)
+            if (entry is null || entry.FromState != previous || entry.OccurredAtUtc < previousTime || entry.OccurredAtUtc > UpdatedAtUtc
+                || (previous is null && entry.ToState is not (AdminAuditState.Accepted or AdminAuditState.Denied))
+                || (previous.HasValue && !AdminAuditStateTransitions.IsAllowed(previous.Value, entry.ToState)
+                    && !(previous.Value == entry.ToState && AdminAuditStateTransitions.IsUnresolved(entry.ToState)))
+                || !Enum.IsDefined(entry.ToState)
                 || (entry.FromState.HasValue && !Enum.IsDefined(entry.FromState.Value))
                 || !IsSafeRequired(entry.ReasonCode, MaxIdentifierLength)
                 || (entry.EvidenceReference is not null && !IsSafeRequired(entry.EvidenceReference, MaxSafeTextLength))) {
                 rejectionReason = "History contains an invalid or unsafe transition.";
                 return false;
             }
+
+            previous = entry.ToState;
+            previousTime = entry.OccurredAtUtc;
         }
 
         if (CachedOutcome is not null) {
-            if (!IsSafeRequired(CachedOutcome.OperationId, MaxIdentifierLength)
+            if ((CachedOutcome.State is not null && !string.Equals(CachedOutcome.State, State.ToString(), StringComparison.OrdinalIgnoreCase))
+                || (CachedOutcome.Success && State is not (AdminAuditState.Pending or AdminAuditState.Succeeded))
+                || (State == AdminAuditState.Succeeded && !CachedOutcome.Success)
+                || !IsSafeRequired(CachedOutcome.OperationId, MaxIdentifierLength)
                 || (CachedOutcome.State is not null && !IsSafeRequired(CachedOutcome.State, MaxIdentifierLength))
                 || (CachedOutcome.ErrorCode is not null && !IsSafeRequired(CachedOutcome.ErrorCode, MaxIdentifierLength))
                 || (CachedOutcome.SafeMessage is not null && !IsSafeRequired(CachedOutcome.SafeMessage, MaxSafeTextLength))) {

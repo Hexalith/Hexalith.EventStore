@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Compare all release public surfaces and APIs with the signed public v6.0.0 baseline.
+"""Compare all release public surfaces and APIs with the signed public v8.0.0 baseline.
 
 Runs the full 3-stage G-COMPAT release gate:
 1. Manifest-governed non-assembly public-surface compatibility, SemVer/deprecation/
    breaking-change proposal policy, and AC4 Dapr/Platform classification guard
    (``tools/public_surface_compatibility.py``).
-2. Signed ``v6.0.0`` (``net11.0``; generator stays ``netstandard2.0``) assembly
+2. Signed ``v8.0.0`` (``net11.0``; generator stays ``netstandard2.0``) assembly
    ``ApiCompat`` plus real ``CP0002``/``CP0017`` controls.
 3. Isolated 14-package zero-project-reference consumer compile/run/tool probes
    (``scripts/validate-consumer-package-references.py``).
@@ -36,6 +36,7 @@ from public_surface_compatibility import (
     PROPOSAL_REGISTRY_RELATIVE_PATH,
     evaluate_compatibility,
     find_approved_proposals_for_surfaces,
+    require_supported_version,
 )
 from release_package_contract import load_release_manifest
 
@@ -506,6 +507,7 @@ def main() -> int:
 
 def verify(args: argparse.Namespace, work: Path) -> int:
     """Keep every diagnostic in the release workflow's retained evidence tree."""
+    require_supported_version(args.version)
     root, directory = args.repository_root.resolve(), args.package_directory.resolve()
     source = verify_source(root, args.candidate_commit)
     manifest = load_release_manifest(root / "tools/release-packages.json", root)
@@ -539,7 +541,7 @@ def verify(args: argparse.Namespace, work: Path) -> int:
     cache = Path(os.environ.get("NUGET_PACKAGES", str(Path.home() / ".nuget/packages")))
     receipt = {"baselineVersion": BASELINE_VERSION, "baselineSource": BASELINE_COMMIT, "candidateVersion": args.version,
                "candidateSource": source, "apiCompatVersion": APICOMPAT_VERSION,
-               "scope": "Full G-COMPAT release gate: signed v6.0.0 net11.0 ApiCompat (generator stays netstandard2.0), non-assembly NFR12 baselines, SemVer/deprecation/proposal policy, AC4 classification guard, and 14 isolated package-only consumer probes.",
+               "scope": f"Full G-COMPAT release gate: signed v{BASELINE_VERSION} net11.0 ApiCompat (generator stays netstandard2.0), non-assembly NFR12 baselines, SemVer/deprecation/proposal policy, AC4 classification guard, and 14 isolated package-only consumer probes.",
                "publicSurfaceCompatibility": None, "baseline": [], "frameworks": [], "packages": [],
                "consumerProbes": None, "status": "in-progress"}
     receipt["selectedSdk"] = run(["dotnet", "--version"], scratch, work / "selected-sdk.log").stdout.strip()
@@ -549,8 +551,8 @@ def verify(args: argparse.Namespace, work: Path) -> int:
         receipt["explicitPackageCatalog"] = {"path": str(args.package_catalog), "sha256": digest(args.package_catalog)}
     (work / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 
-    # Stage 1a: Authenticate and stage the 14 signed v6.0.0 baseline archives so both
-    # non-assembly NuGet closure comparison and ApiCompat compare against exact signed v6.0.0 bytes.
+    # Stage 1a: Authenticate and stage the 14 signed v8.0.0 baseline archives so both
+    # non-assembly NuGet closure comparison and ApiCompat compare against exact signed v8.0.0 bytes.
     baseline_dir = scratch / "baseline"
     left, right = scratch / "baseline-assemblies", scratch / "candidate-assemblies"
     for package in manifest:
@@ -598,7 +600,7 @@ def verify(args: argparse.Namespace, work: Path) -> int:
 
     registry = json.loads((root / PROPOSAL_REGISTRY_RELATIVE_PATH).read_text(encoding="utf-8"))
 
-    # Stage 2: Signed v6.0.0 ApiCompat + real CP0002/CP0017 controls.
+    # Stage 2: Signed v8.0.0 ApiCompat + real CP0002/CP0017 controls.
     tool_name = "Microsoft.DotNet.ApiCompat.Tool"
     tool_archive = scratch / "tool.nupkg"
     receipt["tool"] = official_archive(tool_name, APICOMPAT_VERSION, tool_archive,

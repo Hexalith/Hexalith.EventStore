@@ -3,9 +3,9 @@
   "story": "3.18",
   "requirement": "R19-AC4",
   "authority": "_bmad-output/initiative-eventstore/sprint-change-proposal-2026-11-09.md (P4.D)",
-  "baseline_tag": "v6.0.0",
-  "baseline_version": "6.0.0",
-  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v8.0.0",
+  "baseline_version": "8.0.0",
+  "baseline_commit": "2ecaf16cdea445be8310d0a1666528f8ddfd50a5",
   "overall_status": "blocked-unresolved",
   "downstream_blocked_stories": [
     "7.11",
@@ -68,13 +68,14 @@
         "provider-dependent-shim",
         "silent-endpoint-reinterpretation"
       ],
-      "v6_baseline_snapshot": {
+      "baseline_snapshot": {
         "signature": "public static async Task<(AggregateMetadata Metadata, EventEnvelope[] Events)> ReadStoredStreamAsync(TestEnvironmentDescriptor descriptor, string resourceId, string moduleId, AggregateIdentity identity, CancellationToken cancellationToken)",
         "endpoint_name": "tcp",
         "uses_stackexchange_redis": true,
         "uses_stackexchange_redis_package": true,
         "scans_actor_keys": true
-      }
+      },
+      "baseline_approval_id": null
     },
     "ac4-descriptor-bindings": {
       "surface_id": "ac4-descriptor-bindings",
@@ -155,7 +156,7 @@
         "provider-dependent-shim",
         "silent-endpoint-reinterpretation"
       ],
-      "v6_baseline_snapshot": {
+      "baseline_snapshot": {
         "descriptor_schema": "hexalith.test-environment.v1",
         "policy_id": "hexalith.platform.candidate-and-attachment-policy.v1",
         "endpoint_credentials_schema": "hexalith.test-endpoint-credentials.v1",
@@ -238,7 +239,8 @@
             }
           ]
         }
-      }
+      },
+      "baseline_approval_id": null
     },
     "ac4-admin-actor-lookup": {
       "surface_id": "ac4-admin-actor-lookup",
@@ -299,13 +301,13 @@
         "provider-dependent-shim",
         "silent-endpoint-reinterpretation"
       ],
-      "v6_baseline_snapshot": {
+      "baseline_snapshot": {
         "default_lookup_source": "DaprStateStoreActorKeys",
         "emitted_lookup_sources": [
           "DaprStateStoreActorKeys",
           "RemoteOwnerSidecarActorStateApi"
         ],
-        "has_private_actor_key_fallback": true,
+        "has_private_actor_key_fallback": false,
         "lookup_status_enum": [
           {
             "name": "Available",
@@ -418,7 +420,8 @@
             }
           ]
         }
-      }
+      },
+      "baseline_approval_id": "BCP-2026-0506"
     }
   }
 }

@@ -180,7 +180,7 @@ public sealed class TechnicalHttpCatalogReceiverTests
         }
         if (scenario == "schema-changed") fixture.App.Services.GetRequiredService<IOptions<JsonOptions>>().Value.JsonSerializerOptions.PropertyNamingPolicy = null;
         using HttpResponseMessage response = scenario is "admin-post" or "admin-role-denied"
-            ? await fixture.Client.PostAsJsonAsync("/api/v1/admin/tenants/tenant-a/users", new { userId = "new-user", role = "Reader" }, TestContext.Current.CancellationToken)
+            ? await fixture.Client.PostAsJsonAsync("/api/v1/admin/tenants/tenant-a/users", new { userId = "new-user", role = "TenantReader" }, TestContext.Current.CancellationToken)
             : scenario == "unmarked" ? await fixture.Client.PostAsJsonAsync("/api/v1/admin/unmarked", new { }, TestContext.Current.CancellationToken)
             : scenario == "wrong-verb" ? await fixture.Client.PatchAsJsonAsync("/api/v1/admin/storage/snapshot-policy", new { }, TestContext.Current.CancellationToken)
             : scenario == "health" ? await fixture.Client.GetAsync("/health", TestContext.Current.CancellationToken)

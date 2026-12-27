@@ -1,7 +1,8 @@
 namespace Hexalith.EventStore.DomainService;
 
 /// <summary>
-/// Declares one full-replay owner alongside one response-only legacy handler and explicitly declared named siblings. The owner must verify
+/// Declares one full-replay or verified shared-epoch owner alongside one response-only legacy handler
+/// and explicitly declared named siblings. The owner must verify
 /// that the legacy handler never writes its persisted selection or generation. This local source
 /// declaration does not certify installation-wide writer coverage or enroll a source guard.
 /// </summary>

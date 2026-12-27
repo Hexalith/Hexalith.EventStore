@@ -65,6 +65,39 @@ public sealed partial class SharedProjectionEpochCoordinator
         return SeedCapturedOwnerSequenceCoreAsync(scope, operationId, sourceStream, lastSequenceNumber, null, reference, cancellationToken);
     }
 
+    /// <summary>Identifies the position token written at handoff. The token alone proves no events.</summary>
+    internal static bool HasCapturedPositionToken(SharedProjectionCheckpoint checkpoint)
+        => (checkpoint.CapturedIdentityReference is not null || checkpoint.CapturedEventDigests is not null)
+            && checkpoint.Token.AsSpan().SequenceEqual(CapturedPositionToken(checkpoint.Position));
+
+    private static byte[] CapturedPositionToken(long position) => JsonSerializer.SerializeToUtf8Bytes(position);
+
+    /// <summary>Checks that a seeded owner still belongs to the selected generation under the dispatch lease.</summary>
+    internal async Task<bool> IsCapturedOwnerSelectedAsync(SharedProjectionScope scope, SharedProjectionLease lease,
+        string sourceStream, SharedProjectionCheckpoint checkpoint, CancellationToken token)
+    {
+        var state = await RequireStateAsync(scope, token).ConfigureAwait(false);
+        ValidateBoundary(state, scope);
+        if (state.Epoch != lease.Epoch || state.OwnerSequenceHandoffPending
+            || state.Phase is not (SharedProjectionEpochPhase.Open or SharedProjectionEpochPhase.CatchingUp))
+            return false;
+
+        // A replacement may discard or erase an owner without deleting its checkpoint.
+        var reference = checkpoint.CapturedIdentityReference;
+        long? marker = await GetCapturedMarkerAsync(scope, state, sourceStream, token).ConfigureAwait(false);
+        if (marker is not null)
+            return state.ActiveGeneration == state.Epoch && marker == checkpoint.Position
+                && (reference is null || reference.Epoch == state.ActiveGeneration);
+
+        // Abort clears the inventory but retains the prior generation. Copy-on-write
+        // also retains owners back to its anchor. Inline evidence has no epoch binding.
+        if (reference is not null)
+            return reference.Epoch >= (state.CopyOnWriteAnchorGeneration ?? state.ActiveGeneration)
+                && reference.Epoch <= state.ActiveGeneration
+                && (reference.Epoch < state.ActiveGeneration || state.ActiveGeneration < state.Epoch);
+        return scope.CopyOnWrite && state.CopyOnWriteAnchorGeneration == 0 && state.ActiveGeneration > 0;
+    }
+
     private async Task SeedCapturedOwnerSequenceCoreAsync(SharedProjectionScope scope, string operationId,
         string sourceStream, long lastSequenceNumber, byte[]? inline,
         SharedProjectionCapturedIdentityReference? reference, CancellationToken token)
@@ -139,7 +172,7 @@ public sealed partial class SharedProjectionEpochCoordinator
             }
             if (reference is not null && !state.OwnerSequenceHandoffPending && existing?.OwnerSequenceNumber != lastSequenceNumber)
                 throw new InvalidOperationException("The selected generation is not holding its checkpoint handoff fence.");
-            var checkpoint = new SharedProjectionCheckpoint(captured, JsonSerializer.SerializeToUtf8Bytes(captured),
+            var checkpoint = new SharedProjectionCheckpoint(captured, CapturedPositionToken(captured),
                 lastSequenceNumber, inline?.ToArray()) { CapturedIdentityReference = reference };
             string identity = "identity-seed:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                 scope.ComputeHash() + ":" + operationId + ":" + sourceStream + ":" + epoch.ETag + ":" + entry.ETag + ":"

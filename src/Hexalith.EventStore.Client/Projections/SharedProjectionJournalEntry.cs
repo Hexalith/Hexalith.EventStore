@@ -14,4 +14,8 @@ internal sealed record SharedProjectionJournalEntry(
     bool PayloadReady = true,
     SharedProjectionChunkReference? PreparedChunks = null,
     bool PreparedReady = true,
-    long OwnerSequenceNumber = 0);
+    long OwnerSequenceNumber = 0)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ObservedAt { get; init; }
+}

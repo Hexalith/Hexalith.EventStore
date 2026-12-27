@@ -29,6 +29,7 @@ SOURCE_MAPPING_IMPORTS = frozenset(key.casefold() for key in {
     "CustomBeforeDirectoryBuildTargets",
 })
 
+from public_surface_compatibility import require_supported_version  # noqa: E402
 from release_package_contract import (  # noqa: E402
     TOOL_PACKAGE_IDS,
     PackageMetadata,
@@ -904,6 +905,7 @@ def assert_assets_use_packages(project_path: pathlib.Path, package_id: str, vers
         pkg_name, sep, pkg_version = name.partition("/")
         if not sep or not _is_eventstore_package_id(pkg_name):
             continue
+        require_supported_version(pkg_version)
         rel_path = value.get("path")
         if not isinstance(rel_path, str) or not rel_path:
             rel_path = f"{pkg_name.lower()}/{pkg_version.lower()}"
@@ -1083,6 +1085,7 @@ def main() -> int:
     package_dir = pathlib.Path(args.package_directory)
     package_path = package_dir if package_dir.is_absolute() else ROOT / package_dir
     packages, version = validate_package_directory(package_path)
+    require_supported_version(version)
     selected = set(args.package)
     unknown = sorted(selected - {package.package_id for package in packages})
     if unknown:

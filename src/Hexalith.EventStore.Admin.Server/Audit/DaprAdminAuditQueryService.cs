@@ -120,6 +120,14 @@ internal sealed class DaprAdminAuditQueryService : IAdminAuditQueryService {
         ArgumentException.ThrowIfNullOrWhiteSpace(auditId);
         string? canonicalTenant = ValidateOptionalTenant(tenantId);
 
+        // A caller-supplied ID alone cannot authorize a read from the shared record namespace.
+        if (canonicalTenant is not null) {
+            var entries = await _store.GetIndexEntriesAsync(canonicalTenant, ct).ConfigureAwait(false);
+            if (!entries.Any(entry => entry.TenantId == canonicalTenant && entry.AuditId == auditId)) {
+                return null;
+            }
+        }
+
         (AdminAuditRecord Record, string ETag)? loaded = await _store.GetRecordAsync(auditId, ct).ConfigureAwait(false);
         if (loaded is null) {
             return null;

@@ -109,7 +109,7 @@ public static class DomainProjectionDispatcher {
             throw new ProjectionDispatchValidationException(ProjectionDispatchReasonCodes.UnsupportedRoute);
         }
 
-        return await DispatchCoreAsync(serviceProvider, dispatchRequest, options, cancellationToken)
+        return await DispatchCoreAsync(serviceProvider, dispatchRequest, options, cancellationToken, catalogRegistry: catalogRegistry)
             .ConfigureAwait(false);
     }
 
@@ -175,6 +175,28 @@ public static class DomainProjectionDispatcher {
                     DomainProjectionHandlerResult result = await reconciliationHandler
                         .ReconcileAsync(effectiveRequest, dispatchRequest.DispatchId, cancellationToken)
                         .ConfigureAwait(false);
+                    // A reconciler can establish an idle checkpoint, but only the coordinator can
+                    // distinguish a captured position from this named delivery's applied receipt.
+                    if (result.Status is ProjectionDispatchStatus.Completed or ProjectionDispatchStatus.AlreadyCompleted
+                        && handler is IAsyncDomainSharedProjectionEpochHandler { EpochEnabled: true, RequireVerifiedDispatch: true } shared
+                        && RequiresAppliedProof(serviceProvider, handler, dispatchRequest.CatalogFingerprint,
+                            DomainProjectionOwnerProof.UsesGuardedCatalog(serviceProvider, dispatchRequest, identityOptions)))
+                    {
+                        if (effectiveRequest.VerifiedNativeSourceProof is not { } native || effectiveRequest.Events.Length == 0)
+                            result = DomainProjectionHandlerResult.Retryable(ProjectionDispatchReasonCodes.DeliveryRebuildRequired);
+                        else if (native.HeadMessageId != dispatchRequest.DispatchId)
+                            result = DomainProjectionHandlerResult.Failed(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+                        else
+                        {
+                            var head = CreateSharedDelivery(shared, effectiveRequest, effectiveRequest.Events[^1],
+                                dispatchRequest.DispatchId, dispatchRequest.CatalogFingerprint, native);
+                            var proof = await serviceProvider.GetRequiredService<SharedProjectionEpochCoordinator>()
+                                .ReadAppliedDeliveryProofAsync(shared.CreateScope(effectiveRequest.TenantId), head, cancellationToken)
+                                .ConfigureAwait(false);
+                            if (!proof.IsApplied)
+                                result = DomainProjectionHandlerResult.Retryable(proof.ReasonCode ?? ProjectionDispatchReasonCodes.DeliveryReconciliationRequired);
+                        }
+                    }
                     outcome = NormalizeOutcome(handler.ProjectionType, result, options);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
@@ -799,7 +821,8 @@ public static class DomainProjectionDispatcher {
         ProjectionDispatchOptions options,
         CancellationToken cancellationToken,
         IReadOnlyList<IAsyncDomainProjectionHandler>? materializedHandlers = null,
-        bool boundGuardCatalog = false) {
+        bool boundGuardCatalog = false,
+        DomainProjectionCatalogRegistry? catalogRegistry = null) {
         HashSet<string> requestedTypes = new(dispatchRequest.ProjectionTypes, StringComparer.Ordinal);
         IAsyncDomainProjectionHandler[] handlers = [.. (materializedHandlers
             ?? DomainProjectionHandlerRouteValidator.MaterializeAndValidateNamed(
@@ -833,11 +856,7 @@ public static class DomainProjectionDispatcher {
                         dispatchRequest.DispatchId,
                         dispatchRequest.CatalogFingerprint,
                         prefixes,
-                        serviceProvider.GetServices<DomainProjectionOwnerProofRegistration>().Any(registration =>
-                            registration.Domain == handler.Domain && registration.ProjectionType == handler.ProjectionType
-                            && registration.Capability.HandlerSemantics == "shared-epoch-v1" && registration.Capability.IsSupported
-                            && (boundGuardCatalog || serviceProvider.GetService<DomainProjectionCatalogRegistry>()?.AuthorizesSourceGuard(
-                                dispatchRequest.CatalogFingerprint, handler.Domain, handler.ProjectionType, registration.Capability) == true)),
+                        RequiresAppliedProof(serviceProvider, handler, dispatchRequest.CatalogFingerprint, boundGuardCatalog, catalogRegistry),
                         cancellationToken).ConfigureAwait(false)
                     : await MeasureHandler(handler)
                         .ProjectAsync(effectiveRequest, dispatchRequest.DispatchId, cancellationToken)
@@ -927,6 +946,33 @@ public static class DomainProjectionDispatcher {
         return new ProjectionDispatchResponse(ProjectionDispatchProtocol.Version, outcomes);
     }
 
+    private static bool RequiresAppliedProof(IServiceProvider serviceProvider, IAsyncDomainProjectionHandler handler,
+        string fingerprint, bool boundGuardCatalog, DomainProjectionCatalogRegistry? catalogRegistry = null)
+        => serviceProvider.GetServices<DomainProjectionOwnerProofRegistration>().Any(registration =>
+            registration.Domain == handler.Domain && registration.ProjectionType == handler.ProjectionType
+            && registration.Capability.HandlerSemantics == "shared-epoch-v1" && registration.Capability.IsSupported
+            && (boundGuardCatalog || catalogRegistry?.AuthorizesSourceGuard(
+                    fingerprint, handler.Domain, handler.ProjectionType, registration.Capability) == true
+                || serviceProvider.GetService<DomainProjectionCatalogRegistry>()?.AuthorizesSourceGuard(
+                    fingerprint, handler.Domain, handler.ProjectionType, registration.Capability) == true));
+
+    private static SharedProjectionDelivery CreateSharedDelivery(IAsyncDomainSharedProjectionEpochHandler handler,
+        ProjectionRequest request, ProjectionEventDto item, string dispatchId, string catalogFingerprint, NativeSourceProof? nativeProof)
+    {
+        return new SharedProjectionDelivery(
+            handler.SourceStreamKey(request.TenantId, request.AggregateId),
+            item.GlobalPosition,
+            SerializeSharedEvent(request, item),
+            nativeProof is null ? JsonSerializer.SerializeToUtf8Bytes(item.GlobalPosition, SerializerOptions)
+                : JsonSerializer.SerializeToUtf8Bytes(new SharedProjectionDispatchCheckpoint(
+                    dispatchId, catalogFingerprint, nativeProof, item.SequenceNumber, item.GlobalPosition), SerializerOptions),
+            handler.ControlIndexName is { } indexName ? new SharedProjectionControlIndexIntent(indexName) : null,
+            item.SequenceNumber)
+        {
+            VerifiedHeadPosition = nativeProof is null ? 0 : request.Events[^1].GlobalPosition,
+        };
+    }
+
     private static async Task<DomainProjectionHandlerResult> DispatchFencedSharedAsync(
         IServiceProvider serviceProvider,
         IAsyncDomainSharedProjectionEpochHandler handler,
@@ -988,16 +1034,32 @@ public static class DomainProjectionDispatcher {
         int first = 0;
         SharedProjectionLease lease;
         try {
-            lease = await coordinator.RegisterWriterAsync(
-                scope,
-                handler.OrdinaryWriterId,
-                cancellationToken).ConfigureAwait(false);
+            var admitted = nativeProof is null
+                ? await coordinator.RegisterWriterAsync(scope, handler.OrdinaryWriterId, cancellationToken).ConfigureAwait(false)
+                : await coordinator.RegisterVerifiedWriterAsync(scope, handler.OrdinaryWriterId,
+                    handler.SourceStreamKey(request.TenantId, request.AggregateId), request.Events[^1].GlobalPosition,
+                    cancellationToken).ConfigureAwait(false);
+            if (admitted is null)
+                return DomainProjectionHandlerResult.Retryable(ProjectionDispatchReasonCodes.PartialRetry);
+            lease = admitted;
             if (nativeProof is not null)
             {
-                var previous = await coordinator.GetCheckpointAsync(scope,
-                    handler.SourceStreamKey(request.TenantId, request.AggregateId), cancellationToken).ConfigureAwait(false);
-                if (previous is { Token.Length: > 0, OwnerSequenceNumber: > 0 }
-                    && previous.OwnerSequenceNumber <= nativeProof.HeadSequence)
+                string sourceStream = handler.SourceStreamKey(request.TenantId, request.AggregateId);
+                var previous = await coordinator.GetCheckpointAsync(scope, sourceStream, cancellationToken).ConfigureAwait(false);
+                if (previous is { OwnerSequenceNumber: > 0 } && previous.OwnerSequenceNumber <= nativeProof.HeadSequence
+                    && SharedProjectionEpochCoordinator.HasCapturedPositionToken(previous))
+                {
+                    // A partitioned rebuild has no named dispatch. Authenticate its complete captured
+                    // prefix before skipping it. An exact retry still needs the coordinator's proof.
+                    if (!await MatchesCapturedPrefixAsync(coordinator, scope, sourceStream, previous, request, cancellationToken)
+                        .ConfigureAwait(false))
+                        return DomainProjectionHandlerResult.Failed(ProjectionDispatchReasonCodes.DeliveryIdentityConflict);
+                    if (!await coordinator.IsCapturedOwnerSelectedAsync(scope, lease, sourceStream, previous, cancellationToken)
+                        .ConfigureAwait(false))
+                        return DomainProjectionHandlerResult.Retryable(ProjectionDispatchReasonCodes.DeliveryRebuildRequired);
+                    first = Math.Min((int)previous.OwnerSequenceNumber, request.Events.Length - 1);
+                }
+                else if (previous is { OwnerSequenceNumber: > 0 } && previous.OwnerSequenceNumber <= nativeProof.HeadSequence)
                 {
                     // A larger complete prefix has a different dispatch identity. Never rebind
                     // already journaled events to it. Verify the prior native cut before resuming.
@@ -1026,9 +1088,6 @@ public static class DomainProjectionDispatcher {
             && IsReadModelStoreUnavailable(exception)) {
             return DomainProjectionHandlerResult.Retryable(ProjectionDispatchReasonCodes.DeliveryStateUnavailable);
         }
-        SharedProjectionControlIndexIntent? controlIndexIntent = handler.ControlIndexName is { } indexName
-            ? new SharedProjectionControlIndexIntent(indexName)
-            : null;
         bool accepted = false;
         bool retry = false;
         bool ownerGap = false;
@@ -1037,20 +1096,9 @@ public static class DomainProjectionDispatcher {
         for (int index = first; index < request.Events.Length; index++) {
             cancellationToken.ThrowIfCancellationRequested();
             ProjectionEventDto item = request.Events[index];
-            var singleEventRequest = new ProjectionRequest(
-                request.TenantId,
-                request.Domain,
-                request.AggregateId,
-                [item]);
-            var delivery = new SharedProjectionDelivery(
-                handler.SourceStreamKey(request.TenantId, request.AggregateId),
-                item.GlobalPosition,
-                JsonSerializer.SerializeToUtf8Bytes(singleEventRequest, SerializerOptions),
-                nativeProof is null ? JsonSerializer.SerializeToUtf8Bytes(item.GlobalPosition, SerializerOptions)
-                    : JsonSerializer.SerializeToUtf8Bytes(new SharedProjectionDispatchCheckpoint(
-                        dispatchId, catalogFingerprint, nativeProof, item.SequenceNumber, item.GlobalPosition), SerializerOptions),
-                controlIndexIntent,
-                item.SequenceNumber);
+            var delivery = CreateSharedDelivery(handler, request, item, dispatchId, catalogFingerprint, nativeProof);
+            if (nativeProof is not null && serviceProvider.GetService<TimeProvider>() is { } clock)
+                delivery = delivery with { ObservedAt = clock.GetUtcNow() };
             deliveries.Add(delivery);
             SharedProjectionJournalResult journaled;
             try {
@@ -1124,6 +1172,40 @@ public static class DomainProjectionDispatcher {
             : accepted
                 ? DomainProjectionHandlerResult.Completed()
                 : DomainProjectionHandlerResult.AlreadyCompleted();
+    }
+
+    private static byte[] SerializeSharedEvent(ProjectionRequest request, ProjectionEventDto item)
+        => JsonSerializer.SerializeToUtf8Bytes(new ProjectionRequest(request.TenantId, request.Domain, request.AggregateId, [item]),
+            SerializerOptions);
+
+    private static async Task<bool> MatchesCapturedPrefixAsync(SharedProjectionEpochCoordinator coordinator,
+        SharedProjectionScope scope, string sourceStream, SharedProjectionCheckpoint checkpoint,
+        ProjectionRequest request, CancellationToken cancellationToken)
+    {
+        int count = checked((int)checkpoint.OwnerSequenceNumber);
+        var reference = checkpoint.CapturedIdentityReference;
+        if (request.Events[count - 1].GlobalPosition != checkpoint.Position
+            || (reference is null ? checkpoint.CapturedEventDigests?.LongLength != count * 32L
+                : reference.Count != count || reference.LastPosition != checkpoint.Position))
+            return false;
+
+        // Read each sealed leaf once. Legacy inline manifests carry the same ordered digests.
+        for (int first = 0; first < count;)
+        {
+            var page = reference is null ? null : await coordinator.CapturedIdentities
+                .ReadPageAsync(scope, reference, first + 1L, cancellationToken).ConfigureAwait(false);
+            if (page is not null && page.FirstSequence != first + 1L) return false;
+            byte[] digests = page?.Digests ?? checkpoint.CapturedEventDigests!;
+            for (int offset = 0; offset < digests.Length; offset += 32)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ProjectionEventDto item = request.Events[first++];
+                byte[] digest = SharedProjectionCapturedEventIdentity.Compute(sourceStream, item.GlobalPosition,
+                    item.SequenceNumber, SerializeSharedEvent(request, item));
+                if (!digest.AsSpan().SequenceEqual(digests.AsSpan(offset, 32))) return false;
+            }
+        }
+        return true;
     }
 
     private static bool IsReadModelStoreUnavailable(Exception exception)

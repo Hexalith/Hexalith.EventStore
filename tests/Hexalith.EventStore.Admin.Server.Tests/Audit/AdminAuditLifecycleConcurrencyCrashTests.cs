@@ -21,6 +21,7 @@ using Hexalith.EventStore.Admin.Server.Tests.IntegrationTests;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Security;
+using Hexalith.EventStore.Contracts.Streams;
 
 using Microsoft.Extensions.Time.Testing;
 
@@ -269,7 +270,7 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
 
     [Fact]
     public async Task MultiHostConcurrentRace_ExecutesOnce_PreservesImmutableIdentity_AndRejectsTerminalOverwrite() {
-        using var host = new AdminTestHost();
+        using var host = new AdminTestHost(new FakeTimeProvider(), opts => opts.AuditReconciliationMinAgeSeconds = 0);
         using HttpClient clientA = host.CreateClient();
         using HttpClient clientB = host.CreateClient();
         clientA.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
@@ -300,6 +301,7 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
 
         // Second host races while first host holds execution lease.
         HttpResponseMessage resB = await clientB.SendAsync(reqB, TestContext.Current.CancellationToken);
+        _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(TestContext.Current.CancellationToken);
         releaseBusiness.SetResult();
         HttpResponseMessage resA = await taskA;
 
@@ -357,7 +359,8 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         string originalCorrelation = UniqueIdHelper.GenerateSortableUniqueStringId();
         string target = AdminAuditSanitizer.BuildTargetIdentity("admission", admissionId);
         string fingerprint = AdminAuditSanitizer.ComputeRequestFingerprint(
-            AdminMutationAuditCatalog.BackupsAdmissionSubmit, AdminAuditScopeKind.Tenant, "tenant-a", target);
+            AdminMutationAuditCatalog.BackupsAdmissionSubmit, AdminAuditScopeKind.Tenant, "tenant-a", target,
+            JsonSerializer.Serialize(payload with { OperatorActorId = string.Empty, CorrelationId = null }));
 
         AdminAuditRecord crashed = new(
             originalAuditId, admissionId, AdminMutationAuditCatalog.BackupsAdmissionSubmit, AdminAuditState.Accepted,
@@ -396,6 +399,7 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
 
         // Advance past execution lease expiration so fenced crash takeover is permitted.
         clock.Advance(TimeSpan.FromSeconds(15));
+        _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(TestContext.Current.CancellationToken);
 
         using HttpResponseMessage retryRes = await client.PostAsJsonAsync(
             "/api/v1/admin/backups/admissions",
@@ -622,6 +626,10 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         replayed.AdmissionId.ShouldBe(admissionId);
         replayed.BackupManifestId.ShouldBe("manifest-1");
         replayed.IdempotentReplay.ShouldBeTrue();
+        using var conflict = await client.PostAsJsonAsync("/api/v1/admin/backups/admissions",
+            payload with { BackupManifestId = "different-manifest" }, TestContext.Current.CancellationToken);
+        conflict.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        submitCalls.ShouldBe(1);
 
         // Decision on pre-existing DeferredValidation must NOT be prematurely marked Failed by evidence resolver.
         const string decisionAdmissionId = "adm:2026:2";
@@ -742,16 +750,16 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
 
         // 2. Tenant user add: same X-Idempotency-Key, same role, DIFFERENT UserId -> 409 Conflict!
         _ = host.GetService<ITenantCommandService>()
-            .AddUserToTenantAsync("tenant-a", Arg.Any<string>(), "TenantOperator", Arg.Any<CancellationToken>())
+            .AddUserToTenantAsync("tenant-a", Arg.Any<string>(), "TenantReader", Arg.Any<CancellationToken>())
             .Returns(new AdminOperationResult(true, "op-user", "Queued", null));
-        using HttpRequestMessage u1 = new(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/users") { Content = JsonContent.Create(new AddTenantUserRequest("alice", "TenantOperator")) };
+        using HttpRequestMessage u1 = new(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/users") { Content = JsonContent.Create(new AddTenantUserRequest("alice", "TenantReader")) };
         u1.Headers.Add(AdminAuditHeaders.IdempotencyKey, "key-user-1");
         (await client.SendAsync(u1, TestContext.Current.CancellationToken)).StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        using HttpRequestMessage u2 = new(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/users") { Content = JsonContent.Create(new AddTenantUserRequest("bob", "TenantOperator")) };
+        using HttpRequestMessage u2 = new(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/users") { Content = JsonContent.Create(new AddTenantUserRequest("bob", "TenantReader")) };
         u2.Headers.Add(AdminAuditHeaders.IdempotencyKey, "key-user-1");
         (await client.SendAsync(u2, TestContext.Current.CancellationToken)).StatusCode.ShouldBe(HttpStatusCode.Conflict);
         _ = await host.GetService<ITenantCommandService>().Received(1)
-            .AddUserToTenantAsync("tenant-a", Arg.Any<string>(), "TenantOperator", Arg.Any<CancellationToken>());
+            .AddUserToTenantAsync("tenant-a", Arg.Any<string>(), "TenantReader", Arg.Any<CancellationToken>());
 
         // 3. Snapshot policy set: same X-Idempotency-Key, DIFFERENT intervalEvents -> 409 Conflict!
         _ = host.GetService<IStorageCommandService>()
@@ -794,13 +802,13 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         r2.Headers.GetValues(AdminAuditHeaders.AuditState).Single().ShouldBe("succeeded");
         call.ShouldBe(2);
 
-        // 2. ProjectionReset reconciles Pending -> Succeeded when admin:projections:tenant-a shows Running after RequestedAtUtc.
+        // 2. ProjectionReset reconciles Pending -> Succeeded only with the matching rebuild checkpoint.
         _ = host.GetService<IProjectionCommandService>()
             .ResetProjectionAsync("tenant-a", "orders-view", 0, Arg.Any<CancellationToken>())
             .Returns(new AdminOperationResult(true, "op-reset", "Reset queued", null));
         using HttpResponseMessage resetRes = await client.PostAsJsonAsync(
             "/api/v1/admin/projections/tenant-a/orders-view/reset",
-            new ProjectionResetRequest(0),
+            new Models.ProjectionResetRequest(0),
             TestContext.Current.CancellationToken);
         resetRes.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         string resetAuditId = resetRes.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
@@ -817,7 +825,7 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(TestContext.Current.CancellationToken);
         (await store.GetRecordAsync(resetAuditId, TestContext.Current.CancellationToken))!.Value.Record.State.ShouldBe(AdminAuditState.Pending);
 
-        // Fresh post-request Running status advances Pending -> Succeeded.
+        // Fresh activity on the projection is not evidence that this operation finished.
         await host.AuditStateClient.SaveStateAsync(
             "statestore",
             "admin:projections:tenant-a",
@@ -826,7 +834,96 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
             metadata: null,
             cancellationToken: TestContext.Current.CancellationToken);
         _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(TestContext.Current.CancellationToken);
-        (await store.GetRecordAsync(resetAuditId, TestContext.Current.CancellationToken))!.Value.Record.State.ShouldBe(AdminAuditState.Succeeded);
+        (await store.GetRecordAsync(resetAuditId, TestContext.Current.CancellationToken))!.Value.Record.State.ShouldBe(AdminAuditState.Pending);
+        foreach (string operation in new[] { "other-operation", "op-reset" }) {
+            await host.AuditStateClient.SaveStateAsync(
+                "statestore",
+                "projection-rebuild-checkpoints:tenant-a:orders-view:orders-view:*",
+                new ProjectionRebuildCheckpoint("tenant-a", "orders-view", "orders-view", null, operation, 10,
+                    ProjectionRebuildStatus.Succeeded, clock.GetUtcNow(), null),
+                stateOptions: null,
+                metadata: null,
+                cancellationToken: TestContext.Current.CancellationToken);
+            _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(TestContext.Current.CancellationToken);
+            (await store.GetRecordAsync(resetAuditId, TestContext.Current.CancellationToken))!.Value.Record.State
+                .ShouldBe(operation == "op-reset" ? AdminAuditState.Succeeded : AdminAuditState.Pending);
+        }
+    }
+
+    [Fact]
+    public async Task SnapshotRetry_FingerprintsTheFullAggregateIdentifier() {
+        using var host = new AdminTestHost();
+        using HttpClient client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        client.DefaultRequestHeaders.Add(AdminAuditHeaders.IdempotencyKey, "snapshot-full-key");
+        _ = host.GetService<IStorageCommandService>()
+            .CreateSnapshotAsync("tenant-a", "orders", Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(true, "snapshot-job-1", "Queued", null));
+        string prefix = new('a', 128);
+        foreach (string suffix in new[] { "a", "b" }) {
+            using HttpResponseMessage response = await client.PostAsync(
+                $"/api/v1/admin/storage/tenant-a/orders/{prefix}{suffix}/snapshot", null, TestContext.Current.CancellationToken);
+            if (suffix == "a") {
+                response.IsSuccessStatusCode.ShouldBeTrue();
+            }
+            else {
+                response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ConsistencyRetry_DistinguishesUnrestrictedDomainFromLiteralAll() {
+        using var host = new AdminTestHost();
+        using HttpClient client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        client.DefaultRequestHeaders.Add(AdminAuditHeaders.IdempotencyKey, "check-all-key");
+        _ = host.GetService<IConsistencyCommandService>()
+            .TriggerCheckAsync("tenant-a", Arg.Any<string?>(), Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(true, "check-1", "Queued", null));
+        foreach (string? domain in new string?[] { null, "all" }) {
+            using HttpResponseMessage response = await client.PostAsJsonAsync("/api/v1/admin/consistency/checks",
+                new ConsistencyCheckRequest("tenant-a", domain, [ConsistencyCheckType.SequenceContinuity]), TestContext.Current.CancellationToken);
+            response.StatusCode.ShouldBe(domain is null ? HttpStatusCode.Accepted : HttpStatusCode.Conflict);
+        }
+    }
+
+    [Fact]
+    public async Task MismatchedFenceCannotServeOrAdmitARequest() {
+        using var host = new AdminTestHost();
+        IAdminAuditStore store = host.GetService<IAdminAuditStore>();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string id = await SeedOpenAuditAsync(store, AdminMutationAuditCatalog.ProjectionsPause, AdminAuditScopeKind.Tenant,
+            "tenant-a", "projection:orders-view", "projection:orders-view", AdminAuditState.Accepted, DateTimeOffset.UtcNow);
+        AdminAuditRecord record = (await store.GetRecordAsync(id, ct))!.Value.Record;
+        var link = new AdminAuditOperationLink(id, record.OperationId, record.Action, record.ScopeKind, record.TenantId,
+            "mismatched", record.RequestedAtUtc);
+        await host.AuditStateClient.SaveStateAsync("statestore", AdminAuditKeys.Operation(record.ScopeKind, record.TenantId, record.OperationId),
+            link, stateOptions: null, metadata: null, cancellationToken: ct);
+        _ = await Should.ThrowAsync<AdminAuditStoreCorruptException>(() =>
+            store.GetByOperationAsync(record.ScopeKind, record.TenantId, record.OperationId, ct));
+        _ = await Should.ThrowAsync<AdminAuditStoreCorruptException>(() =>
+            store.TryAdmitAsync(record with { AuditId = UniqueIdHelper.GenerateSortableUniqueStringId() }, ct));
+    }
+
+    [Fact]
+    public async Task CapacityCannotEvictEvidenceStillWithinRetention() {
+        using var host = new AdminTestHost();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var entries = Enumerable.Range(0, 2000).Select(i => new AdminAuditIndexEntry(
+            $"audit-{i}", $"op-{i}", AdminMutationAuditCatalog.ProjectionsPause, AdminAuditState.Succeeded,
+            "tenant-a", now.AddSeconds(-i - 1), now.AddDays(30))).ToArray();
+        await host.AuditStateClient.SaveStateAsync("statestore", AdminAuditKeys.GlobalIndex,
+            new AdminAuditIndexDocument(1, entries), stateOptions: null, metadata: null, cancellationToken: ct);
+        IAdminAuditStore store = host.GetService<IAdminAuditStore>();
+        _ = await Should.ThrowAsync<AdminAuditStoreUnavailableException>(() => SeedOpenAuditAsync(store,
+            AdminMutationAuditCatalog.ProjectionsPause, AdminAuditScopeKind.Tenant, "tenant-a",
+            "projection:orders-view", "projection:orders-view", AdminAuditState.Accepted, now));
+        var index = await host.AuditStateClient.GetStateAsync<AdminAuditIndexDocument>(
+            "statestore", AdminAuditKeys.GlobalIndex, consistencyMode: null, metadata: null, cancellationToken: ct);
+        index.Entries.ShouldBe(entries);
+        (await store.GetOpenAuditIdsAsync(ct)).ShouldBeEmpty();
     }
 
     [Fact]

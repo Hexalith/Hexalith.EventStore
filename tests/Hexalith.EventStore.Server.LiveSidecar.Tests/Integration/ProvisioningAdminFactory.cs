@@ -15,6 +15,13 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 internal sealed class ProvisioningAdminFactory(DaprClient state, Dictionary<string, string?> settings)
     : WebApplicationFactory<admin::Program>
 {
+    /// <summary>Gets the number of commands sent by this host.</summary>
+    internal int Dispatches => _receivers.Sum(receiver => receiver.Attempts);
+
+    internal bool LoseResponse { get; init; }
+
+    private readonly System.Collections.Concurrent.ConcurrentBag<ProvisioningReceiver> _receivers = [];
+
     /// <inheritdoc/>
     protected override IHost CreateHost(IHostBuilder builder)
     {
@@ -33,7 +40,12 @@ internal sealed class ProvisioningAdminFactory(DaprClient state, Dictionary<stri
             services.AddSingleton(state);
             // Keep the periodic health writer stationary while comparing two store snapshots.
             services.AddSingleton<TimeProvider>(new FakeTimeProvider(DateTimeOffset.UtcNow));
-            services.AddHttpClient(string.Empty).ConfigurePrimaryHttpMessageHandler(() => new ProvisioningReceiver(state));
+            services.AddHttpClient(string.Empty).ConfigurePrimaryHttpMessageHandler(() =>
+            {
+                var receiver = new ProvisioningReceiver(state, LoseResponse);
+                _receivers.Add(receiver);
+                return receiver;
+            });
         });
     }
 }

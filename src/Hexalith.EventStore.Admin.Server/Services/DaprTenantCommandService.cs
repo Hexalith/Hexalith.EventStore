@@ -181,7 +181,7 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
             || exception is TimeoutException
             || (exception.InnerException is not null && IsUnavailable(exception.InnerException));
 
-    private static bool TryParseTenantRole(string? role, out TenantRole tenantRole) {
+    internal static bool TryParseTenantRole(string? role, out TenantRole tenantRole) {
         string? normalizedRole = role?.Trim();
 
         if (string.IsNullOrWhiteSpace(normalizedRole)) {
@@ -206,11 +206,13 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
         TPayload payload,
         CancellationToken ct) {
         string? operationId = null;
+        bool dispatched = false;
         try {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(_options.ServiceInvocationTimeoutSeconds));
 
-            string correlationId = UniqueIdHelper.GenerateSortableUniqueStringId();
+            string correlationId = (_authContext as HttpContextAdminAuthContext)?.AdmittedCommandId
+                ?? UniqueIdHelper.GenerateSortableUniqueStringId();
             operationId = correlationId;
             JsonElement payloadElement = JsonSerializer.SerializeToElement(payload);
 
@@ -237,7 +239,10 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
                 httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
+            httpRequest.Options.Set(AdminMutationTransport.SingleAttempt, true);
             HttpClient httpClient = _httpClientFactory.CreateClient();
+            ct.ThrowIfCancellationRequested();
+            dispatched = true;
             using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false);
 
             if (httpResponse.StatusCode == HttpStatusCode.Accepted) {
@@ -312,6 +317,9 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
                 $"{commandType} request timed out. The operation may still be processing. Operation ID: {id}.",
                 "timeout");
         }
+        catch (OperationCanceledException) when (dispatched && _authContext is HttpContextAdminAuthContext { AdmittedCommandId: not null }) {
+            return new AdminOperationResult(false, operationId!, "Command acknowledgement lost.", "timeout") { State = "indeterminate" };
+        }
         catch (OperationCanceledException) {
             throw;
         }
@@ -324,7 +332,9 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
                 IsUnavailable(ex)
                     ? $"EventStore service is unavailable. Operation ID: {id}."
                     : $"Unexpected tenant command failure. Operation ID: {id}.",
-                IsUnavailable(ex) ? "unavailable" : "unexpected");
+                IsUnavailable(ex) ? "unavailable" : "unexpected") {
+                    State = dispatched ? "indeterminate" : null,
+                };
         }
     }
 }

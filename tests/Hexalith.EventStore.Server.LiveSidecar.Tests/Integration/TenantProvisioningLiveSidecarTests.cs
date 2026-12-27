@@ -6,6 +6,7 @@ using System.Text.Json;
 using Dapr.Actors.Client;
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Authorization;
 using Hexalith.EventStore.Client.Routing;
 using Hexalith.EventStore.Contracts.Authorization;
@@ -98,7 +99,23 @@ public sealed class TenantProvisioningLiveSidecarTests
             var payload = new { tenantId = id, name = "Example" };
             using var refused = await admin.PostAsJsonAsync(path, payload, ct);
             await AssertRefusalAsync(refused, ct);
-            (await SnapshotAsync()).ShouldBe(before);
+            // The Admin denial adds exactly one redacted record and updates only the global index.
+            string[] afterDenial = await SnapshotAsync();
+            string global = fixture.AppId + "||" + AdminAuditKeys.GlobalIndex + ":";
+            string records = fixture.AppId + "||admin:audit:v1:record:";
+            string added = afterDenial.Except(before).Where(item => item.StartsWith(records, StringComparison.Ordinal)).ShouldHaveSingleItem();
+            string auditId = added[records.Length..].Split(':')[0];
+            AdminAuditRecord denial = await state.GetStateAsync<AdminAuditRecord>("statestore", AdminAuditKeys.Record(auditId), cancellationToken: ct);
+            denial.AuditId.ShouldBe(auditId);
+            denial.Action.ShouldBe(AdminMutationAuditCatalog.TenantsCreate);
+            denial.State.ShouldBe(AdminAuditState.Denied);
+            denial.ScopeKind.ShouldBe(AdminAuditScopeKind.Unscoped);
+            denial.TargetIdentity.ShouldBe("[redacted-scope]");
+            var index = await state.GetStateAsync<JsonElement>("statestore", AdminAuditKeys.GlobalIndex, cancellationToken: ct);
+            index.GetRawText().ShouldContain(auditId);
+            afterDenial.Where(item => item != added && !item.StartsWith(global, StringComparison.Ordinal))
+                .ShouldBe(before.Where(item => !item.StartsWith(global, StringComparison.Ordinal)));
+            before = afterDenial;
 
             foreach (string commandType in new[] { "create-tenant", "create-synthetic-tenant" })
             {

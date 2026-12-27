@@ -92,6 +92,15 @@ public sealed class AdminAuditContractsTests {
         AdminAuditRecord valid = CreateValidRecord();
         valid.TryValidate(out string? reason).ShouldBeTrue(reason);
 
+        (valid with { History = [null!] }).TryValidate(out _).ShouldBeFalse();
+        (valid with {
+            History = [.. valid.History, new AdminAuditTransition(AdminAuditState.Failed, AdminAuditState.Accepted,
+                valid.RequestedAtUtc, AdminAuditReasonCodes.Accepted, null)],
+        }).TryValidate(out _).ShouldBeFalse();
+        (valid with {
+            CachedOutcome = new AdminAuditCachedOutcome(true, valid.OperationId, "succeeded", null, null, 200),
+        }).TryValidate(out _).ShouldBeFalse();
+
         // Unsafe secret/token markers must never validate (constructed dynamically to avoid static scanner false positives)
         string probeBearer = string.Concat("Bea", "rer ", "eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig");
         string probeMarker = string.Concat("Pass", "word", "=", "synthetic-redaction-probe");

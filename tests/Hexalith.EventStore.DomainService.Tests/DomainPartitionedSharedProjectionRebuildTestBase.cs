@@ -238,7 +238,14 @@ public abstract partial class DomainPartitionedSharedProjectionRebuildTestBase
 
     private protected static PartitionedHandler NewOutputOnlyPartitionedHandler() => new OutputOnlyPartitionedHandler();
 
-    private sealed class ConcretePartitionedHandler : PartitionedHandler;
+    private sealed class ConcretePartitionedHandler : PartitionedHandler, IAsyncDomainProjectionReconciliationHandler
+    {
+        public Task<DomainProjectionHandlerResult> ReconcileAsync(
+            ProjectionRequest request, string dispatchId, CancellationToken cancellationToken)
+            => RequireVerifiedDispatch
+                ? Task.FromResult(DomainProjectionHandlerResult.Completed())
+                : throw new NotSupportedException();
+    }
 
     private sealed class StreamedPartitionedHandler : PartitionedHandler,
         IAsyncDomainSharedProjectionStreamedOwnerHandler
@@ -256,6 +263,7 @@ public abstract partial class DomainPartitionedSharedProjectionRebuildTestBase
     private protected abstract class PartitionedHandler : IAsyncDomainSharedProjectionPartitionedRebuildHandler
     {
         public bool EpochEnabled => true;
+        public bool RequireVerifiedDispatch { get; set; }
         public virtual bool GlobalEpochScope => false;
         public string OrdinaryWriterId => "ordinary-dispatch";
         public string Domain => "widget";
@@ -361,6 +369,7 @@ public abstract partial class DomainPartitionedSharedProjectionRebuildTestBase
             CancellationToken cancellationToken)
         {
             if (!FoldOrdinaryRows) return Task.FromResult<IReadOnlyList<ReadModelBatchOperation>>([]);
+            if (RequireVerifiedDispatch) _ = SharedProjectionDispatchCheckpoint.Read(delivery);
             OrdinaryFoldCount++;
             ProjectionRequest request = JsonSerializer.Deserialize<ProjectionRequest>(delivery.CanonicalPayload, JsonSerializerOptions.Web)!;
             return Task.FromResult<IReadOnlyList<ReadModelBatchOperation>>([

@@ -10,6 +10,30 @@ public sealed class ReadModelReviewThreeRecoveryTests
 {
     private static JsonObject Value(int count) => new() { ["count"] = count };
 
+    [Fact]
+    public async Task LosingInstallToAnIdenticalWorkerLeavesPreparedBatchResumable()
+    {
+        using var client = new RecordingDaprClient { PersistTypedState = true };
+        var batch = new ReadModelBatch(new("statestore", "tenant", "widget", "owner", "family", "delivery"),
+            [ReadModelBatchOperation.Write("row", Value(1), ReadModelBatchConcurrency.CreateOnly)]);
+        var inner = new DaprReadModelBatchStateAccessor(client, "statestore");
+        var accessor = new ReviewThreeBatchAccessor(inner);
+        accessor.BeforeWrite = async (key, bytes, token) =>
+        {
+            if (key == "row" && ReadModelBatchEnvelope.IsEnvelope(bytes.Span))
+                (await inner.TryWriteAsync(key, bytes, string.Empty, token)).ShouldBeTrue();
+        };
+        var loser = new ReadModelBatchProtocol(accessor, new ReadModelBatchOptions(), NullLogger.Instance);
+        var token = TestContext.Current.CancellationToken;
+        (await loser.ExecuteAsync(batch, null, token)).Status.ShouldBe(ReadModelBatchStatus.Indeterminate);
+        ReadModelBatchMarker.ReadProof(client.ByteStoreValue(batch.Scope.ComputeMarkerKey()))!.Status
+            .ShouldBe(ReadModelBatchMarkerStatus.Prepared);
+        var retry = new ReadModelBatchProtocol(inner, new ReadModelBatchOptions(), NullLogger.Instance);
+        (await retry.ExecuteAsync(batch, null, token)).IsSuccess.ShouldBeTrue();
+        (await new DaprReadModelStore(client).GetAsync<JsonObject>("statestore", "row", token))
+            .Value!["count"]!.GetValue<int>().ShouldBe(1);
+    }
+
     [Theory]
     [InlineData("before-install")]
     [InlineData("after-read")]

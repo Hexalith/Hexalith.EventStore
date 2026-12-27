@@ -112,6 +112,7 @@ public sealed class DaprDeadLetterCommandService : IDeadLetterCommandService {
                 httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
+            httpRequest.Options.Set(AdminMutationTransport.SingleAttempt, true);
             HttpClient httpClient = _httpClientFactory.CreateClient();
             using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false);
             _ = httpResponse.EnsureSuccessStatusCode();

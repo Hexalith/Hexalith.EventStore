@@ -2,9 +2,9 @@
   "schema_version": 1,
   "authority": "AD-11 / NFR12 (R19) single manifest-governed public-surface compatibility authority",
   "manifest": "tools/release-packages.json",
-  "baseline_tag": "v6.0.0",
-  "baseline_version": "6.0.0",
-  "baseline_commit": "c1faa0bf14cf189b24453d50611c8613e58be545",
+  "baseline_tag": "v8.0.0",
+  "baseline_version": "8.0.0",
+  "baseline_commit": "2ecaf16cdea445be8310d0a1666528f8ddfd50a5",
   "governance_control": {
     "policy": "_bmad-output/initiative-eventstore/sprint-change-proposal-2026-11-29.md",
     "mechanism": "GitHub PR + green required CI on exact commit SHA + explicit maintainer PR approval/merge",
@@ -215,7 +215,7 @@
     "dotnet-api": {
       "nfr12_family": 1,
       "description": ".NET source/binary APIs, abstractions, and [Obsolete] deprecation contracts",
-      "baseline_mechanism": "Microsoft.DotNet.ApiCompat.Tool (signed v6.0.0 NuGet baseline) + obsolete symbol scan",
+      "baseline_mechanism": "Microsoft.DotNet.ApiCompat.Tool (signed v8.0.0 NuGet baseline) + obsolete symbol scan",
       "surface_ids": [
         "api:Hexalith.EventStore.Admin.Abstractions",
         "api:Hexalith.EventStore.Admin.Cli",

@@ -562,6 +562,13 @@ internal sealed partial class ReadModelBatchProtocol {
                 .TryWriteAsync(operation.Key, envelope.ToBytes(), installEtag, cancellationToken)
                 .ConfigureAwait(false);
             if (!installed) {
+                // A concurrent installer of this exact participant may have won the CAS.
+                // Do not compensate its prepared batch. Leave the marker and all retirement
+                // checks to the winner or a fresh resumable attempt, without claiming success.
+                RawStateEntry winner = await _accessor.ReadAsync(operation.Key, cancellationToken).ConfigureAwait(false);
+                if (winner.Exists && winner.Value.Span.SequenceEqual(envelope.ToBytes().Span))
+                    return ReadModelBatchResult.Indeterminate(_fingerprint, "install-race");
+
                 bool compensated = await CompensateAsync(ordinal, true, cancellationToken).ConfigureAwait(false);
                 ReadModelBatchLog.Compensated(_logger, _scopeHash, _profileName);
                 return compensated

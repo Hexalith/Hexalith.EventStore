@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
@@ -317,12 +318,21 @@ public class AdminBackupsController(
                 request.TenantId,
                 AdminAuditSanitizer.BuildTargetIdentity("admission", request.AdmissionId),
                 DomainOperationId: request.AdmissionId,
-                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("admission", request.AdmissionId));
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("admission", request.AdmissionId),
+                RequestParameterDiscriminator: JsonSerializer.Serialize(request with {
+                    TenantId = request.TenantId.ToLowerInvariant(),
+                    OperatorActorId = string.Empty,
+                    CorrelationId = null,
+                }));
 
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,
                 auditContext,
-                async (operationId, token) => {
+                async (operationId, intent, token) => {
+                    if (intent is not null) {
+                        request = request with { OperatorActorId = intent.ActorSubject, CorrelationId = intent.CorrelationId };
+                    }
+
                     try {
                         RestoredBackupAdmissionResult result = await backupCommandService
                             .AdmitRestoredBackupAsync(request, token)
@@ -366,7 +376,7 @@ public class AdminBackupsController(
                     RestoredBackupAdmissionResult? persisted = await backupQueryService
                         .GetRestoreAdmissionAsync(request.TenantId, request.AdmissionId, token)
                         .ConfigureAwait(false);
-                    return persisted is not null
+                    return persisted is not null && record.CachedOutcome?.HttpStatusCode == RestoredBackupAdmissionProblem.GetStatusCode(persisted.State)
                         ? AdminAuditHttpResultFactory.EnrichResult(HttpContext, record, MapAdmissionResult(persisted with { IdempotentReplay = true }))
                         : AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
                 },
@@ -496,7 +506,7 @@ public class AdminBackupsController(
                         RestoredBackupAdmissionResult? persisted = await backupQueryService
                             .GetRestoreAdmissionAsync(tenantId, admissionId, token)
                             .ConfigureAwait(false);
-                        if (persisted is not null) {
+                        if (persisted is not null && record.CachedOutcome?.HttpStatusCode == RestoredBackupAdmissionProblem.GetStatusCode(persisted.State)) {
                             return AdminAuditHttpResultFactory.EnrichResult(
                                 HttpContext,
                                 record,
@@ -598,12 +608,20 @@ public class AdminBackupsController(
                 request.Identity.TenantId,
                 AdminAuditSanitizer.BuildTargetIdentity("crypto-shredding", request.Identity.WorkflowId),
                 DomainOperationId: request.Identity.WorkflowId,
-                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("workflow", request.Identity.WorkflowId));
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("workflow", request.Identity.WorkflowId),
+                RequestParameterDiscriminator: JsonSerializer.Serialize(new {
+                    Identity = request.Identity with { TenantId = request.Identity.TenantId.ToLowerInvariant() },
+                    request.RequestedAction,
+                }));
 
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,
                 auditContext,
-                async (operationId, token) => {
+                async (operationId, intent, token) => {
+                    if (intent is not null) {
+                        request = request with { OperatorActorId = intent.ActorSubject, CorrelationId = intent.CorrelationId };
+                    }
+
                     try {
                         CryptoShreddingWorkflowDecision result = await backupCommandService
                             .SubmitCryptoShreddingWorkflowAsync(request, token)
@@ -619,7 +637,7 @@ public class AdminBackupsController(
                         return new AdminMutationExecutionOutcome(
                             targetState,
                             reasonCode,
-                            auditContext.EvidenceReferenceHint,
+                            AdminAuditSanitizer.BuildTargetIdentity("workflow", result.Identity.WorkflowId),
                             new AdminAuditCachedOutcome(
                                 targetState == AdminAuditState.Pending,
                                 operationId,
@@ -640,10 +658,13 @@ public class AdminBackupsController(
                     }
                 },
                 mapConvergedResultAsync: async (record, token) => {
+                    string workflowId = record.EvidenceReference is string reference && reference.StartsWith("workflow:", StringComparison.Ordinal)
+                        ? reference["workflow:".Length..]
+                        : request.Identity.WorkflowId;
                     CryptoShreddingWorkflowDecision? persisted = await backupQueryService
-                        .GetCryptoShreddingWorkflowAsync(request.Identity.TenantId, request.Identity.WorkflowId, token)
+                        .GetCryptoShreddingWorkflowAsync(request.Identity.TenantId, workflowId, token)
                         .ConfigureAwait(false);
-                    return persisted is not null
+                    return persisted is not null && record.CachedOutcome?.HttpStatusCode == CryptoShreddingWorkflowProblem.GetStatusCode(persisted.State)
                         ? AdminAuditHttpResultFactory.EnrichResult(HttpContext, record, MapWorkflowResult(persisted with { IdempotentReplay = true }))
                         : AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
                 },

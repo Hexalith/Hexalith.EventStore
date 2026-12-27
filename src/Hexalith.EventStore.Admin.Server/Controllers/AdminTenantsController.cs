@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
@@ -50,6 +51,13 @@ public class AdminTenantsController(
         CancellationToken ct = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentNullException.ThrowIfNull(request);
+
+        if (!DaprTenantCommandService.TryParseTenantRole(request.Role, out _)) {
+            await AdminMutationAuditInvocation.RecordDenialIfHostedAsync(
+                HttpContext, nameof(AdminTenantsController), nameof(AddUserToTenantAsync),
+                StatusCodes.Status400BadRequest, AdminAuditReasonCodes.ValidationFailed, tenantId, ct).ConfigureAwait(false);
+            return CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Request", "Invalid tenant role.");
+        }
 
         try {
             AdminMutationAuditContext auditContext = new(
@@ -103,6 +111,13 @@ public class AdminTenantsController(
         CancellationToken ct = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentNullException.ThrowIfNull(request);
+
+        if (!DaprTenantCommandService.TryParseTenantRole(request.NewRole, out _)) {
+            await AdminMutationAuditInvocation.RecordDenialIfHostedAsync(
+                HttpContext, nameof(AdminTenantsController), nameof(ChangeUserRoleAsync),
+                StatusCodes.Status400BadRequest, AdminAuditReasonCodes.ValidationFailed, tenantId, ct).ConfigureAwait(false);
+            return CreateProblemResult(StatusCodes.Status400BadRequest, "Invalid Request", "Invalid tenant role.");
+        }
 
         try {
             AdminMutationAuditContext auditContext = new(
@@ -173,7 +188,8 @@ public class AdminTenantsController(
                 AdminMutationAuditCatalog.TenantsCreate,
                 AdminAuditScopeKind.Tenant,
                 tenantId,
-                AdminAuditSanitizer.BuildTargetIdentity("tenant", tenantId));
+                AdminAuditSanitizer.BuildTargetIdentity("tenant", tenantId),
+                RequestParameterDiscriminator: JsonSerializer.Serialize(new { request.Name, request.Description }));
 
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,

@@ -24,10 +24,22 @@ internal static class AdminMutationAuditInvocation {
     /// <param name="mapConvergedResultAsync">Optional async custom mapper for duplicate/recovered convergence.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The audited HTTP action result.</returns>
-    internal static async Task<IActionResult> ExecuteAsync(
+    internal static Task<IActionResult> ExecuteAsync(
         HttpContext? httpContext,
         AdminMutationAuditContext auditContext,
         Func<string, CancellationToken, Task<AdminMutationExecutionOutcome>> executeMutationAsync,
+        Func<AdminAuditRecord, CancellationToken, Task<IActionResult>>? mapConvergedResultAsync = null,
+        CancellationToken ct = default) {
+        ArgumentNullException.ThrowIfNull(executeMutationAsync);
+        return ExecuteAsync(httpContext, auditContext, (id, _, token) => executeMutationAsync(id, token), mapConvergedResultAsync, ct);
+    }
+
+    /// <summary>Provides the admitted record to business operations that also persist attribution.
+    /// Only direct controller calls outside a host have no durable record.</summary>
+    internal static async Task<IActionResult> ExecuteAsync(
+        HttpContext? httpContext,
+        AdminMutationAuditContext auditContext,
+        Func<string, AdminAuditRecord?, CancellationToken, Task<AdminMutationExecutionOutcome>> executeMutationAsync,
         Func<AdminAuditRecord, CancellationToken, Task<IActionResult>>? mapConvergedResultAsync = null,
         CancellationToken ct = default) {
         ArgumentNullException.ThrowIfNull(auditContext);
@@ -38,7 +50,7 @@ internal static class AdminMutationAuditInvocation {
             string fallbackOperationId = !string.IsNullOrWhiteSpace(auditContext.DomainOperationId)
                 ? auditContext.DomainOperationId
                 : "unit-test-operation";
-            AdminMutationExecutionOutcome outcome = await executeMutationAsync(fallbackOperationId, ct).ConfigureAwait(false);
+            AdminMutationExecutionOutcome outcome = await executeMutationAsync(fallbackOperationId, null, ct).ConfigureAwait(false);
             return outcome.ActionResult;
         }
 
@@ -139,7 +151,7 @@ internal static class AdminMutationAuditInvocation {
                 actionResult);
         }
 
-        if (IsAmbiguousErrorCode(result.ErrorCode)) {
+        if (result.State == "indeterminate" || IsAmbiguousErrorCode(result.ErrorCode)) {
             return new AdminMutationExecutionOutcome(
                 AdminAuditState.Indeterminate,
                 AdminAuditReasonCodes.UpstreamAmbiguous,
@@ -182,6 +194,7 @@ internal static class AdminMutationAuditInvocation {
 
         string normalized = errorCode.Trim();
         return string.Equals(normalized, "TIMEOUT", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, "JsonException", StringComparison.OrdinalIgnoreCase)
             || string.Equals(normalized, "NULL_RESPONSE", StringComparison.OrdinalIgnoreCase)
             || string.Equals(normalized, "UNEXPECTED_STATUS", StringComparison.OrdinalIgnoreCase)
             || string.Equals(normalized, "JobEvidenceWriteFailed", StringComparison.OrdinalIgnoreCase)

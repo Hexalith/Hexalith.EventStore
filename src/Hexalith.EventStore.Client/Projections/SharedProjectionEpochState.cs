@@ -71,6 +71,14 @@ internal sealed record SharedProjectionEpochState(
     /// <summary>Whether the repair completed while the normal abort fence remains held.</summary>
     public bool AbortRepairCompleted { get; init; }
 
+    /// <summary>Verified heads held behind capture. These are readiness fences, never accepted checkpoints.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, long>? DeferredHeads { get; init; }
+
+    /// <summary>Loss of tracking capacity requires scope restoration or offboarding, like conflict overflow.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeferredHeadOverflow { get; init; }
+
     /// <summary>Conflicting delivery identities, including the explicit repair audit.</summary>
     public SharedProjectionDeliveryConflict[] DeliveryConflicts { get; init; } = [];
 

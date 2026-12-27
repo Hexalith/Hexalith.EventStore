@@ -3,7 +3,7 @@
 
 Strictly Python standard library only (zero third-party dependencies).
 Covers all 14 release packages in ``tools/release-packages.json``, all six NFR12
-public-surface families, signed ``v6.0.0`` baseline generation and comparison,
+public-surface families, signed ``v8.0.0`` baseline generation and comparison,
 SemVer / deprecation / breaking-change proposal enforcement, and AC4
 pre-implementation Dapr/Platform ownership classification guards.
 """
@@ -36,9 +36,9 @@ from release_package_contract import (
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-BASELINE_VERSION = "6.0.0"
-BASELINE_TAG = "v6.0.0"
-BASELINE_COMMIT = "c1faa0bf14cf189b24453d50611c8613e58be545"
+BASELINE_VERSION = "8.0.0"
+BASELINE_TAG = f"v{BASELINE_VERSION}"
+BASELINE_COMMIT = "2ecaf16cdea445be8310d0a1666528f8ddfd50a5"
 EXPECTED_PACKAGE_COUNT = 14
 GENERATOR_PACKAGE_ID = "Hexalith.EventStore.RestApi.Generators"
 TOOL_PACKAGE_ID = "Hexalith.EventStore.Admin.Cli"
@@ -159,6 +159,16 @@ class SemVer:
             int(match.group(3)),
             match.group(4),
         )
+
+
+def require_supported_version(version: str) -> None:
+    """Reject versions below the supported stable release before any comparison."""
+    candidate = SemVer.parse(version)
+    baseline = SemVer.parse(BASELINE_VERSION)
+    core = (candidate.major, candidate.minor, candidate.patch)
+    minimum = (baseline.major, baseline.minor, baseline.patch)
+    if core < minimum or (core == minimum and candidate.prerelease is not None):
+        raise ValueError(f"EventStore {version} is below the compatibility floor {BASELINE_VERSION}.")
 
 
 @dataclass(frozen=True)
@@ -569,6 +579,8 @@ def _extract_archive_tfms(archive: zipfile.ZipFile, metadata_groups: tuple[str |
 def extract_nuget_packages(
     repo_root: pathlib.Path,
     package_directory: pathlib.Path | None = None,
+    *,
+    expected_version: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Extract NuGet package contracts for all 14 manifest packages.
 
@@ -597,6 +609,9 @@ def extract_nuget_packages(
         surfaces: dict[str, dict[str, Any]] = {}
         for nupkg in nupkgs:
             meta = read_package_metadata(nupkg)
+            require_supported_version(meta.version)
+            if expected_version is not None and meta.version != expected_version:
+                raise ValueError(f"{meta.package_id} version {meta.version} does not match expected {expected_version}.")
             key = meta.package_id.casefold()
             if key in found_by_key:
                 raise ValueError(
@@ -629,7 +644,7 @@ def extract_nuget_packages(
             )
         return dict(sorted(surfaces.items()))
 
-    # Source mode (e.g. git archive v6.0.0 or working tree without packed archives)
+    # Source mode (e.g. git archive v8.0.0 or working tree without packed archives)
     default_tfm = _default_tfm_from_directory_build_props(repo_root)
     ids_by_project = {pkg.project_path.resolve(): pkg.package_id for pkg in manifest}
     surfaces = {}
@@ -1697,13 +1712,15 @@ def extract_obsolete_symbols(repo_root: pathlib.Path) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Full Baseline Extraction & Generation from git archive v6.0.0
+# Full Baseline Extraction & Generation from git archive v8.0.0
 # ---------------------------------------------------------------------------
 
 
 def extract_all_non_assembly_surfaces(
     repo_root: pathlib.Path,
     package_directory: pathlib.Path | None = None,
+    *,
+    expected_version: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Extract all 5 non-assembly baseline snapshots plus obsolete symbols."""
 
@@ -1712,7 +1729,7 @@ def extract_all_non_assembly_surfaces(
             "schema_version": 1,
             "baseline_tag": BASELINE_TAG,
             "baseline_commit": BASELINE_COMMIT,
-            "surfaces": extract_nuget_packages(repo_root, package_directory=package_directory),
+            "surfaces": extract_nuget_packages(repo_root, package_directory, expected_version=expected_version),
         },
         "rest-generator.json": {
             "schema_version": 1,
@@ -1774,29 +1791,38 @@ def load_baselines(baselines_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
 def generate_baselines_from_git_tag(
     repo_root: pathlib.Path,
     output_dir: pathlib.Path,
-    tag: str = BASELINE_TAG,
-    expected_commit: str = BASELINE_COMMIT,
+    *,
+    classification_path: pathlib.Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Extract ``git archive <tag>`` into a temp directory and write deterministic JSON baselines."""
 
     actual_commit = subprocess.check_output(
-        ["git", "rev-parse", f"{tag}^{{commit}}"], cwd=repo_root, text=True
+        ["git", "rev-parse", f"{BASELINE_TAG}^{{commit}}"], cwd=repo_root, text=True
     ).strip()
-    if actual_commit != expected_commit:
+    if actual_commit != BASELINE_COMMIT:
         raise ValueError(
-            f"Git tag {tag} resolved to {actual_commit}, expected pinned baseline {expected_commit}."
+            f"Git tag {BASELINE_TAG} resolved to {actual_commit}, expected pinned baseline {BASELINE_COMMIT}."
         )
 
-    with tempfile.TemporaryDirectory(prefix="eventstore-v6-archive-") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="eventstore-baseline-") as temp_dir:
         extract_dir = pathlib.Path(temp_dir) / "src"
         extract_dir.mkdir()
-        tar_bytes = subprocess.check_output(["git", "archive", "--format=tar", tag], cwd=repo_root)
+        tar_bytes = subprocess.check_output(["git", "archive", "--format=tar", actual_commit], cwd=repo_root)
         tar_path = pathlib.Path(temp_dir) / "archive.tar"
         tar_path.write_bytes(tar_bytes)
         with tarfile.open(tar_path, "r") as tar:
             tar.extractall(extract_dir, filter="data")
 
         snapshots = extract_all_non_assembly_surfaces(extract_dir)
+        if classification_path is not None:
+            classification = _load_json(classification_path)
+            tagged = _load_json(extract_dir / AC4_CLASSIFICATION_RELATIVE_PATH)
+            for sid, snapshot in extract_ac4_live_state(extract_dir).items():
+                entry = classification["surfaces"][sid]
+                entry["baseline_snapshot"] = snapshot
+                entry["baseline_approval_id"] = tagged["surfaces"][sid].get("approved_proposal_id")
+            classification.update(baseline_tag=BASELINE_TAG, baseline_version=BASELINE_VERSION, baseline_commit=BASELINE_COMMIT)
+            classification_path.write_text(json.dumps(classification, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         output_dir.mkdir(parents=True, exist_ok=True)
         for filename in (
             "nuget-packages.json",
@@ -1853,7 +1879,8 @@ def validate_inventory(
     if len(manifest_ids) != EXPECTED_PACKAGE_COUNT:
         errors.append(f"Expected {EXPECTED_PACKAGE_COUNT} manifest packages, found {len(manifest_ids)}.")
 
-    if inventory.get("baseline_tag") != BASELINE_TAG or inventory.get("baseline_commit") != BASELINE_COMMIT:
+    if (inventory.get("baseline_tag") != BASELINE_TAG or inventory.get("baseline_commit") != BASELINE_COMMIT
+            or inventory.get("baseline_version") != BASELINE_VERSION):
         errors.append(
             f"Inventory baseline anchor must be {BASELINE_TAG} ({BASELINE_COMMIT})."
         )
@@ -2499,6 +2526,8 @@ def validate_proposal_registry(
     """Validate schema, surface IDs, non-waiver rules, forbidden shortcuts, and deprecations."""
 
     errors: list[str] = []
+    if registry.get("baseline_tag") != BASELINE_TAG or registry.get("baseline_commit") != BASELINE_COMMIT:
+        errors.append(f"Proposal registry must be anchored to {BASELINE_TAG} ({BASELINE_COMMIT}).")
     if registry.get("schema_version") != 1:
         errors.append("Breaking-change proposal registry must declare schema_version: 1.")
 
@@ -2606,6 +2635,8 @@ def find_approved_proposals_for_surfaces(
 ) -> tuple[list[str], list[str]]:
     """Return ``(authorized_proposal_ids, policy_errors)`` for breaking ``surface_ids``."""
 
+    require_supported_version(baseline_version)
+    require_supported_version(candidate_version)
     if not surface_ids:
         return [], []
 
@@ -2795,9 +2826,11 @@ def validate_ac4_classification(
 ) -> dict[str, Any]:
     """Validate AC4 pre-implementation classification and enforce fail-closed migration guards."""
 
+    require_supported_version(candidate_version)
     errors: list[str] = []
     if (
-        classification.get("baseline_tag") != BASELINE_TAG
+        classification.get("baseline_version") != BASELINE_VERSION
+        or classification.get("baseline_tag") != BASELINE_TAG
         or classification.get("baseline_commit") != BASELINE_COMMIT
     ):
         errors.append(
@@ -2837,9 +2870,9 @@ def validate_ac4_classification(
                 f"AC4 surface {sid} omits forbidden_migration_patterns: {', '.join(missing_forbidden)}"
             )
 
-        baseline_snapshot = entry.get("v6_baseline_snapshot")
+        baseline_snapshot = entry.get("baseline_snapshot")
         if not isinstance(baseline_snapshot, dict):
-            errors.append(f"AC4 surface {sid} is missing 'v6_baseline_snapshot'.")
+            errors.append(f"AC4 surface {sid} is missing 'baseline_snapshot'.")
             continue
 
         # Direct silent-tcp-reinterpretation guard (F10):
@@ -2852,7 +2885,7 @@ def validate_ac4_classification(
                     "uses_stackexchange_redis==False silently reinterprets a Redis TCP binding."
                 )
 
-        # Compute exact delta between v6 baseline snapshot and live source state
+        # Compute exact delta between the baseline snapshot and live source state
         surface_deltas: list[str] = []
         live = live_state[sid]
         for key, base_val in baseline_snapshot.items():
@@ -2865,12 +2898,24 @@ def validate_ac4_classification(
         if surface_deltas:
             deltas.append({"surface_id": sid, "changes": surface_deltas})
 
-        # F10: If declared_status == "migrated-approved", ALWAYS require an approved SemVer-major
-        # proposal covering sid even when surface_deltas is empty, AND verify forbidden legacy paths are removed!
+        # Only unchanged migrations already approved at the pinned release can use
+        # historical evidence. A new delta always needs a post-baseline proposal.
         if declared_status == "migrated-approved":
-            _, prop_errors = find_approved_proposals_for_surfaces(
-                registry, candidate_version, {sid}
-            )
+            approval = entry.get("baseline_approval_id")
+            if not surface_deltas and approval:
+                approved = entry.get("approved_proposal_id") == approval and any(
+                    proposal.get("proposal_id") == approval
+                    and proposal.get("status") == "approved"
+                    and isinstance(proposal.get("target_major"), int)
+                    and 0 < proposal["target_major"] <= SemVer.parse(BASELINE_VERSION).major
+                    and sid in proposal.get("affected_surface_ids", [])
+                    for proposal in registry.get("proposals", []) if isinstance(proposal, dict)
+                )
+                prop_errors = [] if approved else [f"Missing baseline approval {approval} for {sid}."]
+            else:
+                _, prop_errors = find_approved_proposals_for_surfaces(
+                    registry, candidate_version, {sid}
+                )
             legacy_still_present: list[str] = []
             if sid == "ac4-stream-reader":
                 if live.get("uses_stackexchange_redis"):
@@ -2950,6 +2995,7 @@ def evaluate_compatibility(
 ) -> dict[str, Any]:
     """Run full non-assembly public-surface compatibility evaluation and policy enforcement."""
 
+    require_supported_version(candidate_version)
     repo_root = repo_root.resolve()
     inv_path = (inventory_path or repo_root / INVENTORY_RELATIVE_PATH).resolve()
     base_dir = (baselines_dir or repo_root / BASELINES_RELATIVE_DIR).resolve()
@@ -2965,12 +3011,12 @@ def evaluate_compatibility(
         baselines["nuget-packages.json"] = {
             **baselines["nuget-packages.json"],
             "surfaces": extract_nuget_packages(
-                repo_root, package_directory=baseline_package_directory
+                repo_root, baseline_package_directory, expected_version=BASELINE_VERSION
             ),
         }
 
     candidate_snapshots = extract_all_non_assembly_surfaces(
-        repo_root, package_directory=package_directory
+        repo_root, package_directory, expected_version=candidate_version
     )
 
     errors: list[str] = []
@@ -3037,11 +3083,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    gen = subparsers.add_parser("generate-baselines", help="Generate deterministic v6.0.0 baselines via git archive.")
+    gen = subparsers.add_parser("generate-baselines", help=f"Generate deterministic {BASELINE_TAG} baselines via git archive.")
     gen.add_argument("--repository-root", type=pathlib.Path, default=ROOT)
     gen.add_argument("--output-dir", type=pathlib.Path)
 
-    check = subparsers.add_parser("check", help="Evaluate public-surface compatibility against v6.0.0 baselines.")
+    check = subparsers.add_parser("check", help=f"Evaluate public-surface compatibility against {BASELINE_TAG} baselines.")
     check.add_argument("candidate_version")
     check.add_argument("--repository-root", type=pathlib.Path, default=ROOT)
     check.add_argument("--package-directory", type=pathlib.Path)
@@ -3053,8 +3099,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "generate-baselines":
         out_dir = (args.output_dir or repo_root / BASELINES_RELATIVE_DIR).resolve()
-        generate_baselines_from_git_tag(repo_root, out_dir)
-        print(f"Generated v6.0.0 baselines in {out_dir}")
+        generate_baselines_from_git_tag(
+            repo_root, out_dir,
+            classification_path=None if args.output_dir else repo_root / AC4_CLASSIFICATION_RELATIVE_PATH,
+        )
+        print(f"Generated {BASELINE_TAG} baselines in {out_dir}")
         return 0
 
     report = evaluate_compatibility(

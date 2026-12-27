@@ -6,8 +6,10 @@ using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
+using Hexalith.EventStore.Admin.Server.Controllers;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
+using Hexalith.Tenants.Contracts.Identity;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -56,7 +58,7 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
     public async Task<IActionResult> ExecuteAsync(
         HttpContext httpContext,
         AdminMutationAuditContext mutationContext,
-        Func<string, CancellationToken, Task<AdminMutationExecutionOutcome>> executeMutationAsync,
+        Func<string, AdminAuditRecord?, CancellationToken, Task<AdminMutationExecutionOutcome>> executeMutationAsync,
         Func<AdminAuditRecord, CancellationToken, Task<IActionResult>>? mapConvergedResultAsync = null,
         CancellationToken ct = default) {
         ArgumentNullException.ThrowIfNull(httpContext);
@@ -130,6 +132,12 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
         string leaseOwner = UniqueIdHelper.GenerateSortableUniqueStringId();
         DateTimeOffset leaseExpiresAtUtc = nowUtc.AddSeconds(leaseSeconds);
         string auditId = UniqueIdHelper.GenerateSortableUniqueStringId();
+
+        // A crash after sending a tenant command must leave its status key discoverable.
+        bool isTenantCommand = catalogEntry.ControllerType == nameof(AdminTenantsController);
+        if (isTenantCommand) {
+            safeEvidenceHint = $"command:{TenantIdentity.DefaultTenantId}:{auditId}";
+        }
 
         AdminAuditRecord intent = new(
             AuditId: auditId,
@@ -228,7 +236,8 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
                 return AdminAuditHttpResultFactory.CreateOperationConflictResult(httpContext, operationId, conflictAuditId);
             }
 
-            if (AdminAuditStateTransitions.IsTerminal(existing.State)) {
+            if (AdminAuditStateTransitions.IsTerminal(existing.State)
+                || (existing.State == AdminAuditState.Accepted && existing.LeaseExpiresAtUtc > nowUtc)) {
                 return await ConvergeAsync(httpContext, existing, mapConvergedResultAsync, ct).ConfigureAwait(false);
             }
 
@@ -326,9 +335,13 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
 
         // 4. Execute the business mutation ONLY after read-back-proven admission, fenced crash takeover,
         //    or explicitly approved idempotent Pending poll.
+        if (isTenantCommand) {
+            httpContext.Features.Set(activeRecord);
+        }
+
         AdminMutationExecutionOutcome executionOutcome;
         try {
-            executionOutcome = await executeMutationAsync(activeRecord.OperationId, ct).ConfigureAwait(false);
+            executionOutcome = await executeMutationAsync(activeRecord.OperationId, activeRecord, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             await BestEffortAdvanceAfterExceptionAsync(
@@ -470,7 +483,9 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
 
         AdminAuditRecord current = currentTuple.Value.Record;
         string currentEtag = currentTuple.Value.ETag;
-        if (AdminAuditStateTransitions.IsTerminal(current.State)) {
+        // Even a same-state refresh changes the ETag held by the executing host.
+        if (AdminAuditStateTransitions.IsTerminal(current.State)
+            || (current.State == AdminAuditState.Accepted && current.LeaseExpiresAtUtc > _timeProvider.GetUtcNow())) {
             return current;
         }
 
@@ -486,6 +501,11 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
             or AdminAuditEvidenceDisposition.Pending) {
             AdminAuditRecord? advanced = await TryApplyEvidenceTransitionAsync(current, currentEtag, evidence, ct).ConfigureAwait(false);
             return advanced ?? current;
+        }
+
+        // Preserve the expired lease so a safe, fenced retry can still acquire it.
+        if (current.State == AdminAuditState.Accepted && evidence.Disposition == AdminAuditEvidenceDisposition.NoEffectObserved) {
+            return current;
         }
 
         // Unresolved record remains discoverable with updated reconciliation attempt count and age/reason evidence.
@@ -528,7 +548,8 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
         string? validatedAuthorizedTenantId,
         CancellationToken ct) {
         try {
-            string correlationId = httpContext.Items["CorrelationId"] is string existingCorrelation
+            string correlationId = statusCode != StatusCodes.Status400BadRequest
+                && httpContext.Items["CorrelationId"] is string existingCorrelation
                 && CorrelationIdGrammar.IsValid(existingCorrelation)
                 ? existingCorrelation
                 : AdminAuthorizationDenial.EnsureUlidCorrelationId(httpContext);
@@ -694,7 +715,7 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
         string safeReason = AdminAuditSanitizer.SanitizeSegment(evidence.ReasonCode, AdminAuditReasonCodes.ReconciledSucceeded, AdminAuditRecord.MaxIdentifierLength);
         string? safeEvidence = AdminAuditSanitizer.SanitizeEvidenceReference(evidence.EvidenceReference) ?? current.EvidenceReference;
         AdminAuditCachedOutcome? safeCached = evidence.CachedOutcome is null
-            ? current.CachedOutcome
+            ? (current.State == targetState ? current.CachedOutcome : null)
             : SanitizeCachedOutcome(evidence.CachedOutcome, current.OperationId, targetState, safeReason);
 
         AdminAuditRecord next = BuildAdvancedRecord(

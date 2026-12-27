@@ -32,7 +32,7 @@ class ArchiveContractTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
         self.source = "b" * 40
-        self.version = "5.0.0-test"
+        self.version = "8.1.0-test"
 
     def archive(self, name, *, version=None, source=None, embedded_id=None, duplicate=False):
         path = self.work / f"{name}.{self.version}.nupkg"
@@ -70,7 +70,7 @@ class ArchiveContractTests(unittest.TestCase):
 
     def test_wrong_package_id_version_and_source_each_refuse(self):
         self.inventory()
-        for fault in ({"embedded_id": gate.TOOL}, {"version": "4.2.0"}, {"source": "c" * 40}):
+        for fault in ({"embedded_id": gate.TOOL}, {"version": "8.2.0"}, {"source": "c" * 40}):
             with self.subTest(fault=fault):
                 self.archive(gate.GENERATOR, **fault)
                 with self.assertRaisesRegex(ValueError, "identity"):
@@ -226,7 +226,7 @@ class ArchiveContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact candidate archive"):
             gate.verify_restored_candidates(assets, self.work, self.work, self.version)
         with self.assertRaisesRegex(ValueError, "different EventStore inventory/version"):
-            gate.verify_restored_candidates({"libraries": {gate.GENERATOR + "/4.2.0": {"path": "cache"}}}, self.work, self.work, self.version)
+            gate.verify_restored_candidates({"libraries": {gate.GENERATOR + "/8.2.0": {"path": "cache"}}}, self.work, self.work, self.version)
 
     def test_only_resolved_runtime_dependencies_fill_missing_reference_names(self):
         assets = {"libraries": {"Library/2.0.0": {"path": "library/2.0.0"}},
@@ -238,7 +238,7 @@ class ArchiveContractTests(unittest.TestCase):
 
     def test_canonical_baseline_tag_is_checked_before_candidate_source(self):
         with patch.object(gate, "git", return_value="d" * 40):
-            with self.assertRaisesRegex(ValueError, "canonical v6.0.0"):
+            with self.assertRaisesRegex(ValueError, "canonical v8.0.0"):
                 gate.verify_source(ROOT, self.source)
 
 

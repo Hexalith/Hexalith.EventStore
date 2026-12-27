@@ -28,7 +28,10 @@ public sealed class DaprStateSidecarFixture : IAsyncLifetime
     private readonly StringBuilder _daprStderr = new();
 
     /// <summary>Gets the isolated Dapr application ID for this disposable fixture.</summary>
-    public string AppId { get; } = $"eventstore-state-test-{Guid.NewGuid():N}";
+    public string AppId { get; init; } = $"eventstore-state-test-{Guid.NewGuid():N}";
+
+    /// <summary>Gets the loopback Redis endpoint for tests with an owned backend.</summary>
+    internal string RedisEndpoint { get; init; } = $"localhost:{RedisPort}";
 
     /// <summary>Gets the HTTP endpoint of the isolated Dapr sidecar.</summary>
     public string DaprHttpEndpoint => $"http://localhost:{_daprHttpPort}";
@@ -127,7 +130,7 @@ public sealed class DaprStateSidecarFixture : IAsyncLifetime
               version: v1
               metadata:
                 - name: redisHost
-                  value: "localhost:{{RedisPort}}"
+                  value: "{{RedisEndpoint}}"
                 - name: redisPassword
                   value: ""
                 - name: actorStateStore

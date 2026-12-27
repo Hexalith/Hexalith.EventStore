@@ -28,12 +28,13 @@ public sealed class AdminTestHost : IDisposable {
     private readonly WebApplication _app;
 
     /// <summary>Gets the in-memory DAPR state store backing durable Admin audit persistence and readback.</summary>
-    public InMemoryDaprStateClient AuditStateClient { get; } = new();
+    public InMemoryDaprStateClient AuditStateClient { get; }
 
     /// <summary>Gets the time provider used by durable audit store, coordinator, query service, and reconciler.</summary>
     public TimeProvider TimeProvider { get; }
 
-    public AdminTestHost(TimeProvider? timeProvider = null, Action<AdminServerOptions>? configureOptions = null) {
+    public AdminTestHost(TimeProvider? timeProvider = null, Action<AdminServerOptions>? configureOptions = null, InMemoryDaprStateClient? state = null) {
+        AuditStateClient = state ?? new();
         TimeProvider = timeProvider ?? TimeProvider.System;
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
 
@@ -119,5 +120,8 @@ public sealed class AdminTestHost : IDisposable {
         where T : notnull => _app.Services.GetRequiredService<T>();
 
     /// <inheritdoc/>
-    public void Dispose() => _app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    public void Dispose() {
+        _app.StopAsync().GetAwaiter().GetResult();
+        _app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
 }

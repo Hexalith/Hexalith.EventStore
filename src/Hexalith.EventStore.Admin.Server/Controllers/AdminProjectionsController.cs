@@ -306,7 +306,7 @@ public class AdminProjectionsController(
             return CreateProblemResult(StatusCodes.Status500InternalServerError, "Internal Server Error", "No result returned from the service.");
         }
 
-        if (result.Success) {
+        if (result.Success || result.State == "pending") {
             return Accepted(result);
         }
 

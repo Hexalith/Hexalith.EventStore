@@ -12,7 +12,9 @@ using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
+using Hexalith.EventStore.Testing.Fakes;
 using Hexalith.EventStore.Admin.Server.Models;
 using Hexalith.EventStore.Admin.Server.Tests.IntegrationTests;
 using Hexalith.EventStore.Contracts.Identity;
@@ -176,12 +178,7 @@ public sealed class AdminMutationAuditMatrixTests {
     }
 
     [Theory]
-    [InlineData(AdminMutationAuditCatalog.ProjectionsPause)]
-    [InlineData(AdminMutationAuditCatalog.StorageSnapshotCreate)]
-    [InlineData(AdminMutationAuditCatalog.DeadLettersRetry)]
-    [InlineData(AdminMutationAuditCatalog.TenantsDisable)]
-    [InlineData(AdminMutationAuditCatalog.ConsistencyCheckCancel)]
-    [InlineData(AdminMutationAuditCatalog.BackupsAdmissionSubmit)]
+    [MemberData(nameof(AllStateMutatingActions))]
     public async Task UnauthenticatedMutation_Returns401_PersistsBoundedDeniedAudit_AndExecutesZeroWork(string actionName) {
         using var host = new AdminTestHost();
         using HttpClient client = host.CreateClient();
@@ -205,12 +202,7 @@ public sealed class AdminMutationAuditMatrixTests {
     }
 
     [Theory]
-    [InlineData(AdminMutationAuditCatalog.ProjectionsPause)]
-    [InlineData(AdminMutationAuditCatalog.StorageSnapshotPolicySet)]
-    [InlineData(AdminMutationAuditCatalog.DeadLettersSkip)]
-    [InlineData(AdminMutationAuditCatalog.TenantsCreate)]
-    [InlineData(AdminMutationAuditCatalog.ConsistencyCheckTrigger)]
-    [InlineData(AdminMutationAuditCatalog.BackupsCryptoShreddingSubmit)]
+    [MemberData(nameof(AllStateMutatingActions))]
     public async Task PolicyDeniedAndCrossTenantMutation_Returns403_PersistsRedactedDeniedAudit_WithZeroSideEffects(string actionName) {
         using var host = new AdminTestHost();
         using HttpClient client = host.CreateClient();
@@ -234,6 +226,121 @@ public sealed class AdminMutationAuditMatrixTests {
         denial.TenantId.ShouldBeNull();
         denial.TargetIdentity.ShouldBe("[redacted-scope]");
         denial.ReasonCode.ShouldBeOneOf(AdminAuditReasonCodes.ForbiddenPolicy, AdminAuditReasonCodes.ForbiddenTenantScope);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllStateMutatingActions))]
+    public async Task InvalidOperationIdentity_DeniesBeforeDispatch(string actionName) {
+        using var host = new AdminTestHost();
+        using HttpClient client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        MutationScenario scenario = ConfigureScenario(host, actionName, succeed: true);
+        using var request = scenario.CreateRequest();
+        request.Headers.Add(AdminAuditHeaders.IdempotencyKey, "invalid key");
+
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        await scenario.AssertZeroSideEffectsAsync();
+        AdminAuditRecord denied = await ReadSingleAuditRecordAsync(host);
+        denied.Action.ShouldBe(actionName);
+        denied.State.ShouldBe(AdminAuditState.Denied);
+        JsonSerializer.Serialize(denied).ShouldNotContain("invalid key");
+    }
+
+    [Theory]
+    [MemberData(nameof(AllStateMutatingActions))]
+    public async Task CallerCancellationAfterAdmission_IsDurable(string actionName) {
+        using var host = new AdminTestHost();
+        using HttpClient client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        MutationScenario scenario = ConfigureScenario(host, actionName, succeed: true, async token => {
+            await caller.CancelAsync();
+            token.ThrowIfCancellationRequested();
+        });
+        using var request = scenario.CreateRequest();
+
+        _ = await Should.ThrowAsync<OperationCanceledException>(() => client.SendAsync(request, caller.Token));
+
+        AdminAuditRecord cancelled = await ReadSingleAuditRecordAsync(host);
+        cancelled.Action.ShouldBe(actionName);
+        cancelled.State.ShouldBe(AdminAuditState.Cancelled);
+        cancelled.History.Select(x => x.ToState).ShouldBe([AdminAuditState.Accepted, AdminAuditState.Cancelled]);
+        cancelled.CompletedAtUtc.ShouldNotBeNull();
+    }
+
+    [Theory]
+    [MemberData(nameof(AllStateMutatingActions))]
+    public async Task RaceAndLostTerminalWrite_RestartRetainsOneIntentAndDoesNotRedispatch(string actionName) {
+        var ct = TestContext.Current.CancellationToken;
+        var state = new InMemoryDaprStateClient();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int effects = 0;
+        AdminAuditRecord intent;
+        MutationScenario scenario;
+        using (var host = new AdminTestHost(state: state))
+        using (var peer = new AdminTestHost(state: state))
+        using (var first = host.CreateClient())
+        using (var second = peer.CreateClient()) {
+            first.DefaultRequestHeaders.Authorization = second.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+            scenario = ConfigureScenario(host, actionName, succeed: true, async token => {
+                entered.SetResult();
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
+                Interlocked.Increment(ref effects);
+            });
+            MutationScenario rival = ConfigureScenario(peer, actionName, succeed: true);
+            using var request = scenario.CreateRequest();
+            Task<HttpResponseMessage> inFlight = first.SendAsync(request, ct);
+            try {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                intent = await ReadSingleAuditRecordAsync(host);
+                intent.State.ShouldBe(AdminAuditState.Accepted);
+                intent.Action.ShouldBe(actionName);
+                intent.ActorSubject.ShouldBe("admin-test-user");
+                intent.TenantId.ShouldBe(scenario.ExpectedTenantId);
+                using var race = scenario.CreateRequest();
+                race.Headers.Add(AdminAuditHeaders.IdempotencyKey, intent.OperationId);
+                using var duplicate = await second.SendAsync(race, ct);
+                duplicate.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+                duplicate.Headers.GetValues(AdminAuditHeaders.AuditId).Single().ShouldBe(intent.AuditId);
+                await rival.AssertZeroSideEffectsAsync();
+                state.BeforeWrite = key => {
+                    if (key == AdminAuditKeys.Record(intent.AuditId)) {
+                        throw new TimeoutException("Lost terminal write.");
+                    }
+                };
+            }
+            finally {
+                release.TrySetResult();
+            }
+
+            using var ambiguous = await inFlight;
+            ambiguous.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+            var outcome = await ambiguous.Content.ReadFromJsonAsync<AdminOperationResult>(ct);
+            outcome.ShouldNotBeNull().Success.ShouldBeFalse();
+            outcome.State.ShouldBe("indeterminate");
+            outcome.AuditId.ShouldBe(intent.AuditId);
+            effects.ShouldBe(1);
+        }
+
+        state.BeforeWrite = _ => { };
+        using var restarted = new AdminTestHost(state: state);
+        using var retry = restarted.CreateClient();
+        retry.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        MutationScenario resumed = ConfigureScenario(restarted, actionName, succeed: true);
+        using var replay = scenario.CreateRequest();
+        replay.Headers.Add(AdminAuditHeaders.IdempotencyKey, intent.OperationId);
+        using var response = await retry.SendAsync(replay, ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        response.Headers.GetValues(AdminAuditHeaders.AuditId).Single().ShouldBe(intent.AuditId);
+        await resumed.AssertZeroSideEffectsAsync();
+        var store = restarted.GetService<IAdminAuditStore>();
+        var current = (await store.GetRecordAsync(intent.AuditId, ct)).ShouldNotBeNull().Record;
+        current.HasSameImmutableIdentity(intent).ShouldBeTrue();
+        current.State.ShouldBe(AdminAuditState.Accepted);
+        (await store.GetOpenAuditIdsAsync(ct)).ShouldContain(intent.AuditId);
     }
 
     [Fact]
@@ -264,6 +371,27 @@ public sealed class AdminMutationAuditMatrixTests {
         denial.TenantId.ShouldBeNull();
         denial.TargetIdentity.ShouldBe("[redacted-scope]");
         JsonSerializer.Serialize(denial, JsonOptions).ShouldNotContain("secret-hidden-tenant");
+    }
+
+    [Theory]
+    [InlineData("/api/v1/admin/tenants/tenant-a/users", "role")]
+    [InlineData("/api/v1/admin/tenants/tenant-a/change-role", "newRole")]
+    [InlineData("/api/v1/admin/consistency/checks", "checkTypes")]
+    public async Task InvalidMutationParameters_AreDeniedBeforeDispatch(string path, string field) {
+        using var host = new AdminTestHost();
+        using HttpClient client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        object payload = field == "checkTypes"
+            ? new ConsistencyCheckRequest("tenant-a", null, [])
+            : new Dictionary<string, string> { ["userId"] = "alice", [field] = "invalid-private-role" };
+        using var response = await client.PostAsJsonAsync(path, payload, TestContext.Current.CancellationToken);
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        AdminAuditRecord denial = await ReadSingleAuditRecordAsync(host);
+        denial.State.ShouldBe(AdminAuditState.Denied);
+        denial.TargetIdentity.ShouldBe("[redacted-scope]");
+        JsonSerializer.Serialize(denial, JsonOptions).ShouldNotContain("invalid-private-role");
+        host.GetService<ITenantCommandService>().ReceivedCalls().ShouldBeEmpty();
+        host.GetService<IConsistencyCommandService>().ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
@@ -339,7 +467,14 @@ public sealed class AdminMutationAuditMatrixTests {
             new Claim(AdminClaimTypes.Tenant, tenantId),
         ]);
 
-    private static MutationScenario ConfigureScenario(AdminTestHost host, string actionName, bool succeed) {
+    private static MutationScenario ConfigureScenario(AdminTestHost host, string actionName, bool succeed, Func<CancellationToken, Task>? onDispatch = null) {
+        async Task<T> DispatchAsync<T>(T value, CancellationToken token) {
+            if (onDispatch is not null) {
+                await onDispatch(token);
+            }
+            return value;
+        }
+
         string opId = UniqueIdHelper.GenerateSortableUniqueStringId();
         AdminOperationResult opResult = succeed
             ? new AdminOperationResult(true, opId, "Operation completed.", null)
@@ -348,7 +483,7 @@ public sealed class AdminMutationAuditMatrixTests {
         switch (actionName) {
             case AdminMutationAuditCatalog.ProjectionsPause: {
                 IProjectionCommandService svc = host.GetService<IProjectionCommandService>();
-                _ = svc.PauseProjectionAsync("tenant-a", "orders-view", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.PauseProjectionAsync("tenant-a", "orders-view", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/projections/tenant-a/orders-view/pause"),
                     HttpStatusCode.OK,
@@ -359,7 +494,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.ProjectionsResume: {
                 IProjectionCommandService svc = host.GetService<IProjectionCommandService>();
-                _ = svc.ResumeProjectionAsync("tenant-a", "orders-view", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.ResumeProjectionAsync("tenant-a", "orders-view", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/projections/tenant-a/orders-view/resume"),
                     HttpStatusCode.OK,
@@ -370,7 +505,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.ProjectionsReset: {
                 IProjectionCommandService svc = host.GetService<IProjectionCommandService>();
-                _ = svc.ResetProjectionAsync("tenant-a", "orders-view", 10, Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.ResetProjectionAsync("tenant-a", "orders-view", 10, Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/projections/tenant-a/orders-view/reset") {
                         Content = JsonContent.Create(new ProjectionResetRequest(10)),
@@ -383,7 +518,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.ProjectionsReplay: {
                 IProjectionCommandService svc = host.GetService<IProjectionCommandService>();
-                _ = svc.ReplayProjectionAsync("tenant-a", "orders-view", 1, 50, Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.ReplayProjectionAsync("tenant-a", "orders-view", 1, 50, Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/projections/tenant-a/orders-view/replay") {
                         Content = JsonContent.Create(new ProjectionReplayRequest(1, 50)),
@@ -396,7 +531,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.StorageSnapshotCreate: {
                 IStorageCommandService svc = host.GetService<IStorageCommandService>();
-                _ = svc.CreateSnapshotAsync("tenant-a", "orders", "order-1", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.CreateSnapshotAsync("tenant-a", "orders", "order-1", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/storage/tenant-a/orders/order-1/snapshot"),
                     HttpStatusCode.OK,
@@ -407,7 +542,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.StorageSnapshotPolicySet: {
                 IStorageCommandService svc = host.GetService<IStorageCommandService>();
-                _ = svc.SetSnapshotPolicyAsync("tenant-a", "orders", "Order", 100, Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.SetSnapshotPolicyAsync("tenant-a", "orders", "Order", 100, Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Put, "/api/v1/admin/storage/tenant-a/orders/Order/snapshot-policy?intervalEvents=100"),
                     HttpStatusCode.OK,
@@ -418,7 +553,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.StorageSnapshotPolicyDelete: {
                 IStorageCommandService svc = host.GetService<IStorageCommandService>();
-                _ = svc.DeleteSnapshotPolicyAsync("tenant-a", "orders", "Order", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.DeleteSnapshotPolicyAsync("tenant-a", "orders", "Order", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Delete, "/api/v1/admin/storage/tenant-a/orders/Order/snapshot-policy"),
                     HttpStatusCode.OK,
@@ -429,7 +564,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.DeadLettersRetry: {
                 IDeadLetterCommandService svc = host.GetService<IDeadLetterCommandService>();
-                _ = svc.RetryDeadLettersAsync("tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.RetryDeadLettersAsync("tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/dead-letters/tenant-a/retry") {
                         Content = JsonContent.Create(new DeadLetterActionRequest { MessageIds = ["msg-1"] }),
@@ -442,7 +577,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.DeadLettersSkip: {
                 IDeadLetterCommandService svc = host.GetService<IDeadLetterCommandService>();
-                _ = svc.SkipDeadLettersAsync("tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.SkipDeadLettersAsync("tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/dead-letters/tenant-a/skip") {
                         Content = JsonContent.Create(new DeadLetterActionRequest { MessageIds = ["msg-1"] }),
@@ -455,7 +590,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.DeadLettersArchive: {
                 IDeadLetterCommandService svc = host.GetService<IDeadLetterCommandService>();
-                _ = svc.ArchiveDeadLettersAsync("tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.ArchiveDeadLettersAsync("tenant-a", Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/dead-letters/tenant-a/archive") {
                         Content = JsonContent.Create(new DeadLetterActionRequest { MessageIds = ["msg-1"] }),
@@ -468,7 +603,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.TenantsCreate: {
                 ITenantCommandService svc = host.GetService<ITenantCommandService>();
-                _ = svc.CreateTenantAsync(Arg.Any<CreateTenantRequest>(), Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.CreateTenantAsync(Arg.Any<CreateTenantRequest>(), Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/tenants") {
                         Content = JsonContent.Create(new CreateTenantRequest("tenant-a", "Tenant A", "Created")),
@@ -481,7 +616,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.TenantsDisable: {
                 ITenantCommandService svc = host.GetService<ITenantCommandService>();
-                _ = svc.DisableTenantAsync("tenant-a", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.DisableTenantAsync("tenant-a", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/disable"),
                     HttpStatusCode.Accepted,
@@ -492,7 +627,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.TenantsEnable: {
                 ITenantCommandService svc = host.GetService<ITenantCommandService>();
-                _ = svc.EnableTenantAsync("tenant-a", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.EnableTenantAsync("tenant-a", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/enable"),
                     HttpStatusCode.Accepted,
@@ -503,10 +638,10 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.TenantsUserAdd: {
                 ITenantCommandService svc = host.GetService<ITenantCommandService>();
-                _ = svc.AddUserToTenantAsync("tenant-a", "user-1", "TenantOperator", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.AddUserToTenantAsync("tenant-a", "user-1", "TenantReader", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/users") {
-                        Content = JsonContent.Create(new AddTenantUserRequest("user-1", "TenantOperator")),
+                        Content = JsonContent.Create(new AddTenantUserRequest("user-1", "TenantReader")),
                     },
                     HttpStatusCode.Accepted,
                     AdminAuditState.Pending,
@@ -516,7 +651,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.TenantsUserRemove: {
                 ITenantCommandService svc = host.GetService<ITenantCommandService>();
-                _ = svc.RemoveUserFromTenantAsync("tenant-a", "user-1", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.RemoveUserFromTenantAsync("tenant-a", "user-1", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/remove-user") {
                         Content = JsonContent.Create(new RemoveTenantUserRequest("user-1")),
@@ -529,7 +664,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.TenantsUserChangeRole: {
                 ITenantCommandService svc = host.GetService<ITenantCommandService>();
-                _ = svc.ChangeUserRoleAsync("tenant-a", "user-1", "TenantOwner", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.ChangeUserRoleAsync("tenant-a", "user-1", "TenantOwner", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/tenants/tenant-a/change-role") {
                         Content = JsonContent.Create(new ChangeTenantUserRoleRequest("user-1", "TenantOwner")),
@@ -543,7 +678,7 @@ public sealed class AdminMutationAuditMatrixTests {
             case AdminMutationAuditCatalog.ConsistencyCheckTrigger: {
                 IConsistencyCommandService svc = host.GetService<IConsistencyCommandService>();
                 _ = svc.TriggerCheckAsync("tenant-a", "orders", Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>())
-                    .Returns(opResult);
+                    .Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/consistency/checks") {
                         Content = JsonContent.Create(new ConsistencyCheckRequest("tenant-a", "orders", [ConsistencyCheckType.SequenceContinuity])),
@@ -556,7 +691,7 @@ public sealed class AdminMutationAuditMatrixTests {
             }
             case AdminMutationAuditCatalog.ConsistencyCheckCancel: {
                 IConsistencyCommandService svc = host.GetService<IConsistencyCommandService>();
-                _ = svc.CancelCheckAsync("chk-1", Arg.Any<CancellationToken>()).Returns(opResult);
+                _ = svc.CancelCheckAsync("chk-1", Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(opResult, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/consistency/checks/chk-1/cancel"),
                     HttpStatusCode.OK,
@@ -592,7 +727,7 @@ public sealed class AdminMutationAuditMatrixTests {
                     "operator-1",
                     now,
                     IdempotentReplay: false);
-                _ = svc.AdmitRestoredBackupAsync(Arg.Any<RestoredBackupAdmissionRequest>(), Arg.Any<CancellationToken>()).Returns(result);
+                _ = svc.AdmitRestoredBackupAsync(Arg.Any<RestoredBackupAdmissionRequest>(), Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(result, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/backups/admissions") {
                         Content = JsonContent.Create(payload),
@@ -629,7 +764,7 @@ public sealed class AdminMutationAuditMatrixTests {
                         now,
                         IdempotentReplay: false);
                     _ = svc.SubmitRestoreAdmissionDecisionAsync("tenant-a", admissionId, RestoredBackupAdmissionState.Accepted, Arg.Any<string>(), Arg.Any<CancellationToken>())
-                        .Returns(result);
+                        .Returns(call => DispatchAsync(result, call.Arg<CancellationToken>()));
                 }
                 else {
                     _ = svc.SubmitRestoreAdmissionDecisionAsync("tenant-a", admissionId, RestoredBackupAdmissionState.Accepted, Arg.Any<string>(), Arg.Any<CancellationToken>())
@@ -662,7 +797,7 @@ public sealed class AdminMutationAuditMatrixTests {
                     DecidedAtUtc: now,
                     IrreversibleDecisionRecorded: false,
                     IdempotentReplay: false);
-                _ = svc.SubmitCryptoShreddingWorkflowAsync(Arg.Any<CryptoShreddingWorkflowRequest>(), Arg.Any<CancellationToken>()).Returns(result);
+                _ = svc.SubmitCryptoShreddingWorkflowAsync(Arg.Any<CryptoShreddingWorkflowRequest>(), Arg.Any<CancellationToken>()).Returns(call => DispatchAsync(result, call.Arg<CancellationToken>()));
                 return new(
                     () => new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/backups/crypto-shredding/workflows") {
                         Content = JsonContent.Create(payload),
