@@ -22,6 +22,27 @@ namespace Hexalith.EventStore.Admin.Server.Tests.Audit;
 public sealed class AdminAuditQueryRedactionIsolationTests {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Both list and export validate the complete partition before accessing any shared primary.</summary>
+    [Fact]
+    public async Task ForeignIndexEntryFailsClosedWithoutDetailReadsAsync() {
+        using var host = new AdminTestHost();
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = AdminTestBearer.Header([
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean), new Claim(AdminClaimTypes.Tenant, "tenant-a"),
+        ]);
+        var ct = TestContext.Current.CancellationToken;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var entry = new AdminAuditIndexEntry("local", "operation", AdminMutationAuditCatalog.ProjectionsPause,
+            AdminAuditState.Succeeded, "tenant-a", now, now.AddDays(30));
+        await host.AuditStateClient.SaveStateAsync("statestore", AdminAuditKeys.TenantIndex("tenant-a"),
+            new AdminAuditIndexDocument(1, [entry, entry with { TenantId = "tenant-b", AuditId = "foreign" }]), null, null, ct);
+        foreach (string route in new[] { "audit", "audit/export" }) {
+            using var response = await client.GetAsync($"/api/v1/admin/{route}?tenantId=tenant-a", ct);
+            response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+            host.AuditStateClient.ReadKeys.ShouldNotContain(key => key.StartsWith("admin:audit:v1:record:", StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public async Task QueryAndExport_ProvideStableOrdering_OpaqueCursorPagination_AndAllFilters() {
         FakeTimeProvider clock = new(new DateTimeOffset(2026, 12, 26, 10, 0, 0, TimeSpan.Zero));

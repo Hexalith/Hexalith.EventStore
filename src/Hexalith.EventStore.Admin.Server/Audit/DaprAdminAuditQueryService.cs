@@ -62,7 +62,7 @@ internal sealed class DaprAdminAuditQueryService : IAdminAuditQueryService {
 
         // Tenant-filtered BEFORE data access: tenant queries read ONLY admin:audit:v1:index:tenant:{tenant}.
         IReadOnlyList<AdminAuditIndexEntry> indexEntries = await _store.GetIndexEntriesAsync(canonicalTenant, ct).ConfigureAwait(false);
-        IReadOnlyList<AdminAuditIndexEntry> orderedCandidates = FilterIndexEntries(indexEntries, filter);
+        IReadOnlyList<AdminAuditIndexEntry> orderedCandidates = FilterIndexEntries(indexEntries, filter, canonicalTenant);
 
         DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
         List<AdminAuditRecord> allMatching = [];
@@ -199,7 +199,7 @@ internal sealed class DaprAdminAuditQueryService : IAdminAuditQueryService {
         int requestedCap = filter.Count > 0 ? Math.Min(filter.Count, maxExport) : maxExport;
 
         IReadOnlyList<AdminAuditIndexEntry> indexEntries = await _store.GetIndexEntriesAsync(canonicalTenant, ct).ConfigureAwait(false);
-        IReadOnlyList<AdminAuditIndexEntry> orderedCandidates = FilterIndexEntries(indexEntries, filter);
+        IReadOnlyList<AdminAuditIndexEntry> orderedCandidates = FilterIndexEntries(indexEntries, filter, canonicalTenant);
 
         DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
         List<AdminAuditDetail> details = [];
@@ -246,8 +246,13 @@ internal sealed class DaprAdminAuditQueryService : IAdminAuditQueryService {
 
     private static IReadOnlyList<AdminAuditIndexEntry> FilterIndexEntries(
         IReadOnlyList<AdminAuditIndexEntry> entries,
-        AdminAuditQueryFilter filter)
-        => entries
+        AdminAuditQueryFilter filter,
+        string? canonicalTenant) {
+        if (entries.Any(entry => entry is null || (canonicalTenant is not null && entry.TenantId != canonicalTenant))) {
+            throw new AdminAuditStoreCorruptException("Audit index contains an invalid or cross-tenant entry.");
+        }
+
+        return entries
             .Where(entry =>
                 (string.IsNullOrWhiteSpace(filter.Action) || string.Equals(entry.Action, filter.Action, StringComparison.Ordinal))
                 && (string.IsNullOrWhiteSpace(filter.OperationId) || string.Equals(entry.OperationId, filter.OperationId, StringComparison.Ordinal))
@@ -256,6 +261,7 @@ internal sealed class DaprAdminAuditQueryService : IAdminAuditQueryService {
             .OrderByDescending(static entry => entry.RequestedAtUtc)
             .ThenByDescending(static entry => entry.AuditId, StringComparer.Ordinal)
             .ToArray();
+    }
 
     private static bool MatchesRecordFilters(AdminAuditRecord record, AdminAuditQueryFilter filter)
         => (string.IsNullOrWhiteSpace(filter.Action) || string.Equals(record.Action, filter.Action, StringComparison.Ordinal))

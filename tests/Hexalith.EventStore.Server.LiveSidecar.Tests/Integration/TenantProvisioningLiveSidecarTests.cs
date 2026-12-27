@@ -182,6 +182,12 @@ public sealed class TenantProvisioningLiveSidecarTests
                 new("hexalith:tenants:create-synthetic-tenant:descriptor-v1", 1, [new("target", "string")]),
                 IdempotencyReplayRetentionTier.Mutation, false),
         ];
+        return CreateTenantsAuthority(appId, commands);
+    }
+
+    /// <summary>Builds a committed test route snapshot with the selected Tenants declarations.</summary>
+    internal static IRouteCatalogAuthority CreateTenantsAuthority(string appId, CommandIntentDeclaration[] commands)
+    {
         RouteContractDeclaration[] declarations = [.. commands.Select(command => command.Route)];
         RouteCatalogEntry[] routes =
         [
@@ -197,6 +203,12 @@ public sealed class TenantProvisioningLiveSidecarTests
             2, 1, "Development", false, declarations, routes, idempotency, string.Empty, string.Empty));
         var snapshot = new CommittedRouteCatalogSnapshot(
             RouteCatalogCodec.Encode(envelope), RouteCatalogCodec.ComputeRootDigest(envelope), 1, localAppId: appId);
+        return CreateAuthority(snapshot);
+    }
+
+    /// <summary>Exposes a fixed, committed catalog to the HTTP receiver in each test.</summary>
+    internal static IRouteCatalogAuthority CreateAuthority(CommittedRouteCatalogSnapshot snapshot)
+    {
         var authority = Substitute.For<IRouteCatalogAuthority>();
         _ = authority.AcquireAsync(Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(new RouteCatalogDispatchLease(snapshot, static () => Task.CompletedTask)));

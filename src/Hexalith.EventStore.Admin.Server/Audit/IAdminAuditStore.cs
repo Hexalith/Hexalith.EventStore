@@ -96,11 +96,6 @@ internal interface IAdminAuditStore {
     /// <returns>Distinct open audit record identifiers.</returns>
     Task<IReadOnlyList<string>> GetOpenAuditIdsAsync(CancellationToken ct = default);
 
-    /// <summary>
-    /// Removes a terminal or missing audit identifier from the open reconciliation index so stale
-    /// entries cannot starve active records or exhaust open-index capacity.
-    /// </summary>
-    /// <param name="auditId">The audit identifier to prune.</param>
-    /// <param name="ct">Cancellation token.</param>
-    Task RemoveFromOpenIndexAsync(string auditId, CancellationToken ct = default);
+    /// <summary>Repairs references for a proven fence owner before reconciliation or terminal pruning.</summary>
+    Task<AdminAuditRecord?> RepairOpenRecordAsync(string auditId, CancellationToken ct = default);
 }

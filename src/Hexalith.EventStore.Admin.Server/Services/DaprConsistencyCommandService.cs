@@ -75,6 +75,7 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
         CancellationToken ct = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(checkId);
         string key = $"{CheckKeyPrefix}{checkId}";
+        bool dispatched = false;
 
         try {
             ConsistencyCheckResult? existing = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
@@ -94,6 +95,8 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
                 CompletedAtUtc = DateTimeOffset.UtcNow,
             };
 
+            ct.ThrowIfCancellationRequested();
+            dispatched = true;
             await SaveCheckResultAsync(key, cancelled, ct).ConfigureAwait(false);
             if (ActiveScans.TryGetValue(checkId, out CancellationTokenSource? activeScan)) {
                 await activeScan.CancelAsync().ConfigureAwait(false);
@@ -101,6 +104,9 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
 
             _logger.LogInformation("Consistency check '{CheckId}' cancelled.", checkId);
             return new AdminOperationResult(true, checkId, "Consistency check cancelled.", null);
+        }
+        catch (OperationCanceledException) when (dispatched) {
+            return new AdminOperationResult(false, checkId, "Acknowledgement lost after dispatch.", "TIMEOUT");
         }
         catch (OperationCanceledException) {
             throw;
@@ -127,6 +133,7 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
 
         string checkId = UniqueIdHelper.GenerateSortableUniqueStringId();
         IRouteCatalogBackgroundWork? background = null;
+        bool dispatched = false;
 
         try {
             // Concurrency guard: check for active check on same tenant
@@ -154,6 +161,8 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
                 ErrorMessage: null);
 
             string key = $"{CheckKeyPrefix}{checkId}";
+            ct.ThrowIfCancellationRequested();
+            dispatched = true;
             await SaveCheckResultAsync(key, initialResult, ct).ConfigureAwait(false);
             await AppendToIndexAsync(checkId, ct).ConfigureAwait(false);
 
@@ -165,6 +174,9 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
 
             _logger.LogInformation("Consistency check '{CheckId}' triggered for tenant '{TenantId}', domain '{Domain}'.", checkId, tenantId ?? "all", domain ?? "all");
             return new AdminOperationResult(true, checkId, "Consistency check started.", null);
+        }
+        catch (OperationCanceledException) when (dispatched) {
+            return new AdminOperationResult(false, checkId, "Acknowledgement lost after dispatch.", "TIMEOUT");
         }
         catch (OperationCanceledException) {
             throw;

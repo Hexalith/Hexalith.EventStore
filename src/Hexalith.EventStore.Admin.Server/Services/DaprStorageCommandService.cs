@@ -115,6 +115,7 @@ public sealed class DaprStorageCommandService : IStorageCommandService {
         string endpoint,
         TRequest request,
         CancellationToken ct) {
+        bool dispatched = false;
         try {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(_options.ServiceInvocationTimeoutSeconds));
@@ -133,6 +134,8 @@ public sealed class DaprStorageCommandService : IStorageCommandService {
 
             httpRequest.Options.Set(AdminMutationTransport.SingleAttempt, true);
             HttpClient httpClient = _httpClientFactory.CreateClient();
+            ct.ThrowIfCancellationRequested();
+            dispatched = true;
             using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false);
             _ = httpResponse.EnsureSuccessStatusCode();
             AdminOperationResult? result = await httpResponse.Content.ReadFromJsonAsync<AdminOperationResult>(cts.Token).ConfigureAwait(false);
@@ -142,6 +145,9 @@ public sealed class DaprStorageCommandService : IStorageCommandService {
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
             _logger.LogWarning("EventStore endpoint '{Endpoint}' timed out.", endpoint);
             return new AdminOperationResult(false, ErrorNoOperation, "Service invocation timed out", "TIMEOUT");
+        }
+        catch (OperationCanceledException) when (dispatched) {
+            return new AdminOperationResult(false, ErrorNoOperation, "Acknowledgement lost after dispatch.", "TIMEOUT");
         }
         catch (OperationCanceledException) {
             throw;

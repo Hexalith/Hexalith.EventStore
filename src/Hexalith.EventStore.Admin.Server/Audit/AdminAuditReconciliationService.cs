@@ -70,14 +70,9 @@ public sealed class AdminAuditReconciliationService : BackgroundService {
             string auditId = openIds[(startIndex + offset) % openIds.Count];
             ct.ThrowIfCancellationRequested();
             try {
-                (AdminAuditRecord Record, string ETag)? loaded = await store.GetRecordAsync(auditId, ct).ConfigureAwait(false);
-                if (loaded is null || AdminAuditStateTransitions.IsTerminal(loaded.Value.Record.State)) {
-                    // Prune stale terminal or missing IDs so open-index capacity cannot leak or starve active work.
-                    await store.RemoveFromOpenIndexAsync(auditId, ct).ConfigureAwait(false);
-                    continue;
-                }
-
-                if ((nowUtc - loaded.Value.Record.RequestedAtUtc) < minAge) {
+                AdminAuditRecord? record = await store.RepairOpenRecordAsync(auditId, ct).ConfigureAwait(false);
+                if (record is null || AdminAuditStateTransitions.IsTerminal(record.State)
+                    || nowUtc - record.RequestedAtUtc < minAge) {
                     continue;
                 }
 

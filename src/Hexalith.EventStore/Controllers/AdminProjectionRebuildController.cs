@@ -594,7 +594,11 @@ public sealed partial class AdminProjectionRebuildController(
                 // Pause/Resume/Cancel against any operator-owned active rebuild would return 409
                 // OperationInFlight. The lifecycle transition is by the existing operator's
                 // identity, so threading existing.OperationId is the correct expression of intent.
-                ProjectionRebuildCheckpointScope lifecycleScope = scope with { OperationId = existing.OperationId };
+                ProjectionRebuildCheckpointScope lifecycleScope = scope with {
+                    OperationId = existing.OperationId,
+                    ResumeFrom = status == ProjectionRebuildStatus.Running && existing.Status == ProjectionRebuildStatus.Paused
+                        ? existing : null,
+                };
                 save = await checkpointStore
                     .SaveAsync(lifecycleScope, existing.LastAppliedSequence, status, failureReasonCode, ct, existing.ToPosition)
                     .ConfigureAwait(false);

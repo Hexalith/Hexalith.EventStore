@@ -22,6 +22,30 @@ public class ProjectionRebuildCheckpointStoreTests {
         "party-1",
         "01HX0000000000000000000000");
 
+    /// <summary>Ordinary workers and operators holding a stale pause cannot restart a protected checkpoint.</summary>
+    [Fact]
+    public async Task ResumeRequiresTheExactPausedCheckpointAsync()
+    {
+        DaprClient daprClient = Substitute.For<DaprClient>();
+        var paused = CreateCheckpoint(10, ProjectionRebuildStatus.Paused);
+        SetupGetStateAndEtag(daprClient, paused, "etag-1");
+        ProjectionRebuildCheckpointStore store = CreateStore(daprClient);
+
+        var worker = await store.SaveAsync(Scope, 11, ProjectionRebuildStatus.Running);
+        worker.ReasonCode.ShouldBe(StreamReplayReasonCodes.RebuildPaused);
+        var resume = Scope with { ResumeFrom = paused };
+        foreach (var current in new[] { paused with { UpdatedAt = paused.UpdatedAt.AddMinutes(1) },
+            paused with { Status = ProjectionRebuildStatus.Canceled }, null })
+        {
+            SetupGetStateAndEtag(daprClient, current, "etag-2");
+            var stale = await store.SaveAsync(resume, 10, ProjectionRebuildStatus.Running);
+            stale.ReasonCode.ShouldBe(StreamReplayReasonCodes.CheckpointConflict);
+        }
+
+        _ = await daprClient.DidNotReceiveWithAnyArgs().TrySaveStateAsync<ProjectionRebuildCheckpoint>(
+            default!, default!, default!, default!, stateOptions: default, metadata: default, cancellationToken: default);
+    }
+
     [Fact]
     public async Task SaveAsyncMissingCheckpointWritesInitialProgressWithEtag() {
         DaprClient daprClient = Substitute.For<DaprClient>();

@@ -8,6 +8,7 @@ using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Models;
+using Hexalith.EventStore.Contracts.Identity;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -126,7 +127,8 @@ public class AdminConsistencyController(
                         .TriggerCheckAsync(request.TenantId, request.Domain, checkTypes, token)
                         .ConfigureAwait(false);
                     IActionResult mapped = MapAsyncOperationResult(result);
-                    string? evidenceRef = result?.Success == true && !string.IsNullOrWhiteSpace(result.OperationId)
+                    string? evidenceRef = result is not null && ((result.Success && !string.IsNullOrWhiteSpace(result.OperationId))
+                        || (result.ErrorCode == "TIMEOUT" && MessageIdGrammar.IsValid(result.OperationId, 2)))
                         ? $"consistency-check:{result.OperationId}"
                         : null;
                     return AdminMutationAuditInvocation.ClassifyOperationResult(

@@ -9,6 +9,7 @@ using System.Text.Json.Serialization;
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
@@ -25,7 +26,7 @@ namespace Hexalith.EventStore.Admin.Server.Services;
 
 /// <summary>
 /// DAPR-backed implementation of <see cref="IBackupCommandService"/>.
-/// All write methods delegate to EventStore via DAPR service invocation — never writes directly.
+/// Restore admissions and operator decisions are persisted in the configured state store.
 /// </summary>
 public sealed class DaprBackupCommandService : IBackupCommandService {
     private const string AdmissionKeyPrefix = "admin:restore-admissions:";
@@ -224,7 +225,12 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
     /// <inheritdoc/>
     public async Task<RestoredBackupAdmissionResult> AdmitRestoredBackupAsync(
         RestoredBackupAdmissionRequest request,
-        CancellationToken ct = default) {
+        CancellationToken ct = default)
+        => await AdmitRestoredBackupAsync(request, null, ct).ConfigureAwait(false);
+
+    /// <summary>Commits the authenticated submission with an operation-specific receipt.</summary>
+    internal async Task<RestoredBackupAdmissionResult> AdmitRestoredBackupAsync(
+        RestoredBackupAdmissionRequest request, AdminAuditRecord? intent, CancellationToken ct) {
         ArgumentNullException.ThrowIfNull(request);
         if (!request.TryValidate(out string? rejectionReason)) {
             throw new ArgumentException(rejectionReason, nameof(request));
@@ -235,6 +241,11 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
             .GetStateAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key, cancellationToken: ct), ct)
             .ConfigureAwait(false);
         if (existing is not null) {
+            if (intent is not null) {
+                existing = await ReadAdmissionReceiptAsync(intent, ct).ConfigureAwait(false)
+                    ?? throw new IOException("Original admission evidence unavailable.");
+            }
+
             return existing with { IdempotentReplay = true };
         }
 
@@ -248,6 +259,10 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
             watermarkConflict: "backup-engine-deferred",
             operatorActorId: request.OperatorActorId,
             auditId: null);
+        if (intent is not null) {
+            return await CommitAdmissionAsync(intent, result, null, null, ct).ConfigureAwait(false);
+        }
+
         await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
             .SaveStateAsync(_options.StateStoreName, key, result, cancellationToken: ct), ct)
             .ConfigureAwait(false);
@@ -260,7 +275,13 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
         string admissionId,
         RestoredBackupAdmissionState decision,
         string operatorActorId,
-        CancellationToken ct = default) {
+        CancellationToken ct = default)
+        => await SubmitRestoreAdmissionDecisionAsync(tenantId, admissionId, decision, operatorActorId, null, ct).ConfigureAwait(false);
+
+    /// <summary>Commits a decision under the original admission actor and correlation.</summary>
+    internal async Task<RestoredBackupAdmissionResult> SubmitRestoreAdmissionDecisionAsync(
+        string tenantId, string admissionId, RestoredBackupAdmissionState decision, string operatorActorId,
+        AdminAuditRecord? intent, CancellationToken ct) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(admissionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(operatorActorId);
@@ -269,10 +290,32 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
         }
 
         string key = AdmissionKey(tenantId, admissionId);
-        RestoredBackupAdmissionResult? existing = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
-            .GetStateAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key, cancellationToken: ct), ct)
-            .ConfigureAwait(false) ?? throw new KeyNotFoundException("Restored-backup admission record was not found.");
+        string? etag = null;
+        RestoredBackupAdmissionResult? existing;
+        if (intent is null) {
+            existing = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
+                .GetStateAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key, cancellationToken: ct), ct).ConfigureAwait(false);
+        }
+        else {
+            (existing, etag) = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
+                .GetStateAndETagAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct),
+                ct).ConfigureAwait(false);
+        }
+
+        if (existing is null) {
+            throw new KeyNotFoundException("Restored-backup admission record was not found.");
+        }
+
+        if (existing.TenantId != tenantId || existing.AdmissionId != admissionId || (intent is not null && string.IsNullOrEmpty(etag))) {
+            throw new IOException("Cannot verify the original admission.");
+        }
+
         if (existing.State == decision) {
+            if (intent is not null) {
+                existing = await ReadAdmissionReceiptAsync(intent, ct).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("The requested state already belongs to a different operation.");
+            }
+
             return existing with { IdempotentReplay = true };
         }
 
@@ -280,39 +323,25 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
             throw new InvalidOperationException("The requested restored-backup admission transition is not allowed.");
         }
 
-        string auditId = BuildAuditId("admission", admissionId, decision.ToString());
+        string auditId = intent?.AuditId ?? BuildAuditId("admission", admissionId, decision.ToString());
         RestoredBackupAdmissionResult updated = existing with {
             State = decision,
             ReasonCode = RestoredBackupAdmissionResult.ReasonCodeFor(decision),
             NextAction = RestoredBackupAdmissionResult.NextActionFor(decision),
             AuditId = auditId,
-            DecisionActorId = operatorActorId,
+            DecisionActorId = intent?.ActorSubject ?? operatorActorId,
+            CorrelationId = intent?.CorrelationId ?? _authContext.GetCorrelationId(),
             DecidedAtUtc = DateTimeOffset.UtcNow,
             IdempotentReplay = false,
         };
 
-        CryptoShreddingAuditEvent audit = new(
-            AuditId: auditId,
-            WorkflowId: null,
-            AdmissionId: admissionId,
-            TenantId: existing.TenantId,
-            Domain: existing.Domain,
-            AggregateId: existing.AggregateId,
-            FromSequence: existing.FromSequence,
-            ToSequence: existing.ToSequence,
-            ProtectionMetadataVersion: existing.ProtectionMetadataVersion,
-            KeyReferencePolicy: existing.KeyReferencePolicy,
-            KeyAliasFingerprint: existing.KeyAliasFingerprint,
-            WorkflowFromState: null,
-            WorkflowToState: null,
-            AdmissionFromState: existing.State,
-            AdmissionToState: decision,
-            DecisionActorId: operatorActorId,
-            CorrelationId: existing.CorrelationId,
-            DecidedAtUtc: updated.DecidedAtUtc,
-            ReasonCode: updated.ReasonCode);
+        CryptoShreddingAuditEvent audit = BackupAdmissionReceipt.DecisionEvent(updated, existing.State);
         if (!audit.TryValidate(out string? auditRejectionReason)) {
             throw new InvalidOperationException(auditRejectionReason);
+        }
+
+        if (intent is not null) {
+            return await CommitAdmissionAsync(intent, updated, existing.State, etag, ct).ConfigureAwait(false);
         }
 
         await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
@@ -322,6 +351,53 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
             .SaveStateAsync(_options.StateStoreName, key, updated, cancellationToken: ct), ct)
             .ConfigureAwait(false);
         return updated;
+    }
+
+    /// <summary>Loads the immutable business outcome for duplicate HTTP requests.</summary>
+    internal Task<RestoredBackupAdmissionResult?> ReadAdmissionReceiptAsync(AdminAuditRecord record, CancellationToken ct)
+        => BackupAdmissionReceipt.ReadAsync(_daprClient, _options.StateStoreName, record, ct);
+
+    private async Task<RestoredBackupAdmissionResult> CommitAdmissionAsync(
+        AdminAuditRecord intent, RestoredBackupAdmissionResult result, RestoredBackupAdmissionState? from,
+        string? etag, CancellationToken ct) {
+        BackupAdmissionReceipt receipt = new(intent.AuditId, intent.OperationId, intent.Action, intent.RequestFingerprint, from, result);
+        if (!receipt.Matches(intent)) {
+            throw new IOException("Admission outcome does not match the original request.");
+        }
+
+        StateTransactionRequest Write<T>(string key, T value, string? expected = null)
+            => new(key, JsonSerializer.SerializeToUtf8Bytes(value, _daprClient.JsonSerializerOptions),
+                StateOperationType.Upsert, expected, options: new StateOptions {
+                    Concurrency = ConcurrencyMode.FirstWrite, Consistency = ConsistencyMode.Strong,
+                });
+
+        string key = AdmissionKey(result.TenantId, result.AdmissionId);
+        List<StateTransactionRequest> writes = [
+            Write(key, result, etag),
+            Write(BackupAdmissionReceipt.Key(intent), receipt),
+        ];
+        if (from is { } previous) {
+            writes.Add(Write(AuditKey(intent.AuditId), BackupAdmissionReceipt.DecisionEvent(result, previous)));
+        }
+
+        ct.ThrowIfCancellationRequested();
+        try {
+            await RouteCatalogRemoteExecution.InvokeAsync(
+                () => _daprClient.ExecuteStateTransactionAsync(_options.StateStoreName, writes, cancellationToken: ct),
+                ct).ConfigureAwait(false);
+            var row = await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
+                .GetStateAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct),
+                ct).ConfigureAwait(false);
+            if (row != result || await ReadAdmissionReceiptAsync(intent, ct).ConfigureAwait(false) != result) {
+                throw new IOException("Admission transaction read-back failed.");
+            }
+
+            return result;
+        }
+        catch (Exception ex) {
+            // The provider may have committed even on disconnect or failed read-back.
+            throw new IOException("Admission outcome requires reconciliation.", ex);
+        }
     }
 
     /// <inheritdoc/>
@@ -378,15 +454,22 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
             throw new InvalidOperationException(auditRejectionReason);
         }
 
-        await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
-            .SaveStateAsync(_options.StateStoreName, AuditKey(auditId), audit, cancellationToken: ct), ct)
-            .ConfigureAwait(false);
-        await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
-            .SaveStateAsync(_options.StateStoreName, WorkflowIdKey(request.Identity.TenantId, request.Identity.WorkflowId), decision, cancellationToken: ct), ct)
-            .ConfigureAwait(false);
-        await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
-            .SaveStateAsync(_options.StateStoreName, scopeStateKey, decision, cancellationToken: ct), ct)
-            .ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        try {
+            await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
+                .SaveStateAsync(_options.StateStoreName, AuditKey(auditId), audit, cancellationToken: ct), ct)
+                .ConfigureAwait(false);
+            await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
+                .SaveStateAsync(_options.StateStoreName, WorkflowIdKey(request.Identity.TenantId, request.Identity.WorkflowId), decision, cancellationToken: ct), ct)
+                .ConfigureAwait(false);
+            await RouteCatalogRemoteExecution.InvokeAsync(() => _daprClient
+                .SaveStateAsync(_options.StateStoreName, scopeStateKey, decision, cancellationToken: ct), ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) {
+            throw new IOException("Workflow outcome requires reconciliation.", ex);
+        }
+
         return decision;
     }
 
@@ -422,7 +505,8 @@ public sealed class DaprBackupCommandService : IBackupCommandService {
     internal static string WorkflowIdKey(string tenantId, string workflowId)
         => $"{WorkflowIdKeyPrefix}{tenantId}:{workflowId}";
 
-    private static string AuditKey(string auditId)
+    /// <summary>Addresses the decision event associated with a receipt.</summary>
+    internal static string AuditKey(string auditId)
         => $"{AuditKeyPrefix}{auditId}";
 
     private static string WorkflowScopeKey(string scopeKey)

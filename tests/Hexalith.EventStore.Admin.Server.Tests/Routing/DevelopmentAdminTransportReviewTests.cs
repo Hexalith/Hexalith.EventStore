@@ -114,7 +114,7 @@ public sealed class DevelopmentAdminTransportReviewTests
     public async Task ActualCaughtOrCancelledDaprMutationRetainsReceiverFence(bool cancelled)
     {
         await using var host = new TechnicalAdminHost(); await host.StartAsync();
-        host.Dapr.SaveStateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<RestoredBackupAdmissionResult>(), Arg.Any<Dapr.Client.StateOptions>(),
+        host.Dapr.ExecuteStateTransactionAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<Dapr.Client.StateTransactionRequest>>(),
             Arg.Any<IReadOnlyDictionary<string, string>>(), Arg.Any<CancellationToken>()).Returns(_ => cancelled
                 ? Task.FromCanceled(new CancellationToken(true)) : Task.FromException(new HttpRequestException("ambiguous backend completion")));
         var value = new RestoredBackupAdmissionRequest("admission-one", "tenant-a", "counter", "one", null, null, "manifest-one", DateTimeOffset.UtcNow.AddHours(-1),
@@ -129,7 +129,12 @@ public sealed class DevelopmentAdminTransportReviewTests
         payload.Success.ShouldBeFalse();
         payload.State.ShouldBe("indeterminate");
         payload.ErrorCode.ShouldBe(Hexalith.EventStore.Admin.Abstractions.Audit.AdminAuditReasonCodes.UpstreamAmbiguous);
-        host.Dapr.ReceivedCalls().ShouldContain(call => call.GetMethodInfo().Name == "SaveStateAsync");
+        var transaction = host.Dapr.ReceivedCalls().Single(call => call.GetMethodInfo().Name == "ExecuteStateTransactionAsync");
+        var writes = transaction.GetArguments()[1].ShouldBeAssignableTo<IReadOnlyList<Dapr.Client.StateTransactionRequest>>();
+        writes.Select(write => write.Key).ShouldBe([
+            "admin:restore-admissions:tenant-a:admission-one",
+            $"admin:restore-admission-receipts:v1:tenant-a:{payload.AuditId}",
+        ]);
         (await host.Store.ReadAsync(default)).State.Leases.Count.ShouldBe(1);
         await Should.ThrowAsync<RouteCatalogUnavailableException>(() => host.AdvanceAsync());
     }

@@ -1,3 +1,5 @@
+using Hexalith.EventStore.Contracts.Streams;
+
 namespace Hexalith.EventStore.Server.Projections;
 
 /// <summary>
@@ -13,4 +15,8 @@ public sealed record ProjectionRebuildCheckpointScope(
     string Domain,
     string ProjectionName,
     string? AggregateId,
-    string? OperationId);
+    string? OperationId)
+{
+    /// <summary>The paused checkpoint explicitly selected for resume by the authorized operator.</summary>
+    internal ProjectionRebuildCheckpoint? ResumeFrom { get; init; }
+}

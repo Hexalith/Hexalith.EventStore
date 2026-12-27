@@ -69,6 +69,11 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
         CancellationToken token = timeoutCts.Token;
 
         try {
+            var existing = await ReadLinkedRecordAsync(opKey, intent.ScopeKind, intent.TenantId, intent.OperationId, token).ConfigureAwait(false);
+            if (existing is { } owner) {
+                return await RepairWinnerAsync(owner, token).ConfigureAwait(false);
+            }
+
             // 1. Persist primary intent record atomically (create-if-absent) and prove via strong read-back.
             bool createdRecord = await TrySaveFirstWriteAsync(recordKey, intent, string.Empty, token).ConfigureAwait(false);
             if (!createdRecord) {
@@ -84,61 +89,33 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
                 throw new AdminAuditStoreUnavailableException("Preflight audit intent read-back verification failed.");
             }
 
-            // 2. Claim the scope-partitioned operation-identity fence atomically (create-if-absent).
-            AdminAuditOperationLink link = new(
-                intent.AuditId,
-                intent.OperationId,
-                intent.Action,
-                intent.ScopeKind,
-                intent.TenantId,
-                intent.RequestFingerprint,
-                intent.RequestedAtUtc);
-
-            bool claimedFence = await TrySaveFirstWriteAsync(opKey, link, string.Empty, token).ConfigureAwait(false);
-            if (!claimedFence) {
-                // Another host or earlier request already owns this operation identity.
-                await BestEffortDeleteUncommittedAsync(recordKey, recordEtag, token).ConfigureAwait(false);
-
-                (AdminAuditRecord Record, string ETag)? winner = await ReadLinkedRecordAsync(
-                    opKey, intent.ScopeKind, intent.TenantId, intent.OperationId, token).ConfigureAwait(false);
-                if (winner is null) {
-                    throw new AdminAuditStoreCorruptException("Operation-identity fence exists but could not be read back.");
-                }
-
-                return new AdminAuditAdmissionOutcome(IsNewAdmission: false, winner.Value.Record, winner.Value.ETag);
-            }
-
-            // Do not remove the primary if fence ownership cannot be proven.
-            (AdminAuditOperationLink? readBackLink, string linkEtag) = await ReadLinkRawAsync(opKey, token).ConfigureAwait(false);
-            if (readBackLink != link || string.IsNullOrEmpty(linkEtag)) {
-                throw new AdminAuditStoreUnavailableException("Operation-identity fence read-back verification failed.");
-            }
-
-            string? tenantIndex = readBackRecord.TenantId is null ? null : AdminAuditKeys.TenantIndex(readBackRecord.TenantId);
+            // Reserve discovery and both query slots before publishing the fence. No other host
+            // can execute or reconcile this provisional record until its link is proven.
             try {
                 await AddToOpenIndexAsync(intent.AuditId, token).ConfigureAwait(false);
-                await UpsertIndexAsync(AdminAuditKeys.GlobalIndex, readBackRecord, token).ConfigureAwait(false);
-                if (tenantIndex is not null) {
-                    await UpsertIndexAsync(tenantIndex, readBackRecord, token).ConfigureAwait(false);
-                }
+                await SyncQueryIndexesAsync(readBackRecord, token).ConfigureAwait(false);
             }
             catch (Exception ex) {
-                // A failed acknowledgement may follow a committed write. Check every possible reference
-                // with a fresh bounded token, even when the caller disconnected.
-                using CancellationTokenSource cleanup = CreateBoundedTimeout(CancellationToken.None);
-                bool cleanedTenant = tenantIndex is null || await BestEffortRemoveFromIndexAsync(tenantIndex, intent.AuditId, cleanup.Token).ConfigureAwait(false);
-                bool cleanedGlobal = await BestEffortRemoveFromIndexAsync(AdminAuditKeys.GlobalIndex, intent.AuditId, cleanup.Token).ConfigureAwait(false);
-                bool cleanedOpen = await BestEffortRemoveFromOpenIndexInternalAsync(intent.AuditId, cleanup.Token).ConfigureAwait(false);
-                bool cleanedOp = await BestEffortDeleteUncommittedAsync(opKey, linkEtag, cleanup.Token).ConfigureAwait(false);
-                if (cleanedTenant && cleanedGlobal && cleanedOpen && cleanedOp) {
-                    _ = await BestEffortDeleteUncommittedAsync(recordKey, recordEtag, cleanup.Token).ConfigureAwait(false);
-                }
-
+                await RollbackCandidateAsync(readBackRecord, recordEtag).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 throw new AdminAuditStoreUnavailableException("Preflight audit index persistence failed.", ex);
             }
 
-            return new AdminAuditAdmissionOutcome(IsNewAdmission: true, readBackRecord, recordEtag);
+            // A create-only conflict may be our own lost acknowledgement. Once attempted,
+            // never delete a primary without strong evidence of a different owner.
+            _ = await TrySaveFirstWriteAsync(opKey, LinkFor(intent), string.Empty, token).ConfigureAwait(false);
+            var winner = await ReadLinkedRecordAsync(opKey, intent.ScopeKind, intent.TenantId, intent.OperationId, token).ConfigureAwait(false)
+                ?? throw new AdminAuditStoreUnavailableException("Operation-identity fence read-back verification failed.");
+            if (winner.Record.AuditId != intent.AuditId) {
+                await RollbackCandidateAsync(readBackRecord, recordEtag).ConfigureAwait(false);
+                return await RepairWinnerAsync(winner, token).ConfigureAwait(false);
+            }
+
+            if (!winner.Record.HasSameImmutableIdentity(intent) || winner.ETag != recordEtag) {
+                throw new AdminAuditStoreUnavailableException("Preflight record changed during admission.");
+            }
+
+            return new AdminAuditAdmissionOutcome(IsNewAdmission: true, winner.Record, winner.ETag);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             throw;
@@ -152,6 +129,72 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
         catch (Exception ex) {
             throw new AdminAuditStoreUnavailableException("Preflight audit persistence failed.", ex);
         }
+    }
+
+    private static AdminAuditOperationLink LinkFor(AdminAuditRecord record)
+        => new(record.AuditId, record.OperationId, record.Action, record.ScopeKind,
+            record.TenantId, record.RequestFingerprint, record.RequestedAtUtc);
+
+    private async Task RollbackCandidateAsync(AdminAuditRecord record, string etag) {
+        using CancellationTokenSource cleanup = CreateBoundedTimeout(CancellationToken.None);
+        bool tenant = record.TenantId is null || await BestEffortRemoveFromIndexAsync(
+            AdminAuditKeys.TenantIndex(record.TenantId), record.AuditId, cleanup.Token).ConfigureAwait(false);
+        bool global = await BestEffortRemoveFromIndexAsync(AdminAuditKeys.GlobalIndex, record.AuditId, cleanup.Token).ConfigureAwait(false);
+        if (tenant && global && await BestEffortRemoveFromOpenIndexInternalAsync(record.AuditId, cleanup.Token).ConfigureAwait(false)) {
+            _ = await BestEffortDeleteUncommittedAsync(AdminAuditKeys.Record(record.AuditId), etag, cleanup.Token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<AdminAuditAdmissionOutcome> RepairWinnerAsync((AdminAuditRecord Record, string ETag) owner, CancellationToken token) {
+        if (AdminAuditStateTransitions.IsUnresolved(owner.Record.State)) {
+            await AddToOpenIndexAsync(owner.Record.AuditId, token).ConfigureAwait(false);
+        }
+
+        await SyncQueryIndexesAsync(owner.Record, token).ConfigureAwait(false);
+        var current = await ReadAndValidateRecordAsync(owner.Record.AuditId, token).ConfigureAwait(false)
+            ?? throw new AdminAuditStoreCorruptException("Missing audit owner during repair.");
+        if (!current.Record.HasSameImmutableIdentity(owner.Record)) {
+            throw new AdminAuditStoreCorruptException("Audit identity changed during repair.");
+        }
+
+        if (AdminAuditStateTransitions.IsTerminal(current.Record.State)) {
+            if (current.ETag != owner.ETag) {
+                await SyncQueryIndexesAsync(current.Record, token).ConfigureAwait(false);
+            }
+
+            _ = await RemoveFromOpenIndexCoreAsync(current.Record.AuditId, token).ConfigureAwait(false);
+        }
+
+        return new AdminAuditAdmissionOutcome(false, current.Record, current.ETag);
+    }
+
+    /// <inheritdoc/>
+    public async Task<AdminAuditRecord?> RepairOpenRecordAsync(string auditId, CancellationToken ct = default) {
+        using CancellationTokenSource timeout = CreateBoundedTimeout(ct);
+        CancellationToken token = timeout.Token;
+        var loaded = await ReadAndValidateRecordAsync(auditId, token).ConfigureAwait(false);
+        if (loaded is null) {
+            _ = await RemoveFromOpenIndexCoreAsync(auditId, token).ConfigureAwait(false);
+            return null;
+        }
+
+        AdminAuditRecord record = loaded.Value.Record;
+        var owner = await ReadLinkedRecordAsync(AdminAuditKeys.Operation(record.ScopeKind, record.TenantId, record.OperationId),
+            record.ScopeKind, record.TenantId, record.OperationId, token).ConfigureAwait(false);
+        if (owner is null) {
+            // The fence write can still be in flight. Absence is not proof of a losing candidate.
+            return null;
+        }
+
+        if (owner.Value.Record.AuditId != auditId) {
+            if (record.State == AdminAuditState.Accepted) {
+                await RollbackCandidateAsync(record, loaded.Value.ETag).ConfigureAwait(false);
+            }
+
+            return null;
+        }
+
+        return (await RepairWinnerAsync(owner.Value, token).ConfigureAwait(false)).Record;
     }
 
     /// <inheritdoc/>
@@ -321,7 +364,26 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
     public async Task<(AdminAuditRecord Record, string ETag)?> GetRecordAsync(string auditId, CancellationToken ct = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(auditId);
         using CancellationTokenSource timeoutCts = CreateBoundedTimeout(ct);
-        return await ReadAndValidateRecordAsync(auditId, timeoutCts.Token).ConfigureAwait(false);
+        try {
+            var current = await ReadAndValidateRecordAsync(auditId, timeoutCts.Token).ConfigureAwait(false);
+            if (current is { Record.State: AdminAuditState.Accepted } pending) {
+                var record = pending.Record;
+                var (link, tag) = await ReadLinkRawAsync(AdminAuditKeys.Operation(record.ScopeKind, record.TenantId, record.OperationId),
+                    timeoutCts.Token).ConfigureAwait(false);
+                if (link is null || link.AuditId != auditId) {
+                    return null;
+                }
+
+                if (string.IsNullOrEmpty(tag) || link != LinkFor(record)) {
+                    throw new AdminAuditStoreCorruptException("Operation-identity link does not match its audit record.");
+                }
+            }
+
+            return current;
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+            throw new AdminAuditStoreUnavailableException("Audit record read timed out.", ex);
+        }
     }
 
     /// <inheritdoc/>
@@ -359,23 +421,25 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
         CancellationToken token = timeoutCts.Token;
 
         try {
-            (AdminAuditIndexDocument? document, _) = await RouteCatalogRemoteExecution.InvokeAsync(
-                () => _daprClient.GetStateAndETagAsync<AdminAuditIndexDocument>(
-                    _options.StateStoreName,
-                    indexKey,
-                    ConsistencyMode.Strong,
-                    cancellationToken: token),
-                token).ConfigureAwait(false);
-
+            var (document, _) = await ReadIndexAsync(indexKey, token).ConfigureAwait(false);
             if (document is null) {
                 return [];
             }
 
-            if (document.Version != CurrentIndexVersion || document.Entries is null) {
-                throw new AdminAuditStoreCorruptException("Audit index document has an unsupported version or null entries.");
+            List<AdminAuditIndexEntry> visible = [];
+            foreach (AdminAuditIndexEntry entry in document.Entries) {
+                if (entry.State == AdminAuditState.Accepted) {
+                    var scope = entry.TenantId is null ? AdminAuditScopeKind.Global : AdminAuditScopeKind.Tenant;
+                    var (link, _) = await ReadLinkRawAsync(AdminAuditKeys.Operation(scope, entry.TenantId, entry.OperationId), token).ConfigureAwait(false);
+                    if (link?.AuditId != entry.AuditId) {
+                        continue;
+                    }
+                }
+
+                visible.Add(entry);
             }
 
-            return document.Entries;
+            return visible;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             throw;
@@ -397,23 +461,8 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
         CancellationToken token = timeoutCts.Token;
 
         try {
-            (AdminAuditOpenIndexDocument? document, _) = await RouteCatalogRemoteExecution.InvokeAsync(
-                () => _daprClient.GetStateAndETagAsync<AdminAuditOpenIndexDocument>(
-                    _options.StateStoreName,
-                    AdminAuditKeys.OpenReconciliationIndex,
-                    ConsistencyMode.Strong,
-                    cancellationToken: token),
-                token).ConfigureAwait(false);
-
-            if (document is null) {
-                return [];
-            }
-
-            if (document.Version != CurrentIndexVersion || document.AuditIds is null) {
-                throw new AdminAuditStoreCorruptException("Open audit reconciliation index is corrupt.");
-            }
-
-            return document.AuditIds;
+            var (document, _) = await ReadOpenIndexAsync(token).ConfigureAwait(false);
+            return document?.AuditIds ?? [];
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             throw;
@@ -482,20 +531,19 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
 
     private async Task<(AdminAuditRecord Record, string ETag)?> ReadLinkedRecordAsync(
         string opKey, AdminAuditScopeKind scope, string? tenantId, string operationId, CancellationToken token) {
-        (AdminAuditOperationLink? link, _) = await ReadLinkRawAsync(opKey, token).ConfigureAwait(false);
+        (AdminAuditOperationLink? link, string linkTag) = await ReadLinkRawAsync(opKey, token).ConfigureAwait(false);
         if (link is null) {
             return null;
         }
 
-        if (string.IsNullOrWhiteSpace(link.AuditId) || link.ScopeKind != scope || link.TenantId != tenantId || link.OperationId != operationId) {
+        if (string.IsNullOrEmpty(linkTag) || string.IsNullOrWhiteSpace(link.AuditId) || link.ScopeKind != scope || link.TenantId != tenantId || link.OperationId != operationId) {
             throw new AdminAuditStoreCorruptException("Operation-identity link does not match the requested scope and operation.");
         }
 
         var resolved = await ReadAndValidateRecordAsync(link.AuditId, token).ConfigureAwait(false)
             ?? throw new AdminAuditStoreCorruptException("Operation-identity audit link references a missing record.");
         AdminAuditRecord record = resolved.Record;
-        if (link != new AdminAuditOperationLink(record.AuditId, record.OperationId, record.Action, record.ScopeKind,
-            record.TenantId, record.RequestFingerprint, record.RequestedAtUtc)) {
+        if (link != LinkFor(record)) {
             throw new AdminAuditStoreCorruptException("Operation-identity link does not match its audit record.");
         }
 
@@ -509,7 +557,7 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
             return null;
         }
 
-        if (!string.Equals(record.AuditId, auditId, StringComparison.Ordinal)) {
+        if (string.IsNullOrEmpty(etag) || !string.Equals(record.AuditId, auditId, StringComparison.Ordinal)) {
             throw new AdminAuditStoreCorruptException("Persisted audit record AuditId does not match key.");
         }
 
@@ -535,34 +583,52 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
         }
     }
 
-    private async Task UpsertIndexAsync(string indexKey, AdminAuditRecord record, CancellationToken token) {
-        AdminAuditIndexEntry entry = new(
-            record.AuditId,
-            record.OperationId,
-            record.Action,
-            record.State,
-            record.TenantId,
-            record.RequestedAtUtc,
-            record.RetentionExpiresAtUtc);
+    private async Task<(AdminAuditIndexDocument? Document, string ETag)> ReadIndexAsync(string indexKey, CancellationToken token) {
+        var (document, etag) = await RouteCatalogRemoteExecution.InvokeAsync(
+            () => _daprClient.GetStateAndETagAsync<AdminAuditIndexDocument>(
+                _options.StateStoreName, indexKey, ConsistencyMode.Strong, cancellationToken: token),
+            token).ConfigureAwait(false);
 
+        if ((document is null) != string.IsNullOrEmpty(etag)
+            || (document is not null && (document.Version != CurrentIndexVersion || document.Entries is null
+                || document.Entries.Any(item => item is null || !Enum.IsDefined(item.State)
+                    || (indexKey != AdminAuditKeys.GlobalIndex && indexKey != AdminAuditKeys.Index(item.TenantId)))))) {
+            throw new AdminAuditStoreCorruptException("Audit index is corrupt or contains an entry from another partition.");
+        }
+
+        return (document, etag);
+    }
+
+    private async Task UpsertIndexAsync(string indexKey, AdminAuditRecord record, CancellationToken token) {
         DateTimeOffset nowUtc = _timeProvider.GetUtcNow();
 
         for (int attempt = 0; attempt < MaxCasRetries; attempt++) {
-            (AdminAuditIndexDocument? existing, string etag) = await RouteCatalogRemoteExecution.InvokeAsync(
-                () => _daprClient.GetStateAndETagAsync<AdminAuditIndexDocument>(
-                    _options.StateStoreName,
-                    indexKey,
-                    ConsistencyMode.Strong,
-                    cancellationToken: token),
-                token).ConfigureAwait(false);
+            var (existing, etag) = await ReadIndexAsync(indexKey, token).ConfigureAwait(false);
 
-            if (existing is not null && (existing.Version != CurrentIndexVersion || existing.Entries is null
-                || existing.Entries.Any(static item => item is null || !Enum.IsDefined(item.State)))) {
-                throw new AdminAuditStoreCorruptException("Audit index is corrupt.");
+            // Read the primary after the index ETag, on every attempt. A later transition
+            // either wins the index CAS or leaves its open reference for another sweep.
+            if (record.State != AdminAuditState.Denied) {
+                var latest = await ReadAndValidateRecordAsync(record.AuditId, token).ConfigureAwait(false)
+                    ?? throw new AdminAuditStoreCorruptException("Missing audit record during index update.");
+                if (!latest.Record.HasSameImmutableIdentity(record)) {
+                    throw new AdminAuditStoreCorruptException("Audit identity changed during index update.");
+                }
+
+                record = latest.Record;
             }
 
+            AdminAuditIndexEntry entry = new(record.AuditId, record.OperationId, record.Action, record.State,
+                record.TenantId, record.RequestedAtUtc, record.RetentionExpiresAtUtc);
             List<AdminAuditIndexEntry> entries = existing?.Entries?.ToList() ?? [];
             int existingIndex = entries.FindIndex(item => string.Equals(item.AuditId, record.AuditId, StringComparison.Ordinal));
+            if (existingIndex >= 0 && entries[existingIndex] == entry) {
+                return;
+            }
+
+            if (existingIndex < 0 && AdminAuditStateTransitions.IsTerminal(record.State) && record.RetentionExpiresAtUtc <= nowUtc) {
+                return;
+            }
+
             if (existingIndex >= 0) {
                 entries[existingIndex] = entry;
             }
@@ -608,27 +674,40 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
             AdminAuditIndexDocument updatedDoc = new(CurrentIndexVersion, ordered);
             bool saved = await TrySaveFirstWriteAsync(indexKey, updatedDoc, etag, token).ConfigureAwait(false);
             if (saved) {
-                return;
+                var (verified, _) = await ReadIndexAsync(indexKey, token).ConfigureAwait(false);
+                if (verified?.Entries.Contains(entry) == true) {
+                    return;
+                }
             }
         }
 
         throw new AdminAuditStoreUnavailableException("Failed to update audit index after bounded optimistic-concurrency retries.");
     }
 
+    private async Task<(AdminAuditOpenIndexDocument? Document, string ETag)> ReadOpenIndexAsync(CancellationToken token) {
+        var (document, etag) = await RouteCatalogRemoteExecution.InvokeAsync(
+            () => _daprClient.GetStateAndETagAsync<AdminAuditOpenIndexDocument>(_options.StateStoreName,
+                AdminAuditKeys.OpenReconciliationIndex, ConsistencyMode.Strong, cancellationToken: token),
+            token).ConfigureAwait(false);
+        if ((document is null) != string.IsNullOrEmpty(etag)
+            || (document is not null && (document.Version != CurrentIndexVersion || document.AuditIds is null
+                || document.AuditIds.Count > MaxOpenEntries || document.AuditIds.Any(string.IsNullOrWhiteSpace)
+                || document.AuditIds.Distinct(StringComparer.Ordinal).Count() != document.AuditIds.Count))) {
+            throw new AdminAuditStoreCorruptException("Open audit reconciliation index is corrupt.");
+        }
+
+        return (document, etag);
+    }
+
     private async Task AddToOpenIndexAsync(string auditId, CancellationToken token) {
         for (int attempt = 0; attempt < MaxCasRetries; attempt++) {
-            (AdminAuditOpenIndexDocument? existing, string etag) = await RouteCatalogRemoteExecution.InvokeAsync(
-                () => _daprClient.GetStateAndETagAsync<AdminAuditOpenIndexDocument>(
-                    _options.StateStoreName,
-                    AdminAuditKeys.OpenReconciliationIndex,
-                    ConsistencyMode.Strong,
-                    cancellationToken: token),
-                token).ConfigureAwait(false);
-
+            var (existing, etag) = await ReadOpenIndexAsync(token).ConfigureAwait(false);
             List<string> ids = existing?.AuditIds?.ToList() ?? [];
-            if (!ids.Contains(auditId, StringComparer.Ordinal)) {
-                ids.Add(auditId);
+            if (ids.Contains(auditId, StringComparer.Ordinal)) {
+                return;
             }
+
+            ids.Add(auditId);
 
             if (ids.Count > MaxOpenEntries) {
                 throw new AdminAuditStoreUnavailableException("Open reconciliation index capacity reached; reconcile abandoned audit records.");
@@ -637,30 +716,19 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
             AdminAuditOpenIndexDocument updated = new(CurrentIndexVersion, ids);
             bool saved = await TrySaveFirstWriteAsync(AdminAuditKeys.OpenReconciliationIndex, updated, etag, token).ConfigureAwait(false);
             if (saved) {
-                return;
+                var (verified, _) = await ReadOpenIndexAsync(token).ConfigureAwait(false);
+                if (verified?.AuditIds.Contains(auditId, StringComparer.Ordinal) == true) {
+                    return;
+                }
             }
         }
 
         throw new AdminAuditStoreUnavailableException("Failed to register open audit record for reconciliation.");
     }
 
-    /// <inheritdoc/>
-    public async Task RemoveFromOpenIndexAsync(string auditId, CancellationToken ct = default) {
-        ArgumentException.ThrowIfNullOrWhiteSpace(auditId);
-        using CancellationTokenSource timeoutCts = CreateBoundedTimeout(ct);
-        await RemoveFromOpenIndexCoreAsync(auditId, timeoutCts.Token).ConfigureAwait(false);
-    }
-
     private async Task<bool> RemoveFromOpenIndexCoreAsync(string auditId, CancellationToken token) {
         for (int attempt = 0; attempt < MaxCasRetries; attempt++) {
-            (AdminAuditOpenIndexDocument? existing, string etag) = await RouteCatalogRemoteExecution.InvokeAsync(
-                () => _daprClient.GetStateAndETagAsync<AdminAuditOpenIndexDocument>(
-                    _options.StateStoreName,
-                    AdminAuditKeys.OpenReconciliationIndex,
-                    ConsistencyMode.Strong,
-                    cancellationToken: token),
-                token).ConfigureAwait(false);
-
+            var (existing, etag) = await ReadOpenIndexAsync(token).ConfigureAwait(false);
             if (existing?.AuditIds is null || !existing.AuditIds.Contains(auditId, StringComparer.Ordinal)) {
                 return true;
             }
@@ -691,14 +759,7 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
     private async Task<bool> BestEffortRemoveFromIndexAsync(string indexKey, string auditId, CancellationToken token) {
         try {
             for (int attempt = 0; attempt < MaxCasRetries; attempt++) {
-                (AdminAuditIndexDocument? existing, string etag) = await RouteCatalogRemoteExecution.InvokeAsync(
-                    () => _daprClient.GetStateAndETagAsync<AdminAuditIndexDocument>(
-                        _options.StateStoreName,
-                        indexKey,
-                        ConsistencyMode.Strong,
-                        cancellationToken: token),
-                    token).ConfigureAwait(false);
-
+                var (existing, etag) = await ReadIndexAsync(indexKey, token).ConfigureAwait(false);
                 if (existing?.Entries is null || !existing.Entries.Any(item => string.Equals(item.AuditId, auditId, StringComparison.Ordinal))) {
                     return true;
                 }
@@ -721,13 +782,16 @@ internal sealed class DaprAdminAuditStore : IAdminAuditStore {
         }
     }
 
+    private async Task SyncQueryIndexesAsync(AdminAuditRecord record, CancellationToken token) {
+        await UpsertIndexAsync(AdminAuditKeys.GlobalIndex, record, token).ConfigureAwait(false);
+        if (record.ScopeKind == AdminAuditScopeKind.Tenant && record.TenantId is not null) {
+            await UpsertIndexAsync(AdminAuditKeys.TenantIndex(record.TenantId), record, token).ConfigureAwait(false);
+        }
+    }
+
     private async Task BestEffortSyncIndexesAsync(AdminAuditRecord record, CancellationToken token) {
         try {
-            await UpsertIndexAsync(AdminAuditKeys.GlobalIndex, record, token).ConfigureAwait(false);
-            if (record.ScopeKind == AdminAuditScopeKind.Tenant && record.TenantId is not null) {
-                await UpsertIndexAsync(AdminAuditKeys.TenantIndex(record.TenantId), record, token).ConfigureAwait(false);
-            }
-
+            await SyncQueryIndexesAsync(record, token).ConfigureAwait(false);
             if (AdminAuditStateTransitions.IsTerminal(record.State)) {
                 _ = await RemoveFromOpenIndexCoreAsync(record.AuditId, token).ConfigureAwait(false);
             }

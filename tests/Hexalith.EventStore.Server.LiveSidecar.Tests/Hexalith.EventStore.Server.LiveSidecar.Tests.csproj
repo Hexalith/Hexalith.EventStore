@@ -15,6 +15,9 @@
     </ProjectReference>
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Admin.Server\Hexalith.EventStore.Admin.Server.csproj" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Admin.Server.Host\Hexalith.EventStore.Admin.Server.Host.csproj" Aliases="admin" />
+    <ProjectReference Include="..\..\src\Hexalith.EventStore.Operations\Hexalith.EventStore.Operations.csproj" Aliases="operations" />
+    <ProjectReference Include="$(HexalithTenantsBasePath)/Hexalith.Tenants.Server/Hexalith.Tenants.Server.csproj" Condition="'$(HexalithTenantsFromSource)' == 'true'" />
+    <PackageReference Include="Hexalith.Tenants.Server" Condition="'$(HexalithTenantsFromSource)' != 'true'" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Gateway\Hexalith.EventStore.Gateway.csproj" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Server\Hexalith.EventStore.Server.csproj" />
     <ProjectReference Include="..\..\src\Hexalith.EventStore.Testing\Hexalith.EventStore.Testing.csproj" />

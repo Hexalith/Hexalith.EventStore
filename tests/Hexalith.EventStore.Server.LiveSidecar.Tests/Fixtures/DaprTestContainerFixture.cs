@@ -151,7 +151,7 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
     public string DaprGrpcEndpoint => $"http://localhost:{_daprGrpcPort}";
 
     /// <summary>Gets the isolated aggregate actor type name registered by this fixture run.</summary>
-    public string AggregateActorTypeName { get; } = $"AggregateActorTests{Guid.NewGuid():N}";
+    public string AggregateActorTypeName { get; internal init; } = $"AggregateActorTests{Guid.NewGuid():N}";
 
     /// <summary>Gets the isolated typed-reminder actor type name registered by this fixture run.</summary>
     public string ReminderActorTypeName { get; } = $"ReminderActorTests{Guid.NewGuid():N}";
@@ -167,6 +167,9 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
 
     /// <summary>Gets the fake domain service invoker for configuring test responses.</summary>
     public FakeDomainServiceInvoker DomainServiceInvoker { get; } = new();
+
+    /// <summary>Optional service registrations for tests hosting additional actors alongside the primary aggregate.</summary>
+    internal Action<IServiceCollection>? ConfigurePrimaryServices { get; init; }
 
     /// <summary>Gets or sets the opt-in subscriber probe applied on the next host restart.</summary>
     internal LiveDomainSubscriptions? Subscriptions { get; set; }
@@ -279,6 +282,7 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         var factory = new ActorProxyFactory(new ActorProxyOptions
         {
             HttpEndpoint = DaprHttpEndpoint,
+            UseJsonSerialization = Services.GetRequiredService<IOptions<Dapr.Actors.Runtime.ActorRuntimeOptions>>().Value.UseJsonSerialization,
             RequestTimeout = TimeSpan.FromSeconds(15),
         });
 
@@ -1134,6 +1138,7 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         ConfigureTypedReminders(builder);
 
         Subscriptions?.Register(builder.Services);
+        ConfigurePrimaryServices?.Invoke(builder.Services);
         _testHost = builder.Build();
         EnsureTestingEnvironment(_testHost.Services, "primary");
 

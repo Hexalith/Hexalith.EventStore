@@ -482,37 +482,18 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
             metadata: null,
             cancellationToken: TestContext.Current.CancellationToken);
 
-        // 4. Backup admission Accepted in DAPR state -> reconciles Accepted -> Succeeded.
+        // 4. A matching original receipt can establish submission success.
         string admissionId = UniqueIdHelper.GenerateSortableUniqueStringId();
         string admissionAuditId = await SeedOpenAuditAsync(
             store, AdminMutationAuditCatalog.BackupsAdmissionSubmit, AdminAuditScopeKind.Tenant, "tenant-a",
             $"admission:{admissionId}", $"admission:{admissionId}", AdminAuditState.Accepted, now, operationId: admissionId);
-        await host.AuditStateClient.SaveStateAsync(
-            "statestore",
-            DaprBackupCommandService.AdmissionKey("tenant-a", admissionId),
-            new RestoredBackupAdmissionResult(
-                admissionId,
-                RestoredBackupAdmissionState.Accepted,
-                "tenant-a",
-                "orders",
-                "order-1",
-                1,
-                5,
-                "manifest-1",
-                1,
-                KeyReferencePolicy.NoKeyReference,
-                null,
-                null,
-                RestoredBackupAdmissionResult.AcceptedCode,
-                CryptoShreddingNextAction.None,
-                null,
-                null,
-                "operator-1",
-                now,
-                IdempotentReplay: false),
-            stateOptions: null,
-            metadata: null,
-            cancellationToken: TestContext.Current.CancellationToken);
+        var submission = (await store.GetRecordAsync(admissionAuditId, TestContext.Current.CancellationToken))!.Value.Record;
+        var accepted = new RestoredBackupAdmissionResult(admissionId, RestoredBackupAdmissionState.Accepted, "tenant-a", "orders",
+            "order-1", 1, 5, "manifest-1", 1, KeyReferencePolicy.NoKeyReference, null, null, RestoredBackupAdmissionResult.AcceptedCode,
+            CryptoShreddingNextAction.None, submission.CorrelationId, null, submission.ActorSubject, now, false);
+        var receipt = new BackupAdmissionReceipt(submission.AuditId, admissionId, submission.Action, submission.RequestFingerprint, null, accepted);
+        await host.AuditStateClient.SaveStateAsync("statestore", BackupAdmissionReceipt.Key(submission), receipt,
+            stateOptions: null, metadata: null, cancellationToken: TestContext.Current.CancellationToken);
 
         // 5. Abandoned unresolved record with NO business evidence -> advances to Indeterminate and survives retention!
         string abandonedAuditId = await SeedOpenAuditAsync(
@@ -607,13 +588,15 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         int submitCalls = 0;
         _ = host.GetService<IBackupCommandService>()
             .AdmitRestoredBackupAsync(Arg.Any<RestoredBackupAdmissionRequest>(), Arg.Any<CancellationToken>())
-            .Returns(_ => {
+            .Returns(call => {
                 Interlocked.Increment(ref submitCalls);
+                var admitted = call.Arg<RestoredBackupAdmissionRequest>();
+                acceptedResult = acceptedResult with { DecisionActorId = admitted.OperatorActorId, CorrelationId = admitted.CorrelationId };
                 return acceptedResult;
             });
         _ = host.GetService<IBackupQueryService>()
             .GetRestoreAdmissionAsync("tenant-a", admissionId, Arg.Any<CancellationToken>())
-            .Returns(acceptedResult);
+            .Returns(_ => acceptedResult);
 
         using HttpResponseMessage first = await client.PostAsJsonAsync("/api/v1/admin/backups/admissions", payload, TestContext.Current.CancellationToken);
         first.StatusCode.ShouldBe(HttpStatusCode.OK);
@@ -649,7 +632,7 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         (await resolver.ResolveAsync(decisionRec, TestContext.Current.CancellationToken))
             .Disposition.ShouldBe(AdminAuditEvidenceDisposition.Unknown);
 
-        // Once Quarantined decision is persisted with DecidedAtUtc >= RequestedAtUtc and AuditId, resolver returns Succeeded.
+        // A recent matching state with another decision ID cannot confirm our own operation.
         await host.AuditStateClient.SaveStateAsync(
             "statestore",
             DaprBackupCommandService.AdmissionKey("tenant-a", decisionAdmissionId),
@@ -658,7 +641,24 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
             metadata: null,
             cancellationToken: TestContext.Current.CancellationToken);
         (await resolver.ResolveAsync(decisionRec, TestContext.Current.CancellationToken))
-            .Disposition.ShouldBe(AdminAuditEvidenceDisposition.Succeeded);
+            .Disposition.ShouldBe(AdminAuditEvidenceDisposition.Unknown);
+
+        var decision = acceptedResult with {
+            AdmissionId = decisionAdmissionId, State = RestoredBackupAdmissionState.Quarantined, AuditId = decisionRec.AuditId,
+            CorrelationId = decisionRec.CorrelationId, DecisionActorId = decisionRec.ActorSubject,
+            ReasonCode = RestoredBackupAdmissionResult.QuarantinedCode, NextAction = CryptoShreddingNextAction.SubmitOperatorDecision,
+        };
+        var receipt = new BackupAdmissionReceipt(decisionRec.AuditId, decisionRec.OperationId, decisionRec.Action,
+            decisionRec.RequestFingerprint, RestoredBackupAdmissionState.DeferredValidation, decision);
+        var ct = TestContext.Current.CancellationToken;
+        await host.AuditStateClient.SaveStateAsync("statestore", BackupAdmissionReceipt.Key(decisionRec), receipt, null, null, ct);
+        (await resolver.ResolveAsync(decisionRec, ct)).Disposition.ShouldBe(AdminAuditEvidenceDisposition.Unknown);
+        var transition = BackupAdmissionReceipt.DecisionEvent(decision, RestoredBackupAdmissionState.DeferredValidation);
+        string eventKey = DaprBackupCommandService.AuditKey(decisionRec.AuditId);
+        await host.AuditStateClient.SaveStateAsync("statestore", eventKey, transition with { CorrelationId = "other" }, null, null, ct);
+        (await resolver.ResolveAsync(decisionRec, ct)).Disposition.ShouldBe(AdminAuditEvidenceDisposition.Unknown);
+        await host.AuditStateClient.SaveStateAsync("statestore", eventKey, transition, null, null, ct);
+        (await resolver.ResolveAsync(decisionRec, ct)).Disposition.ShouldBe(AdminAuditEvidenceDisposition.Succeeded);
 
         // Completed crypto-shredding workflow resolves to Succeeded (NOT Failed despite HTTP 409 resubmission status).
         const string wfId = "wf:2026:1";
@@ -795,6 +795,20 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         r1.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         string dlAuditId = r1.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
         r1.Headers.GetValues(AdminAuditHeaders.AuditState).Single().ShouldBe("pending");
+
+        using var other = host.CreateClient();
+        other.DefaultRequestHeaders.Authorization = AdminTestBearer.Header([
+            new Claim("global_admin", "true", ClaimValueTypes.Boolean), new Claim(AdminClaimTypes.Tenant, "tenant-a"),
+        ], subject: "another-operator");
+        using var conflict = await other.PostAsJsonAsync("/api/v1/admin/dead-letters/tenant-a/retry", dlReq, TestContext.Current.CancellationToken);
+        conflict.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var problem = await conflict.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        string deniedId = problem.GetProperty(AdminAuditProblem.ExtensionAuditId).GetString().ShouldNotBeNull();
+        var denied = (await host.GetService<IAdminAuditStore>().GetRecordAsync(deniedId, TestContext.Current.CancellationToken))!.Value.Record;
+        denied.ActorSubject.ShouldBe("another-operator");
+        denied.State.ShouldBe(AdminAuditState.Denied);
+        denied.ReasonCode.ShouldBe(AdminAuditReasonCodes.OperationIdentityConflict);
+        call.ShouldBe(1);
 
         using HttpResponseMessage r2 = await client.PostAsJsonAsync("/api/v1/admin/dead-letters/tenant-a/retry", dlReq, TestContext.Current.CancellationToken);
         r2.StatusCode.ShouldBe(HttpStatusCode.OK);
@@ -1054,6 +1068,268 @@ public sealed class AdminAuditLifecycleConcurrencyCrashTests {
         validator.Validate(null, new AdminServerOptions { MaxAuditPageSize = 0 }).Failed.ShouldBeTrue();
         validator.Validate(null, new AdminServerOptions { MaxAuditExportRecords = 0 }).Failed.ShouldBeTrue();
         validator.Validate(null, new AdminServerOptions()).Succeeded.ShouldBeTrue();
+    }
+
+    /// <summary>A lost fence acknowledgement may already have published our own admission.</summary>
+    [Fact]
+    public async Task FenceAcknowledgementLossKeepsWinningPrimaryAndRepairsReferencesAsync() {
+        using var host = new AdminTestHost();
+        var store = host.GetService<IAdminAuditStore>();
+        var ct = TestContext.Current.CancellationToken;
+        var state = host.AuditStateClient;
+        string original = await SeedOpenAuditAsync(store, AdminMutationAuditCatalog.ProjectionsPause, AdminAuditScopeKind.Tenant,
+            "tenant-a", "projection:orders", "projection:orders", AdminAuditState.Accepted, DateTimeOffset.UtcNow);
+        var intent = (await store.GetRecordAsync(original, ct))!.Value.Record with {
+            AuditId = UniqueIdHelper.GenerateSortableUniqueStringId(), OperationId = "ambiguous-fence",
+        };
+        string key = AdminAuditKeys.Operation(intent.ScopeKind, intent.TenantId, intent.OperationId);
+        var link = new AdminAuditOperationLink(intent.AuditId, intent.OperationId, intent.Action, intent.ScopeKind, intent.TenantId,
+            intent.RequestFingerprint, intent.RequestedAtUtc);
+        state.BeforeWrite = candidate => {
+            if (candidate == key) {
+                state.BeforeWrite = null;
+                state.WrittenKeys.Count(k => k == AdminAuditKeys.OpenReconciliationIndex).ShouldBe(2);
+                state.SaveStateAsync("statestore", key, link, null, null, ct).IsCompletedSuccessfully.ShouldBeTrue();
+                throw new Dapr.DaprException("Lost acknowledgement", new TimeoutException());
+            }
+        };
+        (await store.TryAdmitAsync(intent, ct)).IsNewAdmission.ShouldBeTrue();
+        (await store.GetByOperationAsync(intent.ScopeKind, intent.TenantId, intent.OperationId, ct))!.Value.Record.AuditId.ShouldBe(intent.AuditId);
+        await state.SaveStateAsync("statestore", AdminAuditKeys.OpenReconciliationIndex, new AdminAuditOpenIndexDocument(1, [original]), null, null, ct);
+        await state.SaveStateAsync("statestore", AdminAuditKeys.GlobalIndex, new AdminAuditIndexDocument(1, []), null, null, ct);
+        await state.SaveStateAsync("statestore", AdminAuditKeys.TenantIndex("tenant-a"), new AdminAuditIndexDocument(1, []), null, null, ct);
+        var loser = intent with { AuditId = UniqueIdHelper.GenerateSortableUniqueStringId() };
+        var duplicate = await store.TryAdmitAsync(loser, ct);
+        duplicate.IsNewAdmission.ShouldBeFalse();
+        duplicate.Record.AuditId.ShouldBe(intent.AuditId);
+        (await store.GetOpenAuditIdsAsync(ct)).ShouldContain(intent.AuditId);
+        (await store.GetIndexEntriesAsync("tenant-a", ct)).Single().AuditId.ShouldBe(intent.AuditId);
+        (await store.GetIndexEntriesAsync(null, ct)).Single().AuditId.ShouldBe(intent.AuditId);
+
+        await state.SaveStateAsync("statestore", AdminAuditKeys.Record(loser.AuditId), loser, null, null, ct);
+        await state.SaveStateAsync("statestore", AdminAuditKeys.OpenReconciliationIndex,
+            new AdminAuditOpenIndexDocument(1, [original, intent.AuditId, loser.AuditId]), null, null, ct);
+        _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(ct);
+        (await store.GetRecordAsync(loser.AuditId, ct)).ShouldBeNull();
+        (await store.GetOpenAuditIdsAsync(ct)).ShouldBe([original, intent.AuditId]);
+    }
+
+    /// <summary>Unsupported discovery state must remain byte-for-byte unchanged on failed admission.</summary>
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    public async Task CorruptOpenIndexIsNeverReplacedAsync(int version, bool nullIds) {
+        using var host = new AdminTestHost();
+        var ct = TestContext.Current.CancellationToken;
+        var state = host.AuditStateClient;
+        string key = AdminAuditKeys.OpenReconciliationIndex;
+        await state.SaveStateAsync("statestore", key, new AdminAuditOpenIndexDocument(version, nullIds ? null! : ["existing"]), null, null, ct);
+        var store = host.GetService<IAdminAuditStore>();
+        _ = await Should.ThrowAsync<AdminAuditStoreUnavailableException>(() => SeedOpenAuditAsync(store,
+            AdminMutationAuditCatalog.ProjectionsPause, AdminAuditScopeKind.Tenant, "tenant-a",
+            "projection:orders", "projection:orders", AdminAuditState.Accepted, DateTimeOffset.UtcNow));
+        state.WrittenKeys.Count(k => k == key).ShouldBe(1);
+        state.WrittenKeys.ShouldNotContain(k => k.StartsWith("admin:audit:v1:op:", StringComparison.Ordinal));
+        _ = await Should.ThrowAsync<AdminAuditStoreCorruptException>(() => store.GetOpenAuditIdsAsync(ct));
+    }
+
+    /// <summary>A terminal primary remains discoverable while either query projection is stale.</summary>
+    [Fact]
+    public async Task SweepRepairsStaleTerminalIndexesBeforePruningAsync() {
+        using var host = new AdminTestHost();
+        var ct = TestContext.Current.CancellationToken;
+        var store = host.GetService<IAdminAuditStore>();
+        string id = await SeedOpenAuditAsync(store, AdminMutationAuditCatalog.ProjectionsPause, AdminAuditScopeKind.Tenant,
+            "tenant-a", "projection:orders", "projection:orders", AdminAuditState.Accepted, DateTimeOffset.UtcNow);
+        var (record, etag) = (await store.GetRecordAsync(id, ct))!.Value;
+        host.AuditStateClient.BeforeWrite = key => {
+            if (key == AdminAuditKeys.TenantIndex("tenant-a")) {
+                throw new TimeoutException();
+            }
+        };
+        var terminal = record with {
+            State = AdminAuditState.Succeeded, CompletedAtUtc = record.RequestedAtUtc,
+            History = [.. record.History, new AdminAuditTransition(record.State, AdminAuditState.Succeeded,
+                record.RequestedAtUtc, AdminAuditReasonCodes.Completed, null)],
+        };
+        (await store.TryAdvanceAsync(id, etag, terminal, ct)).Committed.ShouldBeTrue();
+        var sweep = host.GetService<AdminAuditReconciliationService>();
+        _ = await sweep.RunSweepOnceAsync(ct);
+        (await store.GetIndexEntriesAsync("tenant-a", ct)).Single().State.ShouldBe(AdminAuditState.Accepted);
+        (await store.GetOpenAuditIdsAsync(ct)).ShouldContain(id);
+        host.AuditStateClient.BeforeWrite = null;
+        _ = await sweep.RunSweepOnceAsync(ct);
+        (await store.GetOpenAuditIdsAsync(ct)).ShouldBeEmpty();
+        (await store.GetIndexEntriesAsync("tenant-a", ct)).Single().State.ShouldBe(AdminAuditState.Succeeded);
+        (await store.GetIndexEntriesAsync(null, ct)).Single().State.ShouldBe(AdminAuditState.Succeeded);
+    }
+
+    /// <summary>An earlier cancellation cannot establish the outcome of another cancel request.</summary>
+    [Fact]
+    public async Task ExistingCancellationCannotProveAnotherRequestAsync() {
+        using var host = new AdminTestHost();
+        var ct = TestContext.Current.CancellationToken;
+        var store = host.GetService<IAdminAuditStore>();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        await host.AuditStateClient.SaveStateAsync("statestore", "admin:consistency:check-1",
+            new ConsistencyCheckResult("check-1", ConsistencyCheckStatus.Cancelled, "tenant-a", "orders", [],
+                now.AddMinutes(-2), now.AddMinutes(-1), now.AddMinutes(1), 0, 0, [], false, null), null, null, ct);
+        string id = await SeedOpenAuditAsync(store, AdminMutationAuditCatalog.ConsistencyCheckCancel, AdminAuditScopeKind.Global,
+            null, "consistency-check:check-1", "consistency-check:check-1", AdminAuditState.Accepted, now);
+        var record = (await store.GetRecordAsync(id, ct))!.Value.Record;
+        (await host.GetService<IAdminAuditEvidenceResolver>().ResolveAsync(record, ct)).Disposition.ShouldBe(AdminAuditEvidenceDisposition.Unknown);
+    }
+
+    /// <summary>A later admission decision cannot override the submission or supply missing attribution.</summary>
+    [Fact]
+    public async Task SubmissionRecoveryRequiresOriginalReceiptAsync() {
+        using var host = new AdminTestHost();
+        var ct = TestContext.Current.CancellationToken;
+        var store = host.GetService<IAdminAuditStore>();
+        var resolver = host.GetService<IAdminAuditEvidenceResolver>();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string id = await SeedOpenAuditAsync(store, AdminMutationAuditCatalog.BackupsAdmissionSubmit, AdminAuditScopeKind.Tenant,
+            "tenant-a", "admission:backup-1", "admission:backup-1", AdminAuditState.Accepted, now, "backup-1");
+        var record = (await store.GetRecordAsync(id, ct))!.Value.Record;
+        var accepted = new RestoredBackupAdmissionResult("backup-1", RestoredBackupAdmissionState.Accepted, "tenant-a", "orders",
+            "order-1", 1, 5, "manifest-1", 1, KeyReferencePolicy.NoKeyReference, null, null, RestoredBackupAdmissionResult.AcceptedCode,
+            CryptoShreddingNextAction.None, record.CorrelationId, "later-decision", record.ActorSubject, now, false);
+        await host.AuditStateClient.SaveStateAsync("statestore", DaprBackupCommandService.AdmissionKey("tenant-a", "backup-1"), accepted, null, null, ct);
+        (await resolver.ResolveAsync(record, ct)).Disposition.ShouldBe(AdminAuditEvidenceDisposition.Unknown);
+        var deferred = accepted with {
+            State = RestoredBackupAdmissionState.DeferredValidation, AuditId = null, NextAction = CryptoShreddingNextAction.ProvideRestoreEvidence,
+            ReasonCode = RestoredBackupAdmissionResult.DeferredValidationCode,
+        };
+        var receipt = new BackupAdmissionReceipt(id, record.OperationId, record.Action, record.RequestFingerprint, null, deferred);
+        foreach (var wrong in new[] {
+            receipt with { OperationId = "wrong" }, receipt with { RequestFingerprint = "wrong" },
+            receipt with { Result = deferred with { TenantId = "tenant-b" } },
+            receipt with { Result = deferred with { CorrelationId = "other" } },
+            receipt with { Result = deferred with { DecisionActorId = "other" } },
+            receipt with { Result = deferred with { State = RestoredBackupAdmissionState.Accepted } },
+        }) {
+            await host.AuditStateClient.SaveStateAsync("statestore", BackupAdmissionReceipt.Key(record), wrong, null, null, ct);
+            (await resolver.ResolveAsync(record, ct)).Disposition.ShouldBe(AdminAuditEvidenceDisposition.Unknown);
+        }
+
+        await host.AuditStateClient.SaveStateAsync("statestore", BackupAdmissionReceipt.Key(record), receipt, null, null, ct);
+        var resolved = await resolver.ResolveAsync(record, ct);
+        resolved.Disposition.ShouldBe(AdminAuditEvidenceDisposition.Failed);
+        resolved.CachedOutcome!.HttpStatusCode.ShouldBe(503);
+    }
+
+    /// <summary>Publication failures remain recoverable unless the status proves there will be no retry.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task PublishFailureRequiresExplicitFinalDispositionAsync(bool? retryable) {
+        using var host = new AdminTestHost(configureOptions: opts => opts.AuditReconciliationMinAgeSeconds = 0);
+        var store = host.GetService<IAdminAuditStore>();
+        var sweep = host.GetService<AdminAuditReconciliationService>();
+        var ct = TestContext.Current.CancellationToken;
+        string commandId = UniqueIdHelper.GenerateSortableUniqueStringId();
+        string key = AdminStateStoreKeys.CommandStatusKey("system", commandId);
+        string id = await SeedOpenAuditAsync(store, AdminMutationAuditCatalog.TenantsCreate, AdminAuditScopeKind.Tenant,
+            "tenant-a", "tenant:tenant-a", $"command:system:{commandId}", AdminAuditState.Pending, DateTimeOffset.UtcNow);
+        var status = new CommandStatusRecord(CommandStatus.PublishFailed, DateTimeOffset.UtcNow, "tenant-a",
+            null, null, null, null, Retryable: retryable);
+        await host.AuditStateClient.SaveStateAsync("statestore", key, status, null, null, ct);
+        _ = await sweep.RunSweepOnceAsync(ct);
+        (await store.GetRecordAsync(id, ct))!.Value.Record.State.ShouldBe(retryable is false ? AdminAuditState.Failed : AdminAuditState.Pending);
+
+        await host.AuditStateClient.SaveStateAsync("statestore", key,
+            status with { Status = CommandStatus.Completed, Retryable = null, EventCount = 1 }, null, null, ct);
+        _ = await sweep.RunSweepOnceAsync(ct);
+        (await store.GetRecordAsync(id, ct))!.Value.Record.State.ShouldBe(retryable is false ? AdminAuditState.Failed : AdminAuditState.Succeeded);
+    }
+
+    /// <summary>A later snapshot of the same stream and sequence cannot prove a prior ambiguous attempt.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SnapshotJobReplacementCannotConfirmLostEvidenceAsync(bool reuseJobKey) {
+        using var host = new AdminTestHost(configureOptions: opts => opts.AuditReconciliationMinAgeSeconds = 0);
+        var ct = TestContext.Current.CancellationToken;
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("tenant-a|orders|order-1|5"u8));
+        string jobId = reuseJobKey ? $"manual-snapshot-{digest}" : UniqueIdHelper.GenerateSortableUniqueStringId();
+        if (reuseJobKey) {
+            client.DefaultRequestHeaders.Add(AdminAuditHeaders.IdempotencyKey, jobId);
+        }
+
+        _ = host.GetService<IStorageCommandService>().CreateSnapshotAsync("tenant-a", "orders", "order-1", Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(false, jobId, "Lost job evidence", "JobEvidenceWriteFailed"));
+        using var response = await client.PostAsync("/api/v1/admin/storage/tenant-a/orders/order-1/snapshot", null, ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        string id = response.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
+        var store = host.GetService<IAdminAuditStore>();
+        var record = (await store.GetRecordAsync(id, ct))!.Value.Record;
+        record.EvidenceReference.ShouldBe($"snapshot-job:{jobId}");
+        var later = record.RequestedAtUtc.AddSeconds(1);
+        await host.AuditStateClient.SaveStateAsync("statestore", StorageIndexKeys.TenantSnapshotJobs("tenant-a"),
+            ScopedStorageIndex<SnapshotJob>.ForTenant("tenant-a", [
+                new SnapshotJob(jobId, "tenant-a", "orders", "order-1", 5, SnapshotJobStatus.Done, later, later, null, null, null),
+            ]), null, null, ct);
+        _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(ct);
+        (await store.GetRecordAsync(id, ct))!.Value.Record.State.ShouldBe(AdminAuditState.Indeterminate);
+        (await store.GetOpenAuditIdsAsync(ct)).ShouldContain(id);
+    }
+
+    /// <summary>Only a valid generated check identifier survives a timeout and permits recovery.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TimedOutConsistencyCheckRecoversByGeneratedIdAsync(bool valid) {
+        using var host = new AdminTestHost(configureOptions: opts => opts.AuditReconciliationMinAgeSeconds = 0);
+        var ct = TestContext.Current.CancellationToken;
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        string checkId = valid ? UniqueIdHelper.GenerateSortableUniqueStringId() : "error-no-operation";
+        _ = host.GetService<IConsistencyCommandService>()
+            .TriggerCheckAsync("tenant-a", "orders", Arg.Any<IReadOnlyList<ConsistencyCheckType>>(), Arg.Any<CancellationToken>())
+            .Returns(new AdminOperationResult(false, checkId, "Timed out", "TIMEOUT"));
+        using var response = await client.PostAsJsonAsync("/api/v1/admin/consistency/checks",
+            new ConsistencyCheckRequest("tenant-a", "orders", [ConsistencyCheckType.SequenceContinuity]), ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        string id = response.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
+        var store = host.GetService<IAdminAuditStore>();
+        var record = (await store.GetRecordAsync(id, ct))!.Value.Record;
+        record.State.ShouldBe(AdminAuditState.Indeterminate);
+        record.EvidenceReference.ShouldBe(valid ? $"consistency-check:{checkId}" : null);
+        var now = DateTimeOffset.UtcNow;
+        await host.AuditStateClient.SaveStateAsync("statestore", $"admin:consistency:{checkId}",
+            new ConsistencyCheckResult(checkId, ConsistencyCheckStatus.Completed, "tenant-a", "orders",
+                [ConsistencyCheckType.SequenceContinuity], now, now, now.AddMinutes(30), 1, 0, [], false, null), null, null, ct);
+        _ = await host.GetService<AdminAuditReconciliationService>().RunSweepOnceAsync(ct);
+        (await store.GetRecordAsync(id, ct))!.Value.Record.State.ShouldBe(valid ? AdminAuditState.Succeeded : AdminAuditState.Indeterminate);
+    }
+
+    /// <summary>Internal cancellation produces a safe unavailable response. Caller disconnects still propagate.</summary>
+    [Fact]
+    public async Task RecordReadDistinguishesStoreTimeoutFromCallerCancellationAsync() {
+        using var host = new AdminTestHost();
+        var store = host.GetService<IAdminAuditStore>();
+        var ct = TestContext.Current.CancellationToken;
+        string id = await SeedOpenAuditAsync(store, AdminMutationAuditCatalog.ProjectionsPause, AdminAuditScopeKind.Tenant,
+            "tenant-a", "projection:orders", "projection:orders", AdminAuditState.Accepted, DateTimeOffset.UtcNow);
+        host.AuditStateClient.BeforeRead = key => {
+            if (key == AdminAuditKeys.Record(id)) {
+                throw new OperationCanceledException("internal diagnostic");
+            }
+        };
+        _ = await Should.ThrowAsync<AdminAuditStoreUnavailableException>(() => store.GetRecordAsync(id, ct));
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = CreateGlobalAdminHeader("tenant-a");
+        using var response = await client.GetAsync($"/api/v1/admin/audit/{id}?tenantId=tenant-a", ct);
+        response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        string body = await response.Content.ReadAsStringAsync(ct);
+        body.ShouldContain(AdminAuditReasonCodes.AuditUnavailable);
+        body.ShouldNotContain("internal diagnostic");
+        using var caller = new CancellationTokenSource();
+        await caller.CancelAsync();
+        _ = await Should.ThrowAsync<OperationCanceledException>(() => store.GetRecordAsync(id, caller.Token));
     }
 
     private static async Task<string> SeedOpenAuditAsync(
