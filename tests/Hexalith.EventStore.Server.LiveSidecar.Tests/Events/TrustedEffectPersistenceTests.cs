@@ -114,6 +114,110 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
             .ShouldBe("4H661RF4H52B43QJ43BFBPSY5AJG6728Q6T79F53H4GD1DAHRJSG");
     }
 
+    /// <summary>Checks signed admission for every Works leg and drains past a missing parent across a restart.</summary>
+    [Fact]
+    public async Task RegistryWireContractsAndMissingParentRecovery()
+    {
+        await fixture.ConfigureRegistryEffectsAsync(enabled: true, useRegistryVectors: true);
+        try
+        {
+            ITrustedEffectAdmissionPolicy policy = fixture.Services.GetRequiredService<ITrustedEffectAdmissionPolicy>();
+            RegistryContractVector.All.Select(vector => vector.CommandType).Distinct(StringComparer.Ordinal).Count().ShouldBe(7);
+            foreach (RegistryContractVector vector in RegistryContractVector.All)
+            {
+                EffectIdentity identity = vector.Identity;
+                identity.EffectKind.ShouldBe(EffectKindCatalog.Registry);
+                identity.Ordinal.ShouldBe(EffectKindCatalog.PrimaryTargetOrdinal);
+                EffectIdentityCodec.ComputeMessageId(identity).ShouldBe(vector.MessageId);
+                byte[] payload = Encoding.UTF8.GetBytes(vector.Payload);
+                EffectIdentityCodec.RenderDigest(SHA256.HashData(payload)).ShouldBe(vector.PayloadDigest);
+                var submission = new TrustedEffectSubmission(identity, vector.CommandType, payload, vector.MessageId, vector.MessageId);
+                const string cause = "committed-message";
+                string token = fixture.SignRegistryDelegation(submission, cause, "works", vector.Purpose);
+                var context = new TrustedEffectContext("works", vector.Purpose, cause, token);
+                (await policy.PrepareAsync(submission, context)).SemanticDigest.ShouldBe(vector.SemanticDigest);
+
+                // Re-key the altered occurrence. The signature must still bind the primary ordinal.
+                EffectIdentity changed = identity with { Ordinal = 1 };
+                string key = EffectIdentityCodec.ComputeMessageId(changed);
+                await Should.ThrowAsync<InvalidOperationException>(() => policy.PrepareAsync(
+                    submission with { Identity = changed, MessageId = key, IdempotencyKey = key }, context));
+                string otherPurpose = vector.CommandType == "AdmitChild" ? "works.registry-conflict" : "works.registry-admit";
+                string otherToken = fixture.SignRegistryDelegation(submission, cause, "works", otherPurpose);
+                await Should.ThrowAsync<InvalidOperationException>(() => policy.PrepareAsync(
+                    submission, new TrustedEffectContext("works", otherPurpose, cause, otherToken)));
+            }
+
+            await VerifyMissingParentDrainAsync();
+        }
+        finally
+        {
+            await fixture.ConfigureRegistryEffectsAsync(enabled: false);
+        }
+    }
+
+    private sealed record ParentMissing : Hexalith.EventStore.Contracts.Events.IRejectionEvent;
+
+    private async Task VerifyMissingParentDrainAsync()
+    {
+        RegistryContractVector admit = RegistryContractVector.All.Single(v => v.CommandType == "AdmitChild");
+        var source = new AggregateIdentity(admit.Identity.Tenant, "work-tree", "registry");
+        string missing = "missing-" + Guid.NewGuid().ToString("N");
+        string existing = "existing-" + Guid.NewGuid().ToString("N");
+        var parent = new AggregateIdentity(source.TenantId, "work", existing);
+        await AppendFactAsync(parent, "WorkItemCreated", "{}"u8.ToArray());
+        fixture.DomainServiceInvoker.SetupHandler("AdmitChild", (_, state) => Task.FromResult(state is null
+            ? DomainResult.Rejection([new ParentMissing()])
+            : DomainResult.Success([new LiveRegistryProofEvent("ChildAdmitted", "{}"u8.ToArray())])));
+
+        async Task<(TrustedEffectSubmission Submission, string Cause)> RequestAsync(string target)
+        {
+            JsonNode request = JsonNode.Parse(admit.Payload)!;
+            request["RequestId"] = "request-" + target;
+            request["Request"]!["Parent"]!["Value"] = target;
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(request);
+            (long sequence, string cause) = await AppendFactAsync(source, "ChildRequested", payload);
+            EffectIdentity identity = admit.Identity with { TargetAggregate = target, SourceEnvelopeSequence = sequence };
+            string key = EffectIdentityCodec.ComputeMessageId(identity);
+            return (new TrustedEffectSubmission(identity, admit.CommandType, payload, key, key), cause);
+        }
+
+        (TrustedEffectSubmission first, string cause) = await RequestAsync(missing);
+        (TrustedEffectSubmission second, string nextCause) = await RequestAsync(existing);
+        second.Identity.SourceEnvelopeSequence.ShouldBe(first.Identity.SourceEnvelopeSequence + 1);
+        TrustedEffectResult rejection = Result(await SubmitAsync(first, cause, "works", admit.Purpose));
+        rejection.Disposition.ShouldBe(TrustedEffectDisposition.Rejection);
+        rejection.Replayed.ShouldBeFalse();
+        AggregateIdentity absent = Target(first.Identity);
+        string[] keys = ["effect_receipt_" + rejection.EffectId, absent.EventStreamKeyPrefix + "1", absent.MetadataKey];
+        string[] committed = await ReadStateAsync(absent, keys);
+        EffectReceipt receipt = JsonSerializer.Deserialize<EffectReceipt>(committed[0], JsonSerializerOptions.Web).ShouldNotBeNull();
+        receipt.Identity.ShouldBe(first.Identity);
+        receipt.Workload.ShouldBe("works");
+        receipt.EffectId.ShouldBe(EffectIdentityCodec.ComputeEffectId(first.Identity));
+        receipt.Disposition.ShouldBe(TrustedEffectDisposition.Rejection);
+        receipt.Purpose.ShouldBe(admit.Purpose);
+        receipt.CausationId.ShouldBe(cause);
+        receipt.SemanticDigest.ShouldBe(LiveRegistryIntentAdapter.ComputeDigest(first, admit));
+        (await Actor(absent).ReadEventsRangeAsync(0, 1, 1)).ShouldHaveSingleItem().EventTypeName.ShouldEndWith(nameof(ParentMissing));
+
+        await fixture.RestartHostAndSidecarAsync();
+        AssertReplay(Result(await SubmitAsync(first, cause, "works", admit.Purpose)), TrustedEffectDisposition.Rejection);
+        TrustedEffectResult next = Result(await SubmitAsync(second, nextCause, "works", admit.Purpose));
+        next.Disposition.ShouldBe(TrustedEffectDisposition.Success);
+        next.Replayed.ShouldBeFalse();
+        AssertReplay(Result(await SubmitAsync(second, nextCause, "works", admit.Purpose)), TrustedEffectDisposition.Success);
+        (await Actor(parent).GetCurrentSequenceAsync()).ShouldBe(2);
+        (await Actor(parent).ReadEventsRangeAsync(1, 2, 1)).ShouldHaveSingleItem().EventTypeName.ShouldBe("ChildAdmitted");
+        (await Actor(absent).GetCurrentSequenceAsync()).ShouldBe(1);
+        (await ReadStateAsync(absent, keys)).ShouldBe(committed);
+        foreach (string target in new[] { missing, existing })
+        {
+            fixture.DomainServiceInvoker.Invocations.Count(command => command.CommandType == "AdmitChild"
+                && command.AggregateId == target).ShouldBe(1);
+        }
+    }
+
     private async Task RunRegistryMatrixAsync()
     {
         string prefix = "registry-" + Guid.NewGuid().ToString("N");
@@ -297,10 +401,24 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         var endedFields = fields with { Child = prefix + "-ended" };
         _ = await AppendRegistryAsync(source, endedFields, "EdgeReserved");
         (EffectIdentity ended, string endedCause) = await AppendRegistryAsync(source, endedFields, "ChildCreateAuthorized");
-        _ = await AppendRegistryAsync(source, endedFields, "EdgeAttached");
         TrustedEffectSubmission endedSubmission = Submission(ended, endedFields, payload);
-        await Should.ThrowAsync<IOException>(() => SubmitAndLoseAcknowledgementAsync(endedSubmission, endedCause));
+        // Admit and sign while Creating is current. Attachment intervenes before the first target turn.
+        string endedToken = fixture.SignRegistryDelegation(endedSubmission, endedCause,
+            DaprTestContainerFixture.RegistryWorkload, TrustedRegistryCreationPolicy.Purpose);
+        var endedContext = new TrustedEffectContext(DaprTestContainerFixture.RegistryWorkload,
+            TrustedRegistryCreationPolicy.Purpose, endedCause, endedToken);
+        TrustedEffectAdmission prepared = await fixture.Services.GetRequiredService<ITrustedEffectAdmissionPolicy>()
+            .AdmitAsync(endedSubmission, endedContext);
+        string gatewayProof = await fixture.Services.GetRequiredService<ITrustedEffectGatewayProof>().SignAsync(prepared);
+        await AssertNoChildEventsAsync(ended, expectReceipt: false);
+        _ = await AppendRegistryAsync(source, endedFields, "EdgeAttached");
+        TrustedEffectResult denied = await fixture.Services.GetRequiredService<ITrustedEffectRouter>()
+            .RouteAsync(endedSubmission, endedContext, gatewayProof);
+        denied.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        denied.Replayed.ShouldBeFalse();
         await AssertNoChildEventsAsync(ended, expectReceipt: true);
+        string deniedKey = "effect_receipt_" + denied.EffectId;
+        string deniedReceipt = (await fixture.ReadRegistryProofStateAsync(Target(ended).ActorId, deniedKey)).ShouldNotBeNull();
 
         await fixture.RestartHostAndSidecarAsync();
         AssertReplay(Result(await SubmitAsync(original, cause)), TrustedEffectDisposition.Success);
@@ -313,6 +431,7 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         (await Actor(Target(noop)).GetCurrentSequenceAsync()).ShouldBe(0);
         AssertReplay(Result(await SubmitAsync(released, releaseCause)), TrustedEffectDisposition.Denied);
         AssertReplay(Result(await SubmitAsync(endedSubmission, endedCause)), TrustedEffectDisposition.Denied);
+        (await fixture.ReadRegistryProofStateAsync(Target(ended).ActorId, deniedKey)).ShouldBe(deniedReceipt);
         (await ReadStateAsync(target, index.CollisionKeys)).ShouldBe(collisionRecords);
         ChildInvocations(ended).ShouldBe(0);
         ChildInvocations(authorized).ShouldBe(1);
@@ -367,7 +486,9 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
 
     private async Task AssertDeniedAsync(TrustedEffectSubmission submission, string cause)
     {
-        Result(await SubmitAsync(submission, cause)).Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        TrustedEffectResult denied = Result(await SubmitAsync(submission, cause));
+        denied.Disposition.ShouldBe(TrustedEffectDisposition.Denied);
+        denied.Replayed.ShouldBeFalse();
         await AssertNoChildEventsAsync(submission.Identity, expectReceipt: true);
     }
 
@@ -378,6 +499,7 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         string? receipt = await fixture.ReadRegistryProofStateAsync(target.ActorId, key);
         (receipt is not null).ShouldBe(expectReceipt);
         (await fixture.ReadRegistryProofStateAsync(target.ActorId, target.EventStreamKeyPrefix + "1")).ShouldBeNull();
+        (await Actor(target).GetCurrentSequenceAsync()).ShouldBe(0);
         ChildInvocations(identity).ShouldBe(0);
     }
 
@@ -401,7 +523,13 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         RegistryChildCreation fields,
         string eventType)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(fields);
+        (long head, string cause) = await AppendFactAsync(source, eventType, JsonSerializer.SerializeToUtf8Bytes(fields));
+        return (new EffectIdentity(source.TenantId, source.Domain, source.AggregateId, head,
+            EffectKindCatalog.Registry, "work", fields.Child, EffectKindCatalog.PrimaryTargetOrdinal), cause);
+    }
+
+    private async Task<(long Sequence, string MessageId)> AppendFactAsync(AggregateIdentity source, string eventType, byte[] bytes)
+    {
         string commandType = "WriteRegistryProof";
         fixture.DomainServiceInvoker.SetupResponse(commandType, DomainResult.Success([new LiveRegistryProofEvent(eventType, bytes)]));
         string id = Guid.NewGuid().ToString("N");
@@ -412,13 +540,12 @@ public sealed class TrustedEffectPersistenceTests(DaprTestContainerFixture fixtu
         result.Accepted.ShouldBeTrue(result.ErrorMessage);
         long head = await actor.GetCurrentSequenceAsync();
         var envelope = (await actor.ReadEventsRangeAsync(head - 1, head, 1)).ShouldHaveSingleItem();
-        return (new EffectIdentity(source.TenantId, source.Domain, source.AggregateId, head,
-            EffectKindCatalog.Registry, "work", fields.Child, EffectKindCatalog.PrimaryTargetOrdinal), envelope.MessageId);
+        return (head, envelope.MessageId);
     }
 
     private async Task SubmitAndLoseAcknowledgementAsync(TrustedEffectSubmission submission, string cause)
     {
-        _ = await SubmitAsync(submission, cause);
+        Result(await SubmitAsync(submission, cause)).Replayed.ShouldBeFalse();
         throw new IOException("Synthetic client response loss after gateway routing.");
     }
 

@@ -23,9 +23,10 @@ internal sealed class LiveRegistryIntentAdapter : IIdempotencyIntentAdapter
         => new($"{command.Tenant}/{command.Domain}/{command.AggregateId}", command.Payload,
             SemanticOptions: null, PolicyVersion: "registry-proof-v1", DelegatedTaskScope: null, CredentialScope: null);
 
-    internal static string ComputeDigest(TrustedEffectSubmission submission)
+    /// <summary>Computes the signed intent for the configured fixture profile.</summary>
+    internal static string ComputeDigest(TrustedEffectSubmission submission, IIdempotencyIntentAdapter? adapter = null)
     {
-        var adapter = new LiveRegistryIntentAdapter();
+        adapter ??= new LiveRegistryIntentAdapter();
         EffectIdentity identity = submission.Identity;
         IdempotencyCanonicalIntent intent = adapter.CreateIntent(new IdempotencyIntentCommand(
             submission.CommandType, identity.Tenant, identity.TargetDomain, identity.TargetAggregate, submission.CommandPayload, null));

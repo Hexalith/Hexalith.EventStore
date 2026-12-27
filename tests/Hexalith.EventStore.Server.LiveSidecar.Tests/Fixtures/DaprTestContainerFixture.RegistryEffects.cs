@@ -25,11 +25,14 @@ public sealed partial class DaprTestContainerFixture
     private readonly RsaSecurityKey _registrySigningKey = CreateRegistryKey();
     private bool _qualifyRegistryEffects;
     private int _registryAdapterCount;
+    private bool _useRegistryVectors;
 
-    internal async Task ConfigureRegistryEffectsAsync(bool enabled, int adapterCount = 1)
+    /// <summary>Restarts the isolated host with the synthetic child matrix or the seven pinned wire vectors.</summary>
+    internal async Task ConfigureRegistryEffectsAsync(bool enabled, int adapterCount = 1, bool useRegistryVectors = false)
     {
         _qualifyRegistryEffects = enabled;
         _registryAdapterCount = adapterCount;
+        _useRegistryVectors = useRegistryVectors;
         await RestartHostAndSidecarAsync();
     }
 
@@ -54,7 +57,8 @@ public sealed partial class DaprTestContainerFixture
             new("target_aggregate", identity.TargetAggregate),
             new("effect_ordinal", identity.Ordinal.ToString(CultureInfo.InvariantCulture)),
             new("command_type", submission.CommandType),
-            new("command_digest", LiveRegistryIntentAdapter.ComputeDigest(submission)),
+            new("command_digest", LiveRegistryIntentAdapter.ComputeDigest(submission,
+                _useRegistryVectors ? RegistryContractVector.All.Single(v => v.CommandType == submission.CommandType) : null)),
             new("command_payload_digest", EffectIdentityCodec.RenderDigest(SHA256.HashData(submission.CommandPayload))),
             new("workload", workload),
             new("purpose", purpose),
@@ -108,14 +112,26 @@ public sealed partial class DaprTestContainerFixture
             });
         });
         services.Configure<TrustedEffectAuthorityOptions>(options =>
-            options.Rules = [new(RegistryWorkload, TrustedRegistryCreationPolicy.Purpose, "work", "CreateWorkItem")]);
+            options.Rules = _useRegistryVectors
+                ? [
+                    new("works", "works.registry-admit", "work", "AdmitChild"),
+                    new("works", "works.registry-reserve", "work-tree", "ReserveWorkTreeEdge"),
+                    new("works", "works.registry-authorize", "work-tree", "AuthorizeChildCreation"),
+                    new("works", TrustedRegistryCreationPolicy.Purpose, "work", "CreateWorkItem"),
+                    new("works", "works.registry-attach", "work-tree", "AttachWorkTreeEdge"),
+                    new("works", "works.registry-bookkeeping", "work", "SpawnChild"),
+                    new("works", "works.registry-conflict", "work", "RecordChildConflict"),
+                ]
+                : [new(RegistryWorkload, TrustedRegistryCreationPolicy.Purpose, "work", "CreateWorkItem")]);
         services.AddSingleton<ITrustedEffectDelegationVerifier, JwtTrustedEffectDelegationVerifier>();
         services.AddSingleton(Substitute.For<ITrustedEffectAuditSink>());
         services.AddSingleton<ITrustedEffectSourceFloorProvider, ActorTrustedEffectSourceFloorProvider>();
         services.AddSingleton<ITrustedEffectJointRetentionPolicy, ActorTrustedEffectJointRetentionPolicy>();
         services.AddEventStoreTrustedEffectRetention();
         services.AddSingleton<IIdempotencyIntentAdapterRegistry>(_ =>
-            new IdempotencyIntentAdapterRegistry([new LiveRegistryIntentAdapter()], new CanonicalIdempotencyIntentEncoder()));
+            new IdempotencyIntentAdapterRegistry(
+                _useRegistryVectors ? RegistryContractVector.All : [new LiveRegistryIntentAdapter()],
+                new CanonicalIdempotencyIntentEncoder()));
         for (int i = 0; i < _registryAdapterCount; i++)
         {
             services.AddSingleton<IRegistryChildCreationEvidenceAdapter, LiveRegistryCreationEvidenceAdapter>();

@@ -320,12 +320,24 @@ public class TrustedEffectReceiptTests
     }
 
     /// <summary>A domain rejection is a recorded target outcome whose receipt commits with the rejection event.</summary>
-    [Fact]
-    public async Task RejectionOutcomeCommitsRejectionReceiptWithEventBatch()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectionOutcomeCommitsRejectionReceiptWithEventBatch(bool missingParent)
     {
         var state = new FaultInjectingActorStateManager();
         ITrustedEffectAdmissionPolicy policy = Substitute.For<ITrustedEffectAdmissionPolicy>();
         (TrustedEffectSubmission submission, TrustedEffectContext context, TrustedEffectAdmission admission) = CreateEffect();
+        if (missingParent)
+        {
+            var identity = new EffectIdentity("test-tenant", "work-tree", "registry", 1,
+                EffectKindCatalog.Registry, "work", "missing-parent", EffectKindCatalog.PrimaryTargetOrdinal);
+            string key = EffectIdentityCodec.ComputeMessageId(identity);
+            submission = new TrustedEffectSubmission(identity, "AdmitChild", "{}"u8.ToArray(), key, key);
+            context = new TrustedEffectContext("works", "works.registry-admit", "request", "signed-token");
+            admission = new TrustedEffectAdmission(submission, context, "DIGEST");
+        }
+
         _ = policy.PrepareAsync(submission, context, Arg.Any<CancellationToken>()).Returns(admission);
         IDomainServiceInvoker invoker = Substitute.For<IDomainServiceInvoker>();
         _ = invoker.InvokeAsync(
@@ -335,6 +347,7 @@ public class TrustedEffectReceiptTests
                 Arg.Any<CancellationToken>())
             .Returns(DomainResult.Rejection([new AggregateActorTestHelper.TestRejectionEvent()]));
         ActorTestContext actor = AggregateActorTestHelper.CreateActor(
+            actorId: $"test-tenant:{submission.Identity.TargetDomain}:{submission.Identity.TargetAggregate}",
             stateManager: state,
             invoker: invoker,
             configureTrustedInvokerSubstitute: true,
@@ -348,9 +361,10 @@ public class TrustedEffectReceiptTests
         replay.Disposition.ShouldBe(TrustedEffectDisposition.Rejection);
         replay.Replayed.ShouldBeTrue();
         string receiptKey = "effect_receipt_" + first.EffectId;
-        state.CommittedSnapshots.ShouldContain(snapshot =>
-            snapshot.ContainsKey(receiptKey)
-            && snapshot.Keys.Any(key => key.Contains(":events:1", StringComparison.Ordinal)));
+        // A final snapshot with both keys would also pass if they had been saved in separate turns.
+        state.CommittedSnapshots.ShouldContain(snapshot => snapshot.ContainsKey(receiptKey));
+        state.CommittedSnapshots.ShouldAllBe(snapshot =>
+            snapshot.ContainsKey(receiptKey) == snapshot.Keys.Any(key => key.Contains(":events:1", StringComparison.Ordinal)));
         var receipt = (EffectReceipt)state.CreateCommittedView()[receiptKey];
         receipt.Disposition.ShouldBe(TrustedEffectDisposition.Rejection);
         receipt.Identity.ShouldBe(submission.Identity);

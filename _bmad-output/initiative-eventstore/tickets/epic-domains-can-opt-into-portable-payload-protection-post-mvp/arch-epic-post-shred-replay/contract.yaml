@@ -1,0 +1,324 @@
+contract: hexalith.eventstore.verified-replay
+version: "1.0.0"
+decision: AD-37
+status: final
+decisionStatus: proposed
+updated: "2026-12-27"
+authority: planning-only
+architecture: arch-epic-post-shred-replay.md
+sourceRevision: 325fb4e6dba1d92926cfd4097066538d12db225e
+predecessors:
+  projectionCostV1: 78e453a7af3daca5191731c2a6aff5e631db73d6d91993ca1686b6ebd70b8711
+  sharedProtection: de9ba8866fd98a480629890ee2b89a492fbad96d4d5a927388e6aaa0fdd72b4e
+  selectedEngineSupplementRevision5: 0c1bc65cbeea308997922c1bc8374a34c103bd952d1dd53c7940279da4d71f2a
+defaults:
+  enabled: false
+  automaticDestruction: false
+  engineRegistration: omitted
+  eligiblePurposes: [trusted-command, named-projection]
+  negotiation: exact-version-and-manifest-digest
+  mismatch: refuse
+  cancellation: propagate
+  unknownFields: reject
+  duplicateFields: reject
+  required: all-unless-marked-optional
+  evolution: "Change signed semantics or field order only in a new major. Negotiate even additive revisions."
+# Closed logical IDL. These are private DTOs, not extensions to public event metadata.
+types:
+  text: "Nonempty strict UTF-8. No implicit normalization. Use existing identifier validators."
+  n: "Nonnegative signed 64-bit integer. Sequence, revision, generation and key version must be positive."
+  time: "UTC Unix seconds, encoded as n."
+  hash: "32 bytes SHA-256. Lowercase hex when transported in JSON."
+  ref: "Opaque immutable owner reference, never a URL, key alias or bearer capability."
+  notation: "Type* is a counted list. Type? has an explicit absent or present tag. Nested records use declaration order."
+records:
+  Scope:
+    - tenant text
+    - domain text
+    - aggregateType text
+    - aggregateId text
+    - incarnation text
+    - keyPurpose text
+    - custodyAuthority ref
+    - generation n
+    - workflow ref
+    - epoch n
+  Binding:
+    - domain text
+    - provider ref
+    - profile hash
+    - mapping hash
+    - policy hash
+    - authoritySet hash
+    - catalog hash
+    - sdkCapabilities hash
+    - transitionPlan hash
+    - routes text*
+  Cut:
+    - sequence n
+    - headMessageId text
+    - stateRevision n
+    - retainedFloor n
+    - sourceChain hash
+  Field:
+    - sequence n
+    - path text
+    - keyVersion n
+    - wrapperHash hash
+  Occurrence:
+    - sequence n
+    - storedEventHash hash
+    - originalApplicationDigest hash
+    - liveVerification text
+    - applicationFormat text
+    - fields Field*
+    - commandView hash
+    - projectionView hash
+  Bridge:
+    - route text
+    - fingerprintCodec text
+    - modelGeneration ref
+    - idleRevision n
+    - rowRevision ref
+    - receiptSet hash
+    - firstRetained n
+    - messageIdSet hash
+    - modelReceipt hash
+    - liveEvents hash*
+    - safeEvents hash*
+    - livePrefix hash
+    - safePrefix hash
+  Preparation:
+    - scope Scope
+    - binding Binding
+    - fence Cut
+    - startStatusReceipt hash
+    - inventory n*
+    - occurrences Occurrence*
+    - bridges Bridge*
+    - barrierReceipts hash*
+    - consumeNonce ref
+    - consumeBefore time
+  Certificate:
+    - scope Scope
+    - preparation hash
+    - status text
+    - destroyedVersions n*
+    - priorVerifiedCertificate hash?
+    - deletionReceipt hash
+    - ownerRevision n
+  CustodyReceipt:
+    - scope Scope
+    - preparation hash
+    - consumeNonce ref
+    - consumedAt time
+    - completedAt time
+    - destroyedVersions n*
+    - deletionWatermark n
+    - copyInventory hash
+    - destructionReceipts hash*
+    - irreversibleOutcome text
+  Challenge:
+    - scope Scope
+    - preparation hash
+    - deletionReceipt hash
+    - nonce ref
+    - currentGeneration n
+    - deletionWatermark n
+    - remainingVersions n*
+    - invalidationReceipts hash*
+    - issuedAt time
+    - expiresAt time
+  Admission:
+    - scopeHash hash
+    - bindingHash hash
+    - preparation hash
+    - certificate hash
+    - deletionWatermark n
+    - head Cut
+    - purpose text
+    - operation text
+    - issuer text
+    - audience text
+    - requestId text
+    - requestedRoutes text*
+    - mode text
+    - rebuildId ref?
+    - targetGeneration ref?
+    - attemptFence n
+    - bodyHash hash
+    - nonce ref
+    - issuedAt time
+    - expiresAt time
+  GenerationSuccessor:
+    - scopeHash hash
+    - preparation hash
+    - previousSelection hash
+    - rebuildId ref
+    - targetGeneration ref
+    - head Cut
+    - catalog hash
+    - routeReceipts hash*
+    - freshnessReceipts hash*
+    - sharedInventory hash
+  DeliveryExtension:
+    - scopeHash hash
+    - preparation hash
+    - bridge hash
+    - route text
+    - catalog hash
+    - modelGeneration ref
+    - verifiedThrough n
+    - safePrefix hash
+    - sourceChain hash
+    - selection hash
+    - appliedReceipt hash
+    - idleRevision n
+    - deletionWatermark n
+  WorkExtension:
+    - scopeHash hash
+    - preparation hash
+    - head Cut
+    - catalog hash
+    - pendingRoutes text*
+    - terminalRoutes text*
+    - attemptFence n
+    - revision ref
+    - reason text?
+encoding:
+  framed: "Concatenate framed contract name, version and record name, then declared fields in order. Frame text and ref as signed int32 big-endian byte length plus exact UTF-8. Use fixed 32 bytes for hash, int64 big-endian for n and time, int32 big-endian element count for lists, one octet 0/1 for optional presence. Include the same record preamble for nested records."
+  integrity: "Hash the framed record. For signatures sign framed issuer ref, verification-key ref and purpose text followed by the full framed record. Use the existing bound-proof RSA PKCS#1 SHA-256 profile with separate purpose keys and pinned verifier allowlists. No algorithm or key discovery from the message."
+  signaturePurposes:
+    Preparation: eventstore-live-cut
+    Certificate: adopter-destruction-certificate
+    CustodyReceipt: custody-completed-deletion
+    Challenge: independent-current-absence
+    Admission: eventstore-private-replay
+    GenerationSuccessor: eventstore-verified-promotion
+  trust: "Require independent authorities for preparation, certificate and custody. Challenge reader independently queries custody under read-only access. Check current key trust and revocation. A signed record without authoritative current state is insufficient."
+  arrays: "Strict ascending versions, occurrence sequence, field path per occurrence, route names and receipt hashes where sets. Use ordinal comparison, no duplicates. Event vectors retain stream order. Validate lengths and capacity before allocation."
+  fields: "Root-relative RFC 6901 paths, NFC names only, exact case, minimal decimal array indices. Reject duplicate or ambiguous JSON members, aliases, overlapping masks, wildcard paths and unknown wrappers. Hash exact stored wrapper token bytes."
+  view: "Replace only approved complete wrapper tokens by UTF-8 null. Preserve all remaining JSON bytes including array positions. Hash framed purpose text, sequence n, storedEventHash, framed format text and length-framed output bytes. Unaffected events retain ordinary verified application bytes and format."
+  inherited: "E(i), F(i), application digest, message ID digests, receipt equality and projection v1/v2 hashes keep their own codecs. Store bare digest bytes only with an explicit codec. Hash ordered existing receipt and ID vectors with their exact persisted bytes, each length-framed. CAS-protect those rows."
+  mapping: "Signed binding manifests pin exact policy, event schema, path classifier, provider, ordinary codecs, transition allowlist, maximum remaining appends and bytes, route/handler versions, retained-policy limits and custody roots. Admit no unbounded transition plan."
+ports:
+  AddVerifiedReplayV1:
+    owner: Server
+    inputs: [Binding, IEventPayloadProtectionService, IReplayFieldPolicyV1, IReplayEvidenceReaderV1, IIndependentCustodyReaderV1, IVerifiedReplayMapperV1]
+    result: unique-domain-binding-or-startup-failure
+  InspectAsync:
+    owner: Server
+    inputs: [Scope, Binding]
+    result: [EligibleForPreparation, Ineligible, Unavailable]
+    effect: none
+  PrepareAsync:
+    owner: AggregateActor
+    inputs: [Scope, Binding, Cut, startStatusReceipt, currentExecutionFence]
+    result: [PreparedReference, Conflict, Ineligible, Unavailable]
+    effect: "Idempotent by scope and exact cut. Sign only after complete live verification and barrier readback. Return reference only after committed root readback."
+  ReadPreparationAsync:
+    owner: AggregateActor
+    inputs: [Scope, scopedReadAuthority]
+    result: [PhaseAndOriginalReferences, Missing, Unavailable]
+    effect: "Read original signed cut and custody operation identity without re-preparing or granting consumption."
+  RevokeAsync:
+    owner: AggregateActor
+    inputs: [Scope, preparationHash, currentExecutionFence]
+    result: [Revoked, Consumed, Unavailable]
+    effect: "The custody owner independently revokes and supplies authenticated revocation readback. The server has no custody write privilege. Custody CAS unconsumed to revoked competes with consumption on the same record. Release only after durable revoked readback."
+  VerifyAsync:
+    owner: Server
+    inputs: [Preparation, Certificate, CustodyReceipt, Challenge, Cut, purpose]
+    result: [InternalVerifiedContext, Unreadable]
+    effect: "Resolve by server-owned scope. Never accept caller-created context. Check current proofs on each attempt and effect."
+  BuildViewAsync:
+    owner: Server
+    inputs: [InternalVerifiedContext, Occurrence, storedEnvelope]
+    result: [OwnedCommandJson, OwnedNamedProjectionEvent, Unreadable]
+    effect: "Recompute from stored bytes only after batch proof. Compare approved output exactly. Zero owned buffers."
+  AdmitAsync:
+    owner: DomainService
+    inputs: [Admission, actualBody, authenticatedCaller, currentFence]
+    result: [PrivateMappedHistory, Refused]
+    effect: "Validate before deserialization and upcast. Require actor or owner fence equality again on write."
+  RecoverAsync:
+    owner: NamedProjectionDelivery
+    inputs: [WorkExtension, DeliveryExtension, scopedOwnerAuthority, expectedRevision]
+    result: [AlreadyProven, Rearmed, Conflict, Unavailable]
+    effect: "Reconcile exact head and route under higher fence. No unconditional deletion or reset."
+transport:
+  control: "Private authenticated EventStore server ports over Dapr service invocation only. Proposed POST /internal/verified-replay/v1/{operation} with inspect, prepare, read-preparation and revoke. No new adopter inbound, public or broker endpoint. Recovery stays under existing scoped projection-owner control."
+  controlBody: "Only exact lookup identifiers (tenant, domain, aggregateType, aggregateId, keyPurpose, workflow) and requested version, plus expected preparation hash on revoke. Resolve private port inputs and execution fence independently. Return bounded result and authorized opaque references only."
+  controlAuth: "Catalog each operation independently. Require channel authentication and AD-36 assertion for the exact caller, app, operation and signed resource scope. Inspect and read-preparation require signed actor read context. Prepare, retry and revoke require durable exact-request admission and current nonzero actor execution fence. Server reads authoritative facts through registered read-only adapters. No caller-supplied evidence accepted as authority."
+  evidenceAccess: "Owner-provisioned Dapr access restricted to signed fact records and current custody challenge. No arbitrary adopter data, private key access, direct database access or new inbound adopter route. If unavailable, enrollment fails."
+  internalDelivery: ["/process", "/project/v2"]
+  header: X-Hexalith-Verified-Replay-V1
+  proof: "Exactly one unpadded base64url framed Admission plus dot plus unpadded base64url signature. Resolve issuer key by pinned binding and purpose. Hash exact uncompressed transmitted body. Require authenticated EventStore workload, operation, target, request and current fence. Reject stripped proofs on enrolled frozen scope and all unsolicited proofs."
+  maxHeaderBytes: 8192
+  freshness: "Challenge and Admission each require a fresh single-use nonce, issuedAt <= now < expiresAt and lifetime at most 30 seconds. Bind challenge to server nonce. Check using trusted time. Reissue after expiry with unchanged business identity. Historical signatures cannot substitute."
+  mode: "command or delivery requires absent rebuildId and targetGeneration. stage requires both, the named-projection purpose, existing authenticated rebuild authority and all-route fences. Stage privately with no live effects. Select one signed GenerationSuccessor by CAS only after full readback. Every reader checks that marker."
+  command: "Empty requestedRoutes. Bind requestId to command MessageId. Original carrier retained. json only, metadata 1, no event contract stamp or payload stamp."
+  projection: "Exact admitted named subset in ordinal order. Bind requestId to persisted head MessageId. json-redacted only at matched profile events. Never attach native or sealed evidence."
+verification:
+  source: "Require liveVerification equal to Matched for every occurrence, at least one protected field in the stream and an exact positive version inventory. Require floor 1, sequence 1..H, full stable source-v1 chain and exact signed cut at B. Independently validate stored identity, positions, every digest and all versions. No partial result."
+  inventory: "Nonempty live inventory equals custody receipt and certificate sets, covering every Field.keyVersion. Require positive versions. Extra inventory versions must also be destroyed. Empty certificate only for verified retry linked to original nonempty verified evidence for the same deletion."
+  facts: "Require Verified certificate, irreversible Completed receipt covering every recoverable key copy and derived key including replicas, escrow, backups, export and disaster recovery, same scope, manifest and preparation, consumed nonce before expiry, completion after consumption, latest monotonic watermark, no superseding lifecycle change, current matching generation, empty remainingVersions and invalidation proof for every authorized replica."
+  comparison: "For each route compare original chain through B and actual suffix thereafter to all historical receipts at C. Compare independent safe chain at B and each verified extension through C. Require exact current source and all IDs. Never compare a supplied erased DTO as live input."
+  current: "Two source samples, Idle, model, protocol, epoch, current watermark and matched delivery extension required. No events, writes or effects for AlreadyCurrent. A representation change invalidates freshness."
+  rollout: "Protocol marker is store-global. Upgrade every writer or isolate the store. A writer-3 reader preserves existing row semantics for non-enrolled scopes and must never manufacture evidence."
+  delivery: "Same stable dispatch identity and immutable manifest on retry. Only proven Completed or AlreadyCompleted advances by contiguous CAS. Check both fingerprints on reservation, application, finalization, recovery and staged rebuild. Require model and all secondary effect receipts. Respect IdleBindingPending and actual Idle reread. Preserve the original dispatch cut across head growth."
+state:
+  phases: [Live, Freezing, Prepared, Consumed, Verified, Quarantined]
+  transitions:
+    - [Live, committed-start-and-owner-request, Freezing]
+    - [Freezing, signed-preparation-readback, Prepared]
+    - [Freezing, proven-abort-before-consumption, Live]
+    - [Prepared, revoked-before-consumption, Live]
+    - [Prepared, exact-custody-consumption, Consumed]
+    - [Consumed, verified-independent-facts, Verified]
+    - [Verified, fresh-evidence-same-epoch, Verified]
+    - [Quarantined, proven-completion-and-current-evidence, Verified]
+    - [Quarantined, proven-never-consumed-and-revoked, Live]
+  custodyArbitration: "Idempotent CAS by generation, epoch, preparation and nonce. Unconsumed moves once to Revoked or Consumed. Expiry never equals Revoked. Release requires authenticated revocation readback. Consumed can never return to Live."
+  uncertainty: "Any phase may enter Quarantined. Any ambiguity retains the highest known fence and blocks output. Quarantine cannot erase a watermark or reopen a consumed generation. Live after abort preserves business state."
+  protocol: "Require global writer 3, marker schema 2, scoped row schema 3 and exact activation binding for this mode. Read marker and scope on every delivery access. Original delivery fields remain authoritative."
+  privacy: "Keep state, signatures and scoped audit access-controlled. Diagnostics contain bounded codes, counts and sequence numbers only."
+failures:
+  authorization: refuse-before-lookup
+  missing_or_ineligible: refuse-before-consumption
+  key_missing_or_invalidated: preserve-ordinary-typed-unreadable
+  denied: ProviderDenied
+  unavailable: ProviderUnavailable
+  opaque: ProviderOpaqueUnsupportedOperation
+  malformed_metadata: MalformedMetadata
+  unknown_metadata_version: UnknownMetadataVersion
+  wrapper_mismatch: BytesMetadataMismatch
+  proof_or_digest_mismatch: ConsistencyMismatch
+  altered_delivery: delivery_identity_conflict
+  gap: delivery_gap
+  indeterminate: retain-and-reconcile
+  cancellation: OperationCanceledException
+limits:
+  scope: "Proposed additional full-prefix profile only. Existing smaller host, policy, reader and transport limits always win."
+  maxEvents: 10000
+  maxSourceBytesPerPass: 67108864
+  maxDecodedWireArrayBytes: 67108864
+  maxPageEvents: 256
+  maxPageBytes: 2097152
+  maxPreparationBytes: 67108864
+  maxChunkBytes: 1048576
+  maxRouteRowBytes: "min(4194304, 16384 + 80*H + 512*min(H,R)) including extension"
+  defaultReceiptHorizon: 256
+  maxReceiptHorizon: 4096
+  currentMetadata: "Retain the 11 logical reads and S(H,R)+114688 body cap. Permit one additional bounded signed epoch and watermark observation up to 4096 bytes in this mode only, subject to successor approval. No event reads or writes."
+  maxSourcePassesPerRouteAttempt: 3
+  maxSourcePassesPerPreparation: 2
+  accounting: "Per full pass count packed pages Q, H returned and at most Q-1 lookahead reads. Charge stored bytes, lookahead, wire and proof bytes, live and safe hashes, provider calls, evidence checks, CAS attempts and durable effects separately. No lookahead decryption. Preflight reserves the maximum suffix before freezing."
+  overflow: "Refuse before consumption or effects. Test every ceiling and one over. No automatic widening, trimming or new acceptance claim."
+acceptance:
+  AC1: [persistence]
+  AC2: [cold, named, refusals]
+  AC3: [persistence, cold, named, consistency, refusals]
+  AC4: [cold, consistency, refusals]
+  AC5: [named, consistency, refusals]
+  AC6: [persistence, cold, named, consistency, refusals]
