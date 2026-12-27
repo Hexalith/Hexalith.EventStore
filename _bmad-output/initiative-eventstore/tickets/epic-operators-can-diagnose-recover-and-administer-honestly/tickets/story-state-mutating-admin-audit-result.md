@@ -1,7 +1,7 @@
 ---
 title: "State-Mutating Admin Audit"
 ticket: 3
-status: built
+status: done
 interactive: true
 review: quick
 review_source: pinned
@@ -12,9 +12,17 @@ baseline_revision: "c7d391cf719122917ade821866562b61b620a33c"
 
 # Story 7.3 — State-Mutating Admin Audit
 
-**Built locally, 2026-12-27.** Live readbacks now cover all 21 actions. The original baseline is unchanged. The current checks cover local changes on top of `703ae94951d5c23487a21ee90ded78755875c321`. Completion still requires CI on the committed changes and maintainer approval.
+**Done with an approved AC9 evidence exception, 2026-12-27.** The maintainer approved closure against [v8.1.0](https://github.com/Hexalith/Hexalith.EventStore/releases/tag/v8.1.0) at `9a7bdde3d0a35aca1f08101754628cdf54eaeacf`. AC1–8 passed. All 15 review findings have fixes and regression coverage.
+
+Decision: 2026-12-27 — Accept partial AC9 evidence for this story only. Live tests cover all 21 actions in selected scenarios. The race and restart matrix uses simulated business effects and leaves the audit open. The denial matrix combines insufficient permission with wrong-tenant access. Host tests use in-memory state, and live tests use the compatibility profile with in-process receivers. Direct Redis checks of snapshot contents, tenant event attribution and dead-letter decisions remain diagnostic under [AD-12](../../../architecture-eventstore/architecture-eventstore.md#ad-12---high-risk-verification-requires-persisted-evidence-adopted). Full per-action recovery and isolation through the owning Dapr or actor boundary remain unverified.
 
 ## Verification
+
+[Release-commit CI](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/52120616177/job/161164387555) passed with zero build warnings or errors. The four Admin suites passed 2,339 tests with 13 existing DW2 skips and zero failures. [Server.LiveSidecar results](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/52120616177/artifacts/17981681790) show 380 passed, zero failed and 16 unrelated skips. All 11 relevant tests passed. All 13 [release jobs](https://github.com/Hexalith/Hexalith.EventStore/actions/runs/52123890191) passed. At the tag, `run-with-temp python3 scripts/verify-admin-endpoint-inventory.py` matched all 72 HTTP actions.
+
+### Local verification before release
+
+The local checks below ran on changes above `703ae94951d5c23487a21ee90ded78755875c321`.
 
 The previous matrix used substituted business services. Six new tests in `AdminMutationAuditBusinessStateTests.cs` and the extended backup tests in `AdminMutationAuditLiveSidecarTests.cs` check persisted outcomes through Admin HTTP, Dapr sidecars and Redis.
 
@@ -54,7 +62,7 @@ Paths below are relative to the named projects. Matrix, Lifecycle, Query and Liv
 | AC 6 | `AdminMutationAuditCoordinator.cs:476-535`, `DaprAdminAuditEvidenceResolver.cs:263-437`, `DaprAdminAuditStore.cs:538-600` | Lifecycle:344,423,555,590,684,779,910,930, Live:30,170,197 | Pass. Sweeps preserve active leases and safe expired takeover. Only a scoped checkpoint for the same rebuild can confirm completion. Unknown workflow effects remain unresolved. Open records survive retention. A full query index refuses new admission before dropping retained evidence. |
 | AC 7 | `DaprAdminAuditStore.cs:158-232`, `AdminAuditRecord.cs:174-215` | Matrix:275, Lifecycle:272,996, Live:30 | Pass. One dispatch in two-host races. Restart retains ETags and attribution. Concurrent reconcilers produce one terminal history. Invalid histories, contradictory outcomes, stale updates and terminal overwrites are refused. |
 | AC 8 | `DaprAdminAuditQueryService.cs:64-173`, `AdminAuditController.cs:304`, `AdminAuditCursorCodec.cs:17` | Query:26,126,220,263,305,366, `AdminMutationAuditHostTests.cs:286` | Pass. Tenant index membership precedes shared detail access. Stable query/export, opaque cursors, scope isolation, redaction and safe failures verified. |
-| AC 9 | `AdminMutationAuditMatrixTests.cs:41-345`, `AdminMutationAuditLiveSidecarTests.cs:30-260`, `tools/verify-release-api-compatibility.py:573-602` | Runs below | See Verification for live business evidence for all 21 actions and the limits of the fixtures. |
+| AC 9 | `AdminMutationAuditMatrixTests.cs:41-345`, `AdminMutationAuditLiveSidecarTests.cs:30-260`, `AdminMutationAuditBusinessStateTests.cs`, `tools/verify-release-api-compatibility.py:573-602` | Release CI and local runs | Partial evidence accepted by maintainer on 2026-12-27. See the closure decision above. |
 | R3 (FR34) | `AdminMutationAuditCatalog.cs:82`, `AdminMutationAuditInvocation.cs:67` | Inventory and 21-action Matrix | Pass for mutation classification and attribution. |
 | R5 (NFR1) | `AdminMutationAuditCoordinator.cs:72-112` | Matrix:130,182,206, production-host denials | Pass for Admin authority, no override and fail-closed admission. |
 | R6 (NFR2) | `DaprAdminAuditQueryService.cs:116-145` | Query:126, `AdminAuthorizationIntegrationTests.cs:258`, live provisioning | Pass for tenant isolation, canonicalization and denied reads. |
