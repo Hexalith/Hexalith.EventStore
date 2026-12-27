@@ -2,7 +2,7 @@ namespace Hexalith.EventStore.AppHost.Tests.TopologyDrift;
 
 /// <summary>
 /// Authoritative catalog of explicit, non-widening bounded exceptions for known environment-specific
-/// (local AppHost Redis development fixture) and pre-5.7 (legacy <c>deploy/dapr/*</c> and Platform descriptor)
+/// (local AppHost Redis development fixture) and pre-5.7 (legacy <c>deploy/dapr/*</c>)
 /// deltas. Every entry binds exact <c>(source, resource, field, expected, observed)</c> tuples with
 /// concrete owner and rationale; no wildcards, ignored fields, or production-grant widening are permitted.
 /// </summary>
@@ -464,27 +464,6 @@ internal static class ApprovedTopologyExceptionCatalog
 
             PublishNonWidening("AHP-067", "component:tenants-statestore:default", "resiliencyTarget", "component:tenants-statestore:default", "<missing>",
                 "Tenants module excluded from AppHost publish mode."),
-        ];
-
-    /// <summary>
-    /// Gets the bounded exceptions bridging the read-only Platform descriptor
-    /// (<c>references/Hexalith.Platform/.../Declarations/eventstore.json</c>) against
-    /// <c>module/hexalith.module-manifest.v2.json</c>.
-    /// </summary>
-    /// <returns>The single operation absent from the pinned EventStore 7.6.0 declaration.</returns>
-    public static IReadOnlyList<BoundedTopologyException> GetPlatformDescriptorVsManifestExceptions()
-        =>
-        [
-            new BoundedTopologyException(
-                ExceptionId: "PLAT-004",
-                Owner: "Hexalith Platform composition owner",
-                Rationale: "EventStore 7.6.0 predates the Memories bound stream read. Retire on Platform declaration refresh.",
-                Source: PlatformDescriptorTopologyProjector.PlatformSourceName,
-                Resource: "eventstore<-memories:POST:/api/v1/streams/read/workload",
-                Field: "aclRule",
-                Expected: "eventstore<-memories:POST:/api/v1/streams/read/workload",
-                Observed: "<missing>",
-                ClosureStory: "5.7"),
         ];
 
     /// <summary>

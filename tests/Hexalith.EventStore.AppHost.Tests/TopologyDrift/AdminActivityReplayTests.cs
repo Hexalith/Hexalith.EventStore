@@ -273,20 +273,14 @@ public sealed class AdminActivityReplayTests
         }
         else
         {
-            // Reconstruct the released 7.6.0 expectation independently of the exception catalog.
-            // Require the complete new grant in the owner manifest and its absence on Platform.
+            // Require the complete Memories grant on both sides, independent of the exception catalog.
             TopologyProjection manifest = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
             var read = new AclRuleTopologyEntry(
                 "eventstore", "manifest-interface", "deny", "manifest-logical", "memories",
                 "deny", "manifest-logical", "manifest-logical", "/api/v1/streams/read/workload", "POST", "allow");
-            List<AclRuleTopologyEntry> releasedRules = [.. manifest.AclRules];
-            releasedRules.Remove(read).ShouldBeTrue();
-            platform.AclRules.ShouldNotContain(rule => rule.RuleKey == read.RuleKey);
-            VerifyCompleteSet(manifest with
-            {
-                SourceName = "platform-descriptor",
-                AclRules = releasedRules,
-            }, platform);
+            manifest.AclRules.ShouldContain(read);
+            platform.AclRules.ShouldContain(read);
+            VerifyCompleteSet(manifest with { SourceName = PlatformDescriptorTopologyProjector.PlatformSourceName }, platform);
         }
 
         Check(platform, "eventstore-admin", "workload", "eventstore-admin", "<missing>");

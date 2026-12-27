@@ -162,11 +162,10 @@ public sealed class DeterministicTopologyDriftTests
     }
 
     /// <summary>
-    /// Verifies the pinned release and requires the unadjusted comparison to show the precise
-    /// difference from the working manifest. Retire this gap when Platform takes the new release.
+    /// Verifies the pinned release and requires exact manifest parity without exceptions.
     /// </summary>
     [Fact]
-    public void PlatformDescriptor_ReadOnlyComparison_MatchesSharedBindingsAndBoundsPre57Deltas()
+    public void PlatformDescriptor_ReadOnlyComparison_MatchesReleasedManifestWithoutExceptions()
     {
         TopologyProjection repoManifest = PlatformDescriptorTopologyProjector.ProjectRepositoryModuleManifest();
         TopologyProjection platformDescriptor = PlatformDescriptorTopologyProjector.ProjectPlatformDescriptor();
@@ -185,32 +184,21 @@ public sealed class DeterministicTopologyDriftTests
 
         // Platform imports released manifests. Bind both inputs, including configuration references
         // that are outside the projection, so an unrelated change cannot inherit this expectation.
-        const string releasedDigest = "3ab802e96e18a7fa1160f4d7a2c6a13953e02eecad6c913f8c058881f069780a";
+        const string releasedDigest = "cc81780f0d8343e67387ee916c824df08f9a7eb0c805cedb8accd9de6c26bb53";
         string declaration = Path.Combine(RepositoryProjectPaths.GetRepositoryRoot(), PlatformDescriptorTopologyProjector.PlatformDescriptorRelativePath);
         using JsonDocument provenance = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(declaration)!, "provenance.json")));
         JsonElement release = provenance.RootElement.GetProperty("eventstore");
         release.GetProperty("repository").GetString().ShouldBe("Hexalith.EventStore");
-        release.GetProperty("version").GetString().ShouldBe("7.6.0");
-        release.GetProperty("commit").GetString().ShouldBe("7642e92e54ded6f5337a0ab8f86929b34c1ce515");
+        release.GetProperty("version").GetString().ShouldBe("8.0.0");
+        release.GetProperty("commit").GetString().ShouldBe("2ecaf16cdea445be8310d0a1666528f8ddfd50a5");
         release.GetProperty("source").GetString().ShouldBe(PlatformDescriptorTopologyProjector.ModuleManifestRelativePath);
         release.GetProperty("sha256").GetString().ShouldBe(releasedDigest);
         platformDescriptor.SourceFileDigests[PlatformDescriptorTopologyProjector.PlatformDescriptorRelativePath].ShouldBe(releasedDigest);
-        repoManifest.SourceFileDigests[PlatformDescriptorTopologyProjector.ModuleManifestRelativePath]
-            .ShouldBe("cc81780f0d8343e67387ee916c824df08f9a7eb0c805cedb8accd9de6c26bb53");
+        repoManifest.SourceFileDigests[PlatformDescriptorTopologyProjector.ModuleManifestRelativePath].ShouldBe(releasedDigest);
 
-        const string key = "eventstore<-memories:POST:/api/v1/streams/read/workload";
-        TopologyDriftComparisonResult current = TopologyDriftComparer.Compare(repoManifest, platformDescriptor, rejectPlaceholders: true);
-        current.MatchedExceptionFindings.ShouldBeEmpty();
-        current.UnapprovedFindings.ShouldHaveSingleItem().ShouldBe(
-            new TopologyDriftFinding("platform-descriptor", key, "aclRule", key, "<missing>"));
-
-        IReadOnlyList<BoundedTopologyException> approved = ApprovedTopologyExceptionCatalog.GetPlatformDescriptorVsManifestExceptions();
-        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(repoManifest, platformDescriptor, approved, rejectPlaceholders: true);
-
+        TopologyDriftComparisonResult result = TopologyDriftComparer.Compare(repoManifest, platformDescriptor, rejectPlaceholders: true);
         result.IsMatch.ShouldBeTrue(result.FormatUnapprovedReport());
-        result.UnusedExceptions.ShouldBeEmpty(
-            $"Stale Platform bounded exceptions detected: {string.Join(", ", result.UnusedExceptions.Select(static e => e.ExceptionId))}");
-        result.MatchedExceptionFindings.ShouldHaveSingleItem().MatchedExceptionId.ShouldBe("PLAT-004");
+        result.MatchedExceptionFindings.ShouldBeEmpty();
     }
 
     /// <summary>
@@ -258,7 +246,6 @@ public sealed class DeterministicTopologyDriftTests
         [
             .. ApprovedTopologyExceptionCatalog.GetAppHostRunVsCandidateExceptions(),
             .. ApprovedTopologyExceptionCatalog.GetAppHostPublishVsCandidateExceptions(),
-            .. ApprovedTopologyExceptionCatalog.GetPlatformDescriptorVsManifestExceptions(),
             .. ApprovedTopologyExceptionCatalog.GetLegacyDeployTemplatesVsCandidateExceptions(),
         ];
 
