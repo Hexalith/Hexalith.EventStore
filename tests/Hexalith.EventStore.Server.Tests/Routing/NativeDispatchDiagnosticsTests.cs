@@ -68,7 +68,7 @@ public sealed class NativeDispatchDiagnosticsTests
         try
         {
             Task<HttpResponseMessage> pending = fixture.Client.PostAsJsonAsync("/api/v1/admin/tenants/tenant-a/users",
-                new { UserId = "private-subject", Role = "Member" }, cancellation.Token);
+                new { UserId = "private-subject", Role = "TenantReader" }, cancellation.Token);
             if (holdAcquisitionAndCancelRequest)
             {
                 await log.WaitForAsync("ReceiverAcquire", "Started");
