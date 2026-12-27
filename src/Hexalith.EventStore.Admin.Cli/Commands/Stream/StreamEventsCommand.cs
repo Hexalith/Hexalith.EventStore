@@ -82,19 +82,7 @@ public static class StreamEventsCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string basePath = $"api/v1/admin/streams/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateId)}/timeline";
-            List<string> queryParts = [$"count={count}"];
-            if (from.HasValue) {
-                queryParts.Add($"fromSequence={from.Value}");
-            }
-
-            if (to.HasValue) {
-                queryParts.Add($"toSequence={to.Value}");
-            }
-
-            string path = $"{basePath}?{string.Join("&", queryParts)}";
-            PagedResult<TimelineEntry> result = await client
-                .GetAsync<PagedResult<TimelineEntry>>(path, cancellationToken)
+            PagedResult<TimelineEntry> result = await AdminApiClient.RequireAsync(client.Admin.Streams.GetStreamTimelineAsync(tenant, domain, aggregateId, from, to, count, cancellationToken))
                 .ConfigureAwait(false);
 
             if (result.Items.Count == 0) {

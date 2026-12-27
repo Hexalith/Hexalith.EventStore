@@ -83,23 +83,7 @@ public static class BackupRestoreCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/restore";
-            List<string> queryParams = [];
-            if (!string.IsNullOrWhiteSpace(tenantId)) {
-                queryParams.Add($"tenantId={Uri.EscapeDataString(tenantId)}");
-            }
-
-            if (pointInTime is not null) {
-                queryParams.Add($"pointInTime={Uri.EscapeDataString(pointInTime.Value.ToString("O"))}");
-            }
-
-            queryParams.Add($"dryRun={dryRun.ToString().ToLowerInvariant()}");
-            if (queryParams.Count > 0) {
-                path += "?" + string.Join("&", queryParams);
-            }
-
-            AdminOperationResult result = await client
-                .PostAsync<AdminOperationResult>(path, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Backups.TriggerRestoreAsync(backupId, pointInTime, dryRun, tenantId, cancellationToken))
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupRestore)) {

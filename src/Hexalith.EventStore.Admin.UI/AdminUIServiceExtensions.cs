@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Admin.Abstractions.Client;
 using Dapr.Client;
 
 using Hexalith.EventStore.Client.Registration;
@@ -150,7 +151,7 @@ public static class AdminUIServiceExtensions {
         string daprHttpEndpoint = builder.Configuration["DAPR_HTTP_ENDPOINT"]
             ?? $"http://localhost:{builder.Configuration["DAPR_HTTP_PORT"] ?? "3500"}";
         string? daprApiToken = builder.Configuration["DAPR_API_TOKEN"];
-        _ = builder.Services.AddHttpClient("AdminApi", client => {
+        _ = builder.Services.AddAdminClient(client => {
             client.BaseAddress = new Uri(daprHttpEndpoint);
         })
             .AddEventStoreBoundedInvocationResilience()

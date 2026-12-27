@@ -50,3 +50,4 @@ R8 (parent R56 / NFR19): Payload protection must fail closed and preserve byte-s
 ## Notes
 
 - Retrospective: [epic-long-lived-streams-remain-efficient-and-evolvable-retrospective.md](epic-long-lived-streams-remain-efficient-and-evolvable-retrospective.md).
+- Decision: 2026-12-27 — Restore the missing 1.19 rebuild evidence prerequisite in the 6.4 queue to match its migrated preflight. Keep its plan, writer 2 and W0–W6 intact. [Epic 8](../epic-domains-can-opt-into-portable-payload-protection-post-mvp/verified-replay-decisions.md) owns the proposed verified replay exception and any new cost proof.

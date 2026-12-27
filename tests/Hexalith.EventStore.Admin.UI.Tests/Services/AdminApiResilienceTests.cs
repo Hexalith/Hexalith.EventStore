@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 
+using Hexalith.EventStore.Admin.Abstractions.Client;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.UI.Services;
 using Hexalith.EventStore.Admin.UI.Services.Exceptions;
@@ -149,6 +150,33 @@ public sealed class AdminApiResilienceTests
         await canceled.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         attempts.ShouldBe(1);
         capture.OutstandingLeases.ShouldBe(1);
+    }
+
+    /// <summary>A transient failure cannot resubmit a mutation through the production pipeline.</summary>
+    [Fact(Timeout = 15000)]
+    public async Task AmbiguousMutationHasOneAuthenticatedAttempt()
+    {
+        int attempts = 0;
+        HttpRequestMessage? captured = null;
+        var capture = new BoundedInvocationResilienceCapture((request, _) =>
+        {
+            captured = request;
+            Interlocked.Increment(ref attempts);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        });
+        await using WebApplication app = Application(capture, additionalOperations: [
+            new("eventstore-admin", "api/v1/admin/projections/tenant-a/orders/pause", "admin:read", "admin"),
+        ]);
+        using IServiceScope scope = app.Services.CreateScope();
+        AdminClient client = scope.ServiceProvider.GetRequiredService<AdminClient>();
+        var result = await client.Projections.PauseProjectionAsync("tenant-a", "orders", TestContext.Current.CancellationToken);
+        attempts.ShouldBe(1);
+        result.Outcome.ShouldBe(AdminOutcome.Unavailable);
+        result.Retryable.ShouldBeFalse();
+        captured.ShouldNotBeNull().Headers.Authorization!.Scheme.ShouldBe("Bearer");
+        captured.Headers.GetValues("X-Correlation-ID").Single().ShouldBe(result.CorrelationId);
+        captured.Headers.GetValues("dapr-app-id").Single().ShouldBe("eventstore-admin");
+        captured.Headers.GetValues("dapr-api-token").Single().ShouldBe("[redacted]");
     }
 
     [Fact(Timeout = 10000)]

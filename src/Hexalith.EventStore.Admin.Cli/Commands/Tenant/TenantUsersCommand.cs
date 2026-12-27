@@ -49,8 +49,7 @@ public static class TenantUsersCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            List<TenantUser>? result = await client
-                .TryGetAsync<List<TenantUser>>($"api/v1/admin/tenants/{Uri.EscapeDataString(tenantId)}/users", cancellationToken)
+            IReadOnlyList<TenantUser>? result = await AdminApiClient.OptionalAsync(client.Admin.Tenants.GetTenantUsersAsync(tenantId, cancellationToken))
                 .ConfigureAwait(false);
 
             if (result is null) {

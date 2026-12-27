@@ -52,8 +52,7 @@ public static class TenantDetailCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            TenantDetail? detail = await client
-                .TryGetAsync<TenantDetail>($"api/v1/admin/tenants/{Uri.EscapeDataString(tenantId)}", cancellationToken)
+            TenantDetail? detail = await AdminApiClient.OptionalAsync(client.Admin.Tenants.GetTenantDetailAsync(tenantId, cancellationToken))
                 .ConfigureAwait(false);
 
             if (detail is null) {

@@ -7,7 +7,7 @@ using Hexalith.EventStore.Admin.Cli.Formatting;
 namespace Hexalith.EventStore.Admin.Cli.Commands;
 
 /// <summary>
-/// The <c>eventstore-admin health dapr</c> sub-subcommand — calls GET /api/v1/admin/health/dapr
+/// The <c>eventstore-admin health dapr</c> sub-subcommand
 /// and displays DAPR component health statuses.
 /// </summary>
 public static class HealthDaprCommand {
@@ -52,8 +52,7 @@ public static class HealthDaprCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            List<DaprComponentHealth> components = await client
-                .GetAsync<List<DaprComponentHealth>>("/api/v1/admin/health/dapr", cancellationToken)
+            IReadOnlyList<DaprComponentHealth> components = await AdminApiClient.RequireAsync(client.Admin.Health.GetDaprComponentStatusAsync(cancellationToken))
                 .ConfigureAwait(false);
 
             if (component is not null) {

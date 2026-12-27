@@ -70,9 +70,7 @@ public static class ProjectionStatusCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/projections/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(name)}";
-            ProjectionDetail? detail = await client
-                .TryGetAsync<ProjectionDetail>(path, cancellationToken)
+            ProjectionDetail? detail = await AdminApiClient.OptionalAsync(client.Admin.Projections.GetProjectionDetailAsync(tenant, name, cancellationToken))
                 .ConfigureAwait(false);
 
             if (detail is null) {

@@ -70,9 +70,7 @@ public static class SnapshotSetPolicyCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/storage/{Uri.EscapeDataString(tenantId)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateType)}/snapshot-policy?intervalEvents={intervalEvents}";
-            AdminOperationResult result = await client
-                .PutAsync<AdminOperationResult>(path, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Storage.SetSnapshotPolicyAsync(tenantId, domain, aggregateType, intervalEvents, cancellationToken))
                 .ConfigureAwait(false);
 
             Console.Error.WriteLine(result.Success

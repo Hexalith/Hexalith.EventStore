@@ -65,9 +65,7 @@ public static class StreamCausationCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/streams/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateId)}/causation?sequenceNumber={at}";
-            CausationChain? chain = await client
-                .TryGetAsync<CausationChain>(path, cancellationToken)
+            CausationChain? chain = await AdminApiClient.OptionalAsync(client.Admin.Streams.TraceCausationChainAsync(tenant, domain, aggregateId, at, cancellationToken))
                 .ConfigureAwait(false);
 
             if (chain is null) {

@@ -16,7 +16,7 @@ public class AdminApiClientPostTests {
 
         // Arrange
         TestResponse expectedResponse = new("test-1", true);
-        MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.OK) {
+        AdminResponseHandler handler = new(new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new StringContent(
                 JsonSerializer.Serialize(expectedResponse, JsonDefaults.Options),
                 System.Text.Encoding.UTF8,
@@ -34,7 +34,7 @@ public class AdminApiClientPostTests {
         _ = handler.LastRequest.ShouldNotBeNull();
         handler.LastRequest.Method.ShouldBe(HttpMethod.Post);
         _ = handler.LastRequest.Content.ShouldNotBeNull();
-        string body = await handler.LastRequest.Content!.ReadAsStringAsync(ct);
+        string body = handler.Body.ShouldNotBeNull();
         body.ShouldContain("\"name\"");
         body.ShouldContain("\"test\"");
         handler.LastRequest.Content!.Headers.ContentType!.MediaType.ShouldBe("application/json");
@@ -70,7 +70,7 @@ public class AdminApiClientPostTests {
 
         // Arrange
         TestResponse expectedResponse = new("op-2", true);
-        MockHttpMessageHandler handler = new(new HttpResponseMessage(HttpStatusCode.OK) {
+        AdminResponseHandler handler = new(new HttpResponseMessage(HttpStatusCode.OK) {
             Content = new StringContent(
                 JsonSerializer.Serialize(expectedResponse, JsonDefaults.Options),
                 System.Text.Encoding.UTF8,
@@ -86,7 +86,7 @@ public class AdminApiClientPostTests {
         _ = result.ShouldNotBeNull();
         _ = handler.LastRequest.ShouldNotBeNull();
         _ = handler.LastRequest.Content.ShouldNotBeNull();
-        string body = await handler.LastRequest.Content!.ReadAsStringAsync(ct);
+        string body = handler.Body.ShouldNotBeNull();
         body.ShouldBe("{}");
     }
 

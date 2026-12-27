@@ -60,9 +60,7 @@ public static class SnapshotDeletePolicyCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/storage/{Uri.EscapeDataString(tenantId)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateType)}/snapshot-policy";
-            AdminOperationResult result = await client
-                .DeleteAsync<AdminOperationResult>(path, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Storage.DeleteSnapshotPolicyAsync(tenantId, domain, aggregateType, cancellationToken))
                 .ConfigureAwait(false);
 
             Console.Error.WriteLine(result.Success

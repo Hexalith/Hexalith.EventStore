@@ -4,7 +4,6 @@ using System.Text.Json;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Cli.Client;
 using Hexalith.EventStore.Admin.Cli.Commands.Projection;
-using Hexalith.EventStore.Admin.Cli.Formatting;
 using Hexalith.EventStore.Testing.Http;
 
 namespace Hexalith.EventStore.Admin.Cli.Tests.Commands.Projection;
@@ -13,19 +12,16 @@ public class ProjectionResetCommandTests {
     private static GlobalOptions CreateOptions(string format = "table")
         => new("http://localhost:5002", null, format, null);
 
-    private static (AdminApiClient Client, MockHttpMessageHandler Handler) CreateMockClientWithHandler(
+    private static (AdminApiClient Client, AdminResponseHandler Handler) CreateMockClientWithHandler(
         object responseBody,
         HttpStatusCode statusCode = HttpStatusCode.OK) {
-        string json = JsonSerializer.Serialize(responseBody, JsonDefaults.Options);
-        MockHttpMessageHandler handler = new(new HttpResponseMessage(statusCode) {
-            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
-        });
+        AdminResponseHandler handler = AdminResponseHandler.Create(responseBody, statusCode);
         GlobalOptions options = CreateOptions();
         return (new AdminApiClient(options, handler), handler);
     }
 
     [Fact]
-    public async Task ProjectionResetCommand_Success_PrintsConfirmation() {
+    public async Task ProjectionResetCommand_Accepted_DoesNotConfirmCompletion() {
         CancellationToken ct = TestContext.Current.CancellationToken;
 
         // Arrange
@@ -40,7 +36,7 @@ public class ProjectionResetCommandTests {
         }
 
         // Assert
-        exitCode.ShouldBe(ExitCodes.Success);
+        exitCode.ShouldBe(ExitCodes.Error);
     }
 
     [Fact]
@@ -49,7 +45,7 @@ public class ProjectionResetCommandTests {
 
         // Arrange
         AdminOperationResult result = new(true, "op-reset-2", "Reset initiated", null);
-        (AdminApiClient client, MockHttpMessageHandler handler) = CreateMockClientWithHandler(result, HttpStatusCode.Accepted);
+        (AdminApiClient client, AdminResponseHandler handler) = CreateMockClientWithHandler(result, HttpStatusCode.Accepted);
         GlobalOptions options = CreateOptions("table");
 
         // Act
@@ -60,7 +56,7 @@ public class ProjectionResetCommandTests {
         // Assert
         _ = handler.LastRequest.ShouldNotBeNull();
         _ = handler.LastRequest.Content.ShouldNotBeNull();
-        string body = await handler.LastRequest.Content!.ReadAsStringAsync(ct);
+        string body = handler.Body.ShouldNotBeNull();
         body.ShouldContain("\"fromPosition\"");
         body.ShouldContain("500");
     }
@@ -71,7 +67,7 @@ public class ProjectionResetCommandTests {
 
         // Arrange
         AdminOperationResult result = new(true, "op-reset-3", "Reset initiated", null);
-        (AdminApiClient client, MockHttpMessageHandler handler) = CreateMockClientWithHandler(result, HttpStatusCode.Accepted);
+        (AdminApiClient client, AdminResponseHandler handler) = CreateMockClientWithHandler(result, HttpStatusCode.Accepted);
         GlobalOptions options = CreateOptions("table");
 
         // Act
@@ -82,8 +78,9 @@ public class ProjectionResetCommandTests {
         // Assert
         _ = handler.LastRequest.ShouldNotBeNull();
         _ = handler.LastRequest.Content.ShouldNotBeNull();
-        string body = await handler.LastRequest.Content!.ReadAsStringAsync(ct);
-        body.ShouldContain("\"fromPosition\": null");
+        string body = handler.Body.ShouldNotBeNull();
+        using JsonDocument payload = JsonDocument.Parse(body);
+        payload.RootElement.GetProperty("fromPosition").ValueKind.ShouldBe(JsonValueKind.Null);
     }
 
     [Fact]

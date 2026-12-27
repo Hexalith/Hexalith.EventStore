@@ -6,6 +6,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Http" />
+    <InternalsVisibleTo Include="Hexalith.EventStore.Admin.Cli" />
     <ProjectReference Include="../Hexalith.EventStore.Contracts/Hexalith.EventStore.Contracts.csproj" />
   </ItemGroup>
 

@@ -55,13 +55,7 @@ public static class BackupListCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = "api/v1/admin/backups";
-            if (tenantId is not null) {
-                path += $"?tenantId={Uri.EscapeDataString(tenantId)}";
-            }
-
-            List<BackupJob> result = await client
-                .GetAsync<List<BackupJob>>(path, cancellationToken)
+            IReadOnlyList<BackupJob> result = await AdminApiClient.RequireAsync(client.Admin.Backups.GetBackupJobsAsync(tenantId, cancellationToken))
                 .ConfigureAwait(false);
 
             if (result.Count == 0) {

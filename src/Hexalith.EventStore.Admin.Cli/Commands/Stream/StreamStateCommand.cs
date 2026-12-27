@@ -68,9 +68,7 @@ public static class StreamStateCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/streams/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateId)}/state?sequenceNumber={at}";
-            AggregateStateSnapshot? snapshot = await client
-                .TryGetAsync<AggregateStateSnapshot>(path, cancellationToken)
+            AggregateStateSnapshot? snapshot = await AdminApiClient.OptionalAsync(client.Admin.Streams.GetAggregateStateAtPositionAsync(tenant, domain, aggregateId, at, cancellationToken))
                 .ConfigureAwait(false);
 
             if (snapshot is null) {

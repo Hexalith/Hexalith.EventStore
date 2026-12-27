@@ -54,7 +54,8 @@ public class AdminTenantApiClientTests {
 
         AdminOperationResult? result = await client.CreateTenantAsync(new("System-1", "Example", null));
 
-        result.ShouldNotBeNull().Success.ShouldBeTrue();
+        result.ShouldNotBeNull().Success.ShouldBeFalse();
+        result.State.ShouldBe("accepted");
         capturedBody.ShouldNotBeNull().ShouldContain("\"tenantId\":\"system-1\"");
     }
 

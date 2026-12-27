@@ -55,13 +55,7 @@ public static class ProjectionListCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = "api/v1/admin/projections";
-            if (tenant is not null) {
-                path += $"?tenantId={Uri.EscapeDataString(tenant)}";
-            }
-
-            List<ProjectionStatus> result = await client
-                .GetAsync<List<ProjectionStatus>>(path, cancellationToken)
+            IReadOnlyList<ProjectionStatus> result = await AdminApiClient.RequireAsync(client.Admin.Projections.ListProjectionsAsync(tenant, cancellationToken))
                 .ConfigureAwait(false);
 
             if (result.Count == 0) {

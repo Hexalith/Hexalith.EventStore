@@ -63,9 +63,7 @@ public static class BackupImportStreamCommand {
 
         try {
             string content = await File.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
-            string path = $"api/v1/admin/backups/import-stream?tenantId={Uri.EscapeDataString(tenantId)}";
-            AdminOperationResult result = await client
-                .PostAsync<AdminOperationResult>(path, content, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Backups.ImportStreamAsync(tenantId, content, cancellationToken))
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.StreamImport)) {

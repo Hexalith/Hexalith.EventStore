@@ -34,8 +34,8 @@ public class AdminDeadLetterApiClientErrorTests {
             () => client.RetryDeadLettersAsync("tenant-a", ["msg-1"]));
 
         ex.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
-        ex.Title.ShouldBe("Validation failed");
-        ex.Detail.ShouldBe("Message cannot be retried");
+        ex.Title.ShouldBe("The operation was rejected by the server.");
+        ex.Detail.ShouldNotContain("Message cannot be retried");
         ex.ErrorCode.ShouldBe("DLQ_INVALID_STATE");
         ex.TraceId.ShouldBe("trace-123");
         ex.OperationId.ShouldBe("op-456");
@@ -57,7 +57,8 @@ public class AdminDeadLetterApiClientErrorTests {
 
         ex.StatusCode.ShouldBe(statusCode);
         ex.Message.ShouldContain(expectedMessage);
-        ex.StackTrace.ShouldNotBeNull().ShouldContain(nameof(AdminDeadLetterApiClient) + ".HandleErrorStatusAsync");
+        ex.InnerException.ShouldBeNull();
+        ex.Message.ShouldNotContain("HandleErrorStatusAsync");
     }
 
     [Theory]
@@ -95,7 +96,7 @@ public class AdminDeadLetterApiClientErrorTests {
         AdminApiProblemException ex = await Should.ThrowAsync<AdminApiProblemException>(
             () => client.RetryDeadLettersAsync("tenant-a", ["msg-1"]));
 
-        ex.Message.ShouldContain("could not be parsed");
+        ex.Message.ShouldBe("Admin API returned 500.");
         ex.Message.ShouldNotContain(token);
         ex.Message.ShouldNotContain("raw service dump");
     }
@@ -112,7 +113,7 @@ public class AdminDeadLetterApiClientErrorTests {
         AdminApiProblemException ex = await Should.ThrowAsync<AdminApiProblemException>(
             () => client.RetryDeadLettersAsync("tenant-a", ["msg-1"]));
 
-        ex.Message.ShouldContain("could not be parsed");
+        ex.Message.ShouldBe("Admin API returned 500.");
     }
 
     [Fact]
@@ -137,7 +138,7 @@ public class AdminDeadLetterApiClientErrorTests {
             () => client.RetryDeadLettersAsync("tenant-a", ["msg-1"]));
 
         _ = ex.Detail.ShouldNotBeNull();
-        ex.Detail.ShouldContain("[redacted]");
+        ex.Detail.ShouldBe("The operation was rejected by the server.");
         ex.Detail.ShouldNotContain(token);
         ex.Detail.ShouldNotContain(password);
         ex.Detail.ShouldNotContain("server01.internal");

@@ -63,7 +63,7 @@ public class AdminSnapshotApiClientTests {
     }
 
     [Fact]
-    public async Task SetSnapshotPolicyAsync_ReturnsSuccessResult_WhenApiReturnsTypedOutcome() {
+    public async Task SetSnapshotPolicyAsync_AwaitsEvidence_WhenAuditIsMissing() {
         string json = """{"success":true,"operationId":"snapshot-policy-set-abc","message":"Snapshot policy saved.","errorCode":null}""";
         using HttpClient httpClient = MockHttpMessageHandler.CreateJsonClient(HttpStatusCode.OK, json);
 
@@ -72,9 +72,10 @@ public class AdminSnapshotApiClientTests {
         AdminOperationResult? result = await client.SetSnapshotPolicyAsync("tenant-a", "Counter", "CounterAggregate", 100);
 
         _ = result.ShouldNotBeNull();
-        result.Success.ShouldBeTrue();
+        result.Success.ShouldBeFalse();
+        result.State.ShouldBe("pending");
         result.ErrorCode.ShouldBeNull();
-        result.Message!.ShouldContain("saved");
+        result.Message!.ShouldContain("Awaiting audit evidence");
     }
 
     [Fact]

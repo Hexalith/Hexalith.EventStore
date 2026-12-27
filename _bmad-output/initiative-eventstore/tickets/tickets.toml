@@ -53,7 +53,7 @@ title = "Long-Lived Streams Remain Efficient and Evolvable"
 description = "Platform users can operate long-lived streams with bounded snapshot and projection cost, sequence-safe projection updates, event schema versioning/upcasting, validated event metadata, and cancellation-aware processing seams."
 covers = ["R33", "R43", "R44", "R45", "R49", "R53", "R55", "R56"]
 after = [
-    { epic = 1, needs = "Projection-handler delivery idempotency (1.18)." },
+    { epic = 1, needs = "Projection-handler delivery idempotency (1.18) and canonical rebuild equivalence (1.19)." },
 ]
 
 [[epic]]
@@ -73,8 +73,15 @@ after = [
 id = 8
 slug = "epic-domains-can-opt-into-portable-payload-protection-post-mvp"
 title = "Domains Can Opt Into Portable Payload Protection - Post-MVP"
-description = "Domain modules can opt into an EventStore-owned, provider-neutral payload-protection engine with stable formats, production backend proof, compatibility, release provenance, and rollback evidence."
-covers = ["R37", "R38", "R39", "R40", "R41", "R44", "R46", "R48", "R49", "R53", "R54", "R56"]
+description = "Domain modules can opt into an EventStore-owned, provider-neutral payload-protection engine with stable formats, production backend proof, compatibility, release provenance, and rollback evidence. A proposed retained-provider exception pairs cold replay with named delivery."
+covers = ["R33", "R37", "R38", "R39", "R40", "R41", "R44", "R45", "R46", "R48", "R49", "R53", "R54", "R56"]
+after = [
+    { epic = 1, needs = "Erasure, batch, freshness, catalog, delivery and rebuild contracts (1.14–1.19)." },
+    { epic = 5, needs = "Internal trust and route binding (5.5, 5.12, 5.13)." },
+    { epic = 3, needs = "Operation inventory and compatibility baseline (3.17, 3.18)." },
+    { epic = 4, needs = "Command, publication and execution fence contracts (4.1–4.4, 4.11)." },
+    { epic = 6, needs = "Cost and evolution authority (6.3, 6.5b disposition, 6.6)." },
+]
 
 [[epic]]
 id = 9

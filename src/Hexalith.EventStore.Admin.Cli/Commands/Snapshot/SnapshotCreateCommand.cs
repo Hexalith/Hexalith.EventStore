@@ -60,9 +60,7 @@ public static class SnapshotCreateCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/storage/{Uri.EscapeDataString(tenantId)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateId)}/snapshot";
-            AdminOperationResult result = await client
-                .PostAsync<AdminOperationResult>(path, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Storage.CreateSnapshotAsync(tenantId, domain, aggregateId, cancellationToken))
                 .ConfigureAwait(false);
 
             Console.Error.WriteLine(result.Success

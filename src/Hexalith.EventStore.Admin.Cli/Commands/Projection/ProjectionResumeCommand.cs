@@ -48,9 +48,7 @@ public static class ProjectionResumeCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/projections/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(name)}/resume";
-            AdminOperationResult result = await client
-                .PostAsync<AdminOperationResult>(path, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Projections.ResumeProjectionAsync(tenant, name, cancellationToken))
                 .ConfigureAwait(false);
 
             if (!result.Success) {

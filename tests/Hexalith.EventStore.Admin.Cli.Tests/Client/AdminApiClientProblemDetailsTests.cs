@@ -30,7 +30,7 @@ public class AdminApiClientProblemDetailsTests {
         ex.Problem.Type.ShouldBe(UnreadableProtectedDataProblem.TypeUri);
         ex.Problem.Status.ShouldBe((int)statusCode);
         ex.Problem.Extensions["reasonCode"].ShouldBe("missing-key");
-        ex.Problem.Extensions["stage"].ShouldBe("cli-client-test");
+        ex.Problem.Extensions["stage"].ShouldBe("event-replay");
         ex.Problem.Extensions["metadataVersion"].ShouldBe("3");
         ex.Problem.Extensions["retryable"].ShouldBe("true");
         ex.Problem.Extensions["permanent"].ShouldBe("false");
@@ -55,9 +55,7 @@ public class AdminApiClientProblemDetailsTests {
     }
 
     [Fact]
-    public async Task GetAsync_ProblemDetailsLargeAllowListedExtension_TruncatesToBoundedLength() {
-        // P12 — per-extension length cap (1024 chars). A 60 KB upstream-controlled extension must
-        // be truncated before landing on AdminApiException.Problem.Extensions.
+    public async Task GetAsync_ProblemDetailsLargeAllowListedExtension_DropsUnrecognizedReason() {
         CancellationToken ct = TestContext.Current.CancellationToken;
         string oversized = new('a', 4096);
         string body = JsonSerializer.Serialize(new Dictionary<string, object?> {
@@ -72,7 +70,8 @@ public class AdminApiClientProblemDetailsTests {
             () => client.GetAsync<TestResponse>("/api/v1/admin/streams/acme/orders/order-1/state", ct));
 
         _ = ex.Problem.ShouldNotBeNull();
-        ex.Problem.Extensions["reasonCode"].Length.ShouldBeLessThanOrEqualTo(1024);
+        ex.Problem.Extensions.ShouldNotContainKey("reasonCode");
+        ex.Message.ShouldNotContain(oversized);
     }
 
     [Fact]
@@ -121,7 +120,7 @@ public class AdminApiClientProblemDetailsTests {
             ["detail"] = "Protected data could not be read safely.",
             ["reasonCode"] = "missing-key",
             ["reasonCategory"] = "MissingKey",
-            ["stage"] = "cli-client-test",
+            ["stage"] = "event-replay",
             ["metadataVersion"] = 3,
             ["retryable"] = true,
             ["permanent"] = false,

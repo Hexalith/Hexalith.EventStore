@@ -158,13 +158,13 @@ public class ProjectionListCommandTests {
         GlobalOptions options = CreateOptions("table");
         using AdminApiClient client = new(options, handler);
 
-        // Act — use tenant with special characters
-        _ = await ProjectionPauseCommand.ExecuteAsync(client, options, "acme corp", "my/projection", CancellationToken.None);
+        // Act — canonicalize the tenant and encode route segments
+        _ = await ProjectionPauseCommand.ExecuteAsync(client, options, "Acme-Corp", "my/projection", CancellationToken.None);
 
         // Assert
         _ = handler.LastRequest.ShouldNotBeNull();
         string requestUri = handler.LastRequest.RequestUri!.AbsoluteUri;
-        requestUri.ShouldContain("acme%20corp");
+        requestUri.ShouldContain("acme-corp");
         requestUri.ShouldContain("my%2Fprojection");
     }
 

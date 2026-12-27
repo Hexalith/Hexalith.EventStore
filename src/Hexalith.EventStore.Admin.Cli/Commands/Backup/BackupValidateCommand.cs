@@ -69,11 +69,7 @@ public static class BackupValidateCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = string.IsNullOrWhiteSpace(tenantId)
-                ? $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate"
-                : $"api/v1/admin/backups/{Uri.EscapeDataString(backupId)}/validate?tenantId={Uri.EscapeDataString(tenantId)}";
-            AdminOperationResult result = await client
-                .PostAsync<AdminOperationResult>(path, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Backups.ValidateBackupAsync(backupId, tenantId, cancellationToken))
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupValidate)) {

@@ -53,9 +53,7 @@ public static class ProjectionResetCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/projections/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(name)}/reset";
-            AdminOperationResult result = await client
-                .PostAsync<AdminOperationResult>(path, new { FromPosition = fromPosition }, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Projections.ResetProjectionAsync(tenant, name, fromPosition, cancellationToken))
                 .ConfigureAwait(false);
 
             if (!result.Success) {

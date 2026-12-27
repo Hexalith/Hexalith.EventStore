@@ -61,20 +61,7 @@ public static class BackupTriggerCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/backups/{Uri.EscapeDataString(tenantId)}";
-            List<string> queryParams = [];
-            if (description is not null) {
-                queryParams.Add($"description={Uri.EscapeDataString(description)}");
-            }
-
-            bool includeSnapshots = !noSnapshots;
-            queryParams.Add($"includeSnapshots={includeSnapshots.ToString().ToLowerInvariant()}");
-            if (queryParams.Count > 0) {
-                path += "?" + string.Join("&", queryParams);
-            }
-
-            AdminOperationResult result = await client
-                .PostAsync<AdminOperationResult>(path, cancellationToken)
+            AdminOperationResult result = await AdminApiClient.RequireAsync(client.Admin.Backups.TriggerBackupAsync(tenantId, description, !noSnapshots, cancellationToken))
                 .ConfigureAwait(false);
 
             if (DeferredCapabilityCatalog.IsDeferredServerEndpoint(DeferredCapabilityCatalog.BackupCreate)) {

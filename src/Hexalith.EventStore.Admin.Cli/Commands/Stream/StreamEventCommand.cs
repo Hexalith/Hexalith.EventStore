@@ -72,9 +72,7 @@ public static class StreamEventCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/streams/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateId)}/events/{sequenceNumber}";
-            EventDetail? detail = await client
-                .TryGetAsync<EventDetail>(path, cancellationToken)
+            EventDetail? detail = await AdminApiClient.OptionalAsync(client.Admin.Streams.GetEventDetailAsync(tenant, domain, aggregateId, sequenceNumber, cancellationToken))
                 .ConfigureAwait(false);
 
             if (detail is null) {

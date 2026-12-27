@@ -1,12 +1,10 @@
 using System.Net;
-using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Storage;
 using Hexalith.EventStore.Admin.Cli.Client;
 using Hexalith.EventStore.Admin.Cli.Commands.Backup;
-using Hexalith.EventStore.Admin.Cli.Formatting;
 using Hexalith.EventStore.Testing.Http;
 
 namespace Hexalith.EventStore.Admin.Cli.Tests.Commands.Backup;
@@ -20,13 +18,10 @@ public class BackupExportImportCommandTests : IDisposable {
     private static GlobalOptions CreateOptionsWithOutputFile(string outputFile, string format = "table")
         => new("http://localhost:5002", null, format, outputFile);
 
-    private static (AdminApiClient Client, MockHttpMessageHandler Handler) CreateMockClientWithHandler(
+    private static (AdminApiClient Client, AdminResponseHandler Handler) CreateMockClientWithHandler(
         object responseBody,
         HttpStatusCode statusCode = HttpStatusCode.OK) {
-        string json = JsonSerializer.Serialize(responseBody, JsonDefaults.Options);
-        MockHttpMessageHandler handler = new(new HttpResponseMessage(statusCode) {
-            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
-        });
+        AdminResponseHandler handler = AdminResponseHandler.Create(responseBody, statusCode);
         GlobalOptions options = CreateOptions();
         return (new AdminApiClient(options, handler), handler);
     }
@@ -69,7 +64,7 @@ public class BackupExportImportCommandTests : IDisposable {
     public async Task BackupExportStreamCommand_ExportFormat_PassesInBody() {
         // Arrange
         StreamExportResult result = new(true, "acme", "counter", "order-123", 10, "content", "file.json", null);
-        (AdminApiClient client, MockHttpMessageHandler handler) = CreateMockClientWithHandler(result);
+        (AdminApiClient client, AdminResponseHandler handler) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
 
         // Act
@@ -80,7 +75,7 @@ public class BackupExportImportCommandTests : IDisposable {
         // Assert
         _ = handler.LastRequest.ShouldNotBeNull();
         _ = handler.LastRequest.Content.ShouldNotBeNull();
-        string body = await handler.LastRequest.Content!.ReadAsStringAsync();
+        string body = handler.Body.ShouldNotBeNull();
         body.ShouldContain("CloudEvents");
     }
 
@@ -106,7 +101,7 @@ public class BackupExportImportCommandTests : IDisposable {
     [Fact]
     public async Task BackupImportStreamCommand_SpoofedSuccess_ReturnsErrorAndUnavailableMessage() {
         AdminOperationResult result = new(true, "op-1", "Imported", null);
-        (AdminApiClient client, MockHttpMessageHandler handler) = CreateMockClientWithHandler(result);
+        (AdminApiClient client, AdminResponseHandler handler) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
 
         string tempFile = Path.GetTempFileName();
@@ -154,7 +149,7 @@ public class BackupExportImportCommandTests : IDisposable {
     [Fact]
     public async Task BackupImportStreamCommand_PassesTenantIdInQueryString() {
         AdminOperationResult result = new(true, "op-1", "Imported", null);
-        (AdminApiClient client, MockHttpMessageHandler handler) = CreateMockClientWithHandler(result);
+        (AdminApiClient client, AdminResponseHandler handler) = CreateMockClientWithHandler(result);
         GlobalOptions options = CreateOptions("table");
 
         string tempFile = Path.GetTempFileName();

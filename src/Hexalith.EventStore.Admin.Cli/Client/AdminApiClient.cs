@@ -1,578 +1,130 @@
 using System.Net.Http.Headers;
-using System.Text.Json;
 
-using Hexalith.EventStore.Admin.Abstractions.Audit;
+using Hexalith.EventStore.Admin.Abstractions.Client;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
-using Hexalith.EventStore.Admin.Abstractions.Security;
-using Hexalith.EventStore.Admin.Cli.Formatting;
 using Hexalith.EventStore.Contracts.Problems;
+
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Hexalith.EventStore.Admin.Cli.Client;
 
-/// <summary>
-/// HTTP client wrapper for calling the Admin REST API.
-/// </summary>
-public class AdminApiClient : IDisposable {
-    private const int MaxProblemDetailsBytes = 65_536;
-    private const int MaxExtensionValueChars = 1024;
-    private readonly HttpClient _httpClient;
-    private readonly bool _ownsClient;
+/// <summary>Compatibility adapter for the CLI's public API and error contract.</summary>
+public class AdminApiClient : IDisposable
+{
+    private readonly ServiceProvider? _host;
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="AdminApiClient"/> class with options from global CLI options.
-    /// </summary>
-    public AdminApiClient(GlobalOptions options) {
+    /// <summary>Composes the Admin client for one CLI invocation.</summary>
+    public AdminApiClient(GlobalOptions options) : this(options, null)
+    {
+    }
+
+    /// <summary>Composes the same client with an optional host transport.</summary>
+    internal AdminApiClient(GlobalOptions options, HttpMessageHandler? handler)
+    {
         ArgumentNullException.ThrowIfNull(options);
-        _httpClient = new HttpClient {
-            BaseAddress = new Uri(options.Url),
-            Timeout = TimeSpan.FromSeconds(10),
-        };
-        if (options.Token is not null) {
-            _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);
+        ServiceCollection services = new();
+        IHttpClientBuilder builder = services.AddAdminClient(client =>
+        {
+            client.BaseAddress = new Uri(options.Url);
+            client.Timeout = TimeSpan.FromSeconds(10);
+            if (options.Token is not null)
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);
+            }
+        });
+        if (handler is not null)
+        {
+            builder.ConfigurePrimaryHttpMessageHandler(() => handler);
         }
 
-        _ownsClient = true;
+        _host = services.BuildServiceProvider();
+        Admin = _host.GetRequiredService<AdminClient>();
     }
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="AdminApiClient"/> class with options and a custom handler (for testing).
-    /// </summary>
-    internal AdminApiClient(GlobalOptions options, HttpMessageHandler handler) {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(handler);
+    /// <summary>Uses a caller-owned transport.</summary>
+    internal AdminApiClient(HttpClient httpClient) => Admin = new(httpClient);
 
-        _httpClient = new HttpClient(handler) {
-            BaseAddress = new Uri(options.Url),
-            Timeout = TimeSpan.FromSeconds(10),
-        };
+    /// <summary>Gets the typed operations used by commands.</summary>
+    internal AdminClient Admin { get; }
 
-        if (options.Token is not null) {
-            _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);
-        }
+    /// <summary>Reads a legacy relative path.</summary>
+    public Task<T> GetAsync<T>(string path, CancellationToken cancellationToken)
+        => RequireAsync(Admin.Transport.ExchangeAsync<T>(HttpMethod.Get, path, null, cancellationToken));
 
-        _ownsClient = true;
-    }
+    /// <summary>Reads a legacy relative path, returning null when absent.</summary>
+    public Task<T?> TryGetAsync<T>(string path, CancellationToken cancellationToken) where T : class
+        => OptionalAsync(Admin.Transport.ExchangeAsync<T>(HttpMethod.Get, path, null, cancellationToken));
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="AdminApiClient"/> class with a pre-configured HTTP client (for testing).
-    /// </summary>
-    internal AdminApiClient(HttpClient httpClient) {
-        _httpClient = httpClient;
-        _ownsClient = false;
-    }
+    /// <summary>Submits a legacy request.</summary>
+    public Task<TResponse> PostAsync<TResponse>(string path, object? body, CancellationToken cancellationToken)
+        => RequireAsync(Admin.Transport.ExchangeAsync<TResponse>(HttpMethod.Post, path, body, cancellationToken));
 
-    /// <summary>
-    /// Sends a GET request and deserializes the JSON response.
-    /// </summary>
-    /// <exception cref="AdminApiException">Thrown for all API communication errors with user-friendly messages.</exception>
-    public async Task<T> GetAsync<T>(string path, CancellationToken cancellationToken) {
-        string resolvedUrl = _httpClient.BaseAddress?.ToString().TrimEnd('/') ?? "unknown";
-        HttpResponseMessage response;
-        try {
-            response = await _httpClient.GetAsync(path, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex) when (ex.InnerException is System.Net.Sockets.SocketException) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (HttpRequestException ex) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (TaskCanceledException ex) {
-            if (cancellationToken.IsCancellationRequested) {
-                throw new AdminApiException($"Request was canceled. (URL: {resolvedUrl})", ex);
-            }
+    /// <summary>Submits a legacy request with no body.</summary>
+    public Task<TResponse> PostAsync<TResponse>(string path, CancellationToken cancellationToken)
+        => PostAsync<TResponse>(path, null, cancellationToken);
 
-            throw new AdminApiException($"Request timed out after 10 seconds. (URL: {resolvedUrl})", ex);
-        }
+    /// <summary>Updates a legacy resource.</summary>
+    public Task<TResponse> PutAsync<TResponse>(string path, CancellationToken cancellationToken)
+        => RequireAsync(Admin.Transport.ExchangeAsync<TResponse>(HttpMethod.Put, path, null, cancellationToken));
 
-        using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
-            if (problemException is not null) {
-                throw problemException;
-            }
-
-            int statusCode = (int)response.StatusCode;
-            switch (statusCode) {
-                case 401:
-                    throw new AdminApiException($"Authentication required. Use --token to provide a JWT token. (URL: {resolvedUrl})");
-                case 403:
-                    throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})");
-                case 404:
-                    throw new AdminApiException($"Endpoint not found at {resolvedUrl}{path}. Verify the Admin API version matches the CLI version.");
-                case >= 500:
-                    throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})");
-            }
-
-            _ = response.EnsureSuccessStatusCode();
-
-            string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            try {
-                return JsonSerializer.Deserialize<T>(json, JsonDefaults.Options)
-                    ?? throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.");
-            }
-            catch (JsonException ex) {
-                throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.", ex);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Sends a GET request and deserializes the JSON response, returning null on HTTP 404.
-    /// All other HTTP errors are handled identically to <see cref="GetAsync{T}"/>.
-    /// </summary>
-    /// <exception cref="AdminApiException">Thrown for all API communication errors except 404.</exception>
-    public async Task<T?> TryGetAsync<T>(string path, CancellationToken cancellationToken)
-        where T : class {
-        string resolvedUrl = _httpClient.BaseAddress?.ToString().TrimEnd('/') ?? "unknown";
-        HttpResponseMessage response;
-        try {
-            response = await _httpClient.GetAsync(path, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex) when (ex.InnerException is System.Net.Sockets.SocketException) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (HttpRequestException ex) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (TaskCanceledException ex) {
-            if (cancellationToken.IsCancellationRequested) {
-                throw new AdminApiException($"Request was canceled. (URL: {resolvedUrl})", ex);
-            }
-
-            throw new AdminApiException($"Request timed out after 10 seconds. (URL: {resolvedUrl})", ex);
-        }
-
-        using (response) {
-            int statusCode = (int)response.StatusCode;
-            if (statusCode == 404) {
-                return null;
-            }
-
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
-            if (problemException is not null) {
-                throw problemException;
-            }
-
-            switch (statusCode) {
-                case 401:
-                    throw new AdminApiException($"Authentication required. Use --token to provide a JWT token. (URL: {resolvedUrl})");
-                case 403:
-                    throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})");
-                case >= 500:
-                    throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})");
-            }
-
-            _ = response.EnsureSuccessStatusCode();
-
-            string json = await ReadResponseBodyAsync(response, resolvedUrl, cancellationToken).ConfigureAwait(false);
-            try {
-                return JsonSerializer.Deserialize<T>(json, JsonDefaults.Options)
-                    ?? throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.");
-            }
-            catch (JsonException ex) {
-                throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.", ex);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Sends a POST request with an optional JSON body and deserializes the JSON response.
-    /// Treats both HTTP 200 and 202 as success.
-    /// </summary>
-    /// <exception cref="AdminApiException">Thrown for all API communication errors with user-friendly messages.</exception>
-    public async Task<TResponse> PostAsync<TResponse>(string path, object? body, CancellationToken cancellationToken) {
-        string resolvedUrl = _httpClient.BaseAddress?.ToString().TrimEnd('/') ?? "unknown";
-        HttpResponseMessage response;
-        try {
-            StringContent content = new(
-                body is not null
-                    ? JsonSerializer.Serialize(body, JsonDefaults.Options)
-                    : "{}",
-                System.Text.Encoding.UTF8,
-                "application/json");
-            response = await _httpClient.PostAsync(path, content, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex) when (ex.InnerException is System.Net.Sockets.SocketException) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (HttpRequestException ex) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (TaskCanceledException ex) {
-            if (cancellationToken.IsCancellationRequested) {
-                throw new AdminApiException($"Request was canceled. (URL: {resolvedUrl})", ex);
-            }
-
-            throw new AdminApiException($"Request timed out after 10 seconds. (URL: {resolvedUrl})", ex);
-        }
-
-        using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
-            if (problemException is not null) {
-                throw problemException;
-            }
-
-            int statusCode = (int)response.StatusCode;
-            switch (statusCode) {
-                case 401:
-                    throw new AdminApiException($"Authentication required. Use --token to provide a JWT token. (URL: {resolvedUrl})", 401);
-                case 403:
-                    throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
-                case 404:
-                    throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
-                case >= 500:
-                    throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
-            }
-
-            // Treat both 200 and 202 as success
-            if (statusCode is not (200 or 202)) {
-                _ = response.EnsureSuccessStatusCode();
-            }
-
-            string json = await ReadResponseBodyAsync(response, resolvedUrl, cancellationToken).ConfigureAwait(false);
-            try {
-                return JsonSerializer.Deserialize<TResponse>(json, JsonDefaults.Options)
-                    ?? throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.");
-            }
-            catch (JsonException ex) {
-                throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.", ex);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Sends a POST request with no body and deserializes the JSON response.
-    /// </summary>
-    /// <exception cref="AdminApiException">Thrown for all API communication errors with user-friendly messages.</exception>
-    public async Task<TResponse> PostAsync<TResponse>(string path, CancellationToken cancellationToken)
-        => await PostAsync<TResponse>(path, null, cancellationToken).ConfigureAwait(false);
-
-    /// <summary>
-    /// Sends a PUT request with no body and deserializes the JSON response.
-    /// Treats both HTTP 200 and 202 as success.
-    /// </summary>
-    /// <exception cref="AdminApiException">Thrown for all API communication errors.</exception>
-    public async Task<TResponse> PutAsync<TResponse>(string path, CancellationToken cancellationToken) {
-        string resolvedUrl = _httpClient.BaseAddress?.ToString().TrimEnd('/') ?? "unknown";
-        HttpResponseMessage response;
-        try {
-            response = await _httpClient.PutAsync(path, null, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex) when (ex.InnerException is System.Net.Sockets.SocketException) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (HttpRequestException ex) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (TaskCanceledException ex) {
-            if (cancellationToken.IsCancellationRequested) {
-                throw new AdminApiException($"Request was canceled. (URL: {resolvedUrl})", ex);
-            }
-
-            throw new AdminApiException($"Request timed out after 10 seconds. (URL: {resolvedUrl})", ex);
-        }
-
-        using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
-            if (problemException is not null) {
-                throw problemException;
-            }
-
-            int statusCode = (int)response.StatusCode;
-            switch (statusCode) {
-                case 401:
-                    throw new AdminApiException($"Authentication required. Use --token to provide a JWT token. (URL: {resolvedUrl})", 401);
-                case 403:
-                    throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
-                case 404:
-                    throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
-                case >= 500:
-                    throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
-            }
-
-            if (statusCode is not (200 or 202)) {
-                _ = response.EnsureSuccessStatusCode();
-            }
-
-            string json = await ReadResponseBodyAsync(response, resolvedUrl, cancellationToken).ConfigureAwait(false);
-            try {
-                return JsonSerializer.Deserialize<TResponse>(json, JsonDefaults.Options)
-                    ?? throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.");
-            }
-            catch (JsonException ex) {
-                throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.", ex);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Sends a DELETE request and deserializes the JSON response.
-    /// Treats both HTTP 200 and 202 as success.
-    /// </summary>
-    /// <exception cref="AdminApiException">Thrown for all API communication errors.</exception>
-    public async Task<TResponse> DeleteAsync<TResponse>(string path, CancellationToken cancellationToken) {
-        string resolvedUrl = _httpClient.BaseAddress?.ToString().TrimEnd('/') ?? "unknown";
-        HttpResponseMessage response;
-        try {
-            response = await _httpClient.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex) when (ex.InnerException is System.Net.Sockets.SocketException) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (HttpRequestException ex) {
-            throw new AdminApiException($"Cannot connect to Admin API at {resolvedUrl}. Is the server running?", ex);
-        }
-        catch (TaskCanceledException ex) {
-            if (cancellationToken.IsCancellationRequested) {
-                throw new AdminApiException($"Request was canceled. (URL: {resolvedUrl})", ex);
-            }
-
-            throw new AdminApiException($"Request timed out after 10 seconds. (URL: {resolvedUrl})", ex);
-        }
-
-        using (response) {
-            AdminApiException? problemException = await TryCreateProblemExceptionAsync(response, cancellationToken).ConfigureAwait(false);
-            if (problemException is not null) {
-                throw problemException;
-            }
-
-            int statusCode = (int)response.StatusCode;
-            switch (statusCode) {
-                case 401:
-                    throw new AdminApiException($"Authentication required. Use --token to provide a JWT token. (URL: {resolvedUrl})", 401);
-                case 403:
-                    throw new AdminApiException($"Access denied. Insufficient permissions. (URL: {resolvedUrl})", 403);
-                case 404:
-                    throw new AdminApiException($"Resource not found at {resolvedUrl}{path}.", 404);
-                case >= 500:
-                    throw new AdminApiException($"Admin API server error: {statusCode}. (URL: {resolvedUrl})", statusCode);
-            }
-
-            if (statusCode is not (200 or 202)) {
-                _ = response.EnsureSuccessStatusCode();
-            }
-
-            string json = await ReadResponseBodyAsync(response, resolvedUrl, cancellationToken).ConfigureAwait(false);
-            try {
-                return JsonSerializer.Deserialize<TResponse>(json, JsonDefaults.Options)
-                    ?? throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.");
-            }
-            catch (JsonException ex) {
-                throw new AdminApiException("Invalid response from Admin API. Possible version mismatch between CLI and server.", ex);
-            }
-        }
-    }
+    /// <summary>Deletes a legacy resource.</summary>
+    public Task<TResponse> DeleteAsync<TResponse>(string path, CancellationToken cancellationToken)
+        => RequireAsync(Admin.Transport.ExchangeAsync<TResponse>(HttpMethod.Delete, path, null, cancellationToken));
 
     /// <inheritdoc/>
-    public void Dispose() {
-        if (_ownsClient) {
-            _httpClient.Dispose();
-        }
-
+    public void Dispose()
+    {
+        _host?.Dispose();
         GC.SuppressFinalize(this);
     }
 
-    private static async Task<AdminApiException?> TryCreateProblemExceptionAsync(
-        HttpResponseMessage response,
-        CancellationToken cancellationToken) {
-        if (response.IsSuccessStatusCode) {
-            return null;
-        }
-
-        int statusCode = (int)response.StatusCode;
-        // A terminal 501 is independent of upstream copy and tracking. Commands supply their own catalog entry.
-        if (statusCode == AdminDeferredOperationProblem.StatusCode) {
-            return new AdminApiException(AdminDeferredOperationProblem.UnavailableDetail, statusCode);
-        }
-
-        long? contentLength = response.Content.Headers.ContentLength;
-        if (contentLength is 0) {
-            return null;
-        }
-
-        if (contentLength > MaxProblemDetailsBytes) {
-            return CreateGenericFailure(statusCode);
-        }
-
-        byte[]? body;
-        try {
-            body = await ReadBoundedBytesAsync(response, MaxProblemDetailsBytes, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException) {
-            return CreateGenericFailure(statusCode);
-        }
-        catch (IOException) {
-            return CreateGenericFailure(statusCode);
-        }
-
-        if (body is null) {
-            return CreateGenericFailure(statusCode);
-        }
-
-        if (body.Length == 0) {
-            return null;
-        }
-
-        try {
-            using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind is not JsonValueKind.Object) {
-                return CreateGenericFailure(statusCode);
-            }
-
-            AdminApiProblemDetails problem = ParseSafeProblemDetails(doc.RootElement, statusCode);
-            if (problem.Type is null && problem.Title is null && problem.Extensions.Count == 0) {
-                return CreateGenericFailure(statusCode);
-            }
-
-            return new AdminApiException(BuildProblemMessage(problem, statusCode), statusCode, problem);
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException) {
-            return CreateGenericFailure(statusCode);
-        }
+    /// <summary>Preserves the CLI's missing-resource convention.</summary>
+    internal static async Task<T?> OptionalAsync<T>(Task<AdminResult<T>> call) where T : class
+    {
+        AdminResult<T> result = await call.ConfigureAwait(false);
+        return result.Outcome == AdminOutcome.NotFound ? null : Unwrap(result);
     }
 
-    /// <summary>
-    /// Reads up to <paramref name="maxBytes"/> bytes from the response body.
-    /// Returns <see langword="null"/> when the body exceeds the cap (size enforced before full buffering).
-    /// </summary>
-    private static async Task<byte[]?> ReadBoundedBytesAsync(
-        HttpResponseMessage response,
-        int maxBytes,
-        CancellationToken cancellationToken) {
-        using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using MemoryStream buffer = new();
-        byte[] chunk = new byte[8192];
-        int total = 0;
-        while (true) {
-            int read = await stream.ReadAsync(chunk.AsMemory(0, chunk.Length), cancellationToken).ConfigureAwait(false);
-            if (read == 0) {
-                break;
-            }
+    /// <summary>Returns the typed data or raises a bounded CLI error.</summary>
+    internal static async Task<T> RequireAsync<T>(Task<AdminResult<T>> call)
+        => Unwrap(await call.ConfigureAwait(false));
 
-            total += read;
-            if (total > maxBytes) {
-                return null;
-            }
-
-            await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+    private static T Unwrap<T>(AdminResult<T> result)
+    {
+        if (result.Outcome is AdminOutcome.Read or AdminOutcome.Succeeded or AdminOutcome.Accepted
+            or AdminOutcome.EvidencePending or AdminOutcome.Failed && result.Value is not null)
+        {
+            return result.Value;
         }
 
-        return buffer.ToArray();
+        string? type = result.Fields.GetValueOrDefault("type");
+        string title = type == UnreadableProtectedDataProblem.TypeUri ? "Protected data is unreadable" : result.Outcome switch
+        {
+            AdminOutcome.Deferred => AdminDeferredOperationProblem.UnavailableDetail,
+            AdminOutcome.Cancelled => "Request was canceled.",
+            AdminOutcome.Timeout => "Request timed out.",
+            AdminOutcome.Malformed => "Invalid response from Admin API. Possible version mismatch.",
+            AdminOutcome.Denied when result.Status == 401 => "Authentication required. Use --token to provide a JWT token.",
+            AdminOutcome.Denied => "Access denied.",
+            AdminOutcome.NotFound => result.OperationId is null ? "Endpoint not found." : "Resource not found.",
+            AdminOutcome.Unavailable when result.Status is null => "Cannot connect to Admin API.",
+            AdminOutcome.Validation when result.Status is null => "Invalid Admin request.",
+            _ => "Admin API request failed.",
+        };
+
+        if (result.Status is not int status)
+        {
+            throw new AdminApiException(title);
+        }
+
+        string message = $"{title} HTTP {status}.";
+        if (result.ReasonCode is not null)
+        {
+            message += $" Reason: {result.ReasonCode}.";
+        }
+
+        throw result.Fields.Count == 0
+            ? new AdminApiException(message, status)
+            : new AdminApiException(message, status, new AdminApiProblemDetails(type, title, status, null, result.Fields));
     }
-
-    /// <summary>
-    /// Reads the full response body as UTF-8 text, wrapping transport/IO exceptions in
-    /// a user-friendly <see cref="AdminApiException"/>.
-    /// </summary>
-    private static async Task<string> ReadResponseBodyAsync(
-        HttpResponseMessage response,
-        string resolvedUrl,
-        CancellationToken cancellationToken) {
-        try {
-            return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (HttpRequestException ex) {
-            throw new AdminApiException($"Cannot read Admin API response. (URL: {resolvedUrl})", ex);
-        }
-        catch (IOException ex) {
-            throw new AdminApiException($"Cannot read Admin API response. (URL: {resolvedUrl})", ex);
-        }
-    }
-
-    private static AdminApiException CreateGenericFailure(int statusCode)
-        => new($"Admin API request failed with HTTP {statusCode}.", statusCode);
-
-    private static AdminApiProblemDetails ParseSafeProblemDetails(JsonElement root, int fallbackStatusCode) {
-        string? type = GetSafeString(root, "type");
-        string? title = GetSafeString(root, "title");
-        string? detail = GetSafeString(root, "detail");
-        int? status = root.TryGetProperty("status", out JsonElement statusElement) && statusElement.ValueKind == JsonValueKind.Number && statusElement.TryGetInt32(out int parsedStatus)
-            ? parsedStatus
-            : fallbackStatusCode;
-
-        Dictionary<string, string> extensions = new(StringComparer.Ordinal);
-        foreach (JsonProperty property in root.EnumerateObject()) {
-            if (IsStandardProblemProperty(property.Name) || !IsAllowedProblemExtension(property.Name)) {
-                continue;
-            }
-
-            if (TryGetSafeScalar(property.Value, out string? safeValue) && safeValue is not null) {
-                extensions[property.Name] = safeValue;
-            }
-        }
-
-        return new AdminApiProblemDetails(type, title, status, detail, extensions);
-    }
-
-    private static string BuildProblemMessage(AdminApiProblemDetails problem, int statusCode) {
-        string title = string.IsNullOrWhiteSpace(problem.Title)
-            ? "Admin API request failed"
-            : problem.Title;
-
-        return problem.Extensions.TryGetValue(GatewayProblemDetailsExtensions.ReasonCode, out string? reasonCode)
-            ? $"{title}. HTTP {statusCode}. Reason: {reasonCode}."
-            : $"{title}. HTTP {statusCode}.";
-    }
-
-    private static string? GetSafeString(JsonElement root, string propertyName)
-        => root.TryGetProperty(propertyName, out JsonElement value) && TryGetSafeScalar(value, out string? safeValue)
-            ? safeValue
-            : null;
-
-    private static bool TryGetSafeScalar(JsonElement value, out string? safeValue) {
-        safeValue = null;
-        switch (value.ValueKind) {
-            case JsonValueKind.String:
-                string? text = value.GetString();
-                if (string.IsNullOrEmpty(text) || UnsafeMarkerDetection.ContainsUnsafeMarker(text)) {
-                    return false;
-                }
-
-                safeValue = text.Length > MaxExtensionValueChars
-                    ? string.Concat(text.AsSpan(0, MaxExtensionValueChars - 1), "…")
-                    : text;
-                return true;
-            case JsonValueKind.Number:
-                safeValue = value.GetRawText();
-                return true;
-            case JsonValueKind.True:
-                safeValue = "true";
-                return true;
-            case JsonValueKind.False:
-                safeValue = "false";
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private static bool IsStandardProblemProperty(string propertyName)
-        => propertyName.Equals("type", StringComparison.Ordinal)
-        || propertyName.Equals("title", StringComparison.Ordinal)
-        || propertyName.Equals("status", StringComparison.Ordinal)
-        || propertyName.Equals("detail", StringComparison.Ordinal)
-        || propertyName.Equals("instance", StringComparison.Ordinal);
-
-    private static bool IsAllowedProblemExtension(string propertyName)
-        => propertyName.Equals(GatewayProblemDetailsExtensions.CorrelationId, StringComparison.Ordinal)
-        || propertyName.Equals(GatewayProblemDetailsExtensions.TenantId, StringComparison.Ordinal)
-        || propertyName.Equals(GatewayProblemDetailsExtensions.Reason, StringComparison.Ordinal)
-        || propertyName.Equals(GatewayProblemDetailsExtensions.ReasonCode, StringComparison.Ordinal)
-        || propertyName.Equals(AdminAuditProblem.ExtensionAuditId, StringComparison.Ordinal)
-        || propertyName.Equals(AdminAuditProblem.ExtensionOperationId, StringComparison.Ordinal)
-        || propertyName.Equals(AdminAuditProblem.ExtensionAuditState, StringComparison.Ordinal)
-        || propertyName.Equals(AdminAuditProblem.ExtensionAction, StringComparison.Ordinal)
-        || propertyName.Equals(AdminDeferredOperationProblem.ExtensionCapabilityId, StringComparison.Ordinal)
-        || propertyName.Equals(AdminDeferredOperationProblem.ExtensionTrackingArtifact, StringComparison.Ordinal)
-        || propertyName.Equals(AdminDeferredOperationProblem.ExtensionTrackingStory, StringComparison.Ordinal)
-        || propertyName.Equals(GatewayProblemDetailsExtensions.RetryAfter, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionReasonCategory, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionStage, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionSequenceNumber, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionCheckpointId, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionDomain, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionAggregateId, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionMetadataVersion, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionRetryable, StringComparison.Ordinal)
-        || propertyName.Equals(UnreadableProtectedDataProblem.ExtensionPermanent, StringComparison.Ordinal);
 }

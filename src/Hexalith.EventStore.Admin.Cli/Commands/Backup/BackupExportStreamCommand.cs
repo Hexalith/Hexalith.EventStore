@@ -72,8 +72,7 @@ public static class BackupExportStreamCommand {
         OutputWriter writer = new(options.OutputFile);
         try {
             StreamExportRequest request = new(tenantId, domain, aggregateId, exportFormat);
-            StreamExportResult result = await client
-                .PostAsync<StreamExportResult>("api/v1/admin/backups/export-stream", request, cancellationToken)
+            StreamExportResult result = await AdminApiClient.RequireAsync(client.Admin.Backups.ExportStreamAsync(request, cancellationToken))
                 .ConfigureAwait(false);
 
             if (!result.Success) {

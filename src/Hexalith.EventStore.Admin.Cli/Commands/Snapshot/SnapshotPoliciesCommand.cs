@@ -52,13 +52,7 @@ public static class SnapshotPoliciesCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = "api/v1/admin/storage/snapshot-policies";
-            if (tenantId is not null) {
-                path += $"?tenantId={Uri.EscapeDataString(tenantId)}";
-            }
-
-            List<SnapshotPolicy> result = await client
-                .GetAsync<List<SnapshotPolicy>>(path, cancellationToken)
+            IReadOnlyList<SnapshotPolicy> result = await AdminApiClient.RequireAsync(client.Admin.Storage.GetSnapshotPoliciesAsync(tenantId, cancellationToken))
                 .ConfigureAwait(false);
 
             if (result.Count == 0) {

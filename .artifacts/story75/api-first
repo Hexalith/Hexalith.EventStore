@@ -1,0 +1,18 @@
+API gate evidence: /tmp/hexalith-job.kMDXoSyd/v8-first
+Public-surface compatibility pass: 96 surfaces (AC4=classified-blocked-unresolved)
+API compatible: Hexalith.EventStore.Contracts
+API compatible: Hexalith.EventStore.Client
+API compatible: Hexalith.EventStore.Server
+API compatible: Hexalith.EventStore.SignalR
+API compatible: Hexalith.EventStore.Testing
+API compatible: Hexalith.EventStore.Testing.Integration
+API compatible: Hexalith.EventStore.Aspire
+API compatible: Hexalith.EventStore.ServiceDefaults
+API compatible: Hexalith.EventStore.DomainService
+API compatible: Hexalith.EventStore.RestApi.Generators
+API compatible: Hexalith.EventStore.Gateway
+API compatible: Hexalith.EventStore.Admin.Abstractions
+API compatible: Hexalith.EventStore.Admin.Cli
+API compatible: Hexalith.EventStore.Admin.Server
+Verified 14 isolated package-only consumer probes (projectReferenceCount=0).
+Verified all 14 families and real compatible/removed-member/renamed-parameter controls; receipt: /tmp/hexalith-job.kMDXoSyd/v8-first/receipt.json

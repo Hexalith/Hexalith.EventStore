@@ -70,9 +70,7 @@ public static class StreamDiffCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            string path = $"api/v1/admin/streams/{Uri.EscapeDataString(tenant)}/{Uri.EscapeDataString(domain)}/{Uri.EscapeDataString(aggregateId)}/diff?fromSequence={from}&toSequence={to}";
-            AggregateStateDiff? diff = await client
-                .TryGetAsync<AggregateStateDiff>(path, cancellationToken)
+            AggregateStateDiff? diff = await AdminApiClient.OptionalAsync(client.Admin.Streams.GetAggregateStateDiffAsync(tenant, domain, aggregateId, from, to, cancellationToken))
                 .ConfigureAwait(false);
 
             if (diff is null) {

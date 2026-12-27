@@ -10,6 +10,7 @@ using Dapr.Client;
 
 using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Admin.Abstractions.Audit;
+using Hexalith.EventStore.Admin.Abstractions.Client;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Consistency;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
@@ -39,6 +40,13 @@ public sealed class AdminMutationAuditHostTests {
     public async Task ProductionHost_RealDaprStateStore_PersistsAgreeingBusinessAndAuditState_EndToEnd() {
         await using var factory = new AuditStateHostFactory();
         using HttpClient client = CreateAdminClient(factory);
+
+        AdminClient typed = new(client);
+        AdminResult<AdminOperationResult> deferred = await typed.Backups.TriggerBackupAsync(
+            "tenant-a", ct: TestContext.Current.CancellationToken);
+        deferred.Status.ShouldBe(501);
+        deferred.Outcome.ShouldBe(AdminOutcome.Deferred);
+        deferred.Fields["capabilityId"].ShouldBe("backup-create");
 
         // 1. Submit restored-backup admission (persists BOTH admission record + durable audit record in same store).
         string admissionId = UniqueIdHelper.GenerateSortableUniqueStringId();
@@ -94,6 +102,16 @@ public sealed class AdminMutationAuditHostTests {
         persistedAudit.OperationId.ShouldBe(admissionId);
         persistedAudit.State.ShouldBe(AdminAuditState.Failed);
 
+        for (int i = 0; i < 2; i++)
+        {
+            AdminResult<AdminAuditDetail> failed = await typed.Audit.GetAuditRecordByOperationAsync(
+                admissionId, "tenant-a", TestContext.Current.CancellationToken);
+            failed.Status.ShouldBe(200);
+            failed.Outcome.ShouldBe(AdminOutcome.Failed);
+            failed.AuditId.ShouldBe(submitAuditId);
+            failed.Value.ShouldNotBeNull().History.Count.ShouldBe(persistedAudit.History.Count);
+        }
+
         // Follow up with operator decision transition (DeferredValidation -> Quarantined) and verify audit + business state agree.
         using HttpResponseMessage decisionRes = await client.PostAsync(
             $"/api/v1/admin/backups/admissions/tenant-a/{admissionId}/decision?decision=Quarantined",
@@ -109,6 +127,11 @@ public sealed class AdminMutationAuditHostTests {
             cancellationToken: TestContext.Current.CancellationToken);
         decisionAudit.ShouldNotBeNull();
         decisionAudit.State.ShouldBe(AdminAuditState.Succeeded);
+
+        AdminResult<AdminAuditDetail> confirmed = await typed.Audit.GetAuditRecordAsync(
+            decisionAuditId, "tenant-a", TestContext.Current.CancellationToken);
+        confirmed.Outcome.ShouldBe(AdminOutcome.Succeeded);
+        confirmed.OperationId.ShouldBe(decisionAudit.OperationId);
 
         // Verify persisted admission business state updated to Quarantined in agreement with audit.
         RestoredBackupAdmissionResult? updatedAdmission = await factory.StateClient.GetStateAsync<RestoredBackupAdmissionResult>(
@@ -152,14 +175,13 @@ public sealed class AdminMutationAuditHostTests {
         exported.Records.ShouldContain(item => item.AuditId == submitAuditId);
 
         // 3. Trigger consistency check + cancel check -> verify reconciliation advances parent TriggerCheck audit.
-        using HttpResponseMessage triggerRes = await client.PostAsJsonAsync(
-            "/api/v1/admin/consistency/checks",
-            new ConsistencyCheckRequest("tenant-a", "orders", [ConsistencyCheckType.SequenceContinuity]),
-            TestContext.Current.CancellationToken);
-        triggerRes.StatusCode.ShouldBe(HttpStatusCode.Accepted);
-        string triggerAuditId = triggerRes.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
-        AdminOperationResult? triggerOp = await triggerRes.Content.ReadFromJsonAsync<AdminOperationResult>(JsonOptions, TestContext.Current.CancellationToken);
-        triggerOp.ShouldNotBeNull();
+        AdminResult<AdminOperationResult> trigger = await typed.Consistency.TriggerCheckAsync(
+            "tenant-a", "orders", [ConsistencyCheckType.SequenceContinuity], TestContext.Current.CancellationToken);
+        trigger.Status.ShouldBe(202);
+        trigger.Outcome.ShouldBe(AdminOutcome.EvidencePending);
+        string triggerAuditId = trigger.AuditId.ShouldNotBeNull();
+        AdminOperationResult? triggerOp = trigger.Value;
+        triggerOp.ShouldNotBeNull().Success.ShouldBeFalse();
         triggerOp.AuditId.ShouldBe(triggerAuditId);
 
         // Background scan completes against empty stream activity -> run reconciler once and verify Succeeded.
@@ -177,6 +199,10 @@ public sealed class AdminMutationAuditHostTests {
             metadata: null,
             cancellationToken: TestContext.Current.CancellationToken);
         reconciledTrigger.ShouldNotBeNull();
+        AdminResult<AdminAuditDetail> refreshed = await typed.Audit.GetAuditRecordByOperationAsync(
+            trigger.OperationId!, "tenant-a", TestContext.Current.CancellationToken);
+        refreshed.Outcome.ShouldBe(AdminOutcome.Succeeded);
+        refreshed.AuditId.ShouldBe(triggerAuditId);
         reconciledTrigger.State.ShouldBe(AdminAuditState.Succeeded);
     }
 

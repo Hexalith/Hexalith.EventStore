@@ -44,8 +44,7 @@ public static class TenantListCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            List<TenantSummary> result = await client
-                .GetAsync<List<TenantSummary>>("api/v1/admin/tenants", cancellationToken)
+            IReadOnlyList<TenantSummary> result = await AdminApiClient.RequireAsync(client.Admin.Tenants.ListTenantsAsync(cancellationToken))
                 .ConfigureAwait(false);
 
             if (result.Count == 0) {

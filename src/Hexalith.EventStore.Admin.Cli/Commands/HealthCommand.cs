@@ -8,7 +8,7 @@ using Hexalith.EventStore.Admin.Cli.Formatting;
 namespace Hexalith.EventStore.Admin.Cli.Commands;
 
 /// <summary>
-/// The <c>eventstore-admin health</c> command — calls GET /api/v1/admin/health and displays the system health report.
+/// The <c>eventstore-admin health</c> command displays the system health report.
 /// Supports CI/CD options: --strict, --wait, --timeout, --quiet.
 /// Also serves as parent command for the <c>health dapr</c> sub-subcommand.
 /// </summary>
@@ -96,8 +96,7 @@ public static class HealthCommand {
         }
 
         try {
-            SystemHealthReport report = await client
-                .GetAsync<SystemHealthReport>("/api/v1/admin/health", cancellationToken)
+            SystemHealthReport report = await AdminApiClient.RequireAsync(client.Admin.Health.GetSystemHealthAsync(cancellationToken))
                 .ConfigureAwait(false);
 
             if (!quiet || options.OutputFile is not null) {
@@ -140,8 +139,7 @@ public static class HealthCommand {
         while (sw.Elapsed.TotalSeconds < timeout) {
             attempt++;
             try {
-                SystemHealthReport report = await client
-                    .GetAsync<SystemHealthReport>("/api/v1/admin/health", cancellationToken)
+                SystemHealthReport report = await AdminApiClient.RequireAsync(client.Admin.Health.GetSystemHealthAsync(cancellationToken))
                     .ConfigureAwait(false);
 
                 if (IsAcceptable(report.OverallStatus, strict)) {

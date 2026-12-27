@@ -13,6 +13,7 @@ public sealed class AdminApiAuthorizationHandler(AdminApiAccessTokenProvider tok
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         HttpResponseMessage response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Unauthorized) {
+            response.Dispose();
             throw new UnauthorizedAccessException("Admin API request was unauthorized. Sign in again and retry.");
         }
 

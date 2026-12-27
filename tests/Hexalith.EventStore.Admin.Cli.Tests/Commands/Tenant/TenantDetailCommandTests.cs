@@ -73,7 +73,7 @@ public class TenantDetailCommandTests {
     }
 
     [Fact]
-    public async Task TenantDetailCommand_SpecialCharsInTenantId_AreUrlEncoded() {
+    public async Task TenantDetailCommand_InvalidTenant_PerformsNoHttpCall() {
         // Arrange
         TenantDetail detail = CreateTestDetail();
         string json = JsonSerializer.Serialize(detail, JsonDefaults.Options);
@@ -87,8 +87,6 @@ public class TenantDetailCommandTests {
         _ = await TenantDetailCommand.ExecuteAsync(client, options, "acme corp/test", CancellationToken.None);
 
         // Assert
-        _ = handler.LastRequest.ShouldNotBeNull();
-        string requestUri = handler.LastRequest.RequestUri!.AbsoluteUri;
-        requestUri.ShouldContain("acme%20corp%2Ftest");
+        handler.CallCount.ShouldBe(0);
     }
 }

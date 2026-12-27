@@ -4,9 +4,11 @@ using System.Text.Json.Serialization;
 using Hexalith.EventStore.Admin.Abstractions.Models;
 using Hexalith.EventStore.Admin.Abstractions.Models.Streams;
 
-namespace Hexalith.EventStore.Admin.Cli.Formatting;
+namespace Hexalith.EventStore.Admin.Abstractions.Client;
 
+/// <summary>Reads both raw and redacted event representations.</summary>
 internal sealed class EventDetailJsonConverter : JsonConverter<EventDetail> {
+    /// <inheritdoc/>
     public override EventDetail? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) {
         using var doc = JsonDocument.ParseValue(ref reader);
         JsonElement root = doc.RootElement;
@@ -58,6 +60,7 @@ internal sealed class EventDetailJsonConverter : JsonConverter<EventDetail> {
         return detail;
     }
 
+    /// <inheritdoc/>
     public override void Write(Utf8JsonWriter writer, EventDetail value, JsonSerializerOptions options) {
         writer.WriteStartObject();
         writer.WriteString("tenantId", value.TenantId);

@@ -132,14 +132,14 @@ public class StreamCausationCommandTests {
         using AdminApiClient client = new(options, handler);
 
         // Act — use tenant with slash and domain with space
-        _ = await StreamCausationCommand.ExecuteAsync(client, options, "acme/corp", "my domain", "01J", 1, CancellationToken.None);
+        _ = await StreamCausationCommand.ExecuteAsync(client, options, "Acme-Corp", "my domain", "01J", 1, CancellationToken.None);
 
         // Assert — verify URL encoding in the request
         _ = handler.LastRequest.ShouldNotBeNull();
         string requestUri = handler.LastRequest.RequestUri!.AbsoluteUri;
         // Uri.EscapeDataString encodes / to %2F and space to %20
         // The AbsoluteUri preserves percent-encoding
-        requestUri.ShouldContain("acme%2Fcorp");
+        requestUri.ShouldContain("acme-corp");
         requestUri.ShouldContain("my%20domain");
     }
 

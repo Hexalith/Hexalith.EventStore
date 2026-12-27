@@ -69,18 +69,7 @@ public static class StreamListCommand {
         IOutputFormatter formatter = OutputFormatterFactory.Create(options.Format);
         OutputWriter writer = new(options.OutputFile);
         try {
-            List<string> queryParts = [$"count={count}"];
-            if (tenant is not null) {
-                queryParts.Add($"tenantId={Uri.EscapeDataString(tenant)}");
-            }
-
-            if (domain is not null) {
-                queryParts.Add($"domain={Uri.EscapeDataString(domain)}");
-            }
-
-            string path = $"api/v1/admin/streams?{string.Join("&", queryParts)}";
-            PagedResult<StreamSummary> result = await client
-                .GetAsync<PagedResult<StreamSummary>>(path, cancellationToken)
+            PagedResult<StreamSummary> result = await AdminApiClient.RequireAsync(client.Admin.Streams.GetRecentlyActiveStreamsAsync(tenant, domain, count, cancellationToken))
                 .ConfigureAwait(false);
 
             if (result.Items.Count == 0) {

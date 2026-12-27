@@ -1,10 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Hexalith.EventStore.Admin.Abstractions.Client;
+
 namespace Hexalith.EventStore.Admin.Cli.Formatting;
 
 /// <summary>
-/// Shared JSON serializer options — single source of truth for both output formatting and API client deserialization.
+/// Shared JSON serializer options — single source of truth for both output formatting and compatibility formatting.
 /// </summary>
 public static class JsonDefaults {
     /// <summary>

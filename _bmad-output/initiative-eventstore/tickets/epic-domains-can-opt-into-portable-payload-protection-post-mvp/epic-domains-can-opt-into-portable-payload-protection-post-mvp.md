@@ -3,12 +3,14 @@ type: epic
 title: Domains Can Opt Into Portable Payload Protection - Post-MVP
 parent: initiative-eventstore
 covers:
+- R33
 - R37
 - R38
 - R39
 - R40
 - R41
 - R44
+- R45
 - R46
 - R48
 - R49
@@ -18,6 +20,12 @@ covers:
 sources:
 - _bmad-output/initiative-eventstore/prd-eventstore/prd-eventstore.md
 - _bmad-output/initiative-eventstore/archive-v6/epics.md
+- _bmad-output/initiative-eventstore/initiative-eventstore.md
+companions:
+- _bmad-output/initiative-eventstore/tickets/epic-domains-can-opt-into-portable-payload-protection-post-mvp/arch-epic-post-shred-replay/arch-epic-post-shred-replay.md
+- _bmad-output/initiative-eventstore/tickets/epic-domains-can-opt-into-portable-payload-protection-post-mvp/arch-epic-post-shred-replay/contract.yaml
+- _bmad-output/initiative-eventstore/tickets/epic-domains-can-opt-into-portable-payload-protection-post-mvp/verified-replay-decisions.md
+- _bmad-output/initiative-eventstore/tickets/epic-domains-can-opt-into-portable-payload-protection-post-mvp/verified-replay-coverage.md
 status: in-progress
 ---
 
@@ -30,6 +38,12 @@ Domain modules can opt into an EventStore-owned, provider-neutral payload-protec
 ## Outcome
 
 Domain modules can opt into an EventStore-owned, provider-neutral payload-protection engine with stable formats, production backend proof, compatibility, release provenance, and rollback evidence.
+
+The proposed retained-provider work qualifies cold command replay (F2) and named delivery (F3) together for the Parties erasure worker. It remains disabled pending independent owner decisions.
+
+## Boundaries
+
+R1–R12 retain their approved meaning. R13–R27 describe conditional work under proposed AD-37 and contract 1.0.0 only. R13–R21 and R26–R27 extend parent R37/R56 under the existing security, integrity and release requirements. R14 and R22–R25 also consume parent R33/R45. No change to MVP, shared-engine activation, key operations, migration, production rollout, publication, G5 or consumer acceptance follows.
 
 ## Requirements
 
@@ -46,11 +60,40 @@ R10 (parent R53 / NFR16): Integration and higher-tier tests must assert persiste
 R11 (parent R54 / NFR17): Operational hardening must use the canonical DAPR `openbao` component for production operational and application secrets. Dependent DAPR components must use `secretKeyRef` with `auth.secretStore: openbao`; application code must use the DAPR Secrets API; and per-application access must be default-deny. OpenBao bootstrap credentials are platform inputs and may use Kubernetes Secrets only when no approved mounted or projected mechanism is available. A separately approved FR37 payload-protection profile may use dedicated, versioned Kubernetes Secrets through crypto.dapr.kubernetes.secrets/v1 for software KEK custody. Application code accesses cryptographic operations through Dapr and never retrieves those private keys. This exception does not move ordinary operational/application secrets, tokens or unrelated internal-proof keys out of OpenBao. Operational hardening must also support DAPR app-health checks and readiness-tagged health checks; the resiliency policy set defined in `deploy/dapr/resiliency.yaml` - retries `defaultRetry`, `pubsubRetryOutbound`, `pubsubRetryInbound`; timeouts `daprSidecar`, `pubsubTimeout`, `subscriberTimeout`; circuit breakers `defaultBreaker`, `pubsubBreaker` - applied to the `eventstore` app and the `pubsub` and `statestore` components; immutable image tags; and documented crypto-shred boundaries.
 R12 (parent R56 / NFR19): Payload protection must fail closed and preserve byte-stable, versioned cryptographic semantics. Deleted, missing, denied, unavailable, malformed, tampered, and opaque states must remain bounded typed outcomes. Key material must be zeroed as soon as it is no longer needed and before its buffer leaves the scope that decrypted or derived it, proven by a test that inspects the buffer after disposal; caches must be invalidated on lifecycle changes; development-only backends must not start as production proof; and rollout, historical reads, downgrade, and rollback after writing the newest format must be integration-tested.
 
+R13 (proposed AD-37): IF either proposal or its authority changes, THEN EventStore shall withhold dependent implementation pending renewed owner decisions.
+R14 (proposed AD-37): Before implementation, EventStore shall require independently verified protection and projection supplements covering the proposed cost exception.
+R15 (proposed AD-37): WHEN a host enrolls a domain, the server shall restrict eligibility to an authenticated matching fleet binding.
+R16 (proposed AD-37): IF a storage client lacks the approved protocol, THEN the store owner shall deny access to the upgraded store.
+R17 (proposed AD-37): Before loss, the actor shall establish eligibility from the entire authenticated persisted stream.
+R18 (proposed AD-37): IF destruction authority is uncertain, THEN the owners shall retain the strongest durable fence.
+R19 (proposed AD-37): WHEN independent destruction proof holds, EventStore shall admit only the committed field substitutions for the two private purposes.
+R20 (proposed AD-37): WHEN a bound cold command arrives, the actor shall fold one complete verified history through the selected production reader.
+R21 (proposed AD-37): WHEN a lifecycle append succeeds, the actor shall preserve exactly one committed result with recoverable downstream work.
+R22 (proposed AD-37): Before named delivery, EventStore shall reconcile the route’s original and verified prefixes against the same immutable source.
+R23 (proposed AD-37): IF durable effect proof is incomplete, THEN the projection owner shall withhold checkpoint advancement.
+R24 (proposed AD-37): WHILE any route remains unresolved, EventStore shall retain recoverable delivery work under its original identity.
+R25 (proposed AD-37): WHEN a verified rebuild becomes visible, the selected generation shall equal canonical replay from zero.
+R26 (proposed AD-37): IF isolation, privacy or restore evidence fails on any participant, THEN EventStore shall withhold qualification.
+R27 (proposed AD-37): Before handoff as a qualified candidate, EventStore shall prove both production paths together on one exact package set.
+
 ## Done when
 
 - The mapped requirements and each executable story acceptance criterion in the source epic are satisfied under the existing verification and approval rules.
+
+- For the proposed scope, require all six handoff criteria and five regression rows on one candidate with zero skips, SM10 denial coverage on every affected protected surface, all five SM11 losses prevented and SM12 persisted evidence in every high-tier case. Keep SM7 and initiative-wide credit separate.
 
 ## References
 
 - Parent — _bmad-output/initiative-eventstore/initiative-eventstore.md
 - Accepted planning scope — _bmad-output/initiative-eventstore/archive-v6/epics.md, Epic 8
+
+- Proposed design — [arch-epic-post-shred-replay.md](arch-epic-post-shred-replay/arch-epic-post-shred-replay.md)
+- Private contract — [1.0.0](arch-epic-post-shred-replay/contract.yaml)
+- Approval and predecessor gates — [decision register](verified-replay-decisions.md)
+- Acceptance and handoff — [coverage matrix](verified-replay-coverage.md)
+
+## Notes
+
+- Source conflict: The approved read stop, omitted-engine default and writer 2 cost rules exclude the proposed exceptions. The contract omits two AC1 checks present in the proposal.
+- Decision: 2026-12-27 — Preserve existing authority. Require the union of tests for planning. Stories 8.13–8.14 own detached reconciliation and approval before any dependent implementation. Linking final design files records planning inputs only.
+- Decision: 2026-12-27 — Serialize 8.15–8.28 because they share binding, actor state, SDK admission and delivery rows. Prove the reversible cut before custody, then one source through cold commit and named recovery before isolation and joint qualification. Preserve all earlier plans. Require the completed 8.7 server packet before 8.8 packaging in its separate engine sequence.

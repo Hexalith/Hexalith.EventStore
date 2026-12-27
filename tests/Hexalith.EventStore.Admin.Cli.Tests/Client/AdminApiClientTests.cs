@@ -111,7 +111,7 @@ public class AdminApiClientTests {
         AdminApiException ex = await Should.ThrowAsync<AdminApiException>(
             () => client.GetAsync<object>("/test", CancellationToken.None));
         ex.Message.ShouldContain("Cannot connect");
-        ex.Message.ShouldContain("localhost:5002");
+        ex.Message.ShouldNotContain("localhost:5002");
     }
 
     [Fact]
@@ -125,7 +125,7 @@ public class AdminApiClientTests {
         AdminApiException ex = await Should.ThrowAsync<AdminApiException>(
             () => client.GetAsync<object>("/api/v1/admin/health", CancellationToken.None));
         ex.Message.ShouldContain("Endpoint not found");
-        ex.Message.ShouldContain("/api/v1/admin/health");
+        ex.Message.ShouldNotContain("/api/v1/admin/health");
     }
 
     [Fact]
