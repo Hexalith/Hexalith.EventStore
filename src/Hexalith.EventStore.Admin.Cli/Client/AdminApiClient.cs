@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Deferred;
 using Hexalith.EventStore.Admin.Abstractions.Security;
 using Hexalith.EventStore.Admin.Cli.Formatting;
@@ -557,6 +558,10 @@ public class AdminApiClient : IDisposable {
         || propertyName.Equals(GatewayProblemDetailsExtensions.TenantId, StringComparison.Ordinal)
         || propertyName.Equals(GatewayProblemDetailsExtensions.Reason, StringComparison.Ordinal)
         || propertyName.Equals(GatewayProblemDetailsExtensions.ReasonCode, StringComparison.Ordinal)
+        || propertyName.Equals(AdminAuditProblem.ExtensionAuditId, StringComparison.Ordinal)
+        || propertyName.Equals(AdminAuditProblem.ExtensionOperationId, StringComparison.Ordinal)
+        || propertyName.Equals(AdminAuditProblem.ExtensionAuditState, StringComparison.Ordinal)
+        || propertyName.Equals(AdminAuditProblem.ExtensionAction, StringComparison.Ordinal)
         || propertyName.Equals(AdminDeferredOperationProblem.ExtensionCapabilityId, StringComparison.Ordinal)
         || propertyName.Equals(AdminDeferredOperationProblem.ExtensionTrackingArtifact, StringComparison.Ordinal)
         || propertyName.Equals(AdminDeferredOperationProblem.ExtensionTrackingStory, StringComparison.Ordinal)

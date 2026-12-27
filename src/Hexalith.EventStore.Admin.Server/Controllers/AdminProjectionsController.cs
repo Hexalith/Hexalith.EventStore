@@ -1,6 +1,8 @@
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Projections;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Models;
@@ -97,10 +99,29 @@ public class AdminProjectionsController(
         string projectionName,
         CancellationToken ct = default) {
         try {
-            AdminOperationResult result = await projectionCommandService
-                .PauseProjectionAsync(tenantId, projectionName, ct)
-                .ConfigureAwait(false);
-            return MapOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.ProjectionsPause,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("projection", projectionName),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("projection-rebuild", tenantId, projectionName));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await projectionCommandService
+                        .PauseProjectionAsync(tenantId, projectionName, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: auditContext.EvidenceReferenceHint);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(PauseProjection), ex);
@@ -125,10 +146,29 @@ public class AdminProjectionsController(
         string projectionName,
         CancellationToken ct = default) {
         try {
-            AdminOperationResult result = await projectionCommandService
-                .ResumeProjectionAsync(tenantId, projectionName, ct)
-                .ConfigureAwait(false);
-            return MapOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.ProjectionsResume,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("projection", projectionName),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("projection-rebuild", tenantId, projectionName));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await projectionCommandService
+                        .ResumeProjectionAsync(tenantId, projectionName, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: false,
+                        evidenceReference: auditContext.EvidenceReferenceHint);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(ResumeProjection), ex);
@@ -156,10 +196,30 @@ public class AdminProjectionsController(
         [FromBody] ProjectionResetRequest? request,
         CancellationToken ct = default) {
         try {
-            AdminOperationResult result = await projectionCommandService
-                .ResetProjectionAsync(tenantId, projectionName, request?.FromPosition, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.ProjectionsReset,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("projection", projectionName),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("projection-rebuild", tenantId, projectionName),
+                RequestParameterDiscriminator: $"from={request?.FromPosition}");
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await projectionCommandService
+                        .ResetProjectionAsync(tenantId, projectionName, request?.FromPosition, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapAsyncOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: auditContext.EvidenceReferenceHint);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(ResetProjection), ex);
@@ -189,10 +249,30 @@ public class AdminProjectionsController(
         ArgumentNullException.ThrowIfNull(request);
 
         try {
-            AdminOperationResult result = await projectionCommandService
-                .ReplayProjectionAsync(tenantId, projectionName, request.FromPosition, request.ToPosition, ct)
-                .ConfigureAwait(false);
-            return MapAsyncOperationResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.ProjectionsReplay,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("projection", projectionName),
+                EvidenceReferenceHint: AdminAuditSanitizer.BuildTargetIdentity("projection-rebuild", tenantId, projectionName),
+                RequestParameterDiscriminator: $"from={request.FromPosition}|to={request.ToPosition}");
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await projectionCommandService
+                        .ReplayProjectionAsync(tenantId, projectionName, request.FromPosition, request.ToPosition, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = MapAsyncOperationResult(result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: auditContext.EvidenceReferenceHint);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(ReplayProjection), ex);
@@ -263,8 +343,7 @@ public class AdminProjectionsController(
     }
 
     private ObjectResult CreateProblemResult(int statusCode, string title, string? detail = null) {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString()
-            ?? Guid.NewGuid().ToString();
+        string correlationId = AdminAuthorizationDenial.EnsureUlidCorrelationId(HttpContext);
         return new ObjectResult(new ProblemDetails {
             Status = statusCode,
             Title = title,

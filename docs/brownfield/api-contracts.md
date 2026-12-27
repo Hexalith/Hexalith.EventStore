@@ -108,6 +108,10 @@ body classifications: every bound body has an enforced limit. Future actions mus
 
 | Method and path | Exact policy | Effective body shape | Limit | Limit owner and reason |
 |---|---|---|---:|---|
+| `GET /api/v1/admin/audit` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit canonical tenant is query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read` with no tenant selector. |
+| `GET /api/v1/admin/audit/{auditId}` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — opaque audit identifier is route-bound; explicit canonical tenant is query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read`. |
+| `GET /api/v1/admin/audit/operations/{operationId}` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — stable operation identifier is route-bound; explicit canonical tenant is query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read`. |
+| `GET /api/v1/admin/audit/export` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — bounded safe export; explicit canonical tenant is query-bound, or global scope via `X-Hexalith-Scope: platform:eventstore-admin` and `admin:read`. |
 | `GET /api/v1/admin/backups` | `AdminReadOnly` | none | N/A (bodyless) | Operation contract — explicit tenant is query-bound. |
 | `POST /api/v1/admin/backups/{tenantId}` | `AdminFull` | none | N/A (bodyless) | Operation contract — tenant is route-bound; options are query-bound. |
 | `POST /api/v1/admin/backups/{backupId}/validate` | `AdminFull` | none | N/A (bodyless) | Operation contract — opaque backup identifier is route-bound; explicit tenant is query-bound. |
@@ -183,6 +187,15 @@ body classifications: every bound body has an enforced limit. Future actions mus
 > existence with anonymous probes only. This Admin-host gate is independent from the public
 > gateway's `EventStore:OpenApi:Enabled` behavior.
 > See `docs/reference/admin-stream-export.md` and `docs/operations/admin-debugging-json-large-stream-hardening.md`.
+
+### State-mutating Admin audit
+
+Every implemented state-changing Admin.Server operation (21 actions across projections, storage/snapshots, dead letters, tenants/access, consistency, and restore-admission/crypto-shredding workflows) is classified in `Hexalith.EventStore.Admin.Abstractions.Audit.AdminMutationAuditCatalog` and executes through the shared durable audit coordinator (`IAdminMutationAuditCoordinator`):
+
+- **Preflight admission & read-back:** Authenticated, authorized, validated mutations persist a durable `Accepted` intent with stable operation/audit identity (from validated `X-Idempotency-Key` / `Idempotency-Key`, contract operation ID, or server ULID) and read it back via strong consistency before executing any business side effect. Outages, timeouts, malformed records, or failed read-back fail closed with HTTP `503` and zero downstream calls.
+- **Closed lifecycle states:** `Accepted`, `Pending`, `Succeeded`, `Failed`, `Cancelled`, `Indeterminate`, and `Denied`. Only read-back-proven terminal `Succeeded` is reported as succeeded; post-side-effect audit or upstream ambiguity returns HTTP `202 Accepted` (`state: "indeterminate"`) and enters bounded background reconciliation (`AdminAuditReconciliationService`).
+- **Bounded denial audits:** Authentication (`401`), policy (`403`), tenant-scope (`403`), and validation (`400`/`413`) denials on mutating endpoints persist a bounded `Denied` record without protected lookups, existence disclosure, raw claims, tokens, payloads, hidden tenant identifiers, or stack traces. Deferred `501` and read-only routes never admit a mutation audit.
+- **Query & safe export:** `GET /api/v1/admin/audit`, `GET /api/v1/admin/audit/{auditId}`, `GET /api/v1/admin/audit/operations/{operationId}`, and `GET /api/v1/admin/audit/export` enforce explicit canonical tenant scoping or explicit `X-Hexalith-Scope: platform:eventstore-admin` with `admin:read`, partition tenant vs. global indexes before data access, return approved safe fields with opaque scope-bound pagination cursors, and fail closed without revealing cross-tenant existence, cursors, ETags, or storage keys.
 
 ### Deferred Admin operations (`501 Not Implemented`)
 

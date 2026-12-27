@@ -121,7 +121,14 @@ public sealed class DevelopmentAdminTransportReviewTests
             DateTimeOffset.UtcNow, 1, KeyReferencePolicy.NoKeyReference, null, null, null, "operator");
         using var request = host.Request("/api/v1/admin/backups/admissions"); request.Method = HttpMethod.Post; request.Content = JsonContent.Create(value);
         using var response = await host.Client.SendAsync(request, TestContext.Current.CancellationToken);
-        response.StatusCode.ShouldBeOneOf(HttpStatusCode.InternalServerError, HttpStatusCode.ServiceUnavailable);
+        response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
+        response.Headers.GetValues(Hexalith.EventStore.Admin.Abstractions.Audit.AdminAuditHeaders.AuditState).Single().ShouldBe("indeterminate");
+        Hexalith.EventStore.Admin.Abstractions.Models.Common.AdminOperationResult? payload = await response.Content
+            .ReadFromJsonAsync<Hexalith.EventStore.Admin.Abstractions.Models.Common.AdminOperationResult>(TestContext.Current.CancellationToken);
+        payload.ShouldNotBeNull();
+        payload.Success.ShouldBeFalse();
+        payload.State.ShouldBe("indeterminate");
+        payload.ErrorCode.ShouldBe(Hexalith.EventStore.Admin.Abstractions.Audit.AdminAuditReasonCodes.UpstreamAmbiguous);
         host.Dapr.ReceivedCalls().ShouldContain(call => call.GetMethodInfo().Name == "SaveStateAsync");
         (await host.Store.ReadAsync(default)).State.Leases.Count.ShouldBe(1);
         await Should.ThrowAsync<RouteCatalogUnavailableException>(() => host.AdvanceAsync());

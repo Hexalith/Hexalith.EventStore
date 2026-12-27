@@ -6,6 +6,7 @@ using System.Text.Json;
 
 using Hexalith.EventStore.Admin.Abstractions.Models.Dapr;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Controllers;
@@ -16,6 +17,7 @@ using Hexalith.EventStore.Contracts.Queries;
 using Hexalith.EventStore.DomainService;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 using Hexalith.EventStore.ServiceDefaults.Routing;
+using Hexalith.EventStore.Testing.Fakes;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -47,6 +49,7 @@ internal sealed class TechnicalAdminHost : IAsyncDisposable
     private WebApplication _domain = null!;
     private NativeTechnicalAdminFactory? _native;
     internal TechnicalCatalogMemoryStore Store { get; } = new();
+    internal InMemoryDaprStateClient AuditStateClient { get; } = new();
     internal Dapr.Client.DaprClient Dapr { get; } = Substitute.For<Dapr.Client.DaprClient>();
     internal IDaprInfrastructureQueryService Backend { get; } = Substitute.For<IDaprInfrastructureQueryService>();
     internal HttpClient Client { get; private set; } = null!;
@@ -129,6 +132,10 @@ internal sealed class TechnicalAdminHost : IAsyncDisposable
         }
         builder.Services.AddSingleton(Dapr);
         builder.Services.AddAdminApi(builder.Configuration);
+        builder.Services.AddSingleton<IAdminAuditStore>(sp => new DaprAdminAuditStore(
+            AuditStateClient,
+            sp.GetRequiredService<IOptions<AdminServerOptions>>(),
+            sp.GetRequiredService<ILogger<DaprAdminAuditStore>>()));
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
             {
             options.Events.OnTokenValidated = HumanClaimsNormalization.OnHumanTokenValidatedAsync;

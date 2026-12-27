@@ -65,7 +65,9 @@ public static class SnapshotCreateCommand {
                 .PostAsync<AdminOperationResult>(path, cancellationToken)
                 .ConfigureAwait(false);
 
-            Console.Error.WriteLine($"Snapshot created. Operation ID: {result.OperationId}");
+            Console.Error.WriteLine(result.Success
+                ? $"Snapshot created. Operation ID: {result.OperationId}"
+                : result.Message ?? $"Snapshot creation did not complete. Operation ID: {result.OperationId}");
 
             string output;
             if (string.Equals(options.Format, "json", StringComparison.OrdinalIgnoreCase)) {
@@ -76,7 +78,9 @@ public static class SnapshotCreateCommand {
             }
 
             int writeResult = writer.Write(output);
-            return writeResult != ExitCodes.Success ? writeResult : ExitCodes.Success;
+            return writeResult != ExitCodes.Success
+                ? writeResult
+                : result.Success ? ExitCodes.Success : ExitCodes.Error;
         }
         catch (AdminApiException ex) {
             string message = ex.HttpStatusCode switch {

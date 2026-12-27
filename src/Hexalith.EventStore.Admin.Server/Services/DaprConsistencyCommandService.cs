@@ -105,6 +105,9 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
         catch (OperationCanceledException) {
             throw;
         }
+        catch (Exception ex) when (ex is TimeoutException or HttpRequestException or Dapr.DaprException or Grpc.Core.RpcException) {
+            throw;
+        }
         catch (Exception ex) {
             _logger.LogError(ex, "Failed to cancel consistency check '{CheckId}'.", checkId);
             return new AdminOperationResult(false, checkId, "Failed to cancel consistency check.", "InternalError");
@@ -164,6 +167,9 @@ public sealed class DaprConsistencyCommandService : IConsistencyCommandService {
             return new AdminOperationResult(true, checkId, "Consistency check started.", null);
         }
         catch (OperationCanceledException) {
+            throw;
+        }
+        catch (Exception ex) when (ex is TimeoutException or HttpRequestException or Dapr.DaprException or Grpc.Core.RpcException) {
             throw;
         }
         catch (Exception ex) {

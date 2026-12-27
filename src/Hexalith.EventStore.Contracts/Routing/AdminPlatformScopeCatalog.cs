@@ -23,6 +23,8 @@ public static class AdminPlatformScopeCatalog
             && action is "GetStorageOverview" or "GetHotStreams" or "GetSnapshotPolicies" or "GetCompactionJobs"
             || controller == "Hexalith.EventStore.Admin.Server.Controllers.AdminHealthController"
             && action is "GetSystemHealth" or "GetComponentHealthHistoryAsync"
+            || controller == "Hexalith.EventStore.Admin.Server.Controllers.AdminAuditController"
+            && action is "QueryAuditRecordsAsync" or "GetAuditRecordAsync" or "GetAuditRecordByOperationAsync" or "ExportAuditRecordsAsync"
             || controller == "Hexalith.EventStore.Controllers.AdminCommandsQueryController"
             && action == "GetRecentCommands")
                 ? new PlatformAdmissionDeclaration(Namespace, ReadPermission)

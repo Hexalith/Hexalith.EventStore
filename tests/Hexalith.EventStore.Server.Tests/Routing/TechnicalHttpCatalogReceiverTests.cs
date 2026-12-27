@@ -197,6 +197,20 @@ public sealed class TechnicalHttpCatalogReceiverTests
             JsonSerializer.Deserialize<ScopedStorageIndex<SnapshotPolicy>>(fixture.State.ByteStoreValue(StorageIndexKeys.TenantSnapshotPolicies("tenant-a")), JsonSerializerOptions.Web)!
                 .Items.ShouldHaveSingleItem().IntervalEvents.ShouldBe(25);
         }
+        else if (scenario == "admin-post")
+        {
+            // Story 7.3: authorized state-mutating Admin actions persist durable audit intent/index/fence records only.
+            fixture.State.TrySaveByteOperations.ShouldNotBeEmpty();
+            fixture.State.TrySaveByteOperations.All(op => op.Key.StartsWith("admin:audit:v1:", StringComparison.Ordinal)).ShouldBeTrue();
+            fixture.State.TrySaveByteOperations.ShouldContain(op => op.Key.StartsWith("admin:audit:v1:op:tenant:tenant-a:", StringComparison.Ordinal));
+        }
+        else if (scenario == "admin-role-denied")
+        {
+            // Story 7.3: policy-denied state-mutating Admin actions persist bounded Denied audit records without claiming an operation fence.
+            fixture.State.TrySaveByteOperations.ShouldNotBeEmpty();
+            fixture.State.TrySaveByteOperations.All(op => op.Key.StartsWith("admin:audit:v1:", StringComparison.Ordinal)).ShouldBeTrue();
+            fixture.State.TrySaveByteOperations.ShouldNotContain(op => op.Key.StartsWith("admin:audit:v1:op:", StringComparison.Ordinal));
+        }
         else fixture.State.TrySaveByteOperations.ShouldBeEmpty();
         fixture.TenantCommands.ReceivedCalls().Count(call => call.GetMethodInfo().Name == "AddUserToTenantAsync").ShouldBe(scenario == "admin-post" ? 1 : 0);
     }

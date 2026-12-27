@@ -11,6 +11,9 @@ public record AdminOperationResult(bool Success, string OperationId, string? Mes
     /// <summary>Gets the persisted operation state, when available.</summary>
     public string? State { get; init; }
 
+    /// <summary>Gets the durable audit record identifier, when admitted by the Admin audit boundary.</summary>
+    public string? AuditId { get; init; }
+
     /// <summary>Gets the unique identifier for the operation.</summary>
     public string OperationId { get; } = !string.IsNullOrWhiteSpace(OperationId)
         ? OperationId

@@ -1,13 +1,16 @@
 using System.Net;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
 using Hexalith.EventStore.Admin.Abstractions.Models.Tenants;
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.ServiceDefaults.Routing;
+using Hexalith.Tenants.Contracts.Identity;
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -49,12 +52,32 @@ public class AdminTenantsController(
         ArgumentNullException.ThrowIfNull(request);
 
         try {
-            AdminOperationResult result = await tenantCommandService
-                .AddUserToTenantAsync(tenantId, request.UserId, request.Role, ct)
-                .ConfigureAwait(false);
-            return result.Success
-                ? Accepted(result)
-                : CommandFailureResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.TenantsUserAdd,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("tenant-user", tenantId, $"role={request.Role}"),
+                RequestParameterDiscriminator: $"user={request.UserId}|role={request.Role}");
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await tenantCommandService
+                        .AddUserToTenantAsync(tenantId, request.UserId, request.Role, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = result.Success
+                        ? Accepted(result)
+                        : CommandFailureResult(result);
+                    string? evidenceRef = BuildTenantCommandEvidence(TenantIdentity.DefaultTenantId, result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(AddUserToTenantAsync), ex);
@@ -82,12 +105,32 @@ public class AdminTenantsController(
         ArgumentNullException.ThrowIfNull(request);
 
         try {
-            AdminOperationResult result = await tenantCommandService
-                .ChangeUserRoleAsync(tenantId, request.UserId, request.NewRole, ct)
-                .ConfigureAwait(false);
-            return result.Success
-                ? Accepted(result)
-                : CommandFailureResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.TenantsUserChangeRole,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("tenant-user", tenantId, $"role={request.NewRole}"),
+                RequestParameterDiscriminator: $"user={request.UserId}|role={request.NewRole}");
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await tenantCommandService
+                        .ChangeUserRoleAsync(tenantId, request.UserId, request.NewRole, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = result.Success
+                        ? Accepted(result)
+                        : CommandFailureResult(result);
+                    string? evidenceRef = BuildTenantCommandEvidence(TenantIdentity.DefaultTenantId, result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(ChangeUserRoleAsync), ex);
@@ -114,16 +157,44 @@ public class AdminTenantsController(
         ArgumentNullException.ThrowIfNull(request);
         if (TenantProvisioningGuard.Validate(request.TenantId, out string tenantId) is string code)
         {
+            await AdminMutationAuditInvocation.RecordDenialIfHostedAsync(
+                HttpContext,
+                nameof(AdminTenantsController),
+                nameof(CreateTenantAsync),
+                StatusCodes.Status400BadRequest,
+                AdminAuditReasonCodes.ValidationFailed,
+                validatedAuthorizedTenantId: null,
+                ct).ConfigureAwait(false);
             return TenantProvisioningProblem.Create(code);
         }
 
         try {
-            AdminOperationResult result = await tenantCommandService
-                .CreateTenantAsync(request with { TenantId = tenantId }, ct)
-                .ConfigureAwait(false);
-            return result.Success
-                ? Accepted(result)
-                : CommandFailureResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.TenantsCreate,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("tenant", tenantId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await tenantCommandService
+                        .CreateTenantAsync(request with { TenantId = tenantId }, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = result.Success
+                        ? Accepted(result)
+                        : CommandFailureResult(result);
+                    // EventStore maps platform:tenants commands to ReservedStorageTenant ("system") before storing status.
+                    string? evidenceRef = BuildTenantCommandEvidence(TenantIdentity.DefaultTenantId, result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(CreateTenantAsync), ex);
@@ -147,12 +218,31 @@ public class AdminTenantsController(
         CancellationToken ct = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         try {
-            AdminOperationResult result = await tenantCommandService
-                .DisableTenantAsync(tenantId, ct)
-                .ConfigureAwait(false);
-            return result.Success
-                ? Accepted(result)
-                : CommandFailureResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.TenantsDisable,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("tenant", tenantId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await tenantCommandService
+                        .DisableTenantAsync(tenantId, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = result.Success
+                        ? Accepted(result)
+                        : CommandFailureResult(result);
+                    string? evidenceRef = BuildTenantCommandEvidence(TenantIdentity.DefaultTenantId, result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(DisableTenantAsync), ex);
@@ -175,12 +265,31 @@ public class AdminTenantsController(
         CancellationToken ct = default) {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         try {
-            AdminOperationResult result = await tenantCommandService
-                .EnableTenantAsync(tenantId, ct)
-                .ConfigureAwait(false);
-            return result.Success
-                ? Accepted(result)
-                : CommandFailureResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.TenantsEnable,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("tenant", tenantId));
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await tenantCommandService
+                        .EnableTenantAsync(tenantId, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = result.Success
+                        ? Accepted(result)
+                        : CommandFailureResult(result);
+                    string? evidenceRef = BuildTenantCommandEvidence(TenantIdentity.DefaultTenantId, result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(EnableTenantAsync), ex);
@@ -311,12 +420,32 @@ public class AdminTenantsController(
         ArgumentNullException.ThrowIfNull(request);
 
         try {
-            AdminOperationResult result = await tenantCommandService
-                .RemoveUserFromTenantAsync(tenantId, request.UserId, ct)
-                .ConfigureAwait(false);
-            return result.Success
-                ? Accepted(result)
-                : CommandFailureResult(result);
+            AdminMutationAuditContext auditContext = new(
+                AdminMutationAuditCatalog.TenantsUserRemove,
+                AdminAuditScopeKind.Tenant,
+                tenantId,
+                AdminAuditSanitizer.BuildTargetIdentity("tenant-user", tenantId, "remove"),
+                RequestParameterDiscriminator: $"user={request.UserId}");
+
+            return await AdminMutationAuditInvocation.ExecuteAsync(
+                HttpContext,
+                auditContext,
+                async (operationId, token) => {
+                    AdminOperationResult result = await tenantCommandService
+                        .RemoveUserFromTenantAsync(tenantId, request.UserId, token)
+                        .ConfigureAwait(false);
+                    IActionResult mapped = result.Success
+                        ? Accepted(result)
+                        : CommandFailureResult(result);
+                    string? evidenceRef = BuildTenantCommandEvidence(TenantIdentity.DefaultTenantId, result);
+                    return AdminMutationAuditInvocation.ClassifyOperationResult(
+                        operationId,
+                        result,
+                        mapped,
+                        isAsyncPending: true,
+                        evidenceReference: evidenceRef);
+                },
+                ct: ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsServiceUnavailable(ex)) {
             return ServiceUnavailable(nameof(RemoveUserFromTenantAsync), ex);
@@ -327,6 +456,13 @@ public class AdminTenantsController(
     }
 
     // ---- Shared helpers ----
+
+    private static string? BuildTenantCommandEvidence(string commandTenant, AdminOperationResult? result)
+        => result is not null
+            && !string.IsNullOrWhiteSpace(result.OperationId)
+            && !string.Equals(result.OperationId, "error-no-operation", StringComparison.Ordinal)
+            ? $"command:{commandTenant}:{result.OperationId}"
+            : null;
 
     private static int GetCommandFailureStatus(string? errorCode)
         => errorCode?.Trim().ToLowerInvariant() switch {
@@ -377,8 +513,7 @@ public class AdminTenantsController(
         string? detail,
         string? operationId,
         string? errorCode) {
-        string correlationId = HttpContext.Items["CorrelationId"]?.ToString()
-            ?? Guid.NewGuid().ToString();
+        string correlationId = AdminAuthorizationDenial.EnsureUlidCorrelationId(HttpContext);
         var problem = new ProblemDetails {
             Status = statusCode,
             Title = title,

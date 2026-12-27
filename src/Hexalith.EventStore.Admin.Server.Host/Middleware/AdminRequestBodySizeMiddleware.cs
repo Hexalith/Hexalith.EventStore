@@ -1,9 +1,13 @@
 using System.Buffers;
 using System.Text.Json;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
+using Hexalith.EventStore.Admin.Server.Audit;
+
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
 
 namespace Hexalith.EventStore.Admin.Server.Host.Middleware;
 
@@ -157,6 +161,21 @@ public sealed class AdminRequestBodySizeMiddleware(RequestDelegate next) {
             Detail = "The request body exceeds the allowed size.",
             Extensions = { ["correlationId"] = correlationId },
         };
+
+        ControllerActionDescriptor? descriptor = context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>();
+        if (descriptor is not null) {
+            IAdminMutationAuditCoordinator? coordinator = context.RequestServices?.GetService<IAdminMutationAuditCoordinator>();
+            if (coordinator is not null) {
+                await coordinator.RecordDenialAsync(
+                    context,
+                    descriptor.ControllerTypeInfo.Name,
+                    descriptor.MethodInfo.Name,
+                    StatusCodes.Status413PayloadTooLarge,
+                    AdminAuditReasonCodes.PayloadTooLarge,
+                    validatedAuthorizedTenantId: null,
+                    context.RequestAborted).ConfigureAwait(false);
+            }
+        }
 
         await JsonSerializer.SerializeAsync(
             context.Response.Body,

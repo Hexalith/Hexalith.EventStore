@@ -1,31 +1,48 @@
 using Dapr.Client;
 
 using Hexalith.EventStore.Admin.Abstractions.Services;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Controllers;
+using Hexalith.EventStore.Testing.Fakes;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 using NSubstitute;
 
 namespace Hexalith.EventStore.Admin.Server.Tests.IntegrationTests;
 
 /// <summary>
-/// Creates a test server with admin controllers, authorization pipeline, and mock services.
+/// Creates a test server with admin controllers, authorization pipeline, real durable audit state store,
+/// and mock domain command/query services.
 /// Mock services are registered as singletons so tests can fetch them via
 /// <see cref="GetService{T}"/> and assert/configure behavior across the HTTP boundary.
 /// </summary>
 public sealed class AdminTestHost : IDisposable {
     private readonly WebApplication _app;
 
-    public AdminTestHost() {
+    /// <summary>Gets the in-memory DAPR state store backing durable Admin audit persistence and readback.</summary>
+    public InMemoryDaprStateClient AuditStateClient { get; } = new();
+
+    /// <summary>Gets the time provider used by durable audit store, coordinator, query service, and reconciler.</summary>
+    public TimeProvider TimeProvider { get; }
+
+    public AdminTestHost(TimeProvider? timeProvider = null, Action<AdminServerOptions>? configureOptions = null) {
+        TimeProvider = timeProvider ?? TimeProvider.System;
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
 
         _ = builder.Services.AddAdminApi(builder.Configuration);
+        _ = builder.Services.PostConfigure<AdminServerOptions>(opts => opts.AuditReconciliationEnabled = false);
+        if (configureOptions is not null) {
+            _ = builder.Services.PostConfigure(configureOptions);
+        }
+
         _ = builder.Services.AddAuthentication(AdminTestBearer.Scheme).AddJwtBearer(AdminTestBearer.Configure);
         _ = builder.Services.AddAuthorization(options => options.AddPolicy("EventStoreHuman", policy =>
             policy.AddAuthenticationSchemes(AdminTestBearer.Scheme).RequireAuthenticatedUser()));
@@ -35,6 +52,34 @@ public sealed class AdminTestHost : IDisposable {
         // Override DAPR-backed services with NSubstitute mocks (singleton so the same instance is
         // visible to both the request pipeline and the test code that asserts Received(...)).
         _ = builder.Services.AddSingleton(_ => Substitute.For<DaprClient>());
+        _ = builder.Services.AddSingleton<IAdminAuditStore>(sp => new DaprAdminAuditStore(
+            AuditStateClient,
+            sp.GetRequiredService<IOptions<AdminServerOptions>>(),
+            sp.GetRequiredService<ILogger<DaprAdminAuditStore>>(),
+            TimeProvider));
+        _ = builder.Services.AddSingleton<IAdminAuditEvidenceResolver>(sp => new DaprAdminAuditEvidenceResolver(
+            AuditStateClient,
+            sp.GetRequiredService<IOptions<AdminServerOptions>>(),
+            sp.GetRequiredService<ILogger<DaprAdminAuditEvidenceResolver>>(),
+            TimeProvider));
+        _ = builder.Services.AddScoped(sp => new AdminMutationAuditCoordinator(
+            sp.GetRequiredService<IAdminAuditStore>(),
+            sp.GetRequiredService<IAdminAuditEvidenceResolver>(),
+            sp.GetRequiredService<IOptions<AdminServerOptions>>(),
+            sp.GetRequiredService<ILogger<AdminMutationAuditCoordinator>>(),
+            TimeProvider));
+        _ = builder.Services.AddScoped<IAdminMutationAuditCoordinator>(sp => sp.GetRequiredService<AdminMutationAuditCoordinator>());
+        _ = builder.Services.AddScoped<IAdminMutationAuditExecutor>(sp => sp.GetRequiredService<AdminMutationAuditCoordinator>());
+        _ = builder.Services.AddScoped<IAdminAuditQueryService>(sp => new DaprAdminAuditQueryService(
+            sp.GetRequiredService<IAdminAuditStore>(),
+            sp.GetRequiredService<AdminAuditCursorCodec>(),
+            sp.GetRequiredService<IOptions<AdminServerOptions>>(),
+            TimeProvider));
+        _ = builder.Services.AddSingleton(sp => new AdminAuditReconciliationService(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<IOptions<AdminServerOptions>>(),
+            sp.GetRequiredService<ILogger<AdminAuditReconciliationService>>(),
+            TimeProvider));
         _ = builder.Services.AddSingleton(_ => Substitute.For<IHttpClientFactory>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IDaprInfrastructureQueryService>());
         _ = builder.Services.AddSingleton(_ => Substitute.For<IStreamQueryService>());
