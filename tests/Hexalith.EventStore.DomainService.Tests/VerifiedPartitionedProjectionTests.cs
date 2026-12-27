@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 
 using Hexalith.EventStore.Client.Projections;
 using Hexalith.EventStore.Client.Streams;
@@ -177,12 +178,17 @@ public sealed class VerifiedPartitionedProjectionTests : DomainPartitionedShared
         else if (fault == "changed-prefix")
             events[0] = events[0] with { Payload = [99] };
         else
+        {
+            long position = events[1].GlobalPosition;
+            byte[] wrongPosition = JsonSerializer.SerializeToUtf8Bytes(position - 1);
+            byte[] fractionalFormat = JsonSerializer.SerializeToUtf8Bytes(position + 0.0m);
             await store.SaveAsync(StoreName, CheckpointKey(scope, "owner-a"), fault switch
             {
-                "wrong-position" => seed with { Token = "5"u8.ToArray() },
-                "malformed-token" => seed with { Token = "6.0"u8.ToArray() },
+                "wrong-position" => seed with { Token = wrongPosition },
+                "malformed-token" => seed with { Token = fractionalFormat },
                 _ => seed with { CapturedIdentityReference = null },
             });
+        }
 
         var reader = Substitute.For<IAuthoritativeEventStreamReader>();
         using var provider = new ServiceCollection().AddSingleton(coordinator).AddSingleton<IAsyncDomainProjectionHandler>(handler)

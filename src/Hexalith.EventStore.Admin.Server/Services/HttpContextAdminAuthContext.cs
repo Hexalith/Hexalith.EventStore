@@ -10,8 +10,9 @@ namespace Hexalith.EventStore.Admin.Server.Services;
 /// Reads the caller's auth context from the current ASP.NET Core HTTP request.
 /// </summary>
 public sealed class HttpContextAdminAuthContext(IHttpContextAccessor httpContextAccessor) : IAdminAuthContext {
-    internal string? AdmittedCommandId
-        => httpContextAccessor.HttpContext?.Features.Get<Abstractions.Audit.AdminAuditRecord>()?.AuditId;
+    /// <summary>Gets the durable tenant command intent, including its original request correlation on recovery.</summary>
+    internal Abstractions.Audit.AdminAuditRecord? AdmittedCommand
+        => httpContextAccessor.HttpContext?.Features.Get<Abstractions.Audit.AdminAuditRecord>();
 
     /// <inheritdoc/>
     public string? GetToken() {

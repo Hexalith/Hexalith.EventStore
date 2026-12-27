@@ -18,6 +18,10 @@ internal sealed class ProvisioningAdminFactory(DaprClient state, Dictionary<stri
     /// <summary>Gets the number of commands sent by this host.</summary>
     internal int Dispatches => _receivers.Sum(receiver => receiver.Attempts);
 
+    /// <summary>Optional transport to the receiving HTTP host for tests that exercise the downstream business service.</summary>
+    internal Func<HttpMessageHandler>? Receiver { get; init; }
+
+    /// <summary>Gets whether to simulate a lost acknowledgement.</summary>
     internal bool LoseResponse { get; init; }
 
     private readonly System.Collections.Concurrent.ConcurrentBag<ProvisioningReceiver> _receivers = [];
@@ -42,6 +46,11 @@ internal sealed class ProvisioningAdminFactory(DaprClient state, Dictionary<stri
             services.AddSingleton<TimeProvider>(new FakeTimeProvider(DateTimeOffset.UtcNow));
             services.AddHttpClient(string.Empty).ConfigurePrimaryHttpMessageHandler(() =>
             {
+                if (Receiver is not null)
+                {
+                    return Receiver();
+                }
+
                 var receiver = new ProvisioningReceiver(state, LoseResponse);
                 _receivers.Add(receiver);
                 return receiver;

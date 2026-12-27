@@ -2,6 +2,7 @@
 #nullable disable
 
 using System.Text.Json;
+using Dapr;
 using Dapr.Client;
 
 namespace Hexalith.EventStore.Testing.Fakes;
@@ -98,7 +99,44 @@ public sealed class InMemoryDaprStateClient : DaprClient
         string storeName,
         IReadOnlyList<StateTransactionRequest> operations,
         IReadOnlyDictionary<string, string> metadata,
-        CancellationToken cancellationToken) => throw new NotSupportedException();
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(operations);
+        cancellationToken.ThrowIfCancellationRequested();
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var operation in operations)
+        {
+            if (operation.OperationType != StateOperationType.Upsert
+                || operation.Options?.Concurrency != ConcurrencyMode.FirstWrite || !keys.Add(operation.Key))
+            {
+                throw new NotSupportedException("The in-memory transaction supports first-write upserts to distinct keys.");
+            }
+
+            BeforeWrite?.Invoke(operation.Key);
+        }
+
+        lock (_sync)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Validate every precondition before publishing any value or advancing a revision.
+            foreach (var operation in operations)
+            {
+                bool exists = _state.TryGetValue((storeName, operation.Key), out var current);
+                if (exists ? current.ETag != operation.ETag : !string.IsNullOrEmpty(operation.ETag))
+                {
+                    throw new DaprException("Transaction ETag conflict.");
+                }
+            }
+
+            foreach (var operation in operations)
+            {
+                _state[(storeName, operation.Key)] = (operation.Value.ToArray(), (++_revision).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                WrittenKeys.Add(operation.Key);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
 
     /// <inheritdoc/>
     public override Task<Dictionary<string, Dictionary<string, string>>> GetBulkSecretAsync(string storeName, IReadOnlyDictionary<string, string> metadata, CancellationToken cancellationToken) => throw new NotSupportedException();

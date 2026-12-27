@@ -217,7 +217,10 @@ internal sealed class AdminMutationAuditCoordinator : IAdminMutationAuditCoordin
             bool sameOperation = string.Equals(existing.Action, mutationContext.ActionName, StringComparison.Ordinal)
                 && existing.ScopeKind == mutationContext.ScopeKind
                 && string.Equals(existing.TenantId, canonicalTenant, StringComparison.Ordinal)
-                && string.Equals(existing.RequestFingerprint, fingerprint, StringComparison.Ordinal);
+                && string.Equals(existing.RequestFingerprint, fingerprint, StringComparison.Ordinal)
+                // A pending replay dispatches again under the caller's subject, part of the actor operation key.
+                && (existing.State != AdminAuditState.Pending || !mutationContext.AllowIdempotentPendingReplay
+                    || string.Equals(existing.ActorSubject, authority.Subject, StringComparison.Ordinal));
 
             if (!sameOperation) {
                 string? conflictAuditId = await BestEffortRecordConflictAuditAsync(

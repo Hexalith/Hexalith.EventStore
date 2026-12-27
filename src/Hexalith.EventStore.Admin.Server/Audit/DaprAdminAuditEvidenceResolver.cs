@@ -7,6 +7,7 @@ using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Helpers;
 using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Problems;
 using Hexalith.EventStore.Contracts.Routing;
 using Hexalith.EventStore.Contracts.Security;
@@ -55,10 +56,11 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
 
         try {
             return record.Action switch {
-                AdminMutationAuditCatalog.ConsistencyCheckTrigger => await ResolveConsistencyCheckAsync(record, isCancel: false, ct).ConfigureAwait(false),
-                AdminMutationAuditCatalog.ConsistencyCheckCancel => await ResolveConsistencyCheckAsync(record, isCancel: true, ct).ConfigureAwait(false),
-                AdminMutationAuditCatalog.BackupsAdmissionSubmit => await ResolveBackupAdmissionSubmitAsync(record, ct).ConfigureAwait(false),
-                AdminMutationAuditCatalog.BackupsAdmissionDecision => await ResolveBackupAdmissionDecisionAsync(record, ct).ConfigureAwait(false),
+                AdminMutationAuditCatalog.ConsistencyCheckTrigger => await ResolveConsistencyCheckAsync(record, ct).ConfigureAwait(false),
+                // CancelCheck rejects repeats. A Cancelled check alone never identifies the winning request.
+                AdminMutationAuditCatalog.ConsistencyCheckCancel => new(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved),
+                AdminMutationAuditCatalog.BackupsAdmissionSubmit
+                    or AdminMutationAuditCatalog.BackupsAdmissionDecision => await ResolveBackupAdmissionAsync(record, ct).ConfigureAwait(false),
                 AdminMutationAuditCatalog.BackupsCryptoShreddingSubmit => await ResolveCryptoShreddingAsync(record, ct).ConfigureAwait(false),
                 AdminMutationAuditCatalog.StorageSnapshotCreate => await ResolveSnapshotJobAsync(record, ct).ConfigureAwait(false),
                 AdminMutationAuditCatalog.ProjectionsReset
@@ -87,13 +89,8 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
 
     private async Task<AdminAuditEvidenceResolution> ResolveConsistencyCheckAsync(
         AdminAuditRecord record,
-        bool isCancel,
         CancellationToken ct) {
         string? checkId = ExtractSuffixAfterPrefix(record.EvidenceReference, "consistency-check:");
-        if (string.IsNullOrWhiteSpace(checkId) && isCancel) {
-            checkId = ExtractSuffixAfterPrefix(record.TargetIdentity, "consistency-check:");
-        }
-
         // Never claim NoEffectObserved when checkId is unknown: TriggerCheckAsync generates random checkIds
         // inside DaprConsistencyCommandService after preflight admission, so absence cannot be proven without an ID.
         if (string.IsNullOrWhiteSpace(checkId)) {
@@ -105,21 +102,11 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
             () => _daprClient.GetStateAsync<ConsistencyCheckResult>(_options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct),
             ct).ConfigureAwait(false);
 
-        if (check is null) {
+        if (check is null || check.CheckId != checkId || check.TenantId != record.TenantId) {
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
         string evidenceRef = $"consistency-check:{check.CheckId}";
-        if (isCancel) {
-            return check.Status == ConsistencyCheckStatus.Cancelled
-                ? new AdminAuditEvidenceResolution(
-                    AdminAuditEvidenceDisposition.Succeeded,
-                    AdminAuditReasonCodes.ReconciledSucceeded,
-                    evidenceRef,
-                    new AdminAuditCachedOutcome(true, record.OperationId, "succeeded", null, "Consistency check cancelled.", StatusCodes.Status200OK))
-                : new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved, evidenceRef);
-        }
-
         return check.Status switch {
             ConsistencyCheckStatus.Completed => new AdminAuditEvidenceResolution(
                 AdminAuditEvidenceDisposition.Succeeded,
@@ -149,115 +136,40 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
         };
     }
 
-    private async Task<AdminAuditEvidenceResolution> ResolveBackupAdmissionSubmitAsync(AdminAuditRecord record, CancellationToken ct) {
+    private async Task<AdminAuditEvidenceResolution> ResolveBackupAdmissionAsync(AdminAuditRecord record, CancellationToken ct) {
         if (string.IsNullOrWhiteSpace(record.TenantId)) {
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
-        // SubmitAdmission binds DomainOperationId = request.AdmissionId, so OperationId preserves colons cleanly.
-        string? admissionId = !string.IsNullOrWhiteSpace(record.OperationId)
-            ? record.OperationId
-            : ExtractSuffixAfterPrefix(record.EvidenceReference, "admission:");
-        if (string.IsNullOrWhiteSpace(admissionId)) {
+        bool submission = record.Action == AdminMutationAuditCatalog.BackupsAdmissionSubmit;
+        var original = await BackupAdmissionReceipt.ReadAsync(_daprClient, _options.StateStoreName, record, ct).ConfigureAwait(false);
+        if (original is null) {
+            // Absence permits takeover of a create-only submission only if no business row exists.
+            // A mutable row alone cannot establish which operation produced it.
+            if (submission && record.State == AdminAuditState.Accepted && record.TargetIdentity == $"admission:{record.OperationId}") {
+                string key = DaprBackupCommandService.AdmissionKey(record.TenantId, record.OperationId);
+                var existing = await RouteCatalogRemoteExecution.InvokeAsync(
+                    () => _daprClient.GetStateAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key,
+                        ConsistencyMode.Strong, cancellationToken: ct), ct).ConfigureAwait(false);
+                if (existing is null) {
+                    return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.NoEffectObserved, AdminAuditReasonCodes.Accepted);
+                }
+            }
+
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
-        string key = DaprBackupCommandService.AdmissionKey(record.TenantId, admissionId);
-        RestoredBackupAdmissionResult? existing = await RouteCatalogRemoteExecution.InvokeAsync(
-            () => _daprClient.GetStateAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct),
-            ct).ConfigureAwait(false);
-
-        if (existing is null) {
-            return record.State == AdminAuditState.Accepted
-                ? new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.NoEffectObserved, AdminAuditReasonCodes.Accepted)
-                : new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
-        }
-
-        string evidenceRef = $"admission:{existing.AdmissionId}";
-        return existing.State switch {
-            RestoredBackupAdmissionState.Accepted => new AdminAuditEvidenceResolution(
-                AdminAuditEvidenceDisposition.Succeeded,
-                AdminAuditReasonCodes.ReconciledSucceeded,
-                evidenceRef,
-                new AdminAuditCachedOutcome(true, record.OperationId, "succeeded", null, "Restored-backup admission accepted.", StatusCodes.Status200OK)),
-            RestoredBackupAdmissionState.Pending => new AdminAuditEvidenceResolution(
-                AdminAuditEvidenceDisposition.Pending,
-                AdminAuditReasonCodes.ReconciledPending,
-                evidenceRef,
-                new AdminAuditCachedOutcome(true, record.OperationId, "pending", null, "Restored-backup admission pending.", StatusCodes.Status202Accepted)),
-            _ => new AdminAuditEvidenceResolution(
-                AdminAuditEvidenceDisposition.Failed,
-                AdminAuditReasonCodes.ReconciledFailed,
-                evidenceRef,
-                new AdminAuditCachedOutcome(
-                    false,
-                    record.OperationId,
-                    "failed",
-                    existing.ReasonCode,
-                    RestoredBackupAdmissionProblem.GetSafeOperatorGuidance(existing.State),
-                    RestoredBackupAdmissionProblem.GetStatusCode(existing.State))),
+        var (disposition, reason, label) = original.State switch {
+            RestoredBackupAdmissionState.Pending => (AdminAuditEvidenceDisposition.Pending, AdminAuditReasonCodes.ReconciledPending, "pending"),
+            RestoredBackupAdmissionState.Accepted => (AdminAuditEvidenceDisposition.Succeeded, AdminAuditReasonCodes.ReconciledSucceeded, "succeeded"),
+            _ when submission => (AdminAuditEvidenceDisposition.Failed, AdminAuditReasonCodes.ReconciledFailed, "failed"),
+            _ => (AdminAuditEvidenceDisposition.Succeeded, AdminAuditReasonCodes.ReconciledSucceeded, "succeeded"),
         };
-    }
-
-    private async Task<AdminAuditEvidenceResolution> ResolveBackupAdmissionDecisionAsync(AdminAuditRecord record, CancellationToken ct) {
-        if (string.IsNullOrWhiteSpace(record.TenantId)) {
-            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
-        }
-
-        // TargetIdentity format: "admission:{admissionId}/{decision}" (admissionId may contain ':').
-        string? targetPayload = ExtractSuffixAfterPrefix(record.TargetIdentity, "admission:");
-        if (string.IsNullOrWhiteSpace(targetPayload)) {
-            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
-        }
-
-        int slashIndex = targetPayload.LastIndexOf('/');
-        if (slashIndex <= 0 || slashIndex >= targetPayload.Length - 1) {
-            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
-        }
-
-        string admissionId = targetPayload[..slashIndex];
-        string decisionLabel = targetPayload[(slashIndex + 1)..];
-        if (!Enum.TryParse(decisionLabel, ignoreCase: false, out RestoredBackupAdmissionState requestedDecision)
-            || !Enum.IsDefined(requestedDecision)) {
-            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
-        }
-
-        string key = DaprBackupCommandService.AdmissionKey(record.TenantId, admissionId);
-        RestoredBackupAdmissionResult? existing = await RouteCatalogRemoteExecution.InvokeAsync(
-            () => _daprClient.GetStateAsync<RestoredBackupAdmissionResult>(_options.StateStoreName, key, ConsistencyMode.Strong, cancellationToken: ct),
-            ct).ConfigureAwait(false);
-
-        if (existing is null) {
-            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
-        }
-
-        // Only confirm decision completion when the persisted admission actually reflects the requested
-        // decision with a non-empty decision AuditId recorded at or after this audit request.
-        // Never misclassify pre-decision states (e.g. DeferredValidation) as Failed for an in-flight decision!
-        if (existing.State == requestedDecision
-            && !string.IsNullOrWhiteSpace(existing.AuditId)
-            && existing.DecidedAtUtc >= record.RequestedAtUtc) {
-            string evidenceRef = $"admission:{existing.AdmissionId}";
-            AdminAuditEvidenceDisposition disposition = requestedDecision == RestoredBackupAdmissionState.Pending
-                ? AdminAuditEvidenceDisposition.Pending
-                : AdminAuditEvidenceDisposition.Succeeded;
-            string reason = disposition == AdminAuditEvidenceDisposition.Pending
-                ? AdminAuditReasonCodes.ReconciledPending
-                : AdminAuditReasonCodes.ReconciledSucceeded;
-            return new AdminAuditEvidenceResolution(
-                disposition,
-                reason,
-                evidenceRef,
-                new AdminAuditCachedOutcome(
-                    true,
-                    record.OperationId,
-                    disposition == AdminAuditEvidenceDisposition.Pending ? "pending" : "succeeded",
-                    null,
-                    RestoredBackupAdmissionProblem.GetSafeOperatorGuidance(existing.State),
-                    RestoredBackupAdmissionProblem.GetStatusCode(existing.State)));
-        }
-
-        return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
+        bool success = disposition != AdminAuditEvidenceDisposition.Failed;
+        return new AdminAuditEvidenceResolution(disposition, reason, $"admission:{original.AdmissionId}",
+            new AdminAuditCachedOutcome(success, record.OperationId, label, success ? null : original.ReasonCode,
+                RestoredBackupAdmissionProblem.GetSafeOperatorGuidance(original.State),
+                RestoredBackupAdmissionProblem.GetStatusCode(original.State)));
     }
 
     private async Task<AdminAuditEvidenceResolution> ResolveCryptoShreddingAsync(AdminAuditRecord record, CancellationToken ct) {
@@ -359,6 +271,13 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
+        // The manual-snapshot-* keys identify a stream and sequence, so a later attempt can
+        // replace them. Only an exact, request-specific operation ULID can establish this outcome.
+        string? jobId = ExtractSuffixAfterPrefix(record.EvidenceReference, "snapshot-job:");
+        if (jobId != record.OperationId || !MessageIdGrammar.IsValid(jobId, 2)) {
+            return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
+        }
+
         string indexKey = StorageIndexKeys.TenantSnapshotJobs(record.TenantId);
         ScopedStorageIndex<SnapshotJob>? index = await RouteCatalogRemoteExecution.InvokeAsync(
             () => _daprClient.GetStateAsync<ScopedStorageIndex<SnapshotJob>>(_options.StateStoreName, indexKey, ConsistencyMode.Strong, cancellationToken: ct),
@@ -368,9 +287,8 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
             return new AdminAuditEvidenceResolution(AdminAuditEvidenceDisposition.Unknown, AdminAuditReasonCodes.AbandonedUnresolved);
         }
 
-        string? jobId = ExtractSuffixAfterPrefix(record.EvidenceReference, "snapshot-job:");
         SnapshotJob? match = index.Items.FirstOrDefault(item =>
-            !string.IsNullOrWhiteSpace(jobId) && item.OperationId == jobId
+            item.OperationId == jobId
             && item.StartedAtUtc >= record.RequestedAtUtc
             && AdminAuditSanitizer.BuildTargetIdentity("stream", item.Domain, item.AggregateId) == record.TargetIdentity);
         if (match is null) {
@@ -422,7 +340,8 @@ internal sealed class DaprAdminAuditEvidenceResolver : IAdminAuditEvidenceResolv
                 AdminAuditReasonCodes.ReconciledSucceeded,
                 record.EvidenceReference,
                 new AdminAuditCachedOutcome(true, record.OperationId, "succeeded", null, "Tenant command completed.", StatusCodes.Status200OK)),
-            CommandStatus.Rejected or CommandStatus.PublishFailed or CommandStatus.TimedOut => new AdminAuditEvidenceResolution(
+            CommandStatus.Rejected or CommandStatus.PublishFailed or CommandStatus.TimedOut
+                when status.Status != CommandStatus.PublishFailed || status.Retryable is false => new AdminAuditEvidenceResolution(
                 AdminAuditEvidenceDisposition.Failed,
                 AdminAuditReasonCodes.ReconciledFailed,
                 record.EvidenceReference,

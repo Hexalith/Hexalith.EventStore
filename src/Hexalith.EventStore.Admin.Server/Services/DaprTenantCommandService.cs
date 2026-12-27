@@ -206,19 +206,21 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
         TPayload payload,
         CancellationToken ct) {
         string? operationId = null;
+        var admission = (_authContext as HttpContextAdminAuthContext)?.AdmittedCommand;
         bool dispatched = false;
         try {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(_options.ServiceInvocationTimeoutSeconds));
 
-            string correlationId = (_authContext as HttpContextAdminAuthContext)?.AdmittedCommandId
-                ?? UniqueIdHelper.GenerateSortableUniqueStringId();
-            operationId = correlationId;
+            // The status key follows the message ID. The event trace follows the original request.
+            operationId = admission?.AuditId ?? UniqueIdHelper.GenerateSortableUniqueStringId();
+            string correlationId = admission?.CorrelationId ?? operationId;
             JsonElement payloadElement = JsonSerializer.SerializeToElement(payload);
 
             object commandBody = new {
-                messageId = correlationId,
-                tenant = payload is CreateTenant ? TenantPlatformScopes.Tenants : TenantIdentity.DefaultTenantId,
+                messageId = operationId,
+                // The gateway resolves the declared human permission before mapping to the reserved storage tenant.
+                tenant = TenantPlatformScopes.Tenants,
                 domain = TenantIdentity.Domain,
                 aggregateId,
                 commandType,
@@ -246,7 +248,7 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
             using HttpResponseMessage httpResponse = await httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false);
 
             if (httpResponse.StatusCode == HttpStatusCode.Accepted) {
-                return new AdminOperationResult(true, correlationId, null, null);
+                return new AdminOperationResult(true, operationId, null, null);
             }
 
             string errorBody = await httpResponse.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
@@ -260,7 +262,7 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
                     errorBody);
                 return new AdminOperationResult(
                     false,
-                    correlationId,
+                    operationId,
                     $"Unexpected response status {(int)httpResponse.StatusCode} from EventStore command endpoint.",
                     "UNEXPECTED_STATUS");
             }
@@ -304,7 +306,7 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
 
             return new AdminOperationResult(
                 false,
-                correlationId,
+                operationId,
                 userMessage ?? $"Command rejected ({(int)httpResponse.StatusCode}). See server logs with correlation ID {correlationId}.",
                 errorCode);
         }
@@ -317,7 +319,7 @@ public sealed class DaprTenantCommandService : ITenantCommandService {
                 $"{commandType} request timed out. The operation may still be processing. Operation ID: {id}.",
                 "timeout");
         }
-        catch (OperationCanceledException) when (dispatched && _authContext is HttpContextAdminAuthContext { AdmittedCommandId: not null }) {
+        catch (OperationCanceledException) when (dispatched && admission is not null) {
             return new AdminOperationResult(false, operationId!, "Command acknowledgement lost.", "timeout") { State = "indeterminate" };
         }
         catch (OperationCanceledException) {

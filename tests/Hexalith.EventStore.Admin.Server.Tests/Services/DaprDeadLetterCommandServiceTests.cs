@@ -3,7 +3,9 @@ using System.Text.Json;
 
 using Dapr.Client;
 
+using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Abstractions.Models.Common;
+using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Configuration;
 using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Admin.Server.Tests.Helpers;
@@ -282,6 +284,21 @@ public class DaprDeadLetterCommandServiceTests {
         result.Success.ShouldBeFalse();
         result.ErrorCode.ShouldBe("Unavailable");
         result.Message.ShouldNotBeNull().ShouldNotContain("private sidecar diagnostic");
+    }
+
+    /// <summary>A committed action can lose its acknowledgement at the receiver.</summary>
+    [Fact]
+    public async Task PostDispatch503KeepsServiceErrorAndLeavesAuditOpenAsync() {
+        var (service, handler) = CreateService();
+        handler.SetupErrorResponse(HttpStatusCode.ServiceUnavailable);
+        var result = await service.RetryDeadLettersAsync("tenant-a", ["message-a"], "action-10", TestContext.Current.CancellationToken);
+        handler.RequestCount.ShouldBe(1);
+        result.ErrorCode.ShouldBe("Unavailable");
+        result.State.ShouldBe("indeterminate");
+        var outcome = AdminMutationAuditInvocation.ClassifyOperationResult("action-10", result,
+            new Microsoft.AspNetCore.Mvc.StatusCodeResult(503), false, "dead-letter-action:action-10");
+        outcome.TargetState.ShouldBe(AdminAuditState.Indeterminate);
+        outcome.CachedOutcome.HttpStatusCode.ShouldBe(202);
     }
 
     // === Error code extraction ===

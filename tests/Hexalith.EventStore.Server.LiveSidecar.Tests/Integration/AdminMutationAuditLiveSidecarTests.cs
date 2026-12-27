@@ -8,6 +8,7 @@ using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Admin.Abstractions.Audit;
 using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Contracts.Problems;
 using Hexalith.EventStore.Contracts.Security;
 using Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 using Hexalith.EventStore.Server.Tests.TestUtilities;
@@ -60,6 +61,7 @@ public sealed class AdminMutationAuditLiveSidecarTests
             (hostA.Dispatches + hostB.Dispatches).ShouldBe(1);
             (pending, pendingTag) = await b.GetStateAndETagAsync<AdminAuditRecord>(Store, AdminAuditKeys.Record(auditId), cancellationToken: ct);
             pending.State.ShouldBe(AdminAuditState.Pending);
+            receipt.Item1.GetProperty("correlationId").GetString().ShouldBe(pending.CorrelationId);
             pending.OperationId.ShouldBe(operation);
             pending.EvidenceReference.ShouldBe($"command:system:{messageId}");
             pending.History[0].EvidenceReference.ShouldBe($"command:system:{messageId}");
@@ -135,6 +137,7 @@ public sealed class AdminMutationAuditLiveSidecarTests
         response.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
         string auditId = response.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
         var audit = await state.GetStateAsync<AdminAuditRecord>(Store, AdminAuditKeys.Record(auditId), cancellationToken: ct);
+        audit.Action.ShouldBe(AdminMutationAuditCatalog.BackupsAdmissionSubmit);
         audit.State.ShouldBe(AdminAuditState.Failed);
         audit.ActorSubject.ShouldBe("alice");
         audit.EvidenceReference.ShouldBe($"admission:{id}");
@@ -159,10 +162,64 @@ public sealed class AdminMutationAuditLiveSidecarTests
         unchanged.ShouldBe(result);
 
         // A later operator decision cannot turn the original failed submission into a success.
-        await state.SaveStateAsync(Store, key, result with { State = RestoredBackupAdmissionState.Accepted }, cancellationToken: ct);
+        string decisionId = UniqueIdHelper.GenerateSortableUniqueStringId();
+        using var operatorClient = CreateClient(host, identity, decisionId);
+        using var accepted = await operatorClient.PostAsync($"{path}/{Tenant}/{id}/decision?decision=Accepted", null, ct);
+        accepted.StatusCode.ShouldBe(HttpStatusCode.OK, await accepted.Content.ReadAsStringAsync(ct));
+        string decisionAuditId = accepted.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
+        var decisionAudit = await state.GetStateAsync<AdminAuditRecord>(Store, AdminAuditKeys.Record(decisionAuditId), cancellationToken: ct);
+        decisionAudit.Action.ShouldBe(AdminMutationAuditCatalog.BackupsAdmissionDecision);
+        decisionAudit.State.ShouldBe(AdminAuditState.Succeeded);
+        decisionAudit.OperationId.ShouldBe(decisionId);
+        decisionAudit.ActorSubject.ShouldBe("alice");
+        decisionAudit.EvidenceReference.ShouldBe($"admission:{id}");
+        decisionAudit.History.Select(step => step.ToState).ShouldBe([AdminAuditState.Accepted, AdminAuditState.Succeeded]);
+        var (updated, decisionTag) = await state.GetStateAndETagAsync<RestoredBackupAdmissionResult>(Store, key, cancellationToken: ct);
+        decisionTag.ShouldNotBe(tag);
+        updated.State.ShouldBe(RestoredBackupAdmissionState.Accepted);
+        updated.DecisionActorId.ShouldBe(decisionAudit.ActorSubject);
+        updated.AuditId.ShouldBe(decisionAudit.AuditId);
+        updated.CorrelationId.ShouldBe(decisionAudit.CorrelationId);
+        updated.CorrelationId.ShouldNotBe(result.CorrelationId);
+        var transition = await state.GetStateAsync<CryptoShreddingAuditEvent>(Store, $"admin:crypto-shredding-audit:{updated.AuditId}", cancellationToken: ct);
+        transition.AdmissionId.ShouldBe(id);
+        transition.AdmissionFromState.ShouldBe(result.State);
+        transition.AdmissionToState.ShouldBe(updated.State);
+        transition.DecisionActorId.ShouldBe(decisionAudit.ActorSubject);
+        transition.CorrelationId.ShouldBe(decisionAudit.CorrelationId);
         using var afterDecision = await client.PostAsJsonAsync(path, request, ct);
         afterDecision.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
         afterDecision.Headers.GetValues(AdminAuditHeaders.AuditId).Single().ShouldBe(auditId);
+        var original = await afterDecision.Content.ReadFromJsonAsync<JsonElement>(ct);
+        original.GetProperty(RestoredBackupAdmissionProblem.ExtensionAdmissionState).GetString().ShouldBe("DeferredValidation");
+        original.GetProperty(RestoredBackupAdmissionProblem.ExtensionCorrelationId).GetString().ShouldBe(audit.CorrelationId);
+
+        // These distinct decisions return the same HTTP status. Replay must preserve the first result.
+        string secondId = UniqueIdHelper.GenerateSortableUniqueStringId();
+        using var submit = CreateClient(host, identity, secondId);
+        using var submitted = await submit.PostAsJsonAsync(path, request with { AdmissionId = secondId }, ct);
+        submitted.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        string decisions = $"{path}/{Tenant}/{secondId}/decision?decision=";
+        using var quarantine = CreateClient(host, identity, UniqueIdHelper.GenerateSortableUniqueStringId());
+        using var quarantined = await quarantine.PostAsync(decisions + "Quarantined", null, ct);
+        quarantined.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        string firstDecision = quarantined.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
+        var firstAudit = await state.GetStateAsync<AdminAuditRecord>(Store, AdminAuditKeys.Record(firstDecision), cancellationToken: ct);
+        firstAudit.State.ShouldBe(AdminAuditState.Succeeded);
+        using var require = CreateClient(host, identity, UniqueIdHelper.GenerateSortableUniqueStringId());
+        using var required = await require.PostAsync(decisions + "OperatorDecisionRequired", null, ct);
+        required.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        string secondKey = $"admin:restore-admissions:{Tenant}:{secondId}";
+        var (latest, latestTag) = await state.GetStateAndETagAsync<RestoredBackupAdmissionResult>(Store, secondKey, cancellationToken: ct);
+        latest.State.ShouldBe(RestoredBackupAdmissionState.OperatorDecisionRequired);
+        using var replay = await quarantine.PostAsync(decisions + "Quarantined", null, ct);
+        replay.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        replay.Headers.GetValues(AdminAuditHeaders.AuditId).Single().ShouldBe(firstDecision);
+        var replayed = await replay.Content.ReadFromJsonAsync<JsonElement>(ct);
+        replayed.GetProperty(RestoredBackupAdmissionProblem.ExtensionAdmissionState).GetString().ShouldBe("Quarantined");
+        replayed.GetProperty(RestoredBackupAdmissionProblem.ExtensionCorrelationId).GetString().ShouldBe(firstAudit.CorrelationId);
+        replayed.GetProperty(RestoredBackupAdmissionProblem.ExtensionAuditId).GetString().ShouldBe(firstDecision);
+        (await state.GetStateAndETagAsync<RestoredBackupAdmissionResult>(Store, secondKey, cancellationToken: ct)).Item2.ShouldBe(latestTag);
     }
 
     /// <summary>Loss of the response after dispatch leaves recoverable command evidence.</summary>
@@ -183,6 +240,7 @@ public sealed class AdminMutationAuditLiveSidecarTests
         record.State.ShouldBe(AdminAuditState.Indeterminate);
         var receipt = await state.GetStateAsync<JsonElement>(Store, "provisioning-receipt", cancellationToken: ct);
         string commandId = receipt.GetProperty("messageId").GetString().ShouldNotBeNull();
+        receipt.GetProperty("correlationId").GetString().ShouldBe(record.CorrelationId);
         record.History[0].EvidenceReference.ShouldBe($"command:system:{commandId}");
         await state.SaveStateAsync(Store, $"system:{commandId}:status",
             new CommandStatusRecord(CommandStatus.Completed, DateTimeOffset.UtcNow, Tenant, 1, null, null, null), cancellationToken: ct);
@@ -214,6 +272,7 @@ public sealed class AdminMutationAuditLiveSidecarTests
         response.StatusCode.ShouldBe(HttpStatusCode.Accepted);
         string auditId = response.Headers.GetValues(AdminAuditHeaders.AuditId).Single();
         var audit = await state.GetStateAsync<AdminAuditRecord>(Store, AdminAuditKeys.Record(auditId), cancellationToken: ct);
+        audit.Action.ShouldBe(AdminMutationAuditCatalog.BackupsCryptoShreddingSubmit);
         audit.State.ShouldBe(AdminAuditState.Pending);
         audit.ActorSubject.ShouldBe("alice");
         using var conflict = await client.PostAsJsonAsync(path, request with { RequestedAction = CryptoShreddingWorkflowState.Invalidated }, ct);

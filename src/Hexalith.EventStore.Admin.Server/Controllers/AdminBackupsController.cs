@@ -9,6 +9,7 @@ using Hexalith.EventStore.Admin.Abstractions.Services;
 using Hexalith.EventStore.Admin.Server.Audit;
 using Hexalith.EventStore.Admin.Server.Authorization;
 using Hexalith.EventStore.Admin.Server.Configuration;
+using Hexalith.EventStore.Admin.Server.Services;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Problems;
 using Hexalith.EventStore.Contracts.Routing;
@@ -330,13 +331,13 @@ public class AdminBackupsController(
                 auditContext,
                 async (operationId, intent, token) => {
                     if (intent is not null) {
-                        request = request with { OperatorActorId = intent.ActorSubject, CorrelationId = intent.CorrelationId };
+                        request = request with { TenantId = intent.TenantId!, OperatorActorId = intent.ActorSubject, CorrelationId = intent.CorrelationId };
                     }
 
                     try {
-                        RestoredBackupAdmissionResult result = await backupCommandService
-                            .AdmitRestoredBackupAsync(request, token)
-                            .ConfigureAwait(false);
+                        RestoredBackupAdmissionResult result = backupCommandService is DaprBackupCommandService dapr
+                            ? await dapr.AdmitRestoredBackupAsync(request, intent, token).ConfigureAwait(false)
+                            : await backupCommandService.AdmitRestoredBackupAsync(request, token).ConfigureAwait(false);
                         IActionResult mapped = MapAdmissionResult(result);
                         int statusCode = RestoredBackupAdmissionProblem.GetStatusCode(result.State);
                         AdminAuditState targetState = result.State switch {
@@ -372,14 +373,7 @@ public class AdminBackupsController(
                             badRequest);
                     }
                 },
-                mapConvergedResultAsync: async (record, token) => {
-                    RestoredBackupAdmissionResult? persisted = await backupQueryService
-                        .GetRestoreAdmissionAsync(request.TenantId, request.AdmissionId, token)
-                        .ConfigureAwait(false);
-                    return persisted is not null && record.CachedOutcome?.HttpStatusCode == RestoredBackupAdmissionProblem.GetStatusCode(persisted.State)
-                        ? AdminAuditHttpResultFactory.EnrichResult(HttpContext, record, MapAdmissionResult(persisted with { IdempotentReplay = true }))
-                        : AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
-                },
+                mapConvergedResultAsync: (record, token) => ReplayAdmissionAsync(record, request, token),
                 ct: ct).ConfigureAwait(false);
         }
         catch (ArgumentException ex) {
@@ -448,11 +442,13 @@ public class AdminBackupsController(
             return await AdminMutationAuditInvocation.ExecuteAsync(
                 HttpContext,
                 auditContext,
-                async (operationId, token) => {
+                async (operationId, intent, token) => {
                     try {
-                        RestoredBackupAdmissionResult result = await backupCommandService
-                            .SubmitRestoreAdmissionDecisionAsync(tenantId, admissionId, decision, operatorActorId, token)
-                            .ConfigureAwait(false);
+                        RestoredBackupAdmissionResult result = backupCommandService is DaprBackupCommandService dapr
+                            ? await dapr.SubmitRestoreAdmissionDecisionAsync(intent?.TenantId ?? tenantId, admissionId, decision,
+                                operatorActorId, intent, token).ConfigureAwait(false)
+                            : await backupCommandService.SubmitRestoreAdmissionDecisionAsync(tenantId, admissionId, decision,
+                                intent?.ActorSubject ?? operatorActorId, token).ConfigureAwait(false);
                         IActionResult mapped = MapAdmissionResult(result);
                         int statusCode = RestoredBackupAdmissionProblem.GetStatusCode(result.State);
                         AdminAuditState targetState = result.State switch {
@@ -501,21 +497,7 @@ public class AdminBackupsController(
                             conflict);
                     }
                 },
-                mapConvergedResultAsync: async (record, token) => {
-                    if (record.State is AdminAuditState.Succeeded or AdminAuditState.Pending) {
-                        RestoredBackupAdmissionResult? persisted = await backupQueryService
-                            .GetRestoreAdmissionAsync(tenantId, admissionId, token)
-                            .ConfigureAwait(false);
-                        if (persisted is not null && record.CachedOutcome?.HttpStatusCode == RestoredBackupAdmissionProblem.GetStatusCode(persisted.State)) {
-                            return AdminAuditHttpResultFactory.EnrichResult(
-                                HttpContext,
-                                record,
-                                MapAdmissionResult(persisted with { IdempotentReplay = true }));
-                        }
-                    }
-
-                    return AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
-                },
+                mapConvergedResultAsync: (record, token) => ReplayAdmissionAsync(record, null, token),
                 ct: ct).ConfigureAwait(false);
         }
         catch (ArgumentException ex) {
@@ -712,6 +694,33 @@ public class AdminBackupsController(
         catch (Exception ex) when (ex is not OperationCanceledException) {
             return UnexpectedError(nameof(GetCryptoShreddingWorkflow), ex);
         }
+    }
+
+    private async Task<IActionResult> ReplayAdmissionAsync(
+        AdminAuditRecord record, RestoredBackupAdmissionRequest? submission, CancellationToken ct) {
+        RestoredBackupAdmissionResult? original = null;
+        if (record.CachedOutcome is not null && record.State is AdminAuditState.Succeeded or AdminAuditState.Pending or AdminAuditState.Failed) {
+            if (backupCommandService is DaprBackupCommandService dapr) {
+                original = await dapr.ReadAdmissionReceiptAsync(record, ct).ConfigureAwait(false);
+            }
+            else if (submission is not null && record.State == AdminAuditState.Succeeded) {
+                // Older providers have no receipt API. Only reconstruct an already-proven terminal
+                // acceptance with the original scope, actor and correlation. Never infer a decision.
+                var accepted = await backupQueryService.GetRestoreAdmissionAsync(record.TenantId!, submission.AdmissionId, ct).ConfigureAwait(false);
+                if (accepted is { State: RestoredBackupAdmissionState.Accepted }
+                    && accepted.TenantId == record.TenantId && accepted.AdmissionId == record.OperationId
+                    && accepted.CorrelationId == record.CorrelationId && accepted.DecisionActorId == record.ActorSubject
+                    && accepted.BackupManifestId == submission.BackupManifestId && accepted.Domain == submission.Domain
+                    && accepted.AggregateId == submission.AggregateId && accepted.FromSequence == submission.FromSequence
+                    && accepted.ToSequence == submission.ToSequence) {
+                    original = accepted;
+                }
+            }
+        }
+
+        return original is not null && record.CachedOutcome?.HttpStatusCode == RestoredBackupAdmissionProblem.GetStatusCode(original.State)
+            ? AdminAuditHttpResultFactory.EnrichResult(HttpContext, record, MapAdmissionResult(original with { IdempotentReplay = true }))
+            : AdminAuditHttpResultFactory.CreateConvergedResult(HttpContext, record);
     }
 
     private IActionResult MapAdmissionResult(RestoredBackupAdmissionResult result) {

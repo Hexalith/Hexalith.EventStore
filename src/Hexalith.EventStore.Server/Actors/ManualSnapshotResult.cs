@@ -1,3 +1,5 @@
+using System.Runtime.Serialization;
+
 namespace Hexalith.EventStore.Server.Actors;
 
 /// <summary>
@@ -14,29 +16,10 @@ namespace Hexalith.EventStore.Server.Actors;
 /// <param name="SnapshotKey">The state-store snapshot key, when known.</param>
 /// <param name="ReasonCode">Safe stable reason code on non-success outcomes; null otherwise.</param>
 /// <param name="Message">Safe operator-facing message on non-success outcomes; null otherwise.</param>
+[DataContract]
 public sealed record ManualSnapshotResult(
-    ManualSnapshotOutcome Outcome,
-    long SequenceNumber,
-    string? SnapshotKey,
-    string? ReasonCode,
-    string? Message);
-
-/// <summary>
-/// Distinguishable outcomes from <see cref="IAggregateActor.CreateManualSnapshotAsync"/>.
-/// </summary>
-public enum ManualSnapshotOutcome {
-    /// <summary>A fresh snapshot was staged and committed at the current stream sequence.</summary>
-    Created,
-
-    /// <summary>A snapshot already exists at the current stream sequence; no rewrite occurred.</summary>
-    AlreadyCurrent,
-
-    /// <summary>The aggregate stream does not exist.</summary>
-    NotFound,
-
-    /// <summary>An existing snapshot or rehydrated event tail could not be safely read (fail-closed).</summary>
-    UnreadableProtected,
-
-    /// <summary>An infrastructure failure occurred (state-store unavailable, etc.).</summary>
-    InfrastructureFailure,
-}
+    [property: DataMember] ManualSnapshotOutcome Outcome,
+    [property: DataMember] long SequenceNumber,
+    [property: DataMember] string? SnapshotKey,
+    [property: DataMember] string? ReasonCode,
+    [property: DataMember] string? Message);

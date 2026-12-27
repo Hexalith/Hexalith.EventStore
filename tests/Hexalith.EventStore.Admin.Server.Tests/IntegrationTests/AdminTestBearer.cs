@@ -28,10 +28,10 @@ internal static class AdminTestBearer
         options.IncludeErrorDetails = false;
     }
 
-    internal static AuthenticationHeaderValue Header(IEnumerable<Claim> claims)
+    internal static AuthenticationHeaderValue Header(IEnumerable<Claim> claims, string subject = "admin-test-user")
     {
         var token = new JwtSecurityToken(
-            Options.Issuer, Options.Audience, claims.Prepend(new Claim("sub", "admin-test-user")),
+            Options.Issuer, Options.Audience, claims.Prepend(new Claim("sub", subject)),
             DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(5),
             new SigningCredentials(new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(Options.SigningKey!)),
                 SecurityAlgorithms.HmacSha256));

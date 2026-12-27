@@ -138,6 +138,13 @@ public sealed partial class ProjectionRebuildCheckpointStore(
                         cancellationToken: cancellationToken), cancellationToken)
                     .ConfigureAwait(false);
 
+                // Only an explicit operator resume may advance a paused checkpoint. Re-check the
+                // exact row on every ETag retry so a competing cancel, reset or new pause wins.
+                if (scope.ResumeFrom is { } paused && (paused.Status != ProjectionRebuildStatus.Paused
+                    || status != ProjectionRebuildStatus.Running || paused != existing)) {
+                    return ProjectionRebuildCheckpointSaveResult.Failure(StreamReplayReasonCodes.CheckpointConflict);
+                }
+
                 if (existing is not null) {
                     ValidateCheckpointScope(scope, existing);
                     // P-DEC6-5P (pass-5): per-aggregate progress writes bypass IsDifferentOperation
@@ -191,11 +198,8 @@ public sealed partial class ProjectionRebuildCheckpointStore(
                         return ProjectionRebuildCheckpointSaveResult.Failure(StreamReplayReasonCodes.CheckpointConflict);
                     }
 
-                    // C4 + H7: SaveAsync must NOT regress lifecycle into Running from a terminal
-                    // or operator-protected status. Only ResetAsync routes are permitted to flip
-                    // these. Returning a typed failure lets the orchestrator stop cleanly without
-                    // overwriting the operator's intent.
-                    if (IsLifecycleProtected(existing.Status) && IsNonTerminalAdvancement(status)) {
+                    // Routine orchestrator progress must never override the operator's pause or cancellation.
+                    if (scope.ResumeFrom is null && IsLifecycleProtected(existing.Status) && IsNonTerminalAdvancement(status)) {
                         string protectReason = existing.Status switch {
                             ProjectionRebuildStatus.Paused or ProjectionRebuildStatus.Pausing => StreamReplayReasonCodes.RebuildPaused,
                             ProjectionRebuildStatus.Canceled or ProjectionRebuildStatus.Canceling => StreamReplayReasonCodes.RebuildCanceled,
