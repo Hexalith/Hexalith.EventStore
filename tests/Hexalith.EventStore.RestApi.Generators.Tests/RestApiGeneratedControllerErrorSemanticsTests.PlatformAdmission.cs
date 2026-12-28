@@ -95,14 +95,20 @@ public sealed partial class RestApiGeneratedControllerErrorSemanticsTests
     /// <param name="scope">The submitted platform namespace.</param>
     /// <param name="permission">The caller's permission, if any.</param>
     /// <param name="expected">The HTTP status returned by the generated host.</param>
+    /// <param name="scenario">The catalog failure to simulate, if any.</param>
     [Theory]
     [InlineData("platform:reports", "reports:archive", HttpStatusCode.Accepted)]
     [InlineData("platform:reports", null, HttpStatusCode.Forbidden)]
+    [InlineData("platform:reports", "reports:Archive", HttpStatusCode.Forbidden)]
     [InlineData("platform:tenants", "reports:archive", HttpStatusCode.Forbidden)]
-    public async Task GeneratedPlatformCommandRequiresScopeAndPermissionAsync(string scope, string? permission, HttpStatusCode expected)
+    [InlineData("platform:bad--scope", "reports:archive", HttpStatusCode.BadRequest)]
+    [InlineData("platform:reports", null, HttpStatusCode.ServiceUnavailable, "catalog-unavailable")]
+    [InlineData("platform:reports", "reports:archive", HttpStatusCode.ServiceUnavailable, "catalog-drift")]
+    public async Task GeneratedPlatformCommandRequiresScopeAndPermissionAsync(
+        string scope, string? permission, HttpStatusCode expected, string? scenario = null)
     {
         var gateway = new FakeEventStoreGatewayClient();
-        await using var app = await StartPlatformHostAsync(gateway, "command");
+        await using var app = await StartPlatformHostAsync(gateway, "command", scenario);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
             CatalogFixtureAuthenticationHandler.Token(surface: "ui", permissions: permission is null ? [] : [permission]));
@@ -110,6 +116,12 @@ public sealed partial class RestApiGeneratedControllerErrorSemanticsTests
         using var response = await client.PostAsJsonAsync("api/reports/one/archive", new { reportId = "one" }, TestContext.Current.CancellationToken);
         gateway.CommandCallCount.ShouldBe(expected == HttpStatusCode.Accepted ? 1 : 0);
         response.StatusCode.ShouldBe(expected);
+        if (expected == HttpStatusCode.Forbidden)
+        {
+            string body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            body.ShouldNotContain("reports:archive");
+            body.ShouldNotContain("platform:reports");
+        }
     }
 
     private static readonly Lazy<Assembly> PlatformAssembly = new(() =>
@@ -127,7 +139,7 @@ public sealed partial class RestApiGeneratedControllerErrorSemanticsTests
         RouteContractDeclaration route = CompiledRouteCatalogDeclarations.Read([assembly]).Single(d => d.Kind == kind);
         if (scenario == "catalog-drift")
         {
-            route = route with { PlatformAdmission = new("platform:global-administrators", "global-administrators:other") };
+            route = route with { PlatformAdmission = new(route.PlatformAdmission!.Namespace, route.Domain + ":other") };
         }
 
         var operation = RouteOperationSchema.Create(route, assembly.GetType(route.Execution!.HandlerType, true)!,
