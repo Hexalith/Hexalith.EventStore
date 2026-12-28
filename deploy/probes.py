@@ -93,7 +93,10 @@ def kubernetes(documents, check):
         if name in RECEIVERS:
             settings.update(HEALTH)
         expected = {"dapr.io/" + key: value for key, value in settings.items()}
-        require(all(key in expected for key in annotations if key.startswith("dapr.io/") and "app-health" in key))
+        for key in annotations:
+            namespace, _, annotation = key.partition("/")
+            if namespace == "dapr.io" and "app-health" in annotation:
+                require(key in expected)
         assign(annotations, expected, check)
         assign(container, PROBES, check)
     require(seen == PROJECTS)

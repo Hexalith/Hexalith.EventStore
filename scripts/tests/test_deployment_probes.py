@@ -75,6 +75,19 @@ class DeploymentProbes(unittest.TestCase):
                 for key, value in sample[name + "_probes"].items():
                     self.assertEqual(container[key], value)
 
+    def test_only_dapr_owns_its_app_health_annotations(self):
+        apps = workloads()
+        annotations = {"monitoring.dapr.io/app-health-label": "custom", "dapr.io/config": "acl"}
+        apps[0]["spec"]["template"]["metadata"] = {"annotations": annotations}
+        kubernetes(apps, False)
+        kubernetes(apps, True)
+        self.assertEqual(annotations["monitoring.dapr.io/app-health-label"], "custom")
+        self.assertEqual(annotations["dapr.io/config"], "acl")
+        annotations["dapr.io/app-health-label"] = "custom"
+        for check in (False, True):
+            with self.subTest(check=check), self.assertRaises(ValueError):
+                kubernetes(apps, check)
+
     def test_rejects_stale_incomplete_and_duplicate_workloads(self):
         for mutation in (
             lambda docs: docs.pop(),
