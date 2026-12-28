@@ -418,7 +418,7 @@ public class DevelopmentRouteCatalogBuilderTests(DevelopmentRouteCatalogToolFixt
             {
                 (exit, log) = await RunToolAsync(tool, "development", profile, developmentOutput);
                 exit.ShouldBe(0, log);
-                log.ShouldContain("0c95ab9274b9f59b6e95388ac415c149ea614914135c46546ec90f6d111f4658");
+                log.ShouldContain("6e23b1388282b60cdcabf2aee1a9f4e9da1256a8bd9c44c02f843632ba326a77");
                 log.ShouldContain("Development declarations verified; runtime certification, secret availability and catalog activation are unverified.");
                 File.ReadAllBytes(developmentOutput).ShouldBe(developmentExpected);
             }
