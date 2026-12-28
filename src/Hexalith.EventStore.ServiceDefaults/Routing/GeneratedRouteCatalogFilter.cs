@@ -170,8 +170,9 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
         try
         {
             ActionExecutedContext executed = await next().ConfigureAwait(false);
+            // Generated actions stop on false with a 503 fallback. Only a known caller denial overrides it.
             if (context.HttpContext.Items.ContainsKey(EligibilityRefusedKey))
-                executed.Result = new StatusCodeResult(403);
+                executed.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
             else if (!context.HttpContext.Items.ContainsKey(ValidatedKey) && executed.Exception is null
                 && !IsEarlyFailure(executed.Result))
                 executed.Result = new StatusCodeResult(503);
@@ -301,25 +302,7 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
             var selected = lease.Snapshot.Resolve(metadata.Kind,
                 platformScope || metadata.Kind == "query" && LegacyTenantStorageMap.IsSingleTenantRead(domain, discriminator)
                     ? TenantCanonicalizer.ReservedStorageTenant : tenant, domain, discriminator);
-            if (platformScope)
-            {
-                PlatformAdmissionDeclaration? admission = selected.Declaration.PlatformAdmission;
-                if (admission is null || !string.Equals(admission.Namespace, tenant, StringComparison.Ordinal)
-                    || context.User.Identity?.IsAuthenticated != true
-                    || context.User.FindAll("eventstore:permission").Count(claim =>
-                        string.Equals(claim.Value, admission.RequiredHumanPermission, StringComparison.Ordinal)) != 1
-                    || !TenantCanonicalizer.TryCanonicalizeGrants(
-                        context.User.FindAll("eventstore:tenant").Select(claim => claim.Value), out _))
-                    return false;
-            }
-            else if (selected.Declaration.PlatformAdmission is not null)
-                return false;
-            if (lease.Snapshot.Envelope.SchemaVersion == 3
-                && !Authentication.RouteCatalogSurfacePolicy.Allows(lease.Snapshot.Envelope.Operations!.Single(o => o.RouteId == selected.Declaration.RouteId), context.User))
-            {
-                context.Items[EligibilityRefusedKey] = true;
-                return false;
-            }
+            // Only a verified declaration can distinguish an authorization refusal from catalog drift.
             RouteContractDeclaration[] compiled = [.. CompiledDeclarations.GetOrAdd(metadata.ContractType.Assembly, static assembly => CompiledRouteCatalogDeclarations.Read([assembly]))
                 .Where(d => d.Kind == metadata.Kind && d.Domain == domain && CommandDiscriminatorCompatibility.Matches(d, discriminator))];
             if (compiled.Length != 1 || RouteCatalogCodec.ComputeDeclarationDigest(compiled[0]) != selected.Target.DeclarationDigest)
@@ -328,6 +311,28 @@ public sealed class GeneratedRouteCatalogFilter(IRouteCatalogAuthority authority
             else if (metadata.Kind != "query" || metadata.ContractType.GetProperty("ProjectionType", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) as string
                 != selected.Declaration.ProjectionType)
                 throw new RouteCatalogUnavailableException("Generated contract differs from the committed query declaration.");
+
+            PlatformAdmissionDeclaration? admission = selected.Declaration.PlatformAdmission;
+            if (platformScope != (admission is not null))
+                return false;
+
+            if (admission is not null
+                && (!string.Equals(admission.Namespace, tenant, StringComparison.Ordinal)
+                    || context.User.Identity?.IsAuthenticated != true
+                    || context.User.FindAll("eventstore:permission").Count(claim =>
+                        string.Equals(claim.Value, admission.RequiredHumanPermission, StringComparison.Ordinal)) != 1
+                    || !TenantCanonicalizer.TryCanonicalizeGrants(
+                        context.User.FindAll("eventstore:tenant").Select(claim => claim.Value), out _)))
+            {
+                context.Items[EligibilityRefusedKey] = true;
+                return false;
+            }
+            if (lease.Snapshot.Envelope.SchemaVersion == 3
+                && !Authentication.RouteCatalogSurfacePolicy.Allows(lease.Snapshot.Envelope.Operations!.Single(o => o.RouteId == selected.Declaration.RouteId), context.User))
+            {
+                context.Items[EligibilityRefusedKey] = true;
+                return false;
+            }
             // The digest-matched compiled declaration is the sole MessageId version source for status selection.
             if (metadata.Kind == "command" && compiled[0].MessageIdVersion is int messageIdVersion)
                 context.Items[RouteCatalogGeneratedAction.MessageIdVersionKey] = messageIdVersion;

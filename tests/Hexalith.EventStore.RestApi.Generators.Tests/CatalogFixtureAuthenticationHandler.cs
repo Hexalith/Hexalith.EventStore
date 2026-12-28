@@ -31,12 +31,27 @@ internal static class CatalogFixtureAuthenticationHandler
         return builder;
     }
 
-    internal static string Token(string audience = "generated") => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+    /// <summary>Signs a human bearer with only the requested surface and permission grants.</summary>
+    internal static string Token(string audience = "generated", string? surface = null, params string[] permissions)
     {
-        Issuer = "catalog-test",
-        Audience = audience,
-        Expires = DateTime.UtcNow.AddMinutes(2),
-        Claims = new Dictionary<string, object> { ["sub"] = "test-user", ["eventstore:tenant"] = "tenant-a" },
-        SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)), SecurityAlgorithms.HmacSha256),
-    });
+        var claims = new Dictionary<string, object> { ["sub"] = "test-user", ["eventstore:tenant"] = "tenant-a" };
+        if (surface is not null)
+        {
+            claims["eventstore:surface"] = surface;
+        }
+
+        if (permissions.Length > 0)
+        {
+            claims["eventstore:permission"] = permissions;
+        }
+
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "catalog-test",
+            Audience = audience,
+            Expires = DateTime.UtcNow.AddMinutes(2),
+            Claims = claims,
+            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(Key)), SecurityAlgorithms.HmacSha256),
+        });
+    }
 }
