@@ -88,6 +88,21 @@ class DeploymentProbes(unittest.TestCase):
             with self.subTest(check=check), self.assertRaises(ValueError):
                 kubernetes(apps, check)
 
+    def test_only_dapr_app_health_annotations_are_checked_against_the_workload(self):
+        apps = workloads()
+        unrelated = {"monitoring.dapr.io/app-health-threshold": "10", "dapr.io/config": "accesscontrol"}
+        apps[0]["spec"]["template"]["metadata"] = {"annotations": unrelated.copy()}
+        kubernetes(apps, False)
+        kubernetes(apps, True)
+        annotations = apps[0]["spec"]["template"]["metadata"]["annotations"]
+        for key, value in unrelated.items():
+            self.assertEqual(annotations[key], value)
+
+        annotations["dapr.io/app-health-unknown"] = "true"
+        for check in (False, True):
+            with self.subTest(check=check), self.assertRaises(ValueError):
+                kubernetes(apps, check)
+
     def test_rejects_stale_incomplete_and_duplicate_workloads(self):
         for mutation in (
             lambda docs: docs.pop(),
