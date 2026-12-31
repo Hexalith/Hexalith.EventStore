@@ -3,6 +3,7 @@ using Dapr.Actors.Client;
 
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Server.Actors;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.ServiceDefaults.Routing;
 
@@ -60,6 +61,7 @@ public sealed class IdempotencyAdmissionCoordinator : IIdempotencyAdmissionCoord
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
+        CurrentBindingGuard.RefuseIfCurrent(command);
         var catalogLease = catalogAuthority is null ? null : await RouteCatalogAuthority.AcquireOrBorrowScopeAsync(catalogAuthority, cancellationToken).ConfigureAwait(false);
         await using var catalogRelease = new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogLeaseReleaser(catalogLease).ConfigureAwait(false);
         if (catalogLease is not null)
@@ -258,6 +260,7 @@ public sealed class IdempotencyAdmissionCoordinator : IIdempotencyAdmissionCoord
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         var catalogLease = await AcquireSessionLeaseAsync(session, cancellationToken).ConfigureAwait(false);
         await using var catalogRelease = new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogLeaseReleaser(catalogLease).ConfigureAwait(false);
         if (catalogLease is not null)
@@ -304,9 +307,10 @@ public sealed class IdempotencyAdmissionCoordinator : IIdempotencyAdmissionCoord
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         var catalogLease = await AcquireSessionLeaseAsync(session, cancellationToken).ConfigureAwait(false);
         await using var catalogRelease = new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogLeaseReleaser(catalogLease).ConfigureAwait(false);
-        ArgumentNullException.ThrowIfNull(command);
         if (catalogLease is not null)
         {
             var selected = catalogLease.Snapshot.Resolve("command", command.Tenant, command.Domain, command.CommandType);
@@ -334,9 +338,10 @@ public sealed class IdempotencyAdmissionCoordinator : IIdempotencyAdmissionCoord
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         var catalogLease = await AcquireSessionLeaseAsync(session, cancellationToken).ConfigureAwait(false);
         await using var catalogRelease = new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogLeaseReleaser(catalogLease).ConfigureAwait(false);
-        ArgumentNullException.ThrowIfNull(command);
         if (catalogLease is not null)
         {
             var selected = catalogLease.Snapshot.Resolve("command", command.Tenant, command.Domain, command.CommandType);
@@ -391,6 +396,7 @@ public sealed class IdempotencyAdmissionCoordinator : IIdempotencyAdmissionCoord
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(result);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         var catalogLease = await AcquireSessionLeaseAsync(session, cancellationToken).ConfigureAwait(false);
         await using var catalogRelease = new Hexalith.EventStore.ServiceDefaults.Routing.RouteCatalogLeaseReleaser(catalogLease).ConfigureAwait(false);
         if (catalogLease is not null)

@@ -202,7 +202,7 @@ public partial class AggregateActor(
         ArgumentNullException.ThrowIfNull(submission);
         ArgumentNullException.ThrowIfNull(context);
         if (CurrentBindingGuard.RequiresConditionalOwner(submission.CommandType, submission.CommandPayload, null))
-            throw new OwnerCommandRefusedException("current_binding_unavailable", submission.MessageId);
+            throw new OwnerCommandRefusedException(CurrentBindingGuard.Refusal, submission.MessageId);
         ITrustedEffectAdmissionPolicy policy = trustedEffectAdmissionPolicy
             ?? throw new InvalidOperationException("Trusted effect admission is unavailable.");
         TrustedEffectAdmission admission = await policy.PrepareAsync(submission, context).ConfigureAwait(false);

@@ -1,6 +1,7 @@
 
 using Hexalith.Commons.UniqueIds;
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 
 namespace Hexalith.EventStore.Server.Commands;
@@ -14,6 +15,7 @@ public static class ArchivedCommandExtensions {
     /// </summary>
     public static ArchivedCommand ToArchivedCommand(this SubmitCommand command) {
         ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         return new ArchivedCommand(
             command.Tenant,
             command.Domain,
@@ -86,5 +88,8 @@ public static class ArchivedCommandExtensions {
             throw new InvalidOperationException(
                 $"Archived command for correlation '{correlationId}' has missing CommandType. The archive may be corrupted.");
         }
+
+        // Check before ToSubmitCommand strips reserved extensions and allocates a new ID.
+        CurrentBindingGuard.RefuseIfCurrent(archived, correlationId);
     }
 }

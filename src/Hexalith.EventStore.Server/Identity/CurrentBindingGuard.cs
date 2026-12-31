@@ -15,7 +15,8 @@ namespace Hexalith.EventStore.Server.Identity;
 /// </summary>
 internal static class CurrentBindingGuard
 {
-    private const string Refusal = "current_binding_unavailable";
+    /// <summary>Stable refusal code shared by the gateway and storage owners.</summary>
+    internal const string Refusal = "current_binding_unavailable";
 
     /// <summary>Recognizes reads requiring authorization through protected release.</summary>
     internal static bool IsCurrentRead(string operation)
@@ -57,6 +58,13 @@ internal static class CurrentBindingGuard
     {
         if (RequiresConditionalOwner(command.CommandType, command.Payload, command.Extensions))
             throw new OwnerCommandRefusedException(Refusal, command.CorrelationId);
+    }
+
+    /// <summary>Never expose a protected archive as an ordinary command or a cache miss.</summary>
+    internal static void RefuseIfCurrent(ArchivedCommand? command, string requestId)
+    {
+        if (command is not null && RequiresConditionalOwner(command.CommandType, command.Payload, command.Extensions))
+            throw new OwnerCommandRefusedException(Refusal, requestId);
     }
 
     /// <summary>Protect actor entry points reached independently of the gateway.</summary>

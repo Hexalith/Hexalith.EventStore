@@ -129,6 +129,7 @@ public class ReplayController(
                     .ConfigureAwait(false);
                 if (directCommand is not null && !ReplayDomainAllowed(directCommand.Domain, requestScope))
                     directCommand = null;
+                CurrentBindingGuard.RefuseIfCurrent(directCommand, requestCorrelationId);
 
                 if (directCommand is not null
                     && string.Equals(directCommand.MessageId, correlationId, StringComparison.Ordinal)) {
@@ -151,6 +152,7 @@ public class ReplayController(
                             .ConfigureAwait(false);
                         if (indexedCommand is not null && !ReplayDomainAllowed(indexedCommand.Domain, requestScope))
                             indexedCommand = null;
+                        CurrentBindingGuard.RefuseIfCurrent(indexedCommand, requestCorrelationId);
                         if (indexedCommand is not null) {
                             matches.Add((tenant, resolution.MessageId, indexedCommand));
                             continue;
@@ -193,9 +195,6 @@ public class ReplayController(
                     $"No command found for correlation ID '{correlationId}'.",
                     requestCorrelationId);
             }
-
-            if (CurrentBindingGuard.RequiresConditionalOwner(archivedCommand.CommandType, archivedCommand.Payload, archivedCommand.Extensions))
-                return Forbid();
 
             // Store tenantId in HttpContext.Items for error handler access
             HttpContext.Items["RequestTenantId"] = foundTenant;
@@ -323,6 +322,9 @@ public class ReplayController(
                     OriginalCorrelationId: archivedCommand.CorrelationId ?? correlationId,
                     MessageId: command.MessageId,
                     OriginalMessageId: archivedCommand.MessageId));
+        }
+        catch (OwnerCommandRefusedException refusal) when (refusal.Code == CurrentBindingGuard.Refusal) {
+            return Forbid();
         }
         catch (OperationCanceledException) {
             throw;

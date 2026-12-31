@@ -4,6 +4,7 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 using Dapr.Client;
 
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Server.Identity;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -30,6 +31,7 @@ public class DaprCommandArchiveStore(
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
         ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
         ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command, messageId);
 
         string key = CommandArchiveConstants.BuildKey(tenantId, messageId);
         CommandStatusOptions opts = options.Value;
@@ -92,6 +94,7 @@ public class DaprCommandArchiveStore(
         ArgumentNullException.ThrowIfNull(command);
         string tenantId = command.Tenant;
         string messageId = command.MessageId ?? throw new InvalidOperationException("Missing execution.");
+        CurrentBindingGuard.RefuseIfCurrent(command, messageId);
         var opts = options.Value;
         string key = CommandArchiveConstants.BuildKey(tenantId, messageId);
         var metadata = new Dictionary<string, string>
@@ -129,6 +132,7 @@ public class DaprCommandArchiveStore(
         if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Payload);
         var command = await daprClient.GetStateAsync<ArchivedCommand>(options.Value.StateStoreName,
             VersionKey(owner), ConsistencyMode.Strong, cancellationToken: cancellationToken).ConfigureAwait(false);
+        CurrentBindingGuard.RefuseIfCurrent(command, owner.MessageId);
         return command is not null && owner == CommandStatusOwnership.Create(command, owner.Tenant, owner.MessageId,
             owner.ExpiresAt, owner.ArchiveId) ? command : null;
     }
@@ -152,8 +156,10 @@ public class DaprCommandArchiveStore(
             if (owner is null)
             {
                 if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Payload);
-                return await daprClient.GetStateAsync<ArchivedCommand>(opts.StateStoreName, key,
+                var legacy = await daprClient.GetStateAsync<ArchivedCommand>(opts.StateStoreName, key,
                     ConsistencyMode.Strong, cancellationToken: cancellationToken).ConfigureAwait(false);
+                CurrentBindingGuard.RefuseIfCurrent(legacy, messageId);
+                return legacy;
             }
             if (owner.Tenant != tenantId || owner.MessageId != messageId)
                 throw new InvalidOperationException("Invalid restricted command archive.");
@@ -163,9 +169,10 @@ public class DaprCommandArchiveStore(
             return command;
         }
 
+        ArchivedCommand? archived;
         try {
             if (RestrictedGatewayCounters.Current is { } counters) Interlocked.Increment(ref counters.Payload);
-            return await daprClient.GetStateAsync<ArchivedCommand>(
+            archived = await daprClient.GetStateAsync<ArchivedCommand>(
                 opts.StateStoreName,
                 key,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -181,5 +188,8 @@ public class DaprCommandArchiveStore(
                 tenantId);
             return null;
         }
+        // A refusal must survive the advisory read error handling above.
+        CurrentBindingGuard.RefuseIfCurrent(archived, messageId);
+        return archived;
     }
 }

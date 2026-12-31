@@ -32,6 +32,18 @@ public class ReplayControllerTests {
     private readonly IRequestDispatcher _mediator = Substitute.For<IRequestDispatcher>();
 
     [Fact]
+    public void ArchiveConversionCannotStripConditionalEvidenceAndCreateAnOrdinaryRetry()
+    {
+        var command = new SubmitCommand("message", "tenant-a", "party", "party-1", "RebindHumanActorBinding",
+            "{}"u8.ToArray(), "trace", "principal", new() { ["identity:current-v1"] = "conditions" });
+        var archive = new ArchivedCommand(command.Tenant, command.Domain, command.AggregateId, command.CommandType,
+            command.Payload, command.Extensions, DateTimeOffset.UtcNow);
+
+        Should.Throw<OwnerCommandRefusedException>(() => command.ToArchivedCommand());
+        Should.Throw<OwnerCommandRefusedException>(() => archive.ToSubmitCommand("new-trace", "tenant-a"));
+    }
+
+    [Fact]
     public async Task CurrentReceiptArchiveRefusedBeforeStatusLookupOrReplay()
     {
         const string id = "archived-receipt";

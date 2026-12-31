@@ -629,6 +629,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                             .ReadCommandAsync(request.Tenant, executionMessageId, cancellationToken)
                             .ConfigureAwait(false);
                         archiveReadStage?.Complete();
+                        CurrentBindingGuard.RefuseIfCurrent(archived, request.CorrelationId);
                         archiveReadSucceeded = true;
                         if (archived is not null
                             && (!string.Equals(archived.MessageId, executionMessageId, StringComparison.Ordinal)
@@ -645,7 +646,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                     catch (CommandIdentityConflictException) {
                         throw;
                     }
-                    catch (Exception ex) {
+                    catch (Exception ex) when (ex is not OwnerCommandRefusedException) {
                         Log.ArchiveWriteFailed(logger, ex, request.CorrelationId, request.Tenant);
                     }
                 }
@@ -721,7 +722,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                 catch (OperationCanceledException) {
                     throw;
                 }
-                catch (Exception ex) {
+                catch (Exception ex) when (ex is not OwnerCommandRefusedException) {
                     Log.ArchiveWriteFailed(logger, ex, request.CorrelationId, request.Tenant);
                 }
             }
@@ -945,6 +946,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
     private async Task<bool> MatchesArchiveAsync(CommandStatusOwnership owner, SubmitCommand execution, CancellationToken token)
     {
         var archived = await archiveStore.ReadOwnedCommandAsync(owner, token).ConfigureAwait(false);
+        CurrentBindingGuard.RefuseIfCurrent(archived, execution.CorrelationId);
         return archived is not null && owner == CommandStatusOwnership.Create(archived, execution.Tenant, execution.MessageId,
                 owner.ExpiresAt, owner.ArchiveId) && archived.Payload.AsSpan().SequenceEqual(execution.Payload)
             && await owner.IsCurrentAsync(archiveStore, token).ConfigureAwait(false);
@@ -983,7 +985,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
                 return (owner, observation.Record);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception)
+        catch (Exception exception) when (exception is not OwnerCommandRefusedException)
         {
             // Advisory failure after confirmed acceptance. Do not retry, expose provider details or use an ordinary key.
         }

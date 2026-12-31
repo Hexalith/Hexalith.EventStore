@@ -58,6 +58,27 @@ public class SubmitCommandHandlerArchiveTests {
     }
 
     [Fact]
+    public async Task ProtectedRecordFromCustomStoreCannotBeOverwrittenAfterOrdinaryDispatch()
+    {
+        var archive = Substitute.For<ICommandArchiveStore>();
+        var command = CreateTestCommand();
+        var token = TestContext.Current.CancellationToken;
+        var prior = command.ToArchivedCommand() with
+        {
+            Domain = "party",
+            CommandType = "RebindHumanActorBinding",
+            Payload = """{"bindingPurpose":"receipt-v1"}"""u8.ToArray(),
+        };
+        archive.ReadCommandAsync(command.Tenant, command.MessageId, token).Returns(prior);
+        var handler = new SubmitCommandHandler(new InMemoryCommandStatusStore(), archive, CreateMockRouter(),
+            NullLogger<SubmitCommandHandler>.Instance);
+
+        var error = await Should.ThrowAsync<OwnerCommandRefusedException>(() => handler.Handle(command, token));
+        error.Code.ShouldBe("current_binding_unavailable");
+        await archive.DidNotReceiveWithAnyArgs().WriteCommandAsync(default!, default!, default!, default);
+    }
+
+    [Fact]
     public async Task Handle_ArchiveWriteFails_StillReturnsResult() {
         // Arrange
         var statusStore = new InMemoryCommandStatusStore();

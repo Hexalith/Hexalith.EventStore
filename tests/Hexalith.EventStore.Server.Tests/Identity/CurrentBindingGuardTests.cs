@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 
+using Dapr.Actors.Client;
 using Dapr.Actors.Runtime;
 using Dapr.Client;
 
@@ -32,6 +33,30 @@ public sealed class CurrentBindingGuardTests
 {
     private const string Operation = "Hexalith.Parties.Contracts.Commands.RebindHumanActorBinding";
     private const string Receipt = """{"bindingPurpose":"receipt-v1"}""";
+
+    [Fact]
+    public async Task DirectIdempotencyCallsRefuseBeforeIntentKeysOrActorAccess()
+    {
+        var actors = Substitute.For<IActorProxyFactory>();
+        var keys = Substitute.For<IIdempotencyDigestKeyProvider>();
+        var adapters = Substitute.For<IIdempotencyIntentAdapterRegistry>();
+        var coordinator = new IdempotencyAdmissionCoordinator(actors, new IdempotencyKeyProtector(keys), adapters);
+        var command = new SubmitCommand("message", "tenant", "party", "party-1", Operation,
+            Encoding.UTF8.GetBytes(Receipt), "correlation", "principal", IdempotencyKey: "key");
+        var session = new IdempotencyAdmissionSession("actor", 1, IdempotencyAdmissionDecision.Execute);
+        var token = TestContext.Current.CancellationToken;
+
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => coordinator.AdmitAsync(command, token));
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => coordinator.BeginAsync(session, command, token));
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => coordinator.ValidateExecutionCapabilityAsync(session, command, token));
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => coordinator.ValidateExecutionAsync(
+            session with { Decision = IdempotencyAdmissionDecision.UnknownProviderOutcome }, command, token));
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => coordinator.CompleteAsync(session, command, new(true), token));
+
+        actors.ReceivedCalls().ShouldBeEmpty();
+        keys.ReceivedCalls().ShouldBeEmpty();
+        adapters.ReceivedCalls().ShouldBeEmpty();
+    }
 
     [Theory]
     [InlineData("EstablishHumanActorBinding", """{"bindingPurpose":"write-v1"}""")]

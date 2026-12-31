@@ -7,6 +7,7 @@ using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Streams;
 using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Server.Commands;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.ServiceDefaults.Authentication;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -157,7 +158,8 @@ public sealed class RestrictedHumanGateway
                 || !_address(owner.Domain, owner.AggregateId, owner.CommandType)) return null;
 
             var accepted = await archive.ReadOwnedCommandAsync(owner, cancellationToken).ConfigureAwait(false);
-            if (accepted is null || payload is not null && !accepted.Payload.AsSpan().SequenceEqual(payload)
+            if (accepted is null || CurrentBindingGuard.RequiresConditionalOwner(accepted.CommandType, accepted.Payload, accepted.Extensions)
+                || payload is not null && !accepted.Payload.AsSpan().SequenceEqual(payload)
                 || owner != CommandStatusOwnership.Create(accepted, tenant, messageId, owner.ExpiresAt, owner.ArchiveId))
                 return null;
 

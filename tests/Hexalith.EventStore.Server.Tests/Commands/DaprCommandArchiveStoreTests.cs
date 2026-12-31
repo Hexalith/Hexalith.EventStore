@@ -21,6 +21,51 @@ public class DaprCommandArchiveStoreTests {
 
     private DaprCommandArchiveStore CreateStore() => new(_daprClient, _options, NullLogger<DaprCommandArchiveStore>.Instance);
 
+    private static ArchivedCommand CurrentCommand() => new("tenant-a", "party", "party-1", "RebindHumanActorBinding",
+        """{"bindingPurpose":"receipt-v1"}"""u8.ToArray(), null, DateTimeOffset.UtcNow, "message", "trace");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefusesCurrentWritesBeforeAnyArchiveOrOwnershipChange(bool restricted)
+    {
+        _options.Value.RestrictedArchives = restricted;
+        var store = CreateStore();
+        var command = CurrentCommand();
+        var token = TestContext.Current.CancellationToken;
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => store.WriteCommandAsync("tenant-a", "message", command, token));
+        var enrolled = command with { StatusEnrollment = Guid.NewGuid() };
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => store.WriteOwnedCommandAsync(enrolled, Guid.NewGuid(), token));
+        _daprClient.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExistingProtectedArchiveIsNeitherReturnedNorTreatedAsMissing(bool restricted)
+    {
+        _options.Value.RestrictedArchives = restricted;
+        var token = TestContext.Current.CancellationToken;
+        _daprClient.GetStateAsync<ArchivedCommand>("statestore", "tenant-a:message:command",
+            Arg.Any<ConsistencyMode?>(), cancellationToken: token).Returns(CurrentCommand());
+        var error = await Should.ThrowAsync<OwnerCommandRefusedException>(
+            () => CreateStore().ReadCommandAsync("tenant-a", "message", token));
+        error.Code.ShouldBe("current_binding_unavailable");
+    }
+
+    [Fact]
+    public async Task MatchingStatusOwnershipCannotReleaseAnExistingCurrentArchive()
+    {
+        _options.Value.RestrictedArchives = true;
+        var token = TestContext.Current.CancellationToken;
+        var command = CurrentCommand() with { StatusEnrollment = Guid.NewGuid() };
+        var owner = CommandStatusOwnership.Create(command, "tenant-a", "message", DateTimeOffset.UtcNow.AddMinutes(1),
+            Guid.NewGuid()).ShouldNotBeNull();
+        _daprClient.GetStateAsync<ArchivedCommand>("statestore", DaprCommandArchiveStore.VersionKey(owner),
+            ConsistencyMode.Strong, cancellationToken: token).Returns(command);
+        await Should.ThrowAsync<OwnerCommandRefusedException>(() => CreateStore().ReadOwnedCommandAsync(owner, token));
+    }
+
     private static ArchivedCommand CreateTestCommand() => new(
         Tenant: "tenant-a",
         Domain: "orders",

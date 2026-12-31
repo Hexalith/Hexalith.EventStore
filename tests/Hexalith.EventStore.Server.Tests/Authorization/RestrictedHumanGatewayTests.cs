@@ -182,6 +182,25 @@ public sealed class RestrictedHumanGatewayTests
     }
 
     [Fact]
+    public async Task MatchingEnrollmentAndPermissivePolicyCannotAuthorizeCurrentReceiptPolling()
+    {
+        var policy = new RestrictedHumanGateway(Guid.NewGuid(), "tenant", "operator",
+            (_, _) => Task.FromResult(true), (_, _, _, _, _) => true, (_, _, _) => true, []);
+        var archive = Substitute.For<ICommandArchiveStore>();
+        var token = TestContext.Current.CancellationToken;
+        var command = new ArchivedCommand("tenant", "party", "party-1", "RevokeHumanActorBinding",
+            """{"bindingPurpose":"receipt-v1"}"""u8.ToArray(), null, DateTimeOffset.UtcNow, "id", "trace")
+            { StatusEnrollment = policy.Enrollment };
+        var owner = CommandStatusOwnership.Create(command, "tenant", "id", DateTimeOffset.UtcNow.AddMinutes(1),
+            Guid.NewGuid()).ShouldNotBeNull();
+        archive.ReadStatusOwnershipAsync("tenant", "id", token).Returns(owner);
+        archive.ReadOwnedCommandAsync(owner, token).Returns(command);
+
+        (await policy.CorrespondingAsync(archive, "tenant", "id", token)).ShouldBeNull();
+        await archive.Received(1).ReadOwnedCommandAsync(owner, token);
+    }
+
+    [Fact]
     public async Task PollRequiresMatchingArchiveBeforeReadingStatus()
     {
         var policy = Policy();
