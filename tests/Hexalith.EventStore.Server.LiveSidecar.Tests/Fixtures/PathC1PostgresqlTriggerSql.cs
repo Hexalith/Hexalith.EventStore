@@ -318,6 +318,108 @@ internal static class PathC1PostgresqlTriggerSql
             BEFORE INSERT OR UPDATE OR DELETE ON public.state
             FOR EACH ROW
             EXECUTE FUNCTION public.path_c1_enforce_actor_state();
+
+        -- Only effective row changes count. A BEFORE INSERT can become an UPDATE in a
+        -- Dapr upsert. The metadata row serializes competing advances, including first use.
+        CREATE TABLE IF NOT EXISTS public.path_c1_append_batch (
+            transaction_id bigint NOT NULL,
+            stream_key text NOT NULL,
+            metadata_count integer NOT NULL,
+            prior_head bigint,
+            next_head bigint,
+            event_count bigint NOT NULL,
+            first_sequence bigint,
+            last_sequence bigint,
+            PRIMARY KEY (transaction_id, stream_key)
+        );
+
+        CREATE OR REPLACE FUNCTION public.path_c1_record_append()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            actor_id text := split_part(NEW.key, '||', 3);
+            stream text := split_part(NEW.key, '||', 1) || '||' || split_part(NEW.key, '||', 2)
+                || '||' || actor_id || '||' || actor_id;
+            event_prefix text := stream || ':events:';
+            suffix text;
+            position_number bigint;
+            previous_head bigint;
+            resulting_head bigint;
+        BEGIN
+            IF TG_OP = 'UPDATE' AND NEW.key IS DISTINCT FROM OLD.key THEN
+                RAISE EXCEPTION 'Path C1 actor state key change prohibited' USING ERRCODE = 'P0001';
+            END IF;
+            IF actor_id = '' THEN RETURN NULL; END IF;
+
+            IF NEW.key = stream || ':metadata' THEN
+                previous_head := CASE WHEN TG_OP = 'INSERT' THEN 0 ELSE (OLD.value::jsonb ->> 'currentSequence')::bigint END;
+                resulting_head := (NEW.value::jsonb ->> 'currentSequence')::bigint;
+                IF previous_head IS NULL OR resulting_head IS NULL THEN
+                    RAISE EXCEPTION 'Path C1 missing stream head' USING ERRCODE = 'P0001';
+                END IF;
+            ELSIF TG_OP = 'INSERT' AND starts_with(NEW.key, event_prefix) THEN
+                suffix := substr(NEW.key, length(event_prefix) + 1);
+                IF suffix !~ '^[1-9][0-9]{0,18}$' OR suffix::numeric > 9223372036854775807 THEN
+                    RAISE EXCEPTION 'Path C1 invalid event position' USING ERRCODE = 'P0001';
+                END IF;
+                position_number := suffix::bigint;
+            ELSE
+                RETURN NULL;
+            END IF;
+
+            INSERT INTO public.path_c1_append_batch AS batch
+                (transaction_id, stream_key, metadata_count, prior_head, next_head, event_count, first_sequence, last_sequence)
+            VALUES (txid_current(), stream, CASE WHEN position_number IS NULL THEN 1 ELSE 0 END,
+                previous_head, resulting_head, CASE WHEN position_number IS NULL THEN 0 ELSE 1 END,
+                position_number, position_number)
+            ON CONFLICT (transaction_id, stream_key) DO UPDATE SET
+                metadata_count = batch.metadata_count + EXCLUDED.metadata_count,
+                prior_head = COALESCE(batch.prior_head, EXCLUDED.prior_head),
+                next_head = COALESCE(batch.next_head, EXCLUDED.next_head),
+                event_count = batch.event_count + EXCLUDED.event_count,
+                first_sequence = LEAST(batch.first_sequence, EXCLUDED.first_sequence),
+                last_sequence = GREATEST(batch.last_sequence, EXCLUDED.last_sequence);
+            RETURN NULL;
+        END;
+        $$;
+
+        CREATE OR REPLACE FUNCTION public.path_c1_check_append()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            batch public.path_c1_append_batch%ROWTYPE;
+        BEGIN
+            -- One deferred check per stream. The accumulator is removed in this transaction.
+            DELETE FROM public.path_c1_append_batch
+                WHERE transaction_id = NEW.transaction_id AND stream_key = NEW.stream_key
+                RETURNING * INTO STRICT batch;
+
+            -- Canonical positions are unique state keys. Count and endpoints therefore
+            -- prove the full interval without scanning historical events. The independent
+            -- revision barrier handles regressing heads and classifies stale writers first.
+            IF batch.metadata_count <> 1
+                OR batch.event_count <> GREATEST(batch.next_head - batch.prior_head, 0)
+                OR (batch.event_count > 0 AND
+                    (batch.first_sequence - 1 <> batch.prior_head OR batch.last_sequence <> batch.next_head))
+            THEN
+                RAISE EXCEPTION 'Path C1 append and metadata must advance together' USING ERRCODE = 'P0001';
+            END IF;
+            RETURN NULL;
+        END;
+        $$;
+
+        DROP TRIGGER IF EXISTS trg_path_c1_record_append ON public.state;
+        CREATE TRIGGER trg_path_c1_record_append
+            AFTER INSERT OR UPDATE ON public.state
+            FOR EACH ROW EXECUTE FUNCTION public.path_c1_record_append();
+
+        DROP TRIGGER IF EXISTS trg_path_c1_check_append ON public.path_c1_append_batch;
+        CREATE CONSTRAINT TRIGGER trg_path_c1_check_append
+            AFTER INSERT ON public.path_c1_append_batch
+            DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION public.path_c1_check_append();
         """;
 
     /// <summary>Returns the SQL statement toggling a single barrier for AC10 falsification.</summary>

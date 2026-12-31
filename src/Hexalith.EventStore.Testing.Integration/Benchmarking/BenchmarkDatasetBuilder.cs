@@ -127,7 +127,8 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
 
         var totalStopwatch = Stopwatch.StartNew();
         var validationStopwatch = Stopwatch.StartNew();
-        IReadOnlyList<BenchmarkAggregateDefinition> aggregates = ValidateAndOrderDefinition(definition);
+        var batchHeads = new Dictionary<string, int[]>(StringComparer.Ordinal);
+        IReadOnlyList<BenchmarkAggregateDefinition> aggregates = ValidateAndOrderDefinition(definition, batchHeads);
         int totalEventCount = aggregates.Sum(static aggregate => aggregate.Events.Count);
         string fingerprint = ComputeFingerprint(definition.DatasetId, aggregates);
 
@@ -171,6 +172,7 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
             (positioned, token) => WriteAggregateWithLifecycleAsync(
                 positioned.Aggregate,
                 checked(firstGlobalPosition + positioned.EventOffset),
+                batchHeads[positioned.Aggregate.Identity.ActorId],
                 token),
             cancellationToken).ConfigureAwait(false);
         writeStopwatch.Stop();
@@ -181,6 +183,7 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
             (positioned, token) => ValidatePersistedAggregateAsync(
                 positioned.Aggregate,
                 checked(firstGlobalPosition + positioned.EventOffset),
+                batchHeads[positioned.Aggregate.Identity.ActorId].Length,
                 token),
             cancellationToken).ConfigureAwait(false);
         readBackStopwatch.Stop();
@@ -442,7 +445,7 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
     private static void AppendFingerprintOptionalValue(IncrementalHash hash, string? value) =>
         AppendFingerprintValue(hash, value is null ? "null" : string.Concat("value:", value));
 
-    private static void ValidateEventDefinition(
+    private static int ValidateEventDefinition(
         BenchmarkAggregateDefinition aggregate,
         BenchmarkEventDefinition item,
         int sequenceNumber,
@@ -478,7 +481,9 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
         }
 
         EventEnvelope worstCase = CreateStorageEvent(aggregate, item, sequenceNumber, long.MaxValue);
-        EnsureOperationFits(CreateUpsertOperation($"{aggregate.Identity.EventStreamKeyPrefix}{sequenceNumber}", worstCase), options);
+        byte[] operation = CreateUpsertOperation($"{aggregate.Identity.EventStreamKeyPrefix}{sequenceNumber}", worstCase);
+        EnsureOperationFits(operation, options);
+        return operation.Length;
     }
 
     private static void ValidateOptions(BenchmarkDatasetBuilderOptions options) {
@@ -693,10 +698,11 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
     private Task WriteAggregateWithLifecycleAsync(
         BenchmarkAggregateDefinition aggregate,
         long firstGlobalPosition,
+        int[] batchHeads,
         CancellationToken cancellationToken) =>
         ExecuteFreshActorPhaseAsync(
             aggregate.Identity,
-            token => WriteAggregateAsync(aggregate, firstGlobalPosition, token),
+            token => WriteAggregateAsync(aggregate, firstGlobalPosition, batchHeads, token),
             cancellationToken);
 
     private async Task ExecuteFreshActorPhaseAsync(
@@ -839,6 +845,7 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
     private async Task ValidatePersistedAggregateAsync(
         BenchmarkAggregateDefinition aggregate,
         long firstGlobalPosition,
+        int expectedRevision,
         CancellationToken cancellationToken) {
         AggregateMetadata metadata = await GetActorStateAsync<AggregateMetadata>(
             aggregate.Identity,
@@ -849,7 +856,7 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
         if (metadata.CurrentSequence != aggregate.Events.Count
             || metadata.LastModified != aggregate.Events[^1].Timestamp
             || metadata.ETag is not null
-            || metadata.StateRevision != 1) {
+            || metadata.StateRevision != expectedRevision) {
             throw new InvalidOperationException(
                 $"Benchmark aggregate metadata read-back validation failed for '{aggregate.Identity.ActorId}'.");
         }
@@ -938,91 +945,83 @@ public sealed class BenchmarkDatasetBuilder : IDisposable {
         }
     }
 
+    private static byte[] MetadataOperation(BenchmarkAggregateDefinition aggregate, int head, long revision)
+        => CreateUpsertOperation(aggregate.Identity.MetadataKey,
+            new AggregateMetadata(head, aggregate.Events[head - 1].Timestamp, null) { StateRevision = revision });
+
     private async Task WriteAggregateAsync(
         BenchmarkAggregateDefinition aggregate,
         long firstGlobalPosition,
+        int[] batchHeads,
         CancellationToken cancellationToken) {
+        int index = 0;
         var operations = new List<byte[]>(_options.MaxOperationsPerTransaction);
-        int transactionBytes = EmptyTransactionBytes;
-        for (int index = 0; index < aggregate.Events.Count; index++) {
-            int sequenceNumber = index + 1;
-            EventEnvelope envelope = CreateStorageEvent(
-                aggregate,
-                aggregate.Events[index],
-                sequenceNumber,
-                checked(firstGlobalPosition + index));
-            transactionBytes = await AppendOperationAsync(
-                aggregate.Identity,
-                operations,
-                transactionBytes,
-                CreateUpsertOperation($"{aggregate.Identity.EventStreamKeyPrefix}{sequenceNumber}", envelope),
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        if (operations.Count > 0) {
-            await SendActorStateTransactionAsync(
-                aggregate.Identity,
-                operations,
-                transactionBytes,
-                cancellationToken).ConfigureAwait(false);
+        for (int batch = 0; batch < batchHeads.Length; batch++) {
             operations.Clear();
-        }
+            int head = batchHeads[batch];
+            for (; index < head; index++) {
+                EventEnvelope envelope = CreateStorageEvent(aggregate, aggregate.Events[index], index + 1,
+                    checked(firstGlobalPosition + index));
+                operations.Add(CreateUpsertOperation($"{aggregate.Identity.EventStreamKeyPrefix}{index + 1}", envelope));
+            }
 
-        BenchmarkEventDefinition lastEvent = aggregate.Events[^1];
-        var metadata = new AggregateMetadata(
-            aggregate.Events.Count,
-            lastEvent.Timestamp,
-            ETag: null) {
-            StateRevision = 1,
-        };
-        var finalOperations = new List<byte[]>(2);
-        if (aggregate.Snapshot is not null) {
-            finalOperations.Add(
-                CreateUpsertOperation(
-                    aggregate.Identity.SnapshotKey,
-                    CreateStorageSnapshot(aggregate, aggregate.Snapshot)));
-        }
+            if (batch == batchHeads.Length - 1 && aggregate.Snapshot is { } snapshot) {
+                operations.Add(CreateUpsertOperation(aggregate.Identity.SnapshotKey, CreateStorageSnapshot(aggregate, snapshot)));
+            }
 
-        finalOperations.Add(CreateUpsertOperation(aggregate.Identity.MetadataKey, metadata));
-        int finalTransactionBytes = EnsureOperationsFit(
-            finalOperations,
-            _options,
-            "The benchmark snapshot and aggregate metadata visibility barrier");
-        await SendActorStateTransactionAsync(
-            aggregate.Identity,
-            finalOperations,
-            finalTransactionBytes,
-            cancellationToken).ConfigureAwait(false);
+            operations.Add(MetadataOperation(aggregate, head, batch + 1));
+            int bytes = EnsureOperationsFit(operations, _options, "The benchmark event and metadata batch");
+            await SendActorStateTransactionAsync(aggregate.Identity, operations, bytes, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private IReadOnlyList<BenchmarkAggregateDefinition> ValidateAndOrderDefinition(
-        BenchmarkDatasetDefinition definition) {
+        BenchmarkDatasetDefinition definition, Dictionary<string, int[]>? batchHeads = null) {
         IReadOnlyList<BenchmarkAggregateDefinition> aggregates = ValidateDefinitionShape(definition);
         foreach (BenchmarkAggregateDefinition aggregate in aggregates) {
+            var heads = new List<int>();
+            int count = 0;
+            long bytes = EmptyTransactionBytes;
+            // Each event needs one comma before the trailing metadata operation. Size with the
+            // widest global position so allocation cannot change the preflight transaction plan.
             for (int index = 0; index < aggregate.Events.Count; index++) {
-                ValidateEventDefinition(aggregate, aggregate.Events[index], index + 1, _options);
+                int head = index + 1;
+                int length = ValidateEventDefinition(aggregate, aggregate.Events[index], head, _options);
+                if (batchHeads is null) continue;
+                long nextBytes = bytes + length + 1;
+                int metadataBytes = MetadataOperation(aggregate, head, heads.Count + 1).Length;
+                if (count > 0 && (count + 2 > _options.MaxOperationsPerTransaction
+                    || nextBytes + metadataBytes > _options.MaxTransactionBytes)) {
+                    heads.Add(index);
+                    count = 0;
+                    nextBytes = EmptyTransactionBytes + (long)length + 1;
+                    metadataBytes = MetadataOperation(aggregate, head, heads.Count + 1).Length;
+                }
+
+                if (_options.MaxOperationsPerTransaction < 2)
+                    throw new ArgumentException("The benchmark visibility barrier requires 2 operations for an event and its metadata.");
+                if (nextBytes + metadataBytes > _options.MaxTransactionBytes)
+                    throw new ArgumentException("The event and metadata visibility barrier exceeds the configured transaction bytes.");
+                bytes = nextBytes;
+                count++;
             }
 
-            BenchmarkEventDefinition lastEvent = aggregate.Events[^1];
-            var finalOperations = new List<byte[]>(2);
-            if (aggregate.Snapshot is not null) {
-                ValidateSnapshotDefinition(aggregate, aggregate.Snapshot, _options);
-                finalOperations.Add(
-                    CreateUpsertOperation(
-                        aggregate.Identity.SnapshotKey,
-                        CreateStorageSnapshot(aggregate, aggregate.Snapshot)));
+            int last = aggregate.Events.Count;
+            heads.Add(last);
+            if (aggregate.Snapshot is { } snapshot) {
+                ValidateSnapshotDefinition(aggregate, snapshot, _options);
+                if (batchHeads is null) continue;
+                byte[] operation = CreateUpsertOperation(aggregate.Identity.SnapshotKey, CreateStorageSnapshot(aggregate, snapshot));
+                if (count + 2 > _options.MaxOperationsPerTransaction
+                    || bytes + operation.Length + 1 + MetadataOperation(aggregate, last, heads.Count).Length > _options.MaxTransactionBytes) {
+                    // A final snapshot-only save advances the revision while preserving the head.
+                    heads.Add(last);
+                    EnsureOperationsFit([operation, MetadataOperation(aggregate, last, heads.Count)],
+                        _options, "The benchmark snapshot and aggregate metadata visibility barrier");
+                }
             }
 
-            finalOperations.Add(
-                CreateUpsertOperation(
-                    aggregate.Identity.MetadataKey,
-                    new AggregateMetadata(aggregate.Events.Count, lastEvent.Timestamp, null) {
-                        StateRevision = 1,
-                    }));
-            EnsureOperationsFit(
-                finalOperations,
-                _options,
-                "The benchmark snapshot and aggregate metadata visibility barrier");
+            batchHeads?.Add(aggregate.Identity.ActorId, [.. heads]);
         }
 
         return [.. aggregates.Select(MaterializeAggregate)];

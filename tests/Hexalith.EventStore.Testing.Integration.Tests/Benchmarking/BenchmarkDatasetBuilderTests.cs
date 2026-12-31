@@ -13,6 +13,77 @@ namespace Hexalith.EventStore.Testing.Integration.Tests.Benchmarking;
 public class BenchmarkDatasetBuilderTests {
     private static readonly DateTimeOffset _timestamp = new(2026, 7, 14, 10, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(2, 4)]
+    [InlineData(3, 2)]
+    [InlineData(5, 1)]
+    public async Task SeedAsync_EachTransactionAdvancesExactlyItsOwnInterval(int maxOperations, int expectedSaves) {
+        var handler = new RecordingActorStateHttpMessageHandler();
+        using var http = new HttpClient(handler);
+        var identity = new AggregateIdentity("tenant-a", "counter", "bounded");
+        var saves = new List<AggregateMetadata>();
+        handler.UpsertJsonTransform = (key, json) => {
+            if (key == identity.MetadataKey) {
+                saves.Add(JsonSerializer.Deserialize<AggregateMetadata>(json, JsonSerializerOptions.Web).ShouldNotBeNull());
+            }
+            return json;
+        };
+        using var builder = new BenchmarkDatasetBuilder(http, new Uri("http://localhost:3500"),
+            new RecordingGlobalPositionAllocator(1), "AggregateActor", new RecordingBenchmarkActorLifecycle(),
+            new BenchmarkDatasetBuilderOptions { MaxOperationsPerTransaction = maxOperations });
+
+        await builder.SeedAsync(CreateDefinition(identity, 3, includeSnapshot: true), TestContext.Current.CancellationToken);
+
+        saves.Count.ShouldBe(expectedSaves);
+        handler.TransactionKeys.Count.ShouldBe(expectedSaves);
+        long head = 0;
+        for (int i = 0; i < saves.Count; i++) {
+            var keys = handler.TransactionKeys[i];
+            keys.Last().ShouldBe(identity.MetadataKey);
+            foreach (string key in keys.Where(key => key.StartsWith(identity.EventStreamKeyPrefix, StringComparison.Ordinal))) {
+                key.ShouldBe($"{identity.EventStreamKeyPrefix}{++head}");
+            }
+            saves[i].StateRevision.ShouldBe(i + 1);
+            saves[i].CurrentSequence.ShouldBe(head);
+        }
+        head.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task SeedAsync_ReservesMetadataWithinTheByteLimitBeforeAllocatingPositions() {
+        var identity = new AggregateIdentity("tenant-a", "counter", "byte-bound");
+        var definition = CreateDefinition(identity, 2, includeSnapshot: false);
+        var token = TestContext.Current.CancellationToken;
+        var sizing = new RecordingActorStateHttpMessageHandler();
+        using var sizingClient = new HttpClient(sizing);
+        using var sizingBuilder = new BenchmarkDatasetBuilder(sizingClient, new Uri("http://localhost:3500"),
+            new RecordingGlobalPositionAllocator(long.MaxValue - 10), "AggregateActor", new RecordingBenchmarkActorLifecycle(),
+            new BenchmarkDatasetBuilderOptions { MaxOperationsPerTransaction = 2 });
+        await sizingBuilder.SeedAsync(definition, token);
+
+        int limit = sizing.TransactionBytes.Max();
+        foreach (int bound in new[] { limit, limit - 1 }) {
+            var handler = new RecordingActorStateHttpMessageHandler();
+            using var client = new HttpClient(handler);
+            var allocator = new RecordingGlobalPositionAllocator(long.MaxValue - 10);
+            using var builder = new BenchmarkDatasetBuilder(client, new Uri("http://localhost:3500"), allocator,
+                "AggregateActor", new RecordingBenchmarkActorLifecycle(),
+                new BenchmarkDatasetBuilderOptions { MaxTransactionBytes = bound });
+            if (bound == limit) {
+                await builder.SeedAsync(definition, token);
+                handler.TransactionBytes.ShouldBe(sizing.TransactionBytes);
+                handler.TransactionKeys.Count.ShouldBe(2);
+                handler.TransactionKeys.All(keys => keys.Last() == identity.MetadataKey).ShouldBeTrue();
+            }
+            else {
+                await Should.ThrowAsync<ArgumentException>(() => builder.SeedAsync(definition, token));
+                allocator.AllocationCount.ShouldBe(0);
+                handler.GetCount.ShouldBe(0);
+                handler.PostCount.ShouldBe(0);
+            }
+        }
+    }
+
     [Fact]
     public async Task SeedAsync_WritesBoundedTransactionsWithMetadataLastThenCleanupRemovesState() {
         var handler = new RecordingActorStateHttpMessageHandler();
@@ -46,23 +117,21 @@ public class BenchmarkDatasetBuilderTests {
         allocator.RequestedCount.ShouldBe(3);
         lifecycle.ActivationCount.ShouldBe(2);
         lifecycle.DeactivationCount.ShouldBe(2);
-        handler.TransactionKeys.Count.ShouldBe(3);
-        handler.TransactionKeys[0].ShouldBe([
-            $"{identity.EventStreamKeyPrefix}1",
-            $"{identity.EventStreamKeyPrefix}2",
-        ]);
-        handler.TransactionKeys[1].ShouldBe([$"{identity.EventStreamKeyPrefix}3"]);
-        handler.TransactionKeys[2].ShouldBe([identity.SnapshotKey, identity.MetadataKey]);
+        handler.TransactionKeys.Count.ShouldBe(4);
+        for (int index = 0; index < 3; index++) {
+            handler.TransactionKeys[index].ShouldBe([$"{identity.EventStreamKeyPrefix}{index + 1}", identity.MetadataKey]);
+        }
+        handler.TransactionKeys[3].ShouldBe([identity.SnapshotKey, identity.MetadataKey]);
         handler.TransactionKeys.SelectMany(static keys => keys).Last().ShouldBe(identity.MetadataKey);
         handler.TransactionKeys.All(keys => keys.Count <= options.MaxOperationsPerTransaction).ShouldBeTrue();
         handler.TransactionBytes.All(bytes => bytes <= options.MaxTransactionBytes).ShouldBeTrue();
         handler.ContainsState(identity, identity.MetadataKey).ShouldBeTrue();
         handler.ContainsState(identity, identity.SnapshotKey).ShouldBeTrue();
         string metadataJson = handler.GetStateJson(identity, identity.MetadataKey).ShouldNotBeNull();
-        metadataJson.ShouldContain("\"stateRevision\":1", Case.Sensitive);
+        metadataJson.ShouldContain("\"stateRevision\":4", Case.Sensitive);
         metadataJson.ShouldNotContain("\"StateRevision\"", Case.Sensitive);
         using (JsonDocument metadataDocument = JsonDocument.Parse(metadataJson)) {
-            metadataDocument.RootElement.GetProperty("stateRevision").GetInt64().ShouldBe(1);
+            metadataDocument.RootElement.GetProperty("stateRevision").GetInt64().ShouldBe(4);
             metadataDocument.RootElement.GetProperty("currentSequence").GetInt64().ShouldBe(3);
             metadataDocument.RootElement.TryGetProperty("StateRevision", out _).ShouldBeFalse();
         }
@@ -230,7 +299,8 @@ public class BenchmarkDatasetBuilderTests {
             new Uri("http://localhost:3500"),
             allocator,
             "AggregateActor",
-            lifecycle);
+            lifecycle,
+            new BenchmarkDatasetBuilderOptions { MaxOperationsPerTransaction = 3 });
         BenchmarkDatasetDefinition definition = CreateDefinition(
             new AggregateIdentity("tenant-a", "counter", "transaction-failure"),
             3,
@@ -247,7 +317,12 @@ public class BenchmarkDatasetBuilderTests {
         lifecycle.DeactivationCount.ShouldBe(2);
         AggregateIdentity identity = definition.Aggregates[0].Identity;
         handler.ContainsState(identity, $"{identity.EventStreamKeyPrefix}1").ShouldBeTrue();
-        handler.ContainsState(identity, identity.MetadataKey).ShouldBeFalse();
+        handler.ContainsState(identity, $"{identity.EventStreamKeyPrefix}2").ShouldBeTrue();
+        handler.ContainsState(identity, $"{identity.EventStreamKeyPrefix}3").ShouldBeFalse();
+        var prefix = JsonSerializer.Deserialize<AggregateMetadata>(
+            handler.GetStateJson(identity, identity.MetadataKey).ShouldNotBeNull(), JsonSerializerOptions.Web).ShouldNotBeNull();
+        prefix.CurrentSequence.ShouldBe(2);
+        prefix.StateRevision.ShouldBe(1);
 
         handler.FailPostAttempt = 0;
         await builder.CleanupAsync(definition, TestContext.Current.CancellationToken).ConfigureAwait(true);

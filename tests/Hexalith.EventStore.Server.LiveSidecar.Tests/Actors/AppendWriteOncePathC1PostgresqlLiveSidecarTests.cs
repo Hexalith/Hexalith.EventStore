@@ -494,6 +494,67 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
+    /// <summary>AC3 requires an exact append interval even when the component applies metadata first.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AC3_AppendAndMetadataAreInseparableAcrossStatementOrder(bool existing)
+    {
+        AggregateIdentity identity = NewCounterIdentity("ac3-coupled");
+        IAggregateActor actor = _fixture.CreateAggregateActorProxy(identity);
+        if (existing)
+            (await actor.ProcessCommandAsync(BuildCommand(identity, "IncrementCounter"))).Accepted.ShouldBeTrue();
+        else
+            (await actor.GetStreamMetadataAsync()).Exists.ShouldBeFalse();
+
+        long head = existing ? 1 : 0;
+        long revision = existing ? 2 : 1;
+        const string marker = "ac3-coupled-state";
+        object Upsert(string key, object value) => new { operation = "upsert", request = new { key, value } };
+        object Event(long position) => Upsert($"{identity.EventStreamKeyPrefix}{position}",
+            CreateRawEvent(identity, position, "coupled"));
+        object Metadata(long position) => Upsert(identity.MetadataKey,
+            new AggregateMetadata(position, DateTimeOffset.UtcNow, null) { StateRevision = revision });
+
+        object[][] invalid =
+        [
+            [Event(head + 1)],
+            [Metadata(head + 1)],
+            [Metadata(head), Event(head + 1)],
+            [Event(head + 1), Event(head + 3), Metadata(head + 3)],
+            [Metadata(head + 1), Event(head + 2)],
+            [Event(head + 1), Metadata(head + 1), Event(head + 2)],
+        ];
+        foreach (object[] batch in invalid)
+        {
+            string body = JsonSerializer.Serialize(batch.Prepend(Upsert(marker, new { saved = true })), WebJson);
+            var failure = await _fixture.ExecuteRawActorStateTransactionAsync(identity, body);
+            failure.StatusCode.ShouldNotBe(HttpStatusCode.NoContent);
+            failure.Body.ShouldContain("P0001");
+            (await _fixture.GetRawActorStateAsync(identity, marker)).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+            for (long position = head + 1; position <= head + 3; position++)
+                (await _fixture.GetRawActorStateAsync(identity, $"{identity.EventStreamKeyPrefix}{position}"))
+                    .StatusCode.ShouldBe(HttpStatusCode.NoContent);
+            AggregateMetadata? metadata = await _fixture.TryReadActorMetadataAsync(identity);
+            if (existing)
+            {
+                metadata.ShouldNotBeNull().CurrentSequence.ShouldBe(head);
+                metadata.StateRevision.ShouldBe(revision - 1);
+            }
+            else
+                metadata.ShouldBeNull();
+        }
+
+        object[] valid = [Metadata(head + 2), Event(head + 2), Event(head + 1)];
+        if (existing) Array.Reverse(valid);
+        var saved = await _fixture.ExecuteRawActorStateTransactionAsync(identity, JsonSerializer.Serialize(valid, WebJson));
+        saved.StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        await _fixture.RestartHostAndSidecarAsync();
+        EventEnvelope[] committed = await _fixture.CreateAggregateActorProxy(identity).GetEventsAsync(0);
+        committed.Select(item => item.SequenceNumber).ShouldBe(Enumerable.Range(1, (int)head + 2).Select(i => (long)i));
+        (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull().StateRevision.ShouldBe(revision);
+    }
+
     /// <summary>
     /// AC4: Multi-operation Dapr <c>Multi</c> batch with a late event collision or invalid/stale/skipped/regressing metadata
     /// rolls back atomically with explicit <c>40001</c> vs. <c>P0001</c> classification, leaving zero partial writes
@@ -761,12 +822,11 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
     }
 
     /// <summary>
-    /// Proves <see cref="BenchmarkDatasetBuilder.SeedAsync"/> emits camelCase <see cref="AggregateMetadata"/> with
-    /// <c>stateRevision = 1</c> that passes the live Path C1 PostgreSQL trigger on multi-event + snapshot seeding,
-    /// and that a subsequent <see cref="AggregateActor"/> append advances <c>StateRevision</c> from 1 to 2.
+    /// Each bounded benchmark append publishes its own revision. The final snapshot advances
+    /// the revision without moving the head, and the next actor append continues the stream.
     /// </summary>
     [Fact]
-    public async Task BenchmarkDatasetBuilder_LivePathC1SeedWithSnapshot_PassesTriggerAndAdvancesStateRevisionOnNextAppend()
+    public async Task BenchmarkDatasetBuilder_LivePathC1SeedWithSnapshot_AdvancesEveryBatchAndNextAppend()
     {
         AggregateIdentity identity = NewCounterIdentity("bench-pathc1");
         DateTimeOffset seedTimestamp = new(2026, 7, 14, 10, 0, 0, TimeSpan.Zero);
@@ -828,7 +888,7 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
         rawMetaBody.ShouldNotContain("\"StateRevision\"", Case.Sensitive);
         using (JsonDocument metadataDoc = JsonDocument.Parse(rawMetaBody))
         {
-            metadataDoc.RootElement.GetProperty("stateRevision").GetInt64().ShouldBe(1);
+            metadataDoc.RootElement.GetProperty("stateRevision").GetInt64().ShouldBe(4);
             metadataDoc.RootElement.GetProperty("currentSequence").GetInt64().ShouldBe(3);
             metadataDoc.RootElement.TryGetProperty("StateRevision", out _).ShouldBeFalse();
         }
@@ -863,7 +923,7 @@ public sealed class AppendWriteOncePathC1PostgresqlLiveSidecarTests
 
         AggregateMetadata postAppendMeta = (await _fixture.TryReadActorMetadataAsync(identity)).ShouldNotBeNull();
         postAppendMeta.CurrentSequence.ShouldBe(4);
-        postAppendMeta.StateRevision.ShouldBe(2);
+        postAppendMeta.StateRevision.ShouldBe(5);
         _fixture.WireFaultProxy.TotalFaultsInjected.ShouldBe(0);
     }
 
