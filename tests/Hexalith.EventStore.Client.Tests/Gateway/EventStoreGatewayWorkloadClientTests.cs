@@ -16,6 +16,52 @@ namespace Hexalith.EventStore.Client.Tests.Gateway;
 
 public sealed class EventStoreGatewayWorkloadClientTests
 {
+    /// <summary>Submission failures keep the HTTP status and any independent retry guidance.</summary>
+    [Theory]
+    [InlineData(503, """{"status":403}""", null, null, null)]
+    [InlineData(403, """{"status":503}""", null, null, null)]
+    [InlineData(403, """{"status":403,"retryable":false}""", null, false, null)]
+    [InlineData(503, """{"status":503,"retryable":true}""", "60", true, "60")]
+    [InlineData(403, """{"status":503,"retryable":true,"retryAfter":"PT30S"}""", "60", true, "PT30S")]
+    [InlineData(503, """{"status":403,"retryAfter":" "}""", "60", null, "60")]
+    [InlineData(403, """{"status":"503","retryable":true}""", null, true, null)]
+    [InlineData(503, null, "60", null, "60")]
+    [InlineData(403, "", null, null, null)]
+    [InlineData(503, """{"status":403""", "60", null, "60")]
+    [InlineData(503, """{"status":403,"title":"\uD800"}""", "60", null, "60")]
+    [InlineData(403, """{"status":503,"detail":"\uD800","retryable":true,"retryAfter":"PT30S"}""", "60", true, "PT30S")]
+    [InlineData(403, "null", "60", null, "60")]
+    [InlineData(503, "[]", "60", null, "60")]
+    public async Task SubmitWorkloadCommandPreservesHttpStatusAndRetryHintsAsync(
+        int httpStatus, string? body, string? retryAfterHeader, bool? expectedRetryable, string? expectedRetryAfter)
+    {
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            var response = new HttpResponseMessage((HttpStatusCode)httpStatus);
+            if (body is not null)
+            {
+                response.Content = new StringContent(body, Encoding.UTF8, "application/problem+json");
+            }
+
+            if (retryAfterHeader is not null)
+            {
+                response.Headers.Add("Retry-After", retryAfterHeader);
+            }
+
+            return response;
+        })) { BaseAddress = new Uri("https://eventstore.test/") };
+        var client = new EventStoreGatewayClient(http, Options.Create(new EventStoreGatewayClientOptions()), new StubAssertions());
+        var request = new SubmitCommandRequest("message-1", "tenant-a", "timesheets", "entry-1", "CommitMagicLinkUse",
+            JsonSerializer.SerializeToElement(new { capabilityId = "capability-1" }));
+
+        var error = await Should.ThrowAsync<EventStoreGatewayException>(
+            () => client.SubmitWorkloadCommandAsync(request, TestContext.Current.CancellationToken));
+
+        error.StatusCode.ShouldBe(httpStatus);
+        error.Retryable.ShouldBe(expectedRetryable);
+        error.RetryAfter.ShouldBe(expectedRetryAfter);
+    }
+
     [Fact]
     public async Task RetryUsesTheOriginalWorkloadRequestAndChecksTheSuccessorLineage()
     {

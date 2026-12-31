@@ -955,48 +955,47 @@ public sealed class EventStoreGatewayClient : IEventStoreGatewayClient {
         string? retryAfter = response.Headers.RetryAfter?.ToString();
         IReadOnlyDictionary<string, string>? errors = null;
         IReadOnlyDictionary<string, JsonElement>? extensions = null;
-        int statusCode = (int)response.StatusCode;
 
         if (IsJsonResponse(response)) {
-            try {
+            Stream content = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
                 using JsonDocument document = await JsonDocument.ParseAsync(
-                    await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    content, cancellationToken: cancellationToken).ConfigureAwait(false);
 
                 JsonElement root = document.RootElement;
-                if (root.TryGetProperty("status", out JsonElement statusElement)
-                    && statusElement.TryGetInt32(out int problemStatus)) {
-                    statusCode = problemStatus;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    // Read retry hints before optional diagnostics that may fail to decode.
+                    retryable = GetBoolean(root, GatewayProblemDetailsExtensions.Retryable);
+                    string? jsonRetryAfter = GetString(root, GatewayProblemDetailsExtensions.RetryAfter);
+                    if (!string.IsNullOrWhiteSpace(jsonRetryAfter))
+                    {
+                        retryAfter = jsonRetryAfter;
+                    }
+
+                    type = GetString(root, "type");
+                    title = GetString(root, "title");
+                    detail = GetString(root, "detail");
+                    correlationId = GetString(root, GatewayProblemDetailsExtensions.CorrelationId);
+                    tenantId = GetString(root, GatewayProblemDetailsExtensions.TenantId);
+                    reason = GetString(root, GatewayProblemDetailsExtensions.Reason);
+                    reasonCode = GetString(root, GatewayProblemDetailsExtensions.ReasonCode);
+                    code = GetString(root, GatewayProblemDetailsExtensions.Code);
+                    category = GetString(root, GatewayProblemDetailsExtensions.Category);
+                    clientAction = GetString(root, GatewayProblemDetailsExtensions.ClientAction);
+                    errors = GetErrors(root);
+                    extensions = GetExtensions(root);
                 }
-
-                type = GetString(root, "type");
-                title = GetString(root, "title");
-                detail = GetString(root, "detail");
-                correlationId = GetString(root, GatewayProblemDetailsExtensions.CorrelationId);
-                tenantId = GetString(root, GatewayProblemDetailsExtensions.TenantId);
-                reason = GetString(root, GatewayProblemDetailsExtensions.Reason);
-                reasonCode = GetString(root, GatewayProblemDetailsExtensions.ReasonCode);
-                code = GetString(root, GatewayProblemDetailsExtensions.Code);
-                category = GetString(root, GatewayProblemDetailsExtensions.Category);
-                retryable = GetBoolean(root, GatewayProblemDetailsExtensions.Retryable);
-                clientAction = GetString(root, GatewayProblemDetailsExtensions.ClientAction);
-
-                // P3: only override the HTTP header value when the JSON field is non-empty.
-                string? jsonRetryAfter = GetString(root, GatewayProblemDetailsExtensions.RetryAfter);
-                if (!string.IsNullOrWhiteSpace(jsonRetryAfter)) {
-                    retryAfter = jsonRetryAfter;
-                }
-
-                errors = GetErrors(root);
-                extensions = GetExtensions(root);
             }
-            catch (JsonException) {
-                // Fall back to HTTP status metadata below.
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                // JsonDocument defers decoding malformed strings until a property is read.
             }
         }
 
         throw new EventStoreGatewayException(
-            statusCode,
+            (int)response.StatusCode,
             title ?? response.ReasonPhrase ?? "EventStore gateway error",
             type,
             detail,
