@@ -11,6 +11,7 @@ using Grpc.Core;
 
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Queries;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Diagnostics;
 using Hexalith.EventStore.Server.Pipeline.Queries;
@@ -96,6 +97,7 @@ public partial class QueryRouter : IQueryRouter {
         SubmitQuery query,
         CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(query);
+        CurrentBindingGuard.RefuseIfCurrent(query);
         cancellationToken.ThrowIfCancellationRequested();
 
         var catalogLease = _catalogAuthority is null ? null : await _catalogAuthority.AcquireAsync(cancellationToken).ConfigureAwait(false);

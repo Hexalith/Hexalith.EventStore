@@ -125,7 +125,8 @@ public partial class QueriesController : ControllerBase {
     [RequestSizeLimit(1_048_576)]
     public async Task<IActionResult> SubmitBoundOwnerAuthorityAsync(
         [FromBody] BoundOwnerQueryRequest request, CancellationToken cancellationToken) {
-        if (request?.Query is not { } query || query.Payload is null || query.AdditionalProperties is { Count: > 0 }
+        if (request?.Query is not { } query || CurrentBindingGuard.IsCurrentRead(query.QueryType)
+            || query.Payload is null || query.AdditionalProperties is { Count: > 0 }
             || query.EntityId is not null || query.ProjectionType is not null || query.ProjectionActorType is not null
             || query.Paging is not null || query.Search is not null || query.Filters is not null || query.OrderBy is not null
             || query.Freshness is not null || string.IsNullOrWhiteSpace(request.PrincipalId)) {
@@ -245,6 +246,11 @@ public partial class QueriesController : ControllerBase {
         [FromHeader(Name = "If-None-Match")] string? ifNoneMatch,
         CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(request);
+        if (CurrentBindingGuard.IsCurrentRead(request.QueryType))
+        {
+            Response.Headers.CacheControl = "no-store";
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
 
         string correlationId = HttpContext.Items[CorrelationIdMiddleware.HttpContextKey]?.ToString()
             ?? Guid.NewGuid().ToString();

@@ -37,6 +37,8 @@ public sealed class IdentityGatewayDenialTests
     [Theory]
     [InlineData(false, "party-1", "Hexalith.Parties.Contracts.Queries.VerifyPartyCaller")]
     [InlineData(false, "party-1", "Hexalith.Parties.Contracts.Queries.ResolvePredefinedApprover")]
+    [InlineData(true, "party-1", "Hexalith.Parties.Contracts.Queries.VerifyPartyCaller, Hexalith.Parties.Contracts")]
+    [InlineData(true, "party-1", "ResolvePredefinedApprover")]
     [InlineData(false, "party-1")]
     [InlineData(true, "party-other")]
     public async Task IdentityQueryMissingProviderOrForeignEntity_DeniesBeforeAdmissionAndMediator(bool install, string entity, string operation = "ResolvePartyIdentity")

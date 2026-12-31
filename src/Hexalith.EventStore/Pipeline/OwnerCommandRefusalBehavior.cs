@@ -1,6 +1,7 @@
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Governed;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Pipeline;
 using Hexalith.EventStore.Server.Pipeline.Commands;
 using Hexalith.EventStore.ServiceDefaults.Routing;
@@ -19,6 +20,7 @@ internal sealed class OwnerCommandRefusalBehavior(IOptionsMonitor<OwnerCommandRe
         RequestHandlerDelegate<SubmitCommandResult> next,
         CancellationToken cancellationToken)
     {
+        CurrentBindingGuard.RefuseIfCurrent(request);
         if (governedDomains?.Contains(request.Domain) == true)
             throw new OwnerCommandRefusedException("governed_command_required", request.CorrelationId);
         if (!options.CurrentValue.Domains.TryGetValue(request.Domain, out string? code))

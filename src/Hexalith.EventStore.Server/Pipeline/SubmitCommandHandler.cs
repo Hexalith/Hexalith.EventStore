@@ -1,5 +1,6 @@
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Governed;
@@ -117,6 +118,7 @@ public partial class SubmitCommandHandler : IRequestHandler<SubmitCommand, Submi
 
     public async Task<SubmitCommandResult> Handle(SubmitCommand request, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(request);
+        CurrentBindingGuard.RefuseIfCurrent(request);
         if (governedDomains?.Contains(request.Domain) == true)
             throw new OwnerCommandRefusedException("governed_command_required", request.CorrelationId);
         DispatchDiagnostics? diagnostics = DispatchDiagnostics.Create(logger, cancellationToken);

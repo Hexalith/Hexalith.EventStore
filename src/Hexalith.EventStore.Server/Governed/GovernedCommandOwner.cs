@@ -8,6 +8,8 @@ using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Events;
 using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Contracts.Identity;
+using Hexalith.EventStore.Contracts.Security;
+using Hexalith.EventStore.Server.Identity;
 
 using EventEnvelope = Hexalith.EventStore.Server.Events.EventEnvelope;
 
@@ -284,6 +286,8 @@ public sealed partial class GovernedCommandOwner
         if (request?.Command is not { } command || !Text(origin, 128) || !Text(request.PrincipalId, 200)
             || !Text(request.PrincipalType, 64) || !Text(request.Contract, 128) || !Text(request.OperationKey, 256)
             || request.ExpectedRevision < 0 || !Text(command.CommandType, 300) || !Text(command.MessageId, 200)
+            || CurrentBindingGuard.IsCurrentRead(command.CommandType)
+            || (IdentityOperationCatalog.RequiresAdmission(command.CommandType) && CurrentBindingGuard.HasMarker(command.Payload))
             || command.MessageId.StartsWith("wrk-", StringComparison.Ordinal)
             || command.CorrelationId is not null && !Text(command.CorrelationId, 200)
             || command.IdempotencyKey is not null || !TenantCanonicalizer.TryCanonicalize(command.Tenant, out string tenant)
@@ -300,7 +304,8 @@ public sealed partial class GovernedCommandOwner
 
     private static bool ValidateEffect(GovernedCommandEffect effect, long expected)
         => effect.NewDomainRevision > expected && effect.Events is { Length: > 0 and <= 16 }
-            && effect.Events.All(item => item is not null && Text(item.Type, 256) && BoundedObject(item.Payload, 65_536))
+            && effect.Events.All(item => item is not null && Text(item.Type, 256)
+                && !CurrentBindingGuard.IsCurrentEvent(item.Type) && BoundedObject(item.Payload, 65_536))
             && BoundedObject(effect.Result, 65_536);
 
     private static bool Text(string? value, int max)

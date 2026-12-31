@@ -11,6 +11,7 @@ using Hexalith.EventStore.Contracts.Results;
 using Hexalith.EventStore.Contracts.Security;
 using Hexalith.EventStore.Contracts.Serialization;
 using Hexalith.EventStore.PayloadProtection;
+using Hexalith.EventStore.Server.Identity;
 
 using Microsoft.Extensions.Logging;
 
@@ -84,6 +85,7 @@ public partial class EventPersister(
         ArgumentNullException.ThrowIfNull(domainResult);
         ArgumentException.ThrowIfNullOrWhiteSpace(domainServiceVersion);
         cancellationToken.ThrowIfCancellationRequested();
+        CurrentBindingGuard.RefuseIfCurrent(command);
 
         if (validateExpectedMetadata && expectedMetadata is not null && expectedMetadata.StateRevision < 0) {
             throw new InvalidOperationException("Invalid aggregate metadata: StateRevision must be non-negative.");
@@ -104,6 +106,9 @@ public partial class EventPersister(
             string eventTypeName = eventPayload is ISerializedEventPayload serializedPayload
                 ? serializedPayload.EventTypeName
                 : eventPayload.GetType().FullName ?? eventPayload.GetType().Name;
+            if (CurrentBindingGuard.IsCurrentEvent(eventTypeName))
+                throw new InvalidOperationException("Current binding events require conditional persistence.");
+
             string serializationFormat = eventPayload is ISerializedEventPayload serializedEvent
                 ? serializedEvent.SerializationFormat
                 : "json";

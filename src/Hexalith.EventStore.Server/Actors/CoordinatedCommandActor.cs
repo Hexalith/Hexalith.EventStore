@@ -7,6 +7,7 @@ using System.Text.Json;
 using Hexalith.EventStore.Contracts.Commands;
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Security;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Events;
@@ -51,6 +52,7 @@ public sealed class CoordinatedCommandActor(
         string? humanAuthorityReceipt)
     {
         ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         ICoordinatedCommandPolicy[] claiming = [.. policies.Where(policy => policy.Claims(command.Domain, command.CommandType)).Take(2)];
         if (claiming.Length != 1)
         {

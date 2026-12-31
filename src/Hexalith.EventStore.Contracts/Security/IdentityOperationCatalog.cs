@@ -7,10 +7,17 @@ public static class IdentityOperationCatalog
     public static bool RequiresAdmission(string operation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);
-        string name = operation.Split(',', 2)[0].Trim().Trim('"', '\'');
-        string shortName = name[(name.LastIndexOf('.') + 1)..];
-        return shortName is "ProvisionAgentParty" or "EstablishHumanActorBinding" or "RebindHumanActorBinding"
+        return ShortName(operation) is "ProvisionAgentParty" or "EstablishHumanActorBinding" or "RebindHumanActorBinding"
             or "RevokeHumanActorBinding" or "ResolvePartyIdentity" or "ResolveHumanActorBindingAt"
             or "VerifyPartyCaller" or "ResolvePredefinedApprover";
+    }
+
+    /// <summary>Uses the same discriminator spelling at the gateway and at internal dispatch boundaries.</summary>
+    internal static ReadOnlySpan<char> ShortName(string operation)
+    {
+        ReadOnlySpan<char> name = operation.AsSpan();
+        int comma = name.IndexOf(',');
+        name = (comma < 0 ? name : name[..comma]).Trim().Trim("\"'").Trim();
+        return name[(name.LastIndexOf('.') + 1)..];
     }
 }

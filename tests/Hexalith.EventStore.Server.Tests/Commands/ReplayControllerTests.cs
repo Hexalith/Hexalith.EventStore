@@ -31,6 +31,20 @@ public class ReplayControllerTests {
     private readonly InMemoryCommandCorrelationIndex _correlationIndex = new();
     private readonly IRequestDispatcher _mediator = Substitute.For<IRequestDispatcher>();
 
+    [Fact]
+    public async Task CurrentReceiptArchiveRefusedBeforeStatusLookupOrReplay()
+    {
+        const string id = "archived-receipt";
+        var archive = new ArchivedCommand("tenant-a", "party", "party-1", "RevokeHumanActorBinding",
+            """{"bindingPurpose":"receipt-v1"}"""u8.ToArray(), null, DateTimeOffset.UtcNow);
+        await _archiveStore.WriteCommandAsync("tenant-a", id, archive, TestContext.Current.CancellationToken);
+
+        // Missing status would yield a conflict on the ordinary path.
+        var response = await CreateController().Replay(id, TestContext.Current.CancellationToken);
+        response.ShouldBeOfType<ForbidResult>();
+        _mediator.ReceivedCalls().ShouldBeEmpty();
+    }
+
     /// <summary>A failed archive cannot bypass the managed creation guard on replay.</summary>
     [Theory]
     [InlineData("CreateTenant")]

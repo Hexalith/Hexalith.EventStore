@@ -1,3 +1,4 @@
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Pipeline.Queries;
 using Hexalith.EventStore.Server.Queries;
 
@@ -15,6 +16,7 @@ public partial class SubmitQueryHandler(
 
     public async Task<SubmitQueryResult> Handle(SubmitQuery request, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(request);
+        CurrentBindingGuard.RefuseIfCurrent(request);
 
         Log.QueryReceived(logger, request.CorrelationId, request.QueryType, request.Tenant, request.Domain, request.AggregateId);
 

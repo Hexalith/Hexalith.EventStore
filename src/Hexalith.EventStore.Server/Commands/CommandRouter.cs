@@ -4,6 +4,7 @@ using Dapr.Actors.Client;
 
 using Hexalith.EventStore.Contracts.Identity;
 using Hexalith.EventStore.Contracts.Commands;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Actors;
 using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Pipeline.Commands;
@@ -69,6 +70,7 @@ public partial class CommandRouter : ICommandRouter {
         SubmitCommand command,
         CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         cancellationToken.ThrowIfCancellationRequested();
         DispatchDiagnostics? diagnostics = DispatchDiagnostics.Create(logger, cancellationToken);
         RouteCatalogDispatchLease? catalogLease;
@@ -147,6 +149,7 @@ public partial class CommandRouter : ICommandRouter {
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         ArgumentNullException.ThrowIfNull(executionContext);
         cancellationToken.ThrowIfCancellationRequested();
         DispatchDiagnostics? diagnostics = DispatchDiagnostics.Create(logger, cancellationToken);
@@ -230,6 +233,7 @@ public partial class CommandRouter : ICommandRouter {
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
+        CurrentBindingGuard.RefuseIfCurrent(command);
         ArgumentNullException.ThrowIfNull(executionContext);
         cancellationToken.ThrowIfCancellationRequested();
         DispatchDiagnostics? diagnostics = DispatchDiagnostics.Create(logger, cancellationToken);

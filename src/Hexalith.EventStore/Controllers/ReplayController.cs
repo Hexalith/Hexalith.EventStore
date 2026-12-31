@@ -10,6 +10,7 @@ using Hexalith.EventStore.ServiceDefaults.Routing;
 using Hexalith.EventStore.ErrorHandling;
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Models;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Commands;
 using Hexalith.EventStore.Server.Diagnostics;
 using Hexalith.EventStore.Server.Pipeline;
@@ -192,6 +193,9 @@ public class ReplayController(
                     $"No command found for correlation ID '{correlationId}'.",
                     requestCorrelationId);
             }
+
+            if (CurrentBindingGuard.RequiresConditionalOwner(archivedCommand.CommandType, archivedCommand.Payload, archivedCommand.Extensions))
+                return Forbid();
 
             // Store tenantId in HttpContext.Items for error handler access
             HttpContext.Items["RequestTenantId"] = foundTenant;

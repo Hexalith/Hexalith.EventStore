@@ -26,6 +26,7 @@ using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.Diagnostics;
 using Hexalith.EventStore.Server.DomainServices;
 using Hexalith.EventStore.Server.Events;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Server.Projections;
 using Hexalith.EventStore.Server.Telemetry;
 
@@ -200,6 +201,8 @@ public partial class AggregateActor(
         RefuseGovernedStreamWriter();
         ArgumentNullException.ThrowIfNull(submission);
         ArgumentNullException.ThrowIfNull(context);
+        if (CurrentBindingGuard.RequiresConditionalOwner(submission.CommandType, submission.CommandPayload, null))
+            throw new OwnerCommandRefusedException("current_binding_unavailable", submission.MessageId);
         ITrustedEffectAdmissionPolicy policy = trustedEffectAdmissionPolicy
             ?? throw new InvalidOperationException("Trusted effect admission is unavailable.");
         TrustedEffectAdmission admission = await policy.PrepareAsync(submission, context).ConfigureAwait(false);
@@ -476,6 +479,7 @@ public partial class AggregateActor(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Command);
         ArgumentNullException.ThrowIfNull(request.ExecutionContext);
+        CurrentBindingGuard.RefuseIfCurrent(request.Command);
         IdempotencyExecutionContextProtector protector = executionContextProtector
             ?? throw new InvalidOperationException("Idempotency execution-fence validation is unavailable.");
         await protector.ValidateReconciliationAsync(
@@ -711,6 +715,7 @@ public partial class AggregateActor(
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
         RefuseGovernedStreamWriter();
+        CurrentBindingGuard.RefuseIfCurrent(command);
         if (effectAdmission is null && command.MessageId.StartsWith("wrk-", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The trusted effect message namespace is reserved.");

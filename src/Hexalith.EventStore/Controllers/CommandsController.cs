@@ -134,6 +134,8 @@ public class CommandsController(
     private async Task<IActionResult> SubmitCoreAsync(SubmitCommandRequest request, bool workloadOnly,
         CancellationToken cancellationToken, string? boundPrincipalId = null, ClaimsPrincipal? platformPrincipal = null) {
         ArgumentNullException.ThrowIfNull(request);
+        if (CurrentBindingGuard.HasConditions(request.Extensions) || CurrentBindingGuard.IsCurrentRead(request.CommandType))
+            return StatusCode(StatusCodes.Status403Forbidden);
 
         RestrictedHumanGateway? restriction = HttpContext.Features.Get<RestrictedHumanGateway>();
         if (restriction is not null && (workloadOnly || !restriction.Allows(request))) return Forbid();
@@ -310,10 +312,7 @@ public class CommandsController(
         {
             // The installed mediator archives payloads and permits cached replies. Until a
             // conditional provider is qualified, never route a current delivery through it.
-            if (request.Payload.ValueKind == JsonValueKind.Object && request.Payload.EnumerateObject().Any(property =>
-                property.Name.Equals("bindingPurpose", StringComparison.OrdinalIgnoreCase)
-                || property.Name.Equals("policyId", StringComparison.OrdinalIgnoreCase)
-                    && property.Value.ValueKind == JsonValueKind.String && property.Value.GetString() == "party-actor-current-v1"))
+            if (CurrentBindingGuard.HasMarker(request.Payload))
             {
                 return StatusCode(StatusCodes.Status403Forbidden);
             }
