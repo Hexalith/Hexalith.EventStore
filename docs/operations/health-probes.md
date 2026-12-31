@@ -118,11 +118,17 @@ python3 -B scripts/verify_live_probes.py
 
 If Python does not trust the development issuer, pass `--ca` with the public
 PEM exported by `dotnet dev-certs https --export-path "$TMPDIR/dev.crt" --format PEM`.
-The source verification checks the exact dependency names. The pinned Tenants
-7.6.0 compatibility writer uses numbered labels for the older SDK. For that
-profile, unset `UseHexalithProjectReferences`, build both Tenants hosts and
-the EventStore AppHost in Debug, then pass `--tenants-76` to the verifier.
-Keep the source and package builds in separate workspaces.
+The source verification checks the exact dependency names. Leave both
+Tenants flags off when you build from source.
+
+To check the package profile, use a separate workspace, unset
+`UseHexalithProjectReferences` and build both Tenants hosts and the EventStore
+AppHost in Debug. Pass `--tenants-81` on every verifier call, including the
+outage and recovery checks, for the pinned EventStore SDK 8.1.0 packages.
+The compatibility writer numbers the checks. Expect four on `/ready` for
+`tenants` and two for `tenants-api`, with one additional check on each
+`/health` response. Use `--tenants-76` only for EventStore SDK 7.6.0 packages,
+which have three and one readiness checks respectively.
 
 Expect 200 on all nine liveness paths and 401 on all nine protected operations.
 Admin Server and Admin UI are ready. The other seven hosts report 503 on
@@ -137,10 +143,10 @@ After restart, wait for both hosts to return 200 on consecutive readiness and
 overall checks. Aspire samples asynchronously and can show an earlier result.
 
 ```bash
-aspire resource eventstore-admin-dapr-cli stop --non-interactive
+aspire resource eventstore-admin-dapr-cli stop --include-hidden --non-interactive
 aspire describe --non-interactive
 python3 -B scripts/verify_live_probes.py --admin-outage
-aspire resource eventstore-admin-dapr-cli start --non-interactive
+aspire resource eventstore-admin-dapr-cli start --include-hidden --non-interactive
 aspire wait eventstore-admin-ui --non-interactive --timeout 100
 python3 -B scripts/verify_live_probes.py
 aspire stop --non-interactive

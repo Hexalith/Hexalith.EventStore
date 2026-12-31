@@ -38,6 +38,11 @@ READINESS = {
     "tenants-api": {"jwt-contract", "dependency-1"},
     "eventstore-test-subscriber": {"dapr-sidecar", "route-catalog", "jwt-contract", "dapr-secretstore", "dependency-1"},
 }
+# The compatibility writer numbers every check. SDK 8.1.0 adds JWT on both hosts.
+TENANTS_PACKAGE_READINESS = {
+    "7.6.0": {"tenants": 3, "tenants-api": 1},
+    "8.1.0": {"tenants": 4, "tenants-api": 2},
+}
 HEALTH = {
     "healthCheckPath": "/alive", "healthProbeInterval": "5s",
     "healthProbeTimeout": "500ms", "healthThreshold": 3,
@@ -87,7 +92,7 @@ def verify_sidecar(name, resources, address, context):
     require(channel.get("health") == (HEALTH if name in RECEIVERS else None), "app health metadata")
 
 
-def verify(name, resources, context, outage, tenants76):
+def verify(name, resources, context, outage, tenants_sdk):
     app = resources[name]
     address = endpoint(app, "http")
     if not outage or name != "eventstore-admin":
@@ -113,9 +118,8 @@ def verify(name, resources, context, outage, tenants76):
             checks.add("self")
             if name == "eventstore":
                 checks.update({"dapr-pubsub", "dapr-configstore"})
-        if tenants76 and name in ("tenants", "tenants-api"):
-            # The pinned SDK lacks the current JWT and outbound registrations.
-            count = (3 if name == "tenants" else 1) + int(path == "/health")
+        if tenants_sdk and name in ("tenants", "tenants-api"):
+            count = TENANTS_PACKAGE_READINESS[tenants_sdk][name] + int(path == "/health")
             checks = {f"dependency-{index}" for index in range(1, count + 1)}
         require(set(report["results"]) == checks, "dependency inventory")
         for check in report["results"].values():
@@ -140,8 +144,11 @@ def verify(name, resources, context, outage, tenants76):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ca", help="Public PEM for the local ASP.NET Core development certificate")
-    parser.add_argument("--tenants-76", action="store_true",
-                        help="Check the separately built Tenants 7.6.0 package profile")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--tenants-81", dest="tenants_sdk", action="store_const", const="8.1.0",
+                          help="Check Tenants built with EventStore SDK packages 8.1.0")
+    profiles.add_argument("--tenants-76", dest="tenants_sdk", action="store_const", const="7.6.0",
+                          help="Check Tenants built with EventStore SDK packages 7.6.0")
     parser.add_argument("--admin-outage", action="store_true",
                         help="Expect the Admin sidecar stopped and both Admin hosts unready")
     options = parser.parse_args()
@@ -155,7 +162,7 @@ def main():
     failures = 0
     for name in OPERATIONS:
         try:
-            verify(name, resources, context, options.admin_outage, options.tenants_76)
+            verify(name, resources, context, options.admin_outage, options.tenants_sdk)
         except (ValueError, KeyError, TypeError, IndexError, OSError, http.client.HTTPException) as error:
             failures += 1
             print(name, "failed", str(error) if type(error) is ValueError else type(error).__name__, file=sys.stderr)
