@@ -35,9 +35,11 @@ public sealed class IdentityGatewayDenialTests
     }
 
     [Theory]
+    [InlineData(false, "party-1", "Hexalith.Parties.Contracts.Queries.VerifyPartyCaller")]
+    [InlineData(false, "party-1", "Hexalith.Parties.Contracts.Queries.ResolvePredefinedApprover")]
     [InlineData(false, "party-1")]
     [InlineData(true, "party-other")]
-    public async Task IdentityQueryMissingProviderOrForeignEntity_DeniesBeforeAdmissionAndMediator(bool install, string entity)
+    public async Task IdentityQueryMissingProviderOrForeignEntity_DeniesBeforeAdmissionAndMediator(bool install, string entity, string operation = "ResolvePartyIdentity")
     {
         IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         ITenantValidator tenants = Substitute.For<ITenantValidator>();
@@ -47,7 +49,7 @@ public sealed class IdentityGatewayDenialTests
         IIdentityGatewayAdmission admission = Substitute.For<IIdentityGatewayAdmission>();
         var controller = new QueriesController(mediator, Substitute.For<IETagService>(), tenants, rbac, NullLogger<QueriesController>.Instance, install ? admission : null)
             { ControllerContext = Context() };
-        var request = new SubmitQueryRequest("tenant-a", "party", "party-1", "ResolvePartyIdentity", Payload: JsonSerializer.SerializeToElement(new { tenantId = "tenant-a", partyId = "party-1" }), EntityId: entity);
+        var request = new SubmitQueryRequest("tenant-a", "party", "party-1", operation, Payload: JsonSerializer.SerializeToElement(new { tenantId = "tenant-a", partyId = "party-1" }), EntityId: entity);
         (await controller.Submit(request, null, TestContext.Current.CancellationToken)).ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(403);
         await mediator.DidNotReceiveWithAnyArgs().SendAsync<SubmitQueryResult>(default!, default);
         await admission.DidNotReceiveWithAnyArgs().AdmitAsync(default!, default!, default!, default);

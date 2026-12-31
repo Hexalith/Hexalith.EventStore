@@ -6,6 +6,7 @@ using Hexalith.EventStore.Controllers;
 using Hexalith.EventStore.Middleware;
 using Hexalith.EventStore.Models;
 using Hexalith.EventStore.Server.Pipeline.Commands;
+using Hexalith.EventStore.Server.Identity;
 using Hexalith.EventStore.Validation;
 
 using Hexalith.EventStore.Server.Pipeline;
@@ -197,8 +198,25 @@ public class CommandsControllerResultPayloadTests {
         warningMessage.ShouldNotContain("parse cap");
     }
 
+    [Theory]
+    [InlineData("bindingPurpose", "receipt-v1")]
+    [InlineData("policyId", "party-actor-current-v1")]
+    public async Task CurrentRequestsNeverEnterOrdinaryAdmissionOrCachedDispatch(string name, string value) {
+        var admission = Substitute.For<IIdentityGatewayAdmission>();
+        var (controller, _) = CreateController(null, admission: admission);
+        var request = CreateTestRequest() with {
+            Domain = "party",
+            CommandType = "Hexalith.Parties.Contracts.Commands.RevokeHumanActorBinding",
+            Payload = JsonSerializer.SerializeToElement(new Dictionary<string, string> { [name] = value }),
+        };
+
+        var response = await controller.Submit(request, TestContext.Current.CancellationToken);
+        response.ShouldBeOfType<StatusCodeResult>().StatusCode.ShouldBe(StatusCodes.Status403Forbidden);
+        await admission.DidNotReceiveWithAnyArgs().AdmitAsync(default!, default!, default!, default);
+    }
+
     private static (CommandsController Controller, CapturingLogger<CommandsController> Logger) CreateController(
-        string? resultPayload, ResultPayloadOmissionReason? omissionReason = null) {
+        string? resultPayload, ResultPayloadOmissionReason? omissionReason = null, IIdentityGatewayAdmission? admission = null) {
         IRequestDispatcher mediator = Substitute.For<IRequestDispatcher>();
         _ = mediator.SendAsync(Arg.Any<SubmitCommand>(), Arg.Any<CancellationToken>())
             .Returns(new SubmitCommandResult("test-correlation-id", resultPayload)
@@ -208,7 +226,7 @@ public class CommandsControllerResultPayloadTests {
 
         ExtensionMetadataSanitizer sanitizer = new(Options.Create(new ExtensionMetadataOptions()));
         var logger = new CapturingLogger<CommandsController>();
-        var controller = new CommandsController(mediator, sanitizer, logger);
+        var controller = new CommandsController(mediator, sanitizer, logger, identityAdmission: admission);
 
         var httpContext = new DefaultHttpContext {
             User = CreateAuthenticatedPrincipal("test-tenant"),

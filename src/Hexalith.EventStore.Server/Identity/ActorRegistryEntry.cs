@@ -5,4 +5,4 @@ namespace Hexalith.EventStore.Server.Identity;
 /// <param name="Revision">The monotonic capability revision.</param>
 /// <param name="Active">Whether the actor currently has active attribution capability.</param>
 /// <param name="ProvenanceId">The opaque verified operator provenance reference.</param>
-public sealed record ActorRegistryEntry(string ActorId, long Revision, bool Active, string ProvenanceId);
+public sealed record ActorRegistryEntry(string ActorId, long Revision, [property: System.Text.Json.Serialization.JsonRequired] bool Active, string ProvenanceId);

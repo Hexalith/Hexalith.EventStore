@@ -15,6 +15,15 @@ namespace Hexalith.EventStore.Server.Tests.Identity;
 public sealed class ActorRegistryTests
 {
     private const string ActorIdValue = "01HX0000000000000000000001";
+    [Fact]
+    public void MissingStatusIsNotDisabledEvidence()
+    {
+        const string missing = """{"ActorId":"01HX0000000000000000000001","Revision":8,"ProvenanceId":"source"}""";
+        Should.Throw<JsonException>(() => JsonSerializer.Deserialize<ActorRegistryEntry>(missing));
+        var disabled = new ActorRegistryEntry(ActorIdValue, 8, false, "source");
+        JsonSerializer.Deserialize<ActorRegistryEntry>(JsonSerializer.Serialize(disabled)).ShouldBe(disabled);
+    }
+
     private static ActorRegistryState Empty() => new(new(), new(), new());
     private static ActorRegistryMutation Mutation(string operation = "enroll", string alias = "A", long revision = 0)
         => new(IdentityActorRegistryActor.RegistryNamespace, operation, new string(alias[0], 64), ActorIdValue, revision, true, true, ActorIdValue);

@@ -10,6 +10,7 @@ public static class IdentityOperationCatalog
         string name = operation.Split(',', 2)[0].Trim().Trim('"', '\'');
         string shortName = name[(name.LastIndexOf('.') + 1)..];
         return shortName is "ProvisionAgentParty" or "EstablishHumanActorBinding" or "RebindHumanActorBinding"
-            or "RevokeHumanActorBinding" or "ResolvePartyIdentity" or "ResolveHumanActorBindingAt";
+            or "RevokeHumanActorBinding" or "ResolvePartyIdentity" or "ResolveHumanActorBindingAt"
+            or "VerifyPartyCaller" or "ResolvePredefinedApprover";
     }
 }

@@ -308,6 +308,16 @@ public class CommandsController(
         if (IdentityOperationCatalog.RequiresAdmission(request.CommandType)
             || identityAdmission?.RequiresAdmission(request.Domain, request.CommandType) == true)
         {
+            // The installed mediator archives payloads and permits cached replies. Until a
+            // conditional provider is qualified, never route a current delivery through it.
+            if (request.Payload.ValueKind == JsonValueKind.Object && request.Payload.EnumerateObject().Any(property =>
+                property.Name.Equals("bindingPurpose", StringComparison.OrdinalIgnoreCase)
+                || property.Name.Equals("policyId", StringComparison.OrdinalIgnoreCase)
+                    && property.Value.ValueKind == JsonValueKind.String && property.Value.GetString() == "party-actor-current-v1"))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden);
+            }
+
             if (identityAdmission is null)
             {
                 return StatusCode(StatusCodes.Status403Forbidden);
