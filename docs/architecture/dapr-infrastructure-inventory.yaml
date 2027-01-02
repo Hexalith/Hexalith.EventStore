@@ -16,7 +16,7 @@ bound_versions:
   dapr_sdk: '1.19.1'
   dapr_cli: '1.19.1'
   aspire_apphost_sdk: '17.0.2'
-  aspire_hosting_dapr: '17.0.0-preview.1.261120-0454'
+  aspire_hosting_dapr: '17.0.2'
   signalr_stackexchange_redis: '11.0.1'
   stackexchange_redis: '3.6.0'
   azure_core: '1.65.1'

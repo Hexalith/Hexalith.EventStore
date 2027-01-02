@@ -189,8 +189,8 @@ public sealed class DeterministicTopologyDriftTests
         using JsonDocument provenance = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(declaration)!, "provenance.json")));
         JsonElement release = provenance.RootElement.GetProperty("eventstore");
         release.GetProperty("repository").GetString().ShouldBe("Hexalith.EventStore");
-        release.GetProperty("version").GetString().ShouldBe("8.0.0");
-        release.GetProperty("commit").GetString().ShouldBe("2ecaf16cdea445be8310d0a1666528f8ddfd50a5");
+        release.GetProperty("version").GetString().ShouldBe("8.2.0");
+        release.GetProperty("commit").GetString().ShouldBe("73f7c664e8323be142acf45e5019de3c5e33e31b");
         release.GetProperty("source").GetString().ShouldBe(PlatformDescriptorTopologyProjector.ModuleManifestRelativePath);
         release.GetProperty("sha256").GetString().ShouldBe(releasedDigest);
         platformDescriptor.SourceFileDigests[PlatformDescriptorTopologyProjector.PlatformDescriptorRelativePath].ShouldBe(releasedDigest);
@@ -228,7 +228,7 @@ public sealed class DeterministicTopologyDriftTests
         candidate.Posture.DaprRuntimeVersion.ShouldBe("1.19.3");
         candidate.Posture.DaprSdkVersion.ShouldBe("1.19.1");
         candidate.Posture.AspireAppHostSdkVersion.ShouldBe("17.0.2");
-        candidate.Posture.AspireHostingDaprVersion.ShouldBe("17.0.0-preview.1.261120-0454");
+        candidate.Posture.AspireHostingDaprVersion.ShouldBe("17.0.2");
         candidate.Posture.ConflictGuardMode.ShouldBe("hexalith.eventstore.postgresql-state-stores.v1:path-c1-unqualified");
         candidate.Posture.GuardedInitRestorePosture.ShouldBe("state:authoritative-restore;events:rebuild-only;reopenBeforeReplay:false");
         candidate.Posture.QualifiedComponentVersions["state.postgresql"].ShouldBe("v1");
