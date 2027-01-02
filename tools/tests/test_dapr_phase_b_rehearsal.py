@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,11 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import dapr_phase_b_rehearsal as verifier  # noqa: E402
+
+_CLI_SPEC = importlib.util.spec_from_file_location("validate_dapr_phase_b_rehearsal_cli", CLI_PATH)
+assert _CLI_SPEC is not None and _CLI_SPEC.loader is not None
+_CLI_MODULE = importlib.util.module_from_spec(_CLI_SPEC)
+_CLI_SPEC.loader.exec_module(_CLI_MODULE)
 
 
 def _make_valid_receipt(repo_root: Path = ROOT) -> dict:
@@ -133,6 +140,22 @@ def _run_cli(*args: str, cli_path: Path = CLI_PATH, cwd: Path = ROOT, python_fla
         stderr=subprocess.PIPE,
         text=True,
         check=False,
+    )
+
+
+def _invoke_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+        try:
+            code = _CLI_MODULE.main(list(args))
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    return subprocess.CompletedProcess(
+        args=[str(CLI_PATH), *args],
+        returncode=code,
+        stdout=stdout_buf.getvalue(),
+        stderr=stderr_buf.getvalue(),
     )
 
 
@@ -272,7 +295,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
                 payload["kubernetesChecks"][check_name]["result"] = "FAIL"
                 receipt_path = _write_receipt(tmp_path, payload, f"fail-check-{check_name}.json")
 
-                allow_proc = _run_cli(str(receipt_path), "--allow-failures")
+                allow_proc = _invoke_cli(str(receipt_path), "--allow-failures")
                 self.assertEqual(0, allow_proc.returncode, allow_proc.stdout)
                 self.assertEqual("", allow_proc.stderr)
                 allow_data = json.loads(allow_proc.stdout)
@@ -281,7 +304,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
                 self.assertEqual([check_name], allow_data["failedChecks"])
                 self.assertEqual([], allow_data["failedVectors"])
 
-                default_proc = _run_cli(str(receipt_path))
+                default_proc = _invoke_cli(str(receipt_path))
                 self.assertEqual(1, default_proc.returncode, default_proc.stdout)
                 self.assertEqual("", default_proc.stderr)
                 default_data = json.loads(default_proc.stdout)
@@ -289,7 +312,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
                 self.assertEqual("FAIL", default_data["technicalQualification"])
                 self.assertIn(check_name, default_data["error"])
 
-                auth_proc = _run_cli(str(receipt_path), "--require-production-authority")
+                auth_proc = _invoke_cli(str(receipt_path), "--require-production-authority")
                 self.assertEqual(1, auth_proc.returncode)
                 self.assertEqual("", auth_proc.stderr)
 
@@ -298,7 +321,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
                 payload["vectors"][vector_name]["result"] = "FAIL"
                 receipt_path = _write_receipt(tmp_path, payload, f"fail-vector-{vector_name}.json")
 
-                allow_proc = _run_cli(str(receipt_path), "--allow-failures")
+                allow_proc = _invoke_cli(str(receipt_path), "--allow-failures")
                 self.assertEqual(0, allow_proc.returncode, allow_proc.stdout)
                 self.assertEqual("", allow_proc.stderr)
                 allow_data = json.loads(allow_proc.stdout)
@@ -306,7 +329,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
                 self.assertEqual("FAIL", allow_data["technicalQualification"])
                 self.assertEqual([vector_name], allow_data["failedVectors"])
 
-                default_proc = _run_cli(str(receipt_path))
+                default_proc = _invoke_cli(str(receipt_path))
                 self.assertEqual(1, default_proc.returncode)
                 self.assertIn(vector_name, json.loads(default_proc.stdout)["error"])
 
@@ -340,7 +363,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
                 mutator(payload)
                 receipt_path = _write_receipt(tmp_path, payload, f"{label}.json")
 
-                allow_proc = _run_cli(str(receipt_path), "--allow-failures")
+                allow_proc = _invoke_cli(str(receipt_path), "--allow-failures")
                 self.assertEqual(0, allow_proc.returncode, allow_proc.stdout)
                 self.assertEqual("", allow_proc.stderr)
                 allow_data = json.loads(allow_proc.stdout)
@@ -348,13 +371,13 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
                 self.assertEqual("FAIL", allow_data["technicalQualification"])
                 self.assertEqual(["cold-cert-revocation"], allow_data["failedVectors"])
 
-                default_proc = _run_cli(str(receipt_path))
+                default_proc = _invoke_cli(str(receipt_path))
                 self.assertEqual(1, default_proc.returncode)
                 self.assertEqual("", default_proc.stderr)
                 default_data = json.loads(default_proc.stdout)
                 self.assertIn("cold-cert-revocation", default_data["error"])
 
-                auth_proc = _run_cli(str(receipt_path), "--require-production-authority")
+                auth_proc = _invoke_cli(str(receipt_path), "--require-production-authority")
                 self.assertEqual(1, auth_proc.returncode)
                 self.assertEqual("", auth_proc.stderr)
 
@@ -438,12 +461,13 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="phase-b-boundary-") as tmp:
             tmp_path = Path(tmp)
-            for label, expected_field, mutator in mutations:
+            for index, (label, expected_field, mutator) in enumerate(mutations):
                 payload = _make_valid_receipt()
                 mutator(payload)
                 receipt_path = _write_receipt(tmp_path, payload, f"{label}.json")
                 for flags in ((), ("--allow-failures",), ("--require-production-authority",)):
-                    proc = _run_cli(str(receipt_path), *flags)
+                    runner = _run_cli if index == 0 and flags == () else _invoke_cli
+                    proc = runner(str(receipt_path), *flags)
                     self.assertEqual(2, proc.returncode, f"{label} {flags}: {proc.stdout} {proc.stderr}")
                     self.assertEqual("", proc.stderr)
                     self.assertNotIn('"PASS"', proc.stdout)
@@ -462,7 +486,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             # Duplicate JSON key
             dup_path = tmp_path / "dup.json"
             dup_path.write_text('{"schema": "a", "schema": "b"}\n', encoding="utf-8")
-            proc = _run_cli(str(dup_path), "--allow-failures")
+            proc = _invoke_cli(str(dup_path), "--allow-failures")
             self.assertEqual(2, proc.returncode)
             self.assertEqual("", proc.stderr)
             self.assertIn("duplicate JSON key", json.loads(proc.stdout)["error"])
@@ -472,7 +496,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             for _ in range(34):
                 deep = {"nested": deep}
             deep_path = _write_receipt(tmp_path, deep, "deep.json")
-            proc = _run_cli(str(deep_path))
+            proc = _invoke_cli(str(deep_path))
             self.assertEqual(2, proc.returncode)
             self.assertIn("depth", json.loads(proc.stdout)["error"].lower())
 
@@ -480,7 +504,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             unknown_payload = _make_valid_receipt()
             unknown_payload["unexpectedExtraField"] = "value"
             unknown_path = _write_receipt(tmp_path, unknown_payload, "unknown.json")
-            proc = _run_cli(str(unknown_path))
+            proc = _invoke_cli(str(unknown_path))
             self.assertEqual(2, proc.returncode)
             self.assertEqual("unexpectedExtraField", json.loads(proc.stdout)["field"])
 
@@ -488,7 +512,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             missing_check_payload = _make_valid_receipt()
             del missing_check_payload["kubernetesChecks"]["isolatedRestore"]
             missing_check_path = _write_receipt(tmp_path, missing_check_payload, "missing-check.json")
-            proc = _run_cli(str(missing_check_path))
+            proc = _invoke_cli(str(missing_check_path))
             self.assertEqual(2, proc.returncode)
             self.assertEqual("kubernetesChecks.isolatedRestore", json.loads(proc.stdout)["field"])
 
@@ -496,7 +520,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             missing_vec_payload = _make_valid_receipt()
             del missing_vec_payload["vectors"]["backlog-recovery"]
             missing_vec_path = _write_receipt(tmp_path, missing_vec_payload, "missing-vec.json")
-            proc = _run_cli(str(missing_vec_path))
+            proc = _invoke_cli(str(missing_vec_path))
             self.assertEqual(2, proc.returncode)
             self.assertEqual("vectors.backlog-recovery", json.loads(proc.stdout)["field"])
 
@@ -504,7 +528,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             real_receipt = _write_receipt(tmp_path, _make_valid_receipt(), "real.json")
             symlink_receipt = tmp_path / "symlink-receipt.json"
             symlink_receipt.symlink_to(real_receipt)
-            proc = _run_cli(str(symlink_receipt))
+            proc = _invoke_cli(str(symlink_receipt))
             self.assertEqual(2, proc.returncode)
             self.assertIn("symlink", json.loads(proc.stdout)["error"].lower())
 
@@ -514,14 +538,14 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             nested_real = _write_receipt(real_dir, _make_valid_receipt(), "nested.json")
             symlink_dir = tmp_path / "symlink-dir"
             symlink_dir.symlink_to(real_dir)
-            proc = _run_cli(str(symlink_dir / nested_real.name))
+            proc = _invoke_cli(str(symlink_dir / nested_real.name))
             self.assertEqual(2, proc.returncode)
             self.assertIn("symlink", json.loads(proc.stdout)["error"].lower())
 
             # Symlinked --profile rejected
             symlink_profile = tmp_path / "symlink-profile.json"
             symlink_profile.symlink_to(ROOT / verifier.DEFAULT_PROFILE_RELPATH)
-            proc = _run_cli(str(real_receipt), "--profile", str(symlink_profile))
+            proc = _invoke_cli(str(real_receipt), "--profile", str(symlink_profile))
             self.assertEqual(2, proc.returncode)
             self.assertIn("symlink", json.loads(proc.stdout)["error"].lower())
 
@@ -535,12 +559,12 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             matching_receipt_payload["phaseA"]["profileSha256"] = tampered_profile_sha
             matching_receipt_payload["runtime"]["images"]["daprd"] = "ghcr.io/dapr/daprd@sha256:" + "f" * 64
             matching_receipt = _write_receipt(tmp_path, matching_receipt_payload, "matching-tampered.json")
-            proc = _run_cli(str(matching_receipt), "--profile", str(tampered_profile))
+            proc = _invoke_cli(str(matching_receipt), "--profile", str(tampered_profile))
             self.assertEqual(2, proc.returncode)
             self.assertEqual("profile", json.loads(proc.stdout)["field"])
 
             # Non-v2 profile rejected
-            proc = _run_cli(
+            proc = _invoke_cli(
                 str(real_receipt),
                 "--profile",
                 str(ROOT / "deploy/dapr/qualification/runtime-lock.json"),
@@ -555,36 +579,36 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             # File and top-level type boundaries: empty, invalid UTF-8, directory, missing, JSON array
             empty_path = tmp_path / "empty.json"
             empty_path.write_bytes(b"")
-            self.assertEqual(2, _run_cli(str(empty_path)).returncode)
+            self.assertEqual(2, _invoke_cli(str(empty_path)).returncode)
 
             bad_utf8_path = tmp_path / "bad-utf8.json"
             bad_utf8_path.write_bytes(b"\xff\xfe\xfd")
-            self.assertEqual(2, _run_cli(str(bad_utf8_path)).returncode)
+            self.assertEqual(2, _invoke_cli(str(bad_utf8_path)).returncode)
 
-            self.assertEqual(2, _run_cli(str(tmp_path)).returncode)
-            self.assertEqual(2, _run_cli(str(tmp_path / "does-not-exist.json")).returncode)
+            self.assertEqual(2, _invoke_cli(str(tmp_path)).returncode)
+            self.assertEqual(2, _invoke_cli(str(tmp_path / "does-not-exist.json")).returncode)
 
             array_path = tmp_path / "array.json"
             array_path.write_text("[]\n", encoding="utf-8")
-            self.assertEqual(2, _run_cli(str(array_path)).returncode)
+            self.assertEqual(2, _invoke_cli(str(array_path)).returncode)
 
             # Strict integer/boolean and timestamp checks
             bool_schema_payload = _make_valid_receipt()
             bool_schema_payload["schemaVersion"] = True
-            proc = _run_cli(str(_write_receipt(tmp_path, bool_schema_payload, "bool-schema.json")))
+            proc = _invoke_cli(str(_write_receipt(tmp_path, bool_schema_payload, "bool-schema.json")))
             self.assertEqual(2, proc.returncode)
             self.assertEqual("schemaVersion", json.loads(proc.stdout)["field"])
 
             bad_time_payload = _make_valid_receipt()
             bad_time_payload["capturedAt"] = "2026-02-30T19:00:00Z"
-            proc = _run_cli(str(_write_receipt(tmp_path, bad_time_payload, "bad-time.json")))
+            proc = _invoke_cli(str(_write_receipt(tmp_path, bad_time_payload, "bad-time.json")))
             self.assertEqual(2, proc.returncode)
             self.assertEqual("capturedAt", json.loads(proc.stdout)["field"])
 
             # NaN constant rejected
             nan_path = tmp_path / "nan.json"
             nan_path.write_text('{"schemaVersion": NaN}\n', encoding="utf-8")
-            proc = _run_cli(str(nan_path))
+            proc = _invoke_cli(str(nan_path))
             self.assertEqual(2, proc.returncode)
 
     def test_secret_and_private_key_hygiene_rejects_with_zero_echo(self) -> None:
@@ -676,13 +700,14 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="phase-b-secrets-") as tmp:
             tmp_path = Path(tmp)
-            for label, canary, mutator in cases:
+            for index, (label, canary, mutator) in enumerate(cases):
                 payload = _make_valid_receipt()
                 mutator(payload, canary)
                 receipt_path = _write_receipt(tmp_path, payload, f"{label}.json")
 
                 for flags in ((), ("--allow-failures",), ("--require-production-authority",)):
-                    proc = _run_cli(str(receipt_path), *flags)
+                    runner = _run_cli if index == 0 and flags == () else _invoke_cli
+                    proc = runner(str(receipt_path), *flags)
                     self.assertEqual(2, proc.returncode, f"{label} {flags}: {proc.stdout}")
                     self.assertEqual("", proc.stderr)
                     self.assertNotIn(canary, proc.stdout)
@@ -696,7 +721,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             dup_canary = "hvs.CANARY_DUP_KEY_8826"
             dup_path = tmp_path / "dup-secret-key.json"
             dup_path.write_text(f'{{"{dup_canary}": 1, "{dup_canary}": 2}}\n', encoding="utf-8")
-            dup_proc = _run_cli(str(dup_path))
+            dup_proc = _invoke_cli(str(dup_path))
             self.assertEqual(2, dup_proc.returncode)
             self.assertEqual("", dup_proc.stderr)
             self.assertNotIn(dup_canary, dup_proc.stdout)
@@ -708,7 +733,7 @@ class PhaseBRehearsalVerifierTests(unittest.TestCase):
             for _ in range(34):
                 deep_node = {deep_canary: deep_node}
             deep_path = _write_receipt(tmp_path, deep_node, "deep-secret-key.json")
-            deep_proc = _run_cli(str(deep_path))
+            deep_proc = _invoke_cli(str(deep_path))
             self.assertEqual(2, deep_proc.returncode)
             self.assertEqual("", deep_proc.stderr)
             self.assertNotIn(deep_canary, deep_proc.stdout)

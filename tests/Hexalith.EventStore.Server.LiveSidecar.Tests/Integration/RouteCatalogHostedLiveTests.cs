@@ -59,10 +59,7 @@ namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Integration;
 [Trait("Category", "LiveSidecar")]
 public sealed partial class RouteCatalogHostedLiveTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HostedTargetsAndProtectedDaprReadbackAgreeAcrossPrepareCommitAndRollback(bool mutualTls)
+    internal static async Task RunHostedTargetsAndProtectedDaprReadbackAsync(bool mutualTls)
     {
         string id = UniqueIdHelper.GenerateSortableUniqueStringId().ToLowerInvariant();
         await using var redis = new RouteCatalogDevelopmentRedis();

@@ -28,6 +28,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Hexalith.EventStore.Server.LiveSidecar.Tests.Fixtures;
 
@@ -533,6 +534,10 @@ public sealed class PathC1PostgresqlLiveFixture : IAsyncLifetime
         {
             EnvironmentName = "Testing",
         });
+
+        _ = builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+        _ = builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        _ = builder.Logging.AddFilter("Polly", LogLevel.Warning);
 
         builder.Configuration["DAPR_HTTP_PORT"] = _daprHttpPort.ToString(CultureInfo.InvariantCulture);
         builder.Configuration["DAPR_GRPC_PORT"] = _daprGrpcPort.ToString(CultureInfo.InvariantCulture);

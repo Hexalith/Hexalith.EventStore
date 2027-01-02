@@ -8,8 +8,11 @@ namespace Hexalith.EventStore.PayloadProtection;
 internal sealed class PayloadKeyCache : IAsyncDisposable
 {
     private readonly object _gate = new();
-    private readonly Dictionary<PayloadKeyCacheKey, PayloadKeyCacheEntry> _entries = [];
+    private readonly Dictionary<PayloadKeyCacheKey, LinkedListNode<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)>> _entries = [];
+    private readonly LinkedList<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)> _order = new();
     private readonly Dictionary<PayloadKeyCacheKey, TaskCompletionSource<UnreadableProtectedDataReason?>> _flights = [];
+    private readonly Dictionary<string, int> _scopeEntryCounts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _scopeFlightCounts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _active = new(StringComparer.Ordinal);
     private readonly HashSet<string> _blocked = new(StringComparer.Ordinal);
     private readonly HashSet<string> _blockedRoots = new(StringComparer.Ordinal);
@@ -70,13 +73,14 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
             }
             if (_blocked.Contains(key.ScopeDigest)) { return PayloadKeyResolution.Failure(UnreadableProtectedDataReason.KeyInvalidatedOrDeleted); }
             Expire();
-            if (_entries.TryGetValue(key, out PayloadKeyCacheEntry? entry)) { PayloadProtectionDiagnostics.CacheAccess(true); return Copy(key.ScopeDigest, entry); }
+            if (_entries.TryGetValue(key, out LinkedListNode<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)>? node)) { PayloadProtectionDiagnostics.CacheAccess(true); return Copy(key.ScopeDigest, node.Value.Entry); }
             PayloadProtectionDiagnostics.CacheAccess(false);
             if (!_flights.TryGetValue(key, out flight!))
             {
                 if (_flights.Count >= _capacity) { return PayloadKeyResolution.Failure(UnreadableProtectedDataReason.ProviderUnavailable); }
                 flight = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 _flights.Add(key, flight);
+                _scopeFlightCounts[key.ScopeDigest] = _scopeFlightCounts.GetValueOrDefault(key.ScopeDigest) + 1;
                 start = true;
             }
             if (rootDigest is not null) { _scopeRoots[key.ScopeDigest] = rootDigest; }
@@ -89,7 +93,7 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
         {
             if (_disposed || _blocked.Contains(key.ScopeDigest)) { return PayloadKeyResolution.Failure(UnreadableProtectedDataReason.KeyInvalidatedOrDeleted); }
             Expire();
-            return _entries.TryGetValue(key, out PayloadKeyCacheEntry? entry) ? Copy(key.ScopeDigest, entry)
+            return _entries.TryGetValue(key, out LinkedListNode<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)>? node) ? Copy(key.ScopeDigest, node.Value.Entry)
                 : PayloadKeyResolution.Failure(UnreadableProtectedDataReason.ProviderUnavailable);
         }
     }
@@ -117,7 +121,16 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
             _ = PayloadProtectionStateKeys.Sha(scope);
             if (_blocked.Count >= _scopeMetadataLimit && !_blocked.Contains(scope)) { throw Capacity(); }
             _blocked.Add(scope);
-            foreach (PayloadKeyCacheKey key in _entries.Keys.Where(k => k.ScopeDigest == scope).ToArray()) { Remove(key); }
+            if (_scopeEntryCounts.ContainsKey(scope))
+            {
+                LinkedListNode<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)>? current = _order.First;
+                while (current is not null)
+                {
+                    LinkedListNode<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)>? next = current.Next;
+                    if (current.Value.Key.ScopeDigest == scope) { Remove(current.Value.Key); }
+                    current = next;
+                }
+            }
             ScheduleExpiry();
             wait = Drained(scope) ? Task.CompletedTask : NewDrainWaiter();
         }
@@ -147,7 +160,7 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
         lock (_gate)
         {
             _disposed = true;
-            foreach (PayloadKeyCacheKey key in _entries.Keys.ToArray()) { Remove(key); }
+            while (_order.First is { } first) { Remove(first.Value.Key); }
             wait = _flights.Count == 0 && _active.Count == 0 ? Task.CompletedTask : NewDrainWaiter();
         }
         await _expiryTimer.DisposeAsync().ConfigureAwait(false);
@@ -183,8 +196,11 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
                 if (bytes is not null && !_disposed && !_blocked.Contains(key.ScopeDigest))
                 {
                     Expire();
-                    if (_entries.Count >= _capacity) { Remove(_entries.MinBy(p => p.Value.Ordinal).Key); }
-                    _entries.Add(key, new(bytes, _clock.GetTimestamp(), checked(++_ordinal)));
+                    if (_entries.Count >= _capacity && _order.First is { } oldest) { Remove(oldest.Value.Key); }
+                    var entry = new PayloadKeyCacheEntry(bytes, _clock.GetTimestamp(), checked(++_ordinal));
+                    LinkedListNode<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)> node = _order.AddLast((key, entry));
+                    _entries.Add(key, node);
+                    _scopeEntryCounts[key.ScopeDigest] = _scopeEntryCounts.GetValueOrDefault(key.ScopeDigest) + 1;
                     ScheduleExpiry();
                     PayloadProtectionDiagnostics.CacheEntry(true);
                     bytes = null;
@@ -204,7 +220,7 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
             if (bytes is not null) { Clear(bytes); }
             lock (_gate)
             {
-                _flights.Remove(key);
+                if (_flights.Remove(key)) { Decrement(_scopeFlightCounts, key.ScopeDigest); }
                 PruneRoot(key.ScopeDigest);
                 if (cancelled) { flight.TrySetCanceled(); }
                 else { flight.TrySetResult(failure); }
@@ -230,7 +246,10 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
 
     private void Expire()
     {
-        foreach (PayloadKeyCacheKey key in _entries.Where(p => _clock.GetElapsedTime(p.Value.CreatedAt) >= _ttl).Select(p => p.Key).ToArray()) { Remove(key); }
+        while (_order.First is { } oldest && _clock.GetElapsedTime(oldest.Value.Entry.CreatedAt) >= _ttl)
+        {
+            Remove(oldest.Value.Key);
+        }
         ScheduleExpiry();
     }
     private void ExpireOnTimer()
@@ -243,8 +262,8 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
     private void ScheduleExpiry()
     {
         if (_disposed) { return; }
-        if (_entries.Count == 0) { _expiryTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); return; }
-        TimeSpan due = _ttl - _entries.Values.Max(entry => _clock.GetElapsedTime(entry.CreatedAt));
+        if (_order.First is not { } oldest) { _expiryTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); return; }
+        TimeSpan due = _ttl - _clock.GetElapsedTime(oldest.Value.Entry.CreatedAt);
         TimeSpan rounded = due <= TimeSpan.Zero ? TimeSpan.Zero
             : TimeSpan.FromMilliseconds((due.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
         _expiryTimer.Change(rounded, Timeout.InfiniteTimeSpan);
@@ -252,7 +271,14 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
     private static PayloadProtectionStateException Capacity() => new(UnreadableProtectedDataReason.ProviderUnavailable, isAdmissionLimit: true);
     private void Remove(PayloadKeyCacheKey key)
     {
-        if (_entries.Remove(key, out PayloadKeyCacheEntry? entry)) { Clear(entry.Bytes); PayloadProtectionDiagnostics.CacheEntry(false); PruneRoot(key.ScopeDigest); }
+        if (_entries.Remove(key, out LinkedListNode<(PayloadKeyCacheKey Key, PayloadKeyCacheEntry Entry)>? node))
+        {
+            _order.Remove(node);
+            Decrement(_scopeEntryCounts, key.ScopeDigest);
+            Clear(node.Value.Entry.Bytes);
+            PayloadProtectionDiagnostics.CacheEntry(false);
+            PruneRoot(key.ScopeDigest);
+        }
     }
     private void Clear(byte[] bytes)
     {
@@ -260,10 +286,18 @@ internal sealed class PayloadKeyCache : IAsyncDisposable
         try { _observer?.BufferCleared(SensitiveBufferKind.DataEncryptionKey, bytes); }
         catch { /* An observer cannot suppress clearing or alter a lifecycle result. */ }
     }
-    private bool Drained(string scope) => !_active.ContainsKey(scope) && !_flights.Keys.Any(k => k.ScopeDigest == scope);
+    private bool Drained(string scope) => !_active.ContainsKey(scope) && !_scopeFlightCounts.ContainsKey(scope);
     private void PruneRoot(string scope)
     {
-        if (Drained(scope) && !_entries.Keys.Any(k => k.ScopeDigest == scope)) { _scopeRoots.Remove(scope); }
+        if (Drained(scope) && !_scopeEntryCounts.ContainsKey(scope)) { _scopeRoots.Remove(scope); }
+    }
+    private static void Decrement(Dictionary<string, int> counts, string scope)
+    {
+        if (counts.TryGetValue(scope, out int count))
+        {
+            if (count <= 1) { counts.Remove(scope); }
+            else { counts[scope] = count - 1; }
+        }
     }
     private Task NewDrainWaiter()
     {

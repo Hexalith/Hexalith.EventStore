@@ -33,6 +33,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using RedisConnectionMultiplexer = StackExchange.Redis.IConnectionMultiplexer;
@@ -1082,6 +1083,10 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
             EnvironmentName = "Testing",
         });
 
+        _ = builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+        _ = builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        _ = builder.Logging.AddFilter("Polly", LogLevel.Warning);
+
         builder.Configuration["DAPR_HTTP_PORT"] = _daprHttpPort.ToString();
         builder.Configuration["DAPR_GRPC_PORT"] = _daprGrpcPort.ToString();
         builder.Configuration["Dapr:HttpPort"] = _daprHttpPort.ToString();
@@ -1267,6 +1272,10 @@ public sealed partial class DaprTestContainerFixture : IAsyncLifetime
         {
             EnvironmentName = "Testing",
         });
+
+        _ = builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+        _ = builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        _ = builder.Logging.AddFilter("Polly", LogLevel.Warning);
 
         builder.Configuration["DAPR_HTTP_PORT"] = _replicaDaprHttpPort.ToString();
         builder.Configuration["DAPR_GRPC_PORT"] = _replicaDaprGrpcPort.ToString();

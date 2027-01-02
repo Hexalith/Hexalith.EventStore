@@ -35,6 +35,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -97,6 +98,9 @@ public sealed class NativeActorCatalogLiveTests(ITestOutputHelper output)
         await using var sidecar = new RouteCatalogDevelopmentSidecar(appId, resources, aclPath, appToken);
         sidecar.ConfigureNativeActorNamespace(appId);
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development", ContentRootPath = directory, Args = [] });
+        builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.Logging.AddFilter("Polly", LogLevel.Warning);
         builder.WebHost.UseUrls($"http://127.0.0.1:{sidecar.AppPort}");
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
