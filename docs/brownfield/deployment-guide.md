@@ -3,31 +3,39 @@
 > Code- and config-derived. See the hand-authored `docs/guides/deployment-*.md`,
 > `docs/guides/deployment-progression.md`, `docs/guides/disaster-recovery.md`, and `deploy/README.md`.
 
-## Container Images (6)
+## Container Images (8)
 
 Built via **.NET SDK container support** — **no Dockerfiles**. Defaults centralized in
 `Directory.Build.targets`; opt-in per project with `<EnableContainer>true</EnableContainer>` +
 `<ContainerRepository>image-name</ContainerRepository>`.
 
-Defaults: base `mcr.microsoft.com/dotnet/aspnet:10.0-alpine`, registry `registry.hexalith.com`,
+Defaults: base `mcr.microsoft.com/dotnet/aspnet:11.0-alpine`, registry `registry.hexalith.com`,
 non-root user `app`, port `8080`, and OCI labels (source/licenses/vendor). When no explicit tag
-is supplied, the tag defaults to the mandatory provenance release version.
+is supplied, the tag defaults to the mandatory provenance release version. Only
+`src/Hexalith.EventStore` (`eventstore`) currently sets `<HexalithPublishContainer>true</HexalithPublishContainer>`
+for multi-platform (`linux/amd64`, `linux/arm64`) release publishing; see
+`deploy/immutable-image-matrix.yaml` and `docs/operations/immutable-production-images.md` for
+production digest-only deployment (`repository@sha256:<64 lowercase hex>`) and `ReleaseIdentity`
+verification.
 Every `PublishContainer` invocation must pass the exact source commit, release
 version, and build instant through `ContainerProvenanceSourceSha`,
 `ContainerProvenanceReleaseVersion`, and `ContainerProvenanceCreated`; publication
 fails closed when any is missing, and `ContainerProvenanceCreated` must be an exact
 UTC RFC 3339 second so both child configs agree.
 
-| Project | Image |
-|---------|-------|
-| `src/Hexalith.EventStore` | `registry.hexalith.com/eventstore` |
-| `src/Hexalith.EventStore.Admin.Server.Host` | `registry.hexalith.com/eventstore-admin` |
-| `src/Hexalith.EventStore.Admin.UI` | `registry.hexalith.com/eventstore-admin-ui` |
-| `samples/Hexalith.EventStore.Sample` | `registry.hexalith.com/sample` |
-| `samples/Hexalith.EventStore.Sample.BlazorUI` | `registry.hexalith.com/sample-blazor-ui` |
-| `references/Hexalith.Tenants/src/Hexalith.Tenants` (submodule) | `registry.hexalith.com/tenants` |
+| Project | Image | Production Release Status |
+|---------|-------|---------------------------|
+| `src/Hexalith.EventStore` | `registry.hexalith.com/eventstore` | Published (`HexalithPublishContainer=true`, validated `ReleaseIdentity` `@sha256:`) |
+| `src/Hexalith.EventStore.Admin.Server.Host` | `registry.hexalith.com/eventstore-admin` | Blocked unreleased (no `HexalithPublishContainer`) |
+| `src/Hexalith.EventStore.Admin.UI` | `registry.hexalith.com/eventstore-admin-ui` | Blocked unreleased (no `HexalithPublishContainer`) |
+| `src/Hexalith.EventStore.Operations` | `registry.hexalith.com/eventstore-operations` | Blocked unreleased (no `HexalithPublishContainer`) |
+| `samples/Hexalith.EventStore.Sample` | `registry.hexalith.com/sample` | Excluded non-production demo |
+| `samples/Hexalith.EventStore.Sample.Api` | `registry.hexalith.com/sample-api` | Excluded non-production demo |
+| `samples/Hexalith.EventStore.Sample.BlazorUI` | `registry.hexalith.com/sample-blazor-ui` | Excluded non-production demo |
+| `references/Hexalith.Tenants/src/Hexalith.Tenants` (submodule) | `registry.hexalith.com/tenants` | Externalized to `Hexalith.Tenants` / Platform contract |
 
 ```bash
+# Staging/development-only local archive and push examples (production deploys validated @sha256: ReleaseIdentity digests).
 # Publish one image to a local tar (no registry push).
 # ContainerRegistry is cleared so the archived image is named `eventstore:<version>`
 # rather than `registry.hexalith.com/eventstore:<version>`.
@@ -45,7 +53,7 @@ dotnet publish src/Hexalith.EventStore/Hexalith.EventStore.csproj \
   -p:ContainerProvenanceCreated="$CREATED" \
   -p:ContainerProvenanceReleaseUrl="$SOURCE_URL"
 
-# Push to registry (needs SDK_CONTAINER_REGISTRY_UNAME / _PWORD)
+# Staging/development-only registry push (needs SDK_CONTAINER_REGISTRY_UNAME / _PWORD; never production)
 dotnet publish src/Hexalith.EventStore/Hexalith.EventStore.csproj \
   --configuration Release -t:PublishContainer \
   -p:ContainerImageTag="$RELEASE_VERSION" \

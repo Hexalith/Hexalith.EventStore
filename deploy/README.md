@@ -361,9 +361,11 @@ Publisher manifests contain no local Keycloak credentials. Configure the same ex
 
 Production startup requires exactly one authentication mode and only OIDC is permitted: set an absolute HTTPS `Authority`, keep `RequireHttpsMetadata=true`, set no `SigningKey`, and provide a non-blank issuer plus at least one audience. Both missing and dual-mode configuration fail before the host serves. Accepted signing algorithms are explicitly restricted to asymmetric RSA/PSS/ECDSA algorithms.
 
-## CI/CD Image Tagging
+## CI/CD Image Identity and Release Provenance
 
-The `deploy-staging.yml` workflow uses `staging-latest` mutable tags for staging deployments. For production, use immutable tags — either a SemVer tag (e.g., `v1.2.3`) or a SHA digest (e.g., `@sha256:abc123...`). Mutable tags like `latest` or `staging-latest` mean rollbacks may silently pick up a different image than the one originally deployed.
+Staging and local development workflows may use mutable tags explicitly labeled staging/development-only (never production). Production deployments must **never** use `latest`, `staging-latest`, SemVer-only tags (such as `:1.2.3`), Git-SHA-only tags, branches, channels, or version-looking third-party tags (such as `:1.19.3` or `:7-alpine`).
+
+Production workloads must reference the exact immutable OCI image-index digest `repository@sha256:<64 lowercase hex>` recorded by one unmodified canonical `ReleaseIdentity` (EventStore gateway) or the pinned third-party matrix digest in [deploy/immutable-image-matrix.yaml](immutable-image-matrix.yaml). Rejected historical releases such as `v3.94.1` and `v3.75.0` remain permanently non-authorizing. When composing with `deploy/probes.py`, run `deploy/probes.py <target>` and `deploy/probes.py <target> --check` on the full 6-project Aspire publish graph first, then pipe into `deploy/images.py apply <target>` and `deploy/images.py check <target>` to strip non-production workloads and bind validated `@sha256:` digests. Verify provenance, render/check overlays, inspect runtime image-ID readback, and rehearse digest-bound rollbacks with `deploy/images.py` as documented in [Pin immutable production container images](../docs/operations/immutable-production-images.md).
 
 ## Validating Configuration
 

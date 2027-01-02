@@ -149,7 +149,7 @@ The Aspire publisher generates a compose file with this general structure (abbre
 ```yaml
 services:
     eventstore:
-        image: ${COMMANDAPI_IMAGE}
+        image: ${EVENTSTORE_IMAGE}
         ports:
             - "8080:8080"
         environment:
@@ -157,12 +157,13 @@ services:
             - Authentication__JwtBearer__Authority=${AUTH_AUTHORITY}
             # ... additional environment variables from .env
 
+    # Staging/development-only sample service (excluded from production overlays)
     sample:
         image: ${SAMPLE_IMAGE}
         environment:
             - ASPNETCORE_ENVIRONMENT=Production
 
-    # Aspire dashboard (optional, remove for production)
+    # Aspire dashboard (staging/development-only; remove for production)
     docker-dashboard:
         image: ${DASHBOARD_IMAGE}
 ```
@@ -175,7 +176,7 @@ services:
 
 To adapt the generated compose file for production deployment:
 
-1. **Replace image placeholders** in `.env` with your container registry paths (e.g., `COMMANDAPI_IMAGE=myregistry.azurecr.io/hexalith-eventstore:1.0.0`)
+1. **Bind immutable image digests** in `.env` from a validated canonical `ReleaseIdentity` (e.g., `EVENTSTORE_IMAGE=registry.hexalith.com/eventstore@sha256:<64-hex-index-digest>`), remove unreleased/demo workloads (`eventstore-admin`, `eventstore-admin-ui`, `sample*`, `docker-dashboard`) from production overlays, and validate with `python3 deploy/images.py apply docker` and `check docker` — never deploy `latest`, `staging-latest`, SemVer-only tags, Git-SHA tags, or rejected `v3.94.1` in production (see [Pin immutable production container images](../operations/immutable-production-images.md))
 2. **Add DAPR sidecar containers** as described in [Deploy the Application](#deploy-the-application)
 3. **Swap DAPR components** from Redis to production backends (see [Configure DAPR Components](#configure-dapr-components))
 4. **Configure external OIDC** instead of Keycloak (see [deploy/README.md](../../deploy/README.md#external-oidc-configuration-for-production) for environment variables)
@@ -249,7 +250,7 @@ services:
             DAPR_HTTP_PORT: "3500"
 
     eventstore-dapr:
-        image: "daprio/daprd:1.19.3"
+        image: "ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f"
         network_mode: "service:eventstore"
         depends_on:
             - eventstore
@@ -281,7 +282,7 @@ services:
             ]
 
     eventstore-admin-dapr:
-        image: "daprio/daprd:1.19.3"
+        image: "ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f"
         network_mode: "service:eventstore-admin"
         depends_on:
             - eventstore-admin
@@ -308,7 +309,7 @@ services:
             ]
 
     sample-dapr:
-        image: "daprio/daprd:1.19.3"
+        image: "ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f"
         network_mode: "service:sample"
         environment:
             APP_API_TOKEN: ${SAMPLE_APP_API_TOKEN}
@@ -339,31 +340,33 @@ services:
             ]
 
     eventstore-admin-ui-dapr:
-        image: "daprio/daprd:1.19.3"
+        image: "ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f"
         network_mode: "service:eventstore-admin-ui"
         depends_on: [eventstore-admin-ui]
         command: ["./daprd", "--app-id", "eventstore-admin-ui", "--app-port", "8080", "--app-protocol", "http"]
 
     sample-api-dapr:
-        image: "daprio/daprd:1.19.3"
+        image: "ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f"
         network_mode: "service:sample-api"
         depends_on: [sample-api]
         command: ["./daprd", "--app-id", "sample-api", "--app-port", "8080", "--app-protocol", "http"]
 
     sample-blazor-ui-dapr:
-        image: "daprio/daprd:1.19.3"
+        image: "ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f"
         network_mode: "service:sample-blazor-ui"
         depends_on: [sample-blazor-ui]
         command: ["./daprd", "--app-id", "sample-blazor-ui", "--app-port", "8080", "--app-protocol", "http"]
 
     placement:
-        image: "daprio/placement:1.19.3"
+        image: "ghcr.io/dapr/placement@sha256:5f69b6068fa77c01be1978632924b782fde46b2464030ac290e32cc75b0dc1ac"
         ports:
             - "50006:50006"
         command: ["./placement", "-port", "50006"]
 
+    # Staging/development-only Redis service: AD-26 excludes Redis from production profiles;
+    # `deploy/images.py apply docker` strips this service when rendering production overlays.
     redis:
-        image: "redis:7-alpine"
+        image: "docker.io/library/redis@sha256:c35b83ce044bb6d148c484d36e059ad28e02d5714ba6731fb55b6421e2ed0ccf"
         ports:
             - "6379:6379"
 ```
@@ -391,20 +394,19 @@ services:
 
 ### Step 3: Configure Environment Variables
 
-Edit the `.env` file in `publish-output/docker/` to set required values:
+Edit the `.env` file in `publish-output/docker/` to set required values. For production overlays, set `EVENTSTORE_IMAGE` to the exact immutable OCI image-index digest (`repository@sha256:<64 lowercase hex>`) verified against the canonical `ReleaseIdentity` and validate with `python3 deploy/images.py check docker-env --evidence-dir /path/to/release-evidence`:
 
 ```bash
-# Container images (replace with your registry paths or use local builds)
-COMMANDAPI_IMAGE=hexalith-eventstore:0.0.0-local.1
-SAMPLE_IMAGE=hexalith-sample:0.0.0-local.1
+# Production gateway image: exact validated ReleaseIdentity OCI image-index digest
+EVENTSTORE_IMAGE=registry.hexalith.com/eventstore@sha256:<validated-release-identity-index-digest>
 
-# Redis (matches DAPR component default)
+# Staging/development-only Redis defaults (AD-26 excludes Redis from production profiles)
 REDIS_HOST=redis:6379
 REDIS_PASSWORD=
 
-# Optional SignalR Redis backplane for multi-instance EventStore deployments.
-# Prefer a dedicated Redis endpoint per environment/application boundary.
-# If Redis is shared, include a non-empty sanitized channelPrefix value.
+# Staging/development-only SignalR Redis backplane option (AD-26 excludes Redis from
+# production profiles). Prefer a dedicated Redis endpoint per non-production boundary;
+# if Redis is shared, include a non-empty sanitized channelPrefix value.
 EVENTSTORE_SIGNALR_REDIS=redis-signalr:6379,channelPrefix=hesr.local.eventstore.compose
 
 # External production authentication contract. Keep these consistent with the
@@ -421,17 +423,20 @@ EVENTSTORE_APP_API_TOKEN=
 
 > **Breaking upgrade step: internal app-channel token.** Outside `Development`, EventStore no longer admits an internal Dapr caller from the `dapr-caller-app-id` header alone. A caller listed in `Authentication:DaprInternal:AllowedCallers` must also present a `dapr-api-token` header that matches the gateway's `APP_API_TOKEN`. While callers are allow-listed and the secret is missing, the `dapr-app-channel-token` readiness check reports Unhealthy. Before you upgrade a non-Development Compose deployment, set `EVENTSTORE_APP_API_TOKEN`. Add `APP_API_TOKEN=${EVENTSTORE_APP_API_TOKEN}` to the `environment` of the generated `eventstore` service and of `eventstore-dapr`, as described in Step 2. Until both containers have it, existing internal callers receive `401 Unauthorized`. In `Development`, a configured token is also compared.
 
-> **Tip:** Build the container images from source using the .NET SDK container publishing feature (no Dockerfile required):
->
-> ```bash
-> $ SOURCE_SHA="$(git rev-parse HEAD)"; RELEASE_VERSION=0.0.0-local.1; CREATED="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-> $ SOURCE_URL="https://github.com/Hexalith/Hexalith.EventStore/commit/$SOURCE_SHA"
-> $ dotnet publish src/Hexalith.EventStore/Hexalith.EventStore.csproj --os linux --arch x64 -t:PublishContainer -p:ContainerRegistry= -p:ContainerRepository=hexalith-eventstore -p:ContainerImageTag="$RELEASE_VERSION" -p:ContainerProvenanceSourceSha="$SOURCE_SHA" -p:ContainerProvenanceReleaseVersion="$RELEASE_VERSION" -p:ContainerProvenanceCreated="$CREATED" -p:ContainerProvenanceReleaseUrl="$SOURCE_URL"
-> $ dotnet publish samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csproj --os linux --arch x64 -t:PublishContainer -p:ContainerRegistry= -p:ContainerRepository=hexalith-sample -p:ContainerImageTag="$RELEASE_VERSION" -p:ContainerProvenanceSourceSha="$SOURCE_SHA" -p:ContainerProvenanceReleaseVersion="$RELEASE_VERSION" -p:ContainerProvenanceCreated="$CREATED" -p:ContainerProvenanceReleaseUrl="$SOURCE_URL"
-> ```
->
-> All three provenance properties are mandatory and become the image's exact source,
-> revision, documentation, release URL, version, and creation-time labels.
+#### Staging/Development-Only Local Builds
+
+Build local demonstration container images from source using the .NET SDK container publishing feature (no Dockerfile required). Local tag builds are for staging/development only and never satisfy production `ReleaseIdentity` validation:
+
+```bash
+# Staging/development-only local builds (never production)
+$ SOURCE_SHA="$(git rev-parse HEAD)"; RELEASE_VERSION=0.0.0-local.1; CREATED="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+$ SOURCE_URL="https://github.com/Hexalith/Hexalith.EventStore/commit/$SOURCE_SHA"
+$ dotnet publish src/Hexalith.EventStore/Hexalith.EventStore.csproj --os linux --arch x64 -t:PublishContainer -p:ContainerRegistry= -p:ContainerRepository=hexalith-eventstore -p:ContainerImageTag="$RELEASE_VERSION" -p:ContainerProvenanceSourceSha="$SOURCE_SHA" -p:ContainerProvenanceReleaseVersion="$RELEASE_VERSION" -p:ContainerProvenanceCreated="$CREATED" -p:ContainerProvenanceReleaseUrl="$SOURCE_URL"
+$ dotnet publish samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csproj --os linux --arch x64 -t:PublishContainer -p:ContainerRegistry= -p:ContainerRepository=hexalith-sample -p:ContainerImageTag="$RELEASE_VERSION" -p:ContainerProvenanceSourceSha="$SOURCE_SHA" -p:ContainerProvenanceReleaseVersion="$RELEASE_VERSION" -p:ContainerProvenanceCreated="$CREATED" -p:ContainerProvenanceReleaseUrl="$SOURCE_URL"
+```
+
+All three provenance properties are mandatory and become the image's exact source,
+revision, documentation, release URL, version, and creation-time labels.
 
 ### Step 4: Start the Application
 
@@ -689,7 +694,7 @@ One of DAPR's core benefits is infrastructure portability. You can switch from R
     ```yaml
     services:
         postgres:
-            image: "postgres:16-alpine"
+            image: "docker.io/library/postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636"
             ports:
                 - "5432:5432"
             environment:
@@ -697,7 +702,8 @@ One of DAPR's core benefits is infrastructure portability. You can switch from R
                 POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
                 POSTGRES_DB: eventstore
             volumes:
-                - pgdata:/var/lib/postgresql/data
+                # PostgreSQL 18+ requires mounting /var/lib/postgresql (not /var/lib/postgresql/data)
+                - pgdata:/var/lib/postgresql
 
     volumes:
         pgdata:

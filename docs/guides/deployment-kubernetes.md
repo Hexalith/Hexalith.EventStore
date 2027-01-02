@@ -137,18 +137,20 @@ Install the DAPR control plane into your Kubernetes cluster. Pin the DAPR runtim
 
 > **Note:** The project obtains its DAPR SDK pin from `references/Hexalith.Builds/Props/Directory.Packages.props` (the shared source of truth; the root `Directory.Packages.props` only imports it). Use a compatible DAPR runtime version. Consult the [DAPR SDK-to-runtime compatibility matrix](https://docs.dapr.io/operations/support/support-release-policy/) for version mapping.
 
-Install DAPR with a pinned runtime version:
+Install DAPR with a pinned runtime version for staging/development-only local clusters. For production clusters, override every DAPR control-plane and sidecar image (`daprd`, `operator`, `injector`, `sentry`, `placement`, `scheduler`) with its immutable `@sha256:` multi-arch digest from `deploy/immutable-image-matrix.yaml` (`deploy/dapr/qualification/runtime-lock-1.19.3.json`) — version-looking tags alone are not immutable production authority:
 
 ```bash
-dapr init -k --runtime-version 1.14.4
+# Staging/development-only quick install (production must pin @sha256: digests in Helm values)
+dapr init -k --runtime-version 1.19.3
 ```
 
-> **Alternative:** Install via the official Helm chart for more control over configuration:
+> **Alternative (staging/development-only chart install; add immutable `@sha256:` image overrides for production):**
 >
 > ```bash
+> # Staging/development-only chart install without production digest overrides
 > helm repo add dapr https://dapr.github.io/helm-charts/
 > helm repo update
-> helm install dapr dapr/dapr --namespace dapr-system --create-namespace --version 1.14.4
+> helm install dapr dapr/dapr --namespace dapr-system --create-namespace --version 1.19.3
 > ```
 
 Verify the installation — all four DAPR system pods should be Running:
@@ -210,7 +212,7 @@ The publisher generates a Helm chart with this structure:
 ```text
 publish-output/k8s/
   Chart.yaml                  # Helm chart metadata
-  values.yaml                 # Parameterized values (image tags, replica counts, resource limits)
+  values.yaml                 # Parameterized values (image digests, replica counts, resource limits)
   templates/
     eventstore.yaml           # Deployment + Service for Command API Gateway
     sample.yaml               # Deployment + Service for Counter Sample
@@ -218,48 +220,30 @@ publish-output/k8s/
 
 ### Customize Key Parameters
 
-Edit `values.yaml` to configure your deployment:
+Aspire's default Kubernetes `values.yaml` emits `:latest` placeholders and includes `k8s-dashboard` plus demonstration/unreleased workloads (`eventstore-admin`, `eventstore-admin-ui`, `sample*`). Before rendering production manifests, replace `parameters.eventstore.eventstore_image` with the exact immutable OCI image-index digest recorded by the canonical `ReleaseIdentity`, strip non-production workloads, and run `python3 deploy/images.py check k8s-values` and `apply k8s` / `check k8s` (see [Pin immutable production container images](../operations/immutable-production-images.md)):
 
 ```yaml
-# Container image registry and tags
-eventstore:
-    image:
-        repository: myregistry.azurecr.io/hexalith-eventstore
-        tag: "1.0.0"
-    replicas: 1
-    resources:
-        requests:
-            cpu: "250m"
-            memory: "256Mi"
-        limits:
-            cpu: "1000m"
-            memory: "512Mi"
-
-sample:
-    image:
-        repository: myregistry.azurecr.io/hexalith-sample
-        tag: "1.0.0"
-    replicas: 1
-    resources:
-        requests:
-            cpu: "100m"
-            memory: "128Mi"
-        limits:
-            cpu: "500m"
-            memory: "256Mi"
+# Production values.yaml: immutable OCI image-index digest from validated ReleaseIdentity
+parameters:
+    eventstore:
+        port_http: 8080
+        eventstore_image: "registry.hexalith.com/eventstore@sha256:<validated-release-identity-index-digest>"
 ```
+
+Never deploy `latest`, `staging-latest`, SemVer-only tags, Git-SHA-only tags, single-platform child digests, image config digests, or permanently rejected `v3.94.1` to production. Pin DAPR control-plane and sidecar images (`daprd`, `operator`, `injector`, `sentry`, `placement`, `scheduler`) to their reviewed multi-arch digests in `deploy/immutable-image-matrix.yaml` (sourced from `deploy/dapr/qualification/runtime-lock-1.19.3.json`).
 
 > **Note:** Exact field names depend on the Aspire SDK pinned in the [AppHost project](../../src/Hexalith.EventStore.AppHost/Hexalith.EventStore.AppHost.csproj). Always inspect the generated `values.yaml` before modifying.
 
-## Build and Push Container Images
+## Container Image Provenance and Staging/Development-Only Local Builds
 
-Unlike Docker Compose (where images can be built locally), Kubernetes clusters pull images from container registries. You need to build, tag, and push the application images before deploying.
+Production Kubernetes clusters must pull **only** pre-published `registry.hexalith.com/eventstore@sha256:<64 lowercase hex>` OCI image-index digests verified against a canonical `ReleaseIdentity` (`python3 deploy/images.py verify-provenance`). After rollout, inspect `status.containerStatuses[].imageID` with `python3 deploy/images.py verify-runtime` to confirm every pod runs the approved index or recorded platform child digest. For rollback, deploy a previously validated immutable digest with verified schema/downgrade evidence via `python3 deploy/images.py rollback` — never retag or re-resolve a historical release tag.
 
-### Build Container Images
+### Build Container Images (Staging/Development-Only)
 
-Use the .NET SDK container publishing feature (no Dockerfile required):
+Use the .NET SDK container publishing feature (no Dockerfile required) **for local development and staging testing only** — local tag builds never authorize production deployment:
 
 ```bash
+# Staging/development-only local container builds (never production)
 SOURCE_SHA="$(git rev-parse HEAD)"
 RELEASE_VERSION=0.0.0-local.1
 CREATED="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -272,11 +256,12 @@ dotnet publish samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csp
 `ContainerProvenanceCreated` are mandatory; they bind the image labels to the exact source,
 published tag, and one shared creation instant.
 
-### Push to a Container Registry
+### Push to a Staging/Development Registry (Non-Production)
 
-Tag and push to your registry:
+Tag and push to a non-production staging registry **for staging/development testing only** (production promotion uses the central release-published OCI image-index digest, never manual tag pushes):
 
 ```bash
+# Staging/development-only registry push (never production)
 RELEASE_VERSION=0.0.0-local.1
 docker tag "hexalith-eventstore:$RELEASE_VERSION" "myregistry.azurecr.io/hexalith-eventstore:$RELEASE_VERSION"
 docker push "myregistry.azurecr.io/hexalith-eventstore:$RELEASE_VERSION"
@@ -285,11 +270,12 @@ docker tag "hexalith-sample:$RELEASE_VERSION" "myregistry.azurecr.io/hexalith-sa
 docker push "myregistry.azurecr.io/hexalith-sample:$RELEASE_VERSION"
 ```
 
-### Local Cluster Alternatives
+### Local Cluster Alternatives (Staging/Development-Only)
 
 For local development clusters that don't pull from external registries:
 
 ```bash
+# Staging/development-only local cluster load
 RELEASE_VERSION=0.0.0-local.1
 # minikube
 minikube image load "hexalith-eventstore:$RELEASE_VERSION"
@@ -300,7 +286,7 @@ kind load docker-image "hexalith-eventstore:$RELEASE_VERSION"
 kind load docker-image "hexalith-sample:$RELEASE_VERSION"
 ```
 
-Update `values.yaml` with the correct image repository and tag to match the pushed images.
+Update staging `values.yaml` with the loaded image reference for local clusters, or use the validated `@sha256:` OCI index digest for production clusters.
 
 ## Add DAPR Annotations and Kubernetes Probes
 
@@ -686,14 +672,23 @@ Seed operational and application secrets in OpenBao, provision bootstrap-only in
 
 ### Step 4: Deploy the Application
 
-Install the Helm chart or apply the Kubernetes manifests:
+For production, render the Aspire Helm chart with `helm template`, apply and verify probes on the full 6-project Aspire graph with `deploy/probes.py k8s`, strip non-production workloads and bind validated `@sha256:` digests with `deploy/images.py`, and apply the verified manifest:
 
 ```bash
-# Using Helm
-helm install hexalith ./publish-output/k8s -n hexalith
+# Production deployment: probes on 6-project Aspire graph, then immutable image overlay
+helm template hexalith ./publish-output/k8s -n hexalith \
+  | python3 deploy/probes.py k8s > probed-k8s.yaml
+python3 deploy/probes.py k8s --check < probed-k8s.yaml
+python3 deploy/images.py apply k8s --evidence-dir /path/to/release-evidence < probed-k8s.yaml > prod-k8s.yaml
+python3 deploy/images.py check k8s --evidence-dir /path/to/release-evidence < prod-k8s.yaml
+kubectl apply -f prod-k8s.yaml -n hexalith
+```
 
-# OR using kubectl (if you applied annotations directly to the generated YAML)
-kubectl apply -f publish-output/k8s/templates/ -n hexalith
+For staging or local development testing only (never production, because the raw Aspire Helm chart includes demo workloads and `:latest` defaults), you may install the chart directly:
+
+```bash
+# Staging/development-only: raw Aspire Helm chart without production image overlay
+helm install hexalith ./publish-output/k8s -n hexalith
 ```
 
 ### Step 5: Wait for Pod Readiness
@@ -905,7 +900,7 @@ For running eventstore + sample + DAPR system pods + a state store + a pub/sub b
 | Networking        | Docker Compose network (service DNS)                  | Kubernetes Service DNS (`<svc>.<ns>.svc.cluster.local`)        |
 | Scaling           | Manual `replicas:` in compose file                    | HPA (CPU/memory) or KEDA (event-driven)                        |
 | Health checks     | Docker `HEALTHCHECK` directive                        | Kubernetes `livenessProbe` / `readinessProbe` / `startupProbe` |
-| Image delivery    | Local `docker build` (images available immediately)   | Container registry (build, push, pull)                         |
+| Image delivery    | Staging/dev local build or pinned `@sha256:` digests  | Immutable `ReleaseIdentity` `@sha256:` OCI index digest        |
 | Authentication    | Keycloak container (local OIDC)                       | External OIDC provider (Entra ID, Okta, Auth0)                 |
 | Service identity  | Docker network isolation                              | SPIFFE-based mTLS via DAPR Sentry                              |
 | Manifest source   | `aspire publish` → `docker-compose.yaml`              | `aspire publish` → Helm chart                                  |

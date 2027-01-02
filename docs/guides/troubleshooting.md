@@ -619,14 +619,15 @@ $ kubectl get pods
 # eventstore-xxxxx             0/2     ImagePullBackOff   0
 ```
 
-**Probable Cause:** The container image tag does not exist in the registry, or the cluster does not have credentials to pull from a private registry.
+**Probable Cause:** The immutable `@sha256:` OCI image-index digest is absent from the approved registry, the manifest specifies a blocked mutable tag or unreleased image, or the cluster lacks credentials to pull from the private registry.
 
 **Resolution:**
 
-1. Verify the image tag exists in the registry:
+1. Verify the exact immutable `@sha256:` digest matches the canonical `ReleaseIdentity` and compare requested image text against observed `status.containerStatuses[].imageID` (never fix pull failures by switching to `latest`, `staging-latest`, an unvalidated tag, or rejected `v3.94.1`):
 
     ```bash
-    $ kubectl describe pod <pod-name> | grep "Image:"
+    $ python3 deploy/images.py verify-provenance --evidence-dir /path/to/release-evidence --expected-digest "sha256:<64 lowercase hex>"
+    $ kubectl describe pod <pod-name> | grep -E "Image:|Image ID:"
     ```
 
 2. Check `imagePullSecrets` are configured on the deployment:
@@ -702,9 +703,10 @@ System.InvalidOperationException: Configuration key 'Authentication:JwtBearer:Au
     # Expected: dapr-operator, dapr-sidecar-injector, dapr-placement, dapr-sentry all running
     ```
 
-2. If DAPR is not installed, install it:
+2. If DAPR is not installed on a staging/development cluster, install it via the CLI (for production clusters, install the DAPR control plane via Helm with the exact `@sha256:` image digests pinned in `deploy/immutable-image-matrix.yaml` and `deploy/dapr/qualification/runtime-lock-1.19.3.json`):
 
     ```bash
+    # Staging/development-only quick install (production uses digest-pinned Helm overrides)
     $ dapr init -k
     ```
 

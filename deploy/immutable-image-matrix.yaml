@@ -1,0 +1,679 @@
+# Canonical Immutable Production Image Matrix (AD-9, AD-11, AD-12, AD-22, FR34, NFR17, Story 7.9)
+# ===============================================================================================
+# Inventories every AppHost local/publish workload, DAPR sidecar/control-plane service,
+# secret store, data store, broker, and externalized dependency for Hexalith.EventStore.
+#
+# Production workloads must reference immutable OCI image-index digests
+# (`repository@sha256:<64 lowercase hex>`), never mutable tags (`latest`, `staging-latest`,
+# SemVer-only, Git-SHA-tag-only, branches, channels, or version-looking third-party tags).
+#
+# This matrix defines structural and provenance requirements only; it grants no release,
+# registry publication, or production deployment authority.
+schemaVersion: 1
+schema: hexalith.eventstore.immutable-image-matrix.v1
+policy:
+  approvedRegistries:
+    - registry.hexalith.com
+    - ghcr.io
+    - quay.io
+    - docker.io
+  rejectedEventStoreReleases:
+    - "3.75.0"
+    - "3.94.1"
+  requiredEventStorePlatforms:
+    - linux/amd64
+    - linux/arm64
+  expectedReleaseCodec: hexalith.builds.release-evidence-codec.v1
+  externalAuthorityStatus: pending-builds-release-evidence-codec
+  openBaoSecurityFloor:
+    minimumSupported27Branch: "2.7.2"
+    minimumSupported26Branch: "2.6.5"
+  runtimeLockSource: deploy/dapr/qualification/runtime-lock-1.19.3.json
+  releasePackagesManifest: tools/release-packages.json
+  lifecycleStates:
+    - prepared
+    - externally_authorized
+    - deployed
+    - verified
+
+workloads:
+  - id: eventstore
+    category: eventstore-released
+    projectPath: src/Hexalith.EventStore/Hexalith.EventStore.csproj
+    hexalithPublishContainer: true
+    ad22IdentityMapping: registry.hexalith.com/eventstore
+    appHostScope:
+      - local
+      - publish-docker
+      - publish-k8s
+      - publish-aca
+    publishBindings:
+      dockerEnv: EVENTSTORE_IMAGE
+      helmPath: parameters.eventstore.eventstore_image
+      bicepParam: eventstore_containerimage
+    repository: registry.hexalith.com/eventstore
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (src/Hexalith.EventStore/Hexalith.EventStore.csproj)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Canonical ReleaseIdentity + Hexalith.Builds dual-arch OCI index (linux/amd64, linux/arm64) + 14-package tools/release-packages.json manifest"
+    allowedStagingIdentity: "Staging/dev only: commit-bound or SemVer pre-release tag built with mandatory ContainerProvenance* inputs; never production"
+    productionPosture: release-identity-digest-required
+    requiredProductionDigest: from-validated-release-identity
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Release Owner"
+    verificationSource: "Retained raw OCI index/child/config bytes, 14-package release manifest, workflow/Builds authority, and both immutable-child smokes bound to one unmodified ReleaseIdentity"
+    externalizationContract: null
+
+  - id: eventstore-admin
+    category: eventstore-unreleased
+    projectPath: src/Hexalith.EventStore.Admin.Server.Host/Hexalith.EventStore.Admin.Server.Host.csproj
+    hexalithPublishContainer: false
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - publish-docker
+      - publish-k8s
+      - publish-aca
+    publishBindings:
+      dockerEnv: EVENTSTORE_ADMIN_IMAGE
+      helmPath: parameters.eventstore_admin.eventstore_admin_image
+      bicepParam: eventstore_admin_containerimage
+    repository: registry.hexalith.com/eventstore-admin
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (src/Hexalith.EventStore.Admin.Server.Host/Hexalith.EventStore.Admin.Server.Host.csproj)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Blocked for production until HexalithPublishContainer opt-in, manifest inventory entry, AD-22 mapping, multi-platform release evidence, and validated index digest exist"
+    allowedStagingIdentity: "Staging/dev only: local SDK container build with mandatory ContainerProvenance* inputs; never treated as a released production artifact"
+    productionPosture: blocked-unreleased
+    requiredProductionDigest: unreleased-blocked
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Release Owner"
+    verificationSource: "src/Hexalith.EventStore.Admin.Server.Host/Hexalith.EventStore.Admin.Server.Host.csproj (HexalithPublishContainer absent)"
+    externalizationContract: null
+
+  - id: eventstore-admin-ui
+    category: eventstore-unreleased
+    projectPath: src/Hexalith.EventStore.Admin.UI/Hexalith.EventStore.Admin.UI.csproj
+    hexalithPublishContainer: false
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - publish-docker
+      - publish-k8s
+      - publish-aca
+    publishBindings:
+      dockerEnv: EVENTSTORE_ADMIN_UI_IMAGE
+      helmPath: parameters.eventstore_admin_ui.eventstore_admin_ui_image
+      bicepParam: eventstore_admin_ui_containerimage
+    repository: registry.hexalith.com/eventstore-admin-ui
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (src/Hexalith.EventStore.Admin.UI/Hexalith.EventStore.Admin.UI.csproj)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Blocked for production until HexalithPublishContainer opt-in, manifest inventory entry, AD-22 mapping, multi-platform release evidence, and validated index digest exist"
+    allowedStagingIdentity: "Staging/dev only: local SDK container build with mandatory ContainerProvenance* inputs; never treated as a released production artifact"
+    productionPosture: blocked-unreleased
+    requiredProductionDigest: unreleased-blocked
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Release Owner"
+    verificationSource: "src/Hexalith.EventStore.Admin.UI/Hexalith.EventStore.Admin.UI.csproj (HexalithPublishContainer absent; AD-16 interactive UI outside MVP production profile)"
+    externalizationContract: null
+
+  - id: eventstore-operations
+    category: eventstore-unreleased
+    projectPath: src/Hexalith.EventStore.Operations/Hexalith.EventStore.Operations.csproj
+    hexalithPublishContainer: false
+    ad22IdentityMapping: null
+    appHostScope:
+      - external
+    publishBindings: null
+    repository: registry.hexalith.com/eventstore-operations
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (src/Hexalith.EventStore.Operations/Hexalith.EventStore.Operations.csproj)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Blocked for production until AD-31 wiring, HexalithPublishContainer opt-in, manifest inventory entry, AD-22 mapping, and multi-platform release evidence exist"
+    allowedStagingIdentity: "Staging/dev only: local SDK container build with mandatory ContainerProvenance* inputs; never treated as a released production artifact"
+    productionPosture: blocked-unreleased
+    requiredProductionDigest: unreleased-blocked
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Release Owner"
+    verificationSource: "src/Hexalith.EventStore.Operations/Hexalith.EventStore.Operations.csproj (HexalithPublishContainer absent; AD-31 non-production)"
+    externalizationContract: null
+
+  - id: sample
+    category: sample-non-production
+    projectPath: samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csproj
+    hexalithPublishContainer: false
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - publish-docker
+      - publish-k8s
+      - publish-aca
+    publishBindings:
+      dockerEnv: SAMPLE_IMAGE
+      helmPath: parameters.sample.sample_image
+      bicepParam: sample_containerimage
+    repository: registry.hexalith.com/sample
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csproj)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Demonstration sample only; excluded from production profiles unless a separate business module release owns its digest"
+    allowedStagingIdentity: "Staging/dev only: local SDK container build (0.0.0-local.* or commit-bound staging tag); excluded from production"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Maintainers"
+    verificationSource: "samples/Hexalith.EventStore.Sample/Hexalith.EventStore.Sample.csproj (HexalithPublishContainer absent; sample project)"
+    externalizationContract: null
+
+  - id: sample-api
+    category: sample-non-production
+    projectPath: samples/Hexalith.EventStore.Sample.Api/Hexalith.EventStore.Sample.Api.csproj
+    hexalithPublishContainer: false
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - publish-docker
+      - publish-k8s
+      - publish-aca
+    publishBindings:
+      dockerEnv: SAMPLE_API_IMAGE
+      helmPath: parameters.sample_api.sample_api_image
+      bicepParam: sample_api_containerimage
+    repository: registry.hexalith.com/sample-api
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (samples/Hexalith.EventStore.Sample.Api/Hexalith.EventStore.Sample.Api.csproj)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Demonstration sample only; excluded from production profiles"
+    allowedStagingIdentity: "Staging/dev only: local SDK container build; excluded from production"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Maintainers"
+    verificationSource: "samples/Hexalith.EventStore.Sample.Api/Hexalith.EventStore.Sample.Api.csproj (HexalithPublishContainer absent; sample project)"
+    externalizationContract: null
+
+  - id: sample-blazor-ui
+    category: sample-non-production
+    projectPath: samples/Hexalith.EventStore.Sample.BlazorUI/Hexalith.EventStore.Sample.BlazorUI.csproj
+    hexalithPublishContainer: false
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - publish-docker
+      - publish-k8s
+      - publish-aca
+    publishBindings:
+      dockerEnv: SAMPLE_BLAZOR_UI_IMAGE
+      helmPath: parameters.sample_blazor_ui.sample_blazor_ui_image
+      bicepParam: sample_blazor_ui_containerimage
+    repository: registry.hexalith.com/sample-blazor-ui
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (samples/Hexalith.EventStore.Sample.BlazorUI/Hexalith.EventStore.Sample.BlazorUI.csproj)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Demonstration sample only; excluded from production profiles"
+    allowedStagingIdentity: "Staging/dev only: local SDK container build; excluded from production"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Maintainers"
+    verificationSource: "samples/Hexalith.EventStore.Sample.BlazorUI/Hexalith.EventStore.Sample.BlazorUI.csproj (HexalithPublishContainer absent; sample project)"
+    externalizationContract: null
+
+  - id: tenants
+    category: externalized-workload
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - external
+    publishBindings: null
+    repository: registry.hexalith.com/tenants
+    owningReleaseSource: "Hexalith/Hexalith.Tenants (references/Hexalith.Tenants)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Externalized to Hexalith.Tenants release identity and Hexalith.Platform production profile contract"
+    allowedStagingIdentity: "Staging/dev only: local AppHost source/package run or Tenants staging tag; never promoted via EventStore release identity"
+    productionPosture: externalized-platform-contract
+    requiredProductionDigest: externalized-platform-owned-contract
+    pinnedChildren: null
+    updateOwner: "Hexalith.Tenants Release Owner"
+    verificationSource: "Hexalith.Tenants release manifest and Hexalith.Platform composed production profile"
+    externalizationContract: "Deployed and digest-pinned independently by Hexalith.Tenants and Hexalith.Platform; excluded from EventStore AppHost publish output"
+
+  - id: tenants-api
+    category: externalized-workload
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - external
+    publishBindings: null
+    repository: registry.hexalith.com/tenants-api
+    owningReleaseSource: "Hexalith/Hexalith.Tenants (references/Hexalith.Tenants)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Externalized to Hexalith.Tenants release identity and Hexalith.Platform production profile contract"
+    allowedStagingIdentity: "Staging/dev only: local AppHost source/package run or Tenants staging tag; never promoted via EventStore release identity"
+    productionPosture: externalized-platform-contract
+    requiredProductionDigest: externalized-platform-owned-contract
+    pinnedChildren: null
+    updateOwner: "Hexalith.Tenants Release Owner"
+    verificationSource: "Hexalith.Tenants release manifest and Hexalith.Platform composed production profile"
+    externalizationContract: "Deployed and digest-pinned independently by Hexalith.Tenants and Hexalith.Platform; excluded from EventStore AppHost publish output"
+
+  - id: eventstore-test-subscriber
+    category: dev-only-excluded
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+    publishBindings: null
+    repository: null
+    owningReleaseSource: "Hexalith/Hexalith.EventStore (tests/Hexalith.EventStore.TestSubscriber)"
+    platformRequirements: []
+    provenanceAuthority: "Development opt-in test fixture only (EnablePubSubTestSubscriber=true in Development); forbidden in production"
+    allowedStagingIdentity: "None (local Development run mode only)"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Maintainers"
+    verificationSource: "src/Hexalith.EventStore.AppHost/Program.cs (gated to IsRunMode && IsDevelopment)"
+    externalizationContract: null
+
+  - id: docker-dashboard
+    category: dev-only-excluded
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - publish-docker
+    publishBindings: null
+    repository: mcr.microsoft.com/aspire/dashboard
+    owningReleaseSource: "Aspire.Hosting.Docker publisher default telemetry dashboard"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Aspire Compose publisher dev-only resource (emits mutable tag 17.0); must be removed from production overlays"
+    allowedStagingIdentity: "Staging/dev local Compose inspection only (mcr.microsoft.com/aspire/dashboard:17.0); forbidden in production"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Observability Owner"
+    verificationSource: "Aspire publish docker output (must be stripped before production promotion)"
+    externalizationContract: null
+
+  - id: k8s-dashboard
+    category: dev-only-excluded
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - publish-k8s
+    publishBindings: null
+    repository: mcr.microsoft.com/aspire/dashboard
+    owningReleaseSource: "Aspire.Hosting.Kubernetes publisher default telemetry dashboard"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Aspire Kubernetes publisher dev-only resource (emits mutable tag 17.0); must be removed from production overlays"
+    allowedStagingIdentity: "Staging/dev local cluster inspection only (mcr.microsoft.com/aspire/dashboard:17.0); forbidden in production"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Observability Owner"
+    verificationSource: "Aspire publish k8s output (must be stripped before production promotion)"
+    externalizationContract: null
+
+  - id: keycloak
+    category: dev-only-excluded
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+    publishBindings: null
+    repository: quay.io/keycloak/keycloak
+    owningReleaseSource: "Aspire.Hosting.Keycloak local development identity container"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "Local run-mode only (EnableKeycloak=false required for publish); production uses external HTTPS OIDC provider"
+    allowedStagingIdentity: "Local AppHost run mode only; never published or used in production"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.EventStore Maintainers"
+    verificationSource: "src/Hexalith.EventStore.AppHost/Program.cs (gated strictly to IsRunMode)"
+    externalizationContract: null
+
+  - id: daprd
+    category: dapr-sidecar
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: ghcr.io/dapr/daprd
+    owningReleaseSource: "dapr/dapr v1.19.3 (commit e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json (raw index and amd64/arm64 child manifests retained under deploy/dapr/qualification/public-identities/1.19.3/)"
+    allowedStagingIdentity: "Staging/dev only: ghcr.io/dapr/daprd:1.19.3 (prefer digest pin even in staging); never production"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: ghcr.io/dapr/daprd@sha256:7ee4d4f85557d1fc516b160d7f45b10da6a2a494ff10eda514b0f3d191c6d25f
+    pinnedChildren:
+      linux/amd64: sha256:54bcf300693111d909df675e07effec4a69e7d72fdf225db89ad321ea3439dda
+      linux/arm64: sha256:c4a2ed5f4f81d7c7d62199a18dd8a74cb895b2e22e9e7bd84374da09d90bb5e2
+    updateOwner: "Hexalith.Platform DAPR Runtime Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.daprd)"
+    externalizationContract: null
+
+  - id: dapr-operator
+    category: dapr-control-plane
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: ghcr.io/dapr/operator
+    owningReleaseSource: "dapr/dapr v1.19.3 (commit e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json"
+    allowedStagingIdentity: "Staging/dev only: DAPR Helm chart 1.19.3 tag; production requires immutable digest"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: ghcr.io/dapr/operator@sha256:040337954ce567b0161456c1fbc4635de4ce94f2357ef8fbfbca3b4dd7563850
+    pinnedChildren:
+      linux/amd64: sha256:491d744c1579315d4131e19391fc34bfc0c65dad70f60b9670f0659764dba5de
+      linux/arm64: sha256:594998cb9c75b6178feed9b40753a7e101834ebde14eb061a19ee6b5b0548e72
+    updateOwner: "Hexalith.Platform DAPR Runtime Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.operator)"
+    externalizationContract: null
+
+  - id: dapr-injector
+    category: dapr-control-plane
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: ghcr.io/dapr/injector
+    owningReleaseSource: "dapr/dapr v1.19.3 (commit e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json"
+    allowedStagingIdentity: "Staging/dev only: DAPR Helm chart 1.19.3 tag; production requires immutable digest"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: ghcr.io/dapr/injector@sha256:382be985e86cdac789e33fb1c041e2bbf660e7211f255c7dd4b1679fce1cd388
+    pinnedChildren:
+      linux/amd64: sha256:c90845835f0bc690aef4d5cc0627af56809a5590f2e0111a479174e7fc6fe24d
+      linux/arm64: sha256:57c8e390853addf0f70d663bd1edd25f1c84fe7e6e2bc86fc2e5da5ec327e096
+    updateOwner: "Hexalith.Platform DAPR Runtime Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.injector)"
+    externalizationContract: null
+
+  - id: dapr-sentry
+    category: dapr-control-plane
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: ghcr.io/dapr/sentry
+    owningReleaseSource: "dapr/dapr v1.19.3 (commit e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json"
+    allowedStagingIdentity: "Staging/dev only: DAPR Helm chart 1.19.3 tag; production requires immutable digest"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: ghcr.io/dapr/sentry@sha256:b707753f07eb091e98b607384662f2c9a4fbe9b8923ea9840e06944e9b135b0d
+    pinnedChildren:
+      linux/amd64: sha256:845253cc2c889366f830b7dc84e6f4cc1df265e370fd3f299cac655e539495c2
+      linux/arm64: sha256:f04e0424100ed34f4649dd361d7ec48b20ad6bf30fb82c5e43c942181edc9454
+    updateOwner: "Hexalith.Platform DAPR Runtime Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.sentry)"
+    externalizationContract: null
+
+  - id: dapr-placement
+    category: dapr-control-plane
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: ghcr.io/dapr/placement
+    owningReleaseSource: "dapr/dapr v1.19.3 (commit e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json"
+    allowedStagingIdentity: "Staging/dev only: ghcr.io/dapr/placement:1.19.3; production requires immutable digest"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: ghcr.io/dapr/placement@sha256:5f69b6068fa77c01be1978632924b782fde46b2464030ac290e32cc75b0dc1ac
+    pinnedChildren:
+      linux/amd64: sha256:06572aa2597aa809bef97028e4ac3e070724d4abc7fae6a47dcea16868e30eef
+      linux/arm64: sha256:5fe1d241cb555b35bac948937d800f63f4fded858a4b8cb4e72ed0909e619aa8
+    updateOwner: "Hexalith.Platform DAPR Runtime Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.placement)"
+    externalizationContract: null
+
+  - id: dapr-scheduler
+    category: dapr-control-plane
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: ghcr.io/dapr/scheduler
+    owningReleaseSource: "dapr/dapr v1.19.3 (commit e2d5bfdff0ae1fc04be0ec72a96a195b6564dc70)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json"
+    allowedStagingIdentity: "Staging/dev only: ghcr.io/dapr/scheduler:1.19.3; production requires immutable digest"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: ghcr.io/dapr/scheduler@sha256:278b2fe97d4b347582a44d4a47e80ee7479b84ef357d267bb98c826ca7fcc18c
+    pinnedChildren:
+      linux/amd64: sha256:0eecaa51601c8ceae6be2c34ebd5526c000e3a884622429d15aea1bc1900425b
+      linux/arm64: sha256:78e5e2dacb74dbd458cd49b86ad09b48856533f1b14cb017398080cdb60bb4e0
+    updateOwner: "Hexalith.Platform DAPR Runtime Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.scheduler)"
+    externalizationContract: null
+
+  - id: openbao
+    category: secret-store
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+      - production-profile
+    publishBindings: null
+    repository: quay.io/openbao/openbao
+    owningReleaseSource: "openbao/openbao v2.7.3 (advisory-patched floor >= 2.7.2 or 2.6.x >= 2.6.5 per AD-24)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "src/Hexalith.EventStore.Aspire/HexalithEventStoreOpenBaoOptions.cs + deploy/dapr/openbao-secret-contract.yaml"
+    allowedStagingIdentity: "Staging/dev only: quay.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9 (local Aspire dev container already digest-pinned)"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: quay.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Security Owner"
+    verificationSource: "deploy/dapr/openbao-secret-contract.yaml (openBaoSecurityFloor.pinnedLocalDevImage) and HexalithEventStoreOpenBaoOptions.DefaultImageSha256"
+    externalizationContract: null
+
+  - id: postgresql
+    category: data-store
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: docker.io/library/postgres
+    owningReleaseSource: "Official PostgreSQL OCI image (AD-26 MVP state.postgresql/v1 target; or externalized Platform-managed PostgreSQL)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "tests/Hexalith.EventStore.Server.LiveSidecar.Tests/Fixtures/Oq8PostgresqlFixture.cs + PostgreSqlImageGovernanceTests.cs + scripts/ci-product-checks.py"
+    allowedStagingIdentity: "Staging/dev only: pinned postgres digest (never mutable tags such as 16-alpine or 18.4)"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: docker.io/library/postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Data Owner"
+    verificationSource: "PostgreSqlImageGovernanceTests.ReviewedPostgresImage and scripts/ci-product-checks.py (POSTGRES)"
+    externalizationContract: null
+
+  - id: kafka
+    category: broker
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - production-profile
+    publishBindings: null
+    repository: docker.io/apache/kafka
+    owningReleaseSource: "apache/kafka 4.3.1 (AD-26 MVP pubsub.kafka/v1 target; or externalized Platform-managed Kafka cluster)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json"
+    allowedStagingIdentity: "Staging/dev only: docker.io/apache/kafka:4.3.1; production requires immutable digest or Platform-managed external broker"
+    productionPosture: pinned-third-party-digest-required
+    requiredProductionDigest: docker.io/apache/kafka@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    pinnedChildren:
+      linux/amd64: sha256:ccd1314e47ec76909e01f86308b4dcf2064f19f7c89759234322314b0e319e26
+      linux/arm64: sha256:c2b5172ab20d66381ec1729796a410fd611135821994526d4d42d2f256054af3
+    updateOwner: "Hexalith.Platform Messaging Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.kafka)"
+    externalizationContract: null
+
+  - id: redis
+    category: data-store
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - local
+    publishBindings: null
+    repository: docker.io/library/redis
+    owningReleaseSource: "Official Redis OCI image (Development/test only per AD-26, including the SignalR backplane; excluded from every AD-26 production profile)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "scripts/ci-product-checks.py (REDIS); AD-26 explicitly excludes Redis from production profiles"
+    allowedStagingIdentity: "Development/test only: docker.io/library/redis@sha256:c35b83ce044bb6d148c484d36e059ad28e02d5714ba6731fb55b6421e2ed0ccf (never production or mutable tags like 7-alpine)"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Data Owner"
+    verificationSource: "scripts/ci-product-checks.py (REDIS) and AD-26 Development/test-only exclusion"
+    externalizationContract: null
+
+  - id: rabbitmq
+    category: broker
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - external
+    publishBindings: null
+    repository: docker.io/library/rabbitmq
+    owningReleaseSource: "Official RabbitMQ OCI image 4.3.6-management (deferred outside MVP AD-26 Kafka production profile until separately qualified)"
+    platformRequirements:
+      - linux/amd64
+      - linux/arm64
+    provenanceAuthority: "deploy/dapr/qualification/runtime-lock-1.19.3.json (deferred outside MVP AD-26 Kafka profile unless separately qualified)"
+    allowedStagingIdentity: "Staging/qualification only: docker.io/library/rabbitmq@sha256:54cb013d76cd1fd6c0a0708f34062ad61c452bb6f016b434c6c33f1a765d2b58; excluded from AD-26 MVP production"
+    productionPosture: excluded-non-production
+    requiredProductionDigest: excluded-non-production
+    pinnedChildren:
+      linux/amd64: sha256:2b0728651f6867d6421311165b94f7c9b8e9b8390045df1f0cb6b52f128d451a
+      linux/arm64: sha256:de03afc2c596b635196692c18425149f1e85d13ba8c1990c1a78684f693dc459
+    updateOwner: "Hexalith.Platform Messaging Owner"
+    verificationSource: "deploy/dapr/qualification/runtime-lock-1.19.3.json (images.rabbitmq) and AD-26 Kafka-only MVP decision"
+    externalizationContract: null
+
+  - id: cosmosdb
+    category: data-store
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - external
+    publishBindings: null
+    repository: null
+    owningReleaseSource: "Microsoft Azure Cosmos DB managed service (deferred outside MVP PostgreSQL AD-26 profile)"
+    platformRequirements: []
+    provenanceAuthority: "Platform-owned managed cloud service contract (no container image deployed by EventStore)"
+    allowedStagingIdentity: "External managed service endpoint configured via deploy/dapr/statestore-cosmosdb.yaml"
+    productionPosture: externalized-platform-contract
+    requiredProductionDigest: externalized-platform-owned-contract
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Cloud Infrastructure Owner"
+    verificationSource: "deploy/dapr/statestore-cosmosdb.yaml + Hexalith.Platform managed service contract"
+    externalizationContract: "Managed PaaS data store owned outside EventStore container images; deferred outside MVP AD-26 PostgreSQL target"
+
+  - id: servicebus
+    category: broker
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - external
+    publishBindings: null
+    repository: null
+    owningReleaseSource: "Microsoft Azure Service Bus managed service (deferred outside MVP Kafka AD-26 profile)"
+    platformRequirements: []
+    provenanceAuthority: "Platform-owned managed cloud service contract (no container image deployed by EventStore)"
+    allowedStagingIdentity: "External managed service namespace configured via deploy/dapr/pubsub-servicebus.yaml"
+    productionPosture: externalized-platform-contract
+    requiredProductionDigest: externalized-platform-owned-contract
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Cloud Infrastructure Owner"
+    verificationSource: "deploy/dapr/pubsub-servicebus.yaml + Hexalith.Platform managed service contract"
+    externalizationContract: "Managed PaaS messaging broker owned outside EventStore container images; deferred outside MVP AD-26 Kafka target"
+
+  - id: external-oidc
+    category: identity-provider
+    projectPath: null
+    hexalithPublishContainer: null
+    ad22IdentityMapping: null
+    appHostScope:
+      - external
+    publishBindings: null
+    repository: null
+    owningReleaseSource: "Operator-managed external HTTPS OIDC provider (Entra ID, Keycloak, Okta, or Auth0)"
+    platformRequirements: []
+    provenanceAuthority: "Platform-owned external identity provider contract (AD-10/AD-36 HTTPS discovery + issuer/audience/algorithm pin)"
+    allowedStagingIdentity: "External HTTPS OIDC authority configured via Authentication__JwtBearer__Authority"
+    productionPosture: externalized-platform-contract
+    requiredProductionDigest: externalized-platform-owned-contract
+    pinnedChildren: null
+    updateOwner: "Hexalith.Platform Identity Owner"
+    verificationSource: "docs/guides/security-model.md + Authentication__JwtBearer__* contract"
+    externalizationContract: "External HTTPS identity provider owned outside EventStore container images; local Keycloak is run-only and excluded from production"

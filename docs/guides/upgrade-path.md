@@ -267,9 +267,11 @@ dotnet test tests/Hexalith.EventStore.IntegrationTests/
 
 If an upgrade fails after deployment:
 
-1. **Revert NuGet packages** in `Directory.Packages.props` to the previous version
-2. **Redeploy the previous version** of your application
-3. **Existing event streams remain intact** — event sourcing is append-only, so no data is lost
+1. **Select a previously validated immutable digest** (`repository@sha256:<64 lowercase hex>`) and its unmodified canonical `ReleaseIdentity` — never retag, delete, overwrite, or re-resolve a historical release tag, and never roll back to permanently rejected `v3.94.1` or `v3.75.0`.
+2. **Verify compatibility posture before rollout** — confirm retained compatible configuration (`configurationDigest`) and verified schema/downgrade evidence (`schemaDowngradeEvidence`). Do not claim rollback safety when downgrade compatibility evidence is absent.
+3. **Create a new attributable deployment record and redeploy the prior immutable digest** — validate the rollback request and post-rollout runtime image-ID readback with `python3 deploy/images.py rollback` (see [Pin immutable production container images](../operations/immutable-production-images.md#roll-back-without-tag-mutation)).
+4. **Revert NuGet packages** in `Directory.Packages.props` to the previous release version only if rebuilding a downstream business module.
+5. **Existing event streams remain intact** — event sourcing is append-only, so no data is lost.
 
 Domain service version routing via the DAPR configuration store enables zero-downtime rollback: update the config store mapping back to the previous version without redeployment. See [Configuration Reference — Domain Services](configuration-reference.md) for the routing configuration format.
 

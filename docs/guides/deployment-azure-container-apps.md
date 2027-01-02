@@ -187,7 +187,7 @@ The generated Bicep handles infrastructure provisioning but does **not** include
 - **DAPR settings** on each container app (app-id, app-port, protocol)
 - **DAPR components** in the Container Apps Environment (state store, pub/sub)
 - **Environment variables** for authentication (Entra ID settings)
-- **Bicep parameters** — resource group name, location, container image tags
+- **Bicep parameters** — resource group name, location, immutable `@sha256:` container image digests
 
 ## Provision Azure Infrastructure
 
@@ -249,11 +249,16 @@ az containerapp env show \
 
 Both approaches produce a Container Apps Environment with DAPR enabled and a Log Analytics workspace connected.
 
-## Build and Push Container Images
+## Container Image Provenance and Staging/Development-Only Local Builds
 
-Build container images using the .NET SDK container publishing feature (no Dockerfile required) and push them to Azure Container Registry.
+For production promotion, set `eventstore_containerimage` in your Bicep parameters to the exact immutable OCI image-index digest (`registry.hexalith.com/eventstore@sha256:<64 lowercase hex>`) verified against a canonical `ReleaseIdentity` and validate with `python3 deploy/images.py check aca --evidence-dir /path/to/release-evidence --params <file>` (see [Pin immutable production container images](../operations/immutable-production-images.md)). Never deploy `latest`, `staging-latest`, SemVer-only tags, unvalidated SHA tags, or permanently rejected `v3.94.1` in production, and roll back only to a previously validated immutable digest with verified compatibility evidence.
+
+### Staging/Development-Only ACR Builds
+
+Build container images locally using the .NET SDK container publishing feature (no Dockerfile required) and push them to a staging/development Azure Container Registry **for non-production testing only**:
 
 ```bash
+# Staging/development-only ACR build and push (never production)
 # Log in to ACR
 az acr login --name hexalithacr
 
@@ -608,9 +613,21 @@ If you receive 401 Unauthorized, check:
 
 Follow this explicit ordering to avoid failures from missing dependencies:
 
-### Step 1: Deploy Infrastructure (Bicep)
+### Step 1: Select and Validate Immutable Production Images (or Staging/Development-Only ACR Builds)
 
-Creates resource group, ACR, Container Apps Environment, and Log Analytics workspace.
+For production, bind `eventstore_containerimage` in `./publish-output/azure/main.parameters.bicepparam` to the validated `ReleaseIdentity` `@sha256:` OCI index digest and validate the parameters **before** running `az deployment group create`:
+
+```bash
+python3 deploy/images.py check aca \
+  --evidence-dir /path/to/release-evidence \
+  --params ./publish-output/azure/main.parameters.bicepparam
+```
+
+For non-production staging/dev testing only, build and push to ACR first (see [Container Image Provenance and Staging/Development-Only Local Builds](#container-image-provenance-and-stagingdevelopment-only-local-builds)).
+
+### Step 2: Deploy Infrastructure (Bicep)
+
+Creates resource group, ACR, Container Apps Environment, and Log Analytics workspace using the validated parameters file.
 
 ```bash
 az deployment group create \
@@ -620,10 +637,6 @@ az deployment group create \
 ```
 
 > **Note:** Initial environment provisioning may take 3–5 minutes.
-
-### Step 2: Build and Push Container Images
-
-Build and push to the ACR created in Step 1 (see [Build and Push Container Images](#build-and-push-container-images)).
 
 ### Step 3: Create DAPR Components
 
@@ -857,7 +870,7 @@ az containerapp update \
 | Networking | Docker network | K8s Service DNS | **Container Apps Environment DNS** |
 | Scaling | Manual replicas | HPA / KEDA | **Built-in scaling rules + KEDA** |
 | Health checks | Docker HEALTHCHECK | K8s probes | **ACA health probes** |
-| Image delivery | Local build | Registry push | **ACR integration** |
+| Image delivery | Staging/dev local build or pinned `@sha256:` digests | Immutable `ReleaseIdentity` `@sha256:` OCI index digest | **Immutable `ReleaseIdentity` `@sha256:` OCI index digest (ACR pull)** |
 | Authentication | Keycloak (local) | External OIDC | **Entra ID (native Azure)** |
 | IaC | docker-compose.yaml | Helm chart | **Bicep modules** |
 | mTLS | Not available | DAPR Sentry (manual) | **Azure-managed (automatic)** |
@@ -921,7 +934,7 @@ az containerapp logs show \
 
 Common causes:
 
-- **Image pull failure** — ACR credentials not configured, image tag not found. Verify: `az acr repository show-tags --name hexalithacr --repository hexalith-eventstore`
+- **Image pull failure** — registry credentials not configured or immutable `@sha256:` OCI index digest not present in the approved production registry (`registry.hexalith.com/eventstore`). Validate the candidate digest against the canonical `ReleaseIdentity` with `python3 deploy/images.py verify-provenance --evidence-dir /path/to/release-evidence --expected-digest "sha256:<64 lowercase hex>"`. For staging/development ACR testing only, inspect manifests in ACR with `az acr repository show-manifests --name hexalithacr --repository hexalith-eventstore --detail`
 - **Insufficient permissions** — container app managed identity cannot pull from ACR. Assign AcrPull role: `az role assignment create --assignee <identity-id> --role AcrPull --scope <acr-resource-id>`
 - **Port mismatch** — ingress target port doesn't match the container's listening port (8080)
 

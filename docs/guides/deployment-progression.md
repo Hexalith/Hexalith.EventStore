@@ -56,7 +56,7 @@ Across all three environments, the following remain identical:
 | Authentication | Keycloak (local) | External OIDC provider | Entra ID (native) |
 | Scaling | Manual replicas | HPA + KEDA | Built-in scaling rules + KEDA |
 | Health probes | Docker `HEALTHCHECK` | K8s liveness/readiness/startup probes | ACA probes (K8s schema) |
-| Container image delivery | Local build | Registry push | ACR integration |
+| Container image delivery | Staging/dev local build or pinned `@sha256:` digests | Immutable `ReleaseIdentity` `@sha256:` OCI index digest | Immutable `ReleaseIdentity` `@sha256:` OCI index digest (ACR pull) |
 | Service-to-service mTLS | Not available | DAPR Sentry (manual config) | Azure-managed (automatic) |
 | IaC tool | `docker-compose.yaml` | Helm chart + `kubectl` | Bicep modules |
 | Manifest generation | `aspire publish --docker` | `aspire publish --k8s` | `aspire publish --aca` |
@@ -74,7 +74,7 @@ A comprehensive comparison for choosing and planning your deployment target (FR5
 | **Authentication Provider** | Keycloak container (local OIDC) | External OIDC (Entra ID, Okta, Auth0) | Entra ID (recommended, native Azure) |
 | **Scaling Strategy** | Manual `replicas:` | HPA / KEDA autoscaling | Built-in scaling rules + KEDA (scale-to-zero) |
 | **Health Check Implementation** | Docker `HEALTHCHECK` directive | K8s `livenessProbe`, `readinessProbe`, `startupProbe` | ACA probes (same schema as K8s) |
-| **Container Image Delivery** | Local `docker build` | Push to container registry | ACR with managed identity pull |
+| **Container Image Delivery** | Staging/dev local build or pinned `@sha256:` digests | Immutable `ReleaseIdentity` `@sha256:` OCI index digest | Immutable `ReleaseIdentity` `@sha256:` OCI index digest with managed identity pull |
 | **Service-to-Service Security** | Docker network isolation only | SPIFFE-based mTLS via DAPR Sentry | Azure-managed mTLS (automatic) |
 | **IaC Tool** | `docker-compose.yaml` | Helm chart + `kubectl` | Bicep / ARM templates |
 | **Aspire Publisher Target** | `PUBLISH_TARGET=docker` | `PUBLISH_TARGET=k8s` | `PUBLISH_TARGET=aca` |
