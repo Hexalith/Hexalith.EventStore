@@ -21,6 +21,7 @@ readonly max_bytes=1048576
 readonly allowlist=(
     "docs/assets/quickstart-demo.gif"
     "_bmad-output/implementation-artifacts/spec-event-versioning-upcasting.md"
+    "_bmad-output/initiative-eventstore/deferred-work.md"
 )
 
 usage() {

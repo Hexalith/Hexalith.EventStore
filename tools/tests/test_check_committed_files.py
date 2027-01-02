@@ -175,6 +175,7 @@ class CheckCommittedFilesTests(unittest.TestCase):
         for relative in (
             "docs/assets/quickstart-demo.gif",
             "_bmad-output/implementation-artifacts/spec-event-versioning-upcasting.md",
+            "_bmad-output/initiative-eventstore/deferred-work.md",
         ):
             self.write(relative, b"x" * (LIMIT + 10))
             self.git("add", "--", relative)
@@ -182,13 +183,20 @@ class CheckCommittedFilesTests(unittest.TestCase):
         self.assert_both_modes(0)
 
     def test_allowlist_does_not_exempt_evidence_or_other_large_paths(self):
-        self.write("docs/assets/other-demo.gif", b"x" * (LIMIT + 10))
-        self.git("add", "--", "docs/assets/other-demo.gif")
+        for relative in (
+            "docs/assets/other-demo.gif",
+            "_bmad-output/implementation-artifacts/deferred-work.md",
+            "_bmad-output/initiative-eventstore/other.md",
+        ):
+            with self.subTest(path=relative):
+                self.write(relative, b"x" * (LIMIT + 10))
+                self.git("add", "--", relative)
 
-        staged, tracked = self.assert_both_modes(1)
+                staged, tracked = self.assert_both_modes(1)
 
-        for result in (staged, tracked):
-            self.assertIn("docs/assets/other-demo.gif", result.stderr)
+                for result in (staged, tracked):
+                    self.assertIn(relative, result.stderr)
+                self.git("rm", "--cached", "--quiet", "--", relative)
 
     def test_gitlink_is_ignored(self):
         commit = self.git("rev-parse", "HEAD").strip()

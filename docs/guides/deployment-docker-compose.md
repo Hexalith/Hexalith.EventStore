@@ -212,7 +212,7 @@ $ cp src/Hexalith.EventStore.AppHost/DaprComponents/subscription-sample-counter.
 > ```
 >
 > Apply this change to every component file in your `dapr-components/` directory (at minimum `statestore.yaml`, `operational-statestore.yaml` and `pubsub.yaml`; also any optional `configstore.yaml` you add for dynamic domain service configuration — see [DAPR Component Reference: Configuration Store](dapr-component-reference.md#configuration-store)).
-
+>
 > Keep the actor store `statestore` scoped to `eventstore` alone. The gateway and Admin share `operational-statestore` for non-actor state. Preserve each file's database, `keyPrefix: "none"`, and actor settings.
 
 ### Step 2: Add DAPR Sidecar Containers
@@ -420,7 +420,7 @@ EVENTSTORE_APP_API_TOKEN=
 ```
 
 > **Breaking upgrade step: internal app-channel token.** Outside `Development`, EventStore no longer admits an internal Dapr caller from the `dapr-caller-app-id` header alone. A caller listed in `Authentication:DaprInternal:AllowedCallers` must also present a `dapr-api-token` header that matches the gateway's `APP_API_TOKEN`. While callers are allow-listed and the secret is missing, the `dapr-app-channel-token` readiness check reports Unhealthy. Before you upgrade a non-Development Compose deployment, set `EVENTSTORE_APP_API_TOKEN`. Add `APP_API_TOKEN=${EVENTSTORE_APP_API_TOKEN}` to the `environment` of the generated `eventstore` service and of `eventstore-dapr`, as described in Step 2. Until both containers have it, existing internal callers receive `401 Unauthorized`. In `Development`, a configured token is also compared.
-
+>
 > **Tip:** Build the container images from source using the .NET SDK container publishing feature (no Dockerfile required):
 >
 > ```bash
