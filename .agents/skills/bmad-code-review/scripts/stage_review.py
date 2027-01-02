@@ -664,11 +664,11 @@ def _extract_ticket_hints(text: str, branch_name: str) -> dict[str, list[str]]:
         s, e = match.span(1)
         if any(s >= ss and e <= se for ss, se in story_spans):
             continue
-        token = match.group(1)
-        prefix = token.split("-", 1)[0].lower()
+        ticket_key = match.group(1)
+        prefix = ticket_key.split("-", 1)[0].lower()
         if prefix in NON_TICKET_PREFIXES:
             continue
-        norm = token.upper()
+        norm = ticket_key.upper()
         if norm not in seen_br:
             seen_br.add(norm)
             branch_tokens.append(norm)

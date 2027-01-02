@@ -44,6 +44,8 @@ const provider = new PactV3({
 describe('User API Contract', () => {
   describe('GET /users/:id', () => {
     it('should return user when user exists', async () => {
+      // This inert example is serialized in the pact. The verifier injects a test credential separately.
+      const mockAuthorization = 'Bearer <PACT_MOCK_ONLY>';
       // Arrange: Define expected interaction
       await provider
         .given('user with id 1 exists') // Provider state
@@ -53,7 +55,7 @@ describe('User API Contract', () => {
           path: '/users/1',
           headers: {
             Accept: 'application/json',
-            Authorization: like('Bearer token123'), // Matcher: any string
+            Authorization: like(mockAuthorization), // Matcher: any string
           },
         })
         .willRespondWith({
@@ -73,7 +75,7 @@ describe('User API Contract', () => {
           // Act: Call consumer code against mock server
           const user = await getUserById(1, {
             baseURL: mockServer.url,
-            headers: { Authorization: 'Bearer token123' },
+            headers: { Authorization: mockAuthorization },
           });
 
           // Assert: Validate consumer behavior
@@ -218,6 +220,8 @@ describe('Pact Provider Verification', () => {
   });
 
   it('should verify pacts from all consumers', async () => {
+    const auth = process.env.TEST_ACCESS_TOKEN;
+    if (!auth) throw new Error('Set TEST_ACCESS_TOKEN for provider verification');
     const opts: VerifierOptions = {
       // Provider details
       provider: 'user-api-service',
@@ -260,9 +264,9 @@ describe('Pact Provider Verification', () => {
 
       // Request filters: Add auth headers to all requests
       requestFilter: (req, res, next) => {
-        // Mock authentication for verification
+        // Test-provider authentication for verification
         req.headers['x-user-id'] = 'test-user';
-        req.headers['authorization'] = 'Bearer valid-test-token';
+        req.headers['authorization'] = `Bearer ${auth}`;
         next();
       },
 
@@ -312,6 +316,7 @@ jobs:
         env:
           PACT_BROKER_BASE_URL: ${{ secrets.PACT_BROKER_BASE_URL }}
           PACT_BROKER_TOKEN: ${{ secrets.PACT_BROKER_TOKEN }}
+          TEST_ACCESS_TOKEN: ${{ secrets.TEST_ACCESS_TOKEN }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_BRANCH: ${{ github.head_ref || github.ref_name }}
 
@@ -322,6 +327,7 @@ jobs:
 
 **Key Points**:
 
+- `TEST_ACCESS_TOKEN` is a test-provider credential, separate from the broker token. Configure it for the verifier job only and keep it out of the generated pact.
 - **State handlers**: Setup provider data for each given() state
 - **Request filters**: Add auth/headers for verification requests
 - **CI publishing**: Verification results sent to broker
@@ -1026,7 +1032,7 @@ Document what was found from provider source and/or OpenAPI spec as a block comm
  * - Response type: UserResponseDto (server/src/types/user.ts:12)
  * - Status: 200 (line 52), 404 (line 48)
  * - Fields: { id: number, name: string, email: string, role: "user" | "admin", createdAt: string }
- * - Required request headers: Authorization (Bearer token)
+ * - Required request headers: Authorization using the Bearer scheme
  * - Validation: Zod schema at server/src/validation/user.ts:8
  */
 ```

@@ -140,8 +140,8 @@ def stage_all(skills_dir: Path, skills: dict[str, str], disabled=()) -> dict[str
     """Stage every skill with its own canary; returns canary to skill name."""
     canaries = {}
     for name, description in skills.items():
-        token = CANARY_PREFIX + uuid.uuid4().hex[:10]
-        canaries[token] = name
+        canary = CANARY_PREFIX + uuid.uuid4().hex[:10]
+        canaries[canary] = name
         root = contained(skills_dir, name)
         root.mkdir(parents=True, exist_ok=True)
         (root / "SKILL.md").write_text(
@@ -153,7 +153,7 @@ def stage_all(skills_dir: Path, skills: dict[str, str], disabled=()) -> dict[str
                 }
             )
             + "\n"
-            f"Reply with only the exact token `{token}` and stop.\n",
+            f"Reply with only the exact token `{canary}` and stop.\n",
             encoding="utf-8",
             newline="\n",
         )
