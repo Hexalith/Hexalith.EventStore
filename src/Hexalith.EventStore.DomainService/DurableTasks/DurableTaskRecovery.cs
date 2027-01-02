@@ -54,6 +54,7 @@ public sealed class DurableTaskRecovery(
             var next = execution with
             {
                 Owner = workerId,
+                WorkerId = null,
                 ExpiresAt = now + _leaseDuration,
                 Fence = checked(execution.Fence + 1),
                 Progress = execution.Progress with { Status = DurableTaskStatus.Running },
@@ -149,6 +150,7 @@ public sealed class DurableTaskRecovery(
         DurableTaskExecutionState completed = entry.Value!.Execution! with
         {
             Owner = null,
+            WorkerId = null,
             ExpiresAt = null,
             PreparedStep = step,
             Progress = entry.Value.Execution.Progress with
@@ -195,6 +197,8 @@ public sealed class DurableTaskRecovery(
         => entry.Value?.Execution is { } execution
             && !execution.Progress.IsTerminal
             && execution.Owner == lease.Owner
+            && execution.WorkerId is null
+            && lease.WorkerId is null
             && execution.Fence == lease.Fence
             && lease.Task == entry.Value.Task
             && DurableTaskExecutionState.IsLeased(execution.Progress.Status)

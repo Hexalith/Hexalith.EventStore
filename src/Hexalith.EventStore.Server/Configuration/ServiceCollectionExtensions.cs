@@ -424,6 +424,28 @@ public static class EventStoreServerServiceCollectionExtensions {
         return services;
     }
 
+    /// <summary>Registers <see cref="DurableTaskAdmissionStepFenceVerifier"/> as the <see cref="IDurableTaskStepFenceVerifier"/> used by <see cref="AggregateActor"/>.</summary>
+    /// <param name="services">The actor host service collection. The host must also register its authoritative <see cref="DomainService.DurableTasks.DurableTaskAdmission"/>.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddDurableTaskStepFenceVerifier(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton<IDurableTaskStepFenceVerifier, DurableTaskAdmissionStepFenceVerifier>();
+        return services;
+    }
+
+    /// <summary>Registers a custom <typeparamref name="TVerifier"/> as the <see cref="IDurableTaskStepFenceVerifier"/> used by <see cref="AggregateActor"/>.</summary>
+    /// <typeparam name="TVerifier">The authoritative fence verifier implementation type.</typeparam>
+    /// <param name="services">The actor host service collection.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddDurableTaskStepFenceVerifier<TVerifier>(this IServiceCollection services)
+        where TVerifier : class, IDurableTaskStepFenceVerifier
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton<IDurableTaskStepFenceVerifier, TVerifier>();
+        return services;
+    }
+
     private static bool IsValidSharedProjectionSourceCaptureSection(IConfigurationSection section) {
         if (section.Value is not null) {
             return false;

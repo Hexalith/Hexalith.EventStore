@@ -11,4 +11,8 @@ public sealed record DurableTaskLease(CommittedDurableTaskAdmission Task, string
     /// <summary>Gets the exclusive UTC expiry of this worker lease, when known.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ExpiresAt { get; init; }
+
+    /// <summary>Gets the authenticated worker identity bound to this lease under the lease CAS, when worker-bound.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkerId { get; init; }
 }

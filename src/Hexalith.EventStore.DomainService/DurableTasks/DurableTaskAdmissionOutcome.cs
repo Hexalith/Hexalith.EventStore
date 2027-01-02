@@ -14,4 +14,7 @@ public enum DurableTaskAdmissionOutcome
 
     /// <summary>A new intent requires valid current confirmation.</summary>
     RenewConfirmation,
+
+    /// <summary>A new intent could not be admitted because the target aggregate stream head did not match the expected version.</summary>
+    StaleStreamVersion,
 }

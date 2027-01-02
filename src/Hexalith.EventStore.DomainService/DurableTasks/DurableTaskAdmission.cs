@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,6 +23,10 @@ public sealed class DurableTaskAdmission(
     private const int MaxWrites = 8;
     private const string AdmissionKeyPrefix = "durable-task-admission-v1-";
     private const string IndexKeyPrefix = "durable-task-id-v1-";
+    private const string GuardedAdmissionDomain = "durable-task-admission";
+    private const string GuardedAdmissionProjectionType = "durable-task-guarded-admission-v1";
+    private const string GuardedReceiptDomain = "durable-task-step-receipt";
+    private const string GuardedReceiptProjectionType = "durable-task-guarded-receipt-v1";
     private static readonly TimeSpan ConfirmationLifetime = TimeSpan.FromMinutes(15);
 
     private readonly IReadModelStore _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -31,6 +36,12 @@ public sealed class DurableTaskAdmission(
 
     /// <summary>Gets the UTC clock used for confirmation expiry and lease-expiry evaluation.</summary>
     internal TimeProvider Time => _time;
+
+    /// <summary>Gets the underlying conditional state store.</summary>
+    internal IReadModelStore Store => _store;
+
+    /// <summary>Gets the configured state-store component name.</summary>
+    internal string StoreName => _storeName;
 
     /// <summary>Issues an opaque token to a currently authorized interactive caller.</summary>
     public async Task<string?> IssueConfirmationAsync(
@@ -77,7 +88,10 @@ public sealed class DurableTaskAdmission(
         string requestSha256,
         string? confirmationToken = null,
         CancellationToken cancellationToken = default)
-        => AdmitCoreAsync(scope, requestSha256, privateIntentPayload: null, confirmationToken, cancellationToken);
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return AdmitCoreAsync(scope, requestSha256, privateIntentPayload: null, delegationProvenancePayload: null, expectedStreamVersion: null, confirmationToken, cancellationToken);
+    }
 
     /// <summary>Admits the current intent together with a bounded private workflow intent or reauthorizes and returns its original committed task.</summary>
     /// <param name="scope">The original tenant, actor, operation and idempotency scope.</param>
@@ -93,15 +107,55 @@ public sealed class DurableTaskAdmission(
         string? confirmationToken = null,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(privateIntent);
         privateIntent.Validate();
-        return AdmitCoreAsync(scope, requestSha256, privateIntent.Payload, confirmationToken, cancellationToken);
+        return AdmitCoreAsync(scope, requestSha256, privateIntent.Payload, delegationProvenancePayload: null, expectedStreamVersion: null, confirmationToken, cancellationToken);
+    }
+
+    /// <summary>Admits the current intent with optional bounded private intent, non-bearer delegation provenance, and an atomic expected aggregate stream version guard, or reauthorizes and returns its original committed task.</summary>
+    /// <param name="scope">The original tenant, actor, operation and idempotency scope.</param>
+    /// <param name="requestSha256">The canonical lowercase SHA-256 digest of the normalized request.</param>
+    /// <param name="options">The validated private intent, delegation provenance, stream-version guard, and confirmation options.</param>
+    /// <param name="cancellationToken">The caller cancellation token.</param>
+    /// <returns>The admission outcome and committed task admission when admitted. Private intent and delegation provenance are never returned in this result.</returns>
+    /// <remarks>When <see cref="DurableTaskGuardedAdmissionOptions.ExpectedStreamVersion"/> is set, new admissions require a <see cref="ReadModelBatchStoreProfile.TransactionQualified"/> store and fail closed without non-atomic fallback. Authorized retries of an already-committed key return the original task even after the stream head advances, without replacing the original provenance.</remarks>
+    public Task<DurableTaskAdmissionResult> AdmitAsync(
+        DurableTaskScope scope,
+        string requestSha256,
+        DurableTaskGuardedAdmissionOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(options);
+        _ = ValidateAndGetKey(scope, requestSha256);
+        options.Validate();
+        if (options.ExpectedStreamVersion is { } streamGuard)
+        {
+            if (!string.Equals(streamGuard.Target.TenantId, scope.TenantId, StringComparison.Ordinal))
+            {
+                throw new ArgumentException("The expected stream target tenant must match the Durable Task scope tenant.", nameof(options));
+            }
+
+            _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+        }
+
+        return AdmitCoreAsync(
+            scope,
+            requestSha256,
+            options.PrivateIntent?.Payload,
+            options.DelegationProvenance?.Payload,
+            options.ExpectedStreamVersion,
+            options.ConfirmationToken,
+            cancellationToken);
     }
 
     private async Task<DurableTaskAdmissionResult> AdmitCoreAsync(
         DurableTaskScope scope,
         string requestSha256,
         string? privateIntentPayload,
+        string? delegationProvenancePayload,
+        DurableTaskExpectedStreamVersion? expectedStreamVersion,
         string? confirmationToken,
         CancellationToken cancellationToken)
     {
@@ -136,13 +190,101 @@ public sealed class DurableTaskAdmission(
                 return new(DurableTaskAdmissionOutcome.RenewConfirmation);
             }
 
+            if (expectedStreamVersion is { } streamGuard)
+            {
+                IReadModelBatchStore batchStore = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+                ReadModelEntry<DurableTaskStreamHeadState> headEntry = await DurableTaskStreamHeadKeys
+                    .ReadStreamHeadStateAsync(_store, _storeName, streamGuard.Target, cancellationToken)
+                    .ConfigureAwait(false);
+                if ((headEntry.Value?.Version ?? 0) != streamGuard.ExpectedVersion)
+                {
+                    return new(DurableTaskAdmissionOutcome.StaleStreamVersion);
+                }
+
+                string candidateTaskId = UniqueIdHelper.GenerateSortableUniqueStringId();
+                var guardedTask = new CommittedDurableTaskAdmission(candidateTaskId, scope, requestSha256, now);
+                var guardedNext = new DurableTaskAdmissionState(
+                    scope,
+                    decision.RequiresConfirmation ? confirmation! with { ConsumedBy = guardedTask.TaskId } : null,
+                    guardedTask,
+                    PrivateIntent: privateIntentPayload,
+                    DelegationProvenance: delegationProvenancePayload);
+
+                string headKey = DurableTaskStreamHeadKeys.HeadKey(streamGuard.Target);
+                DurableTaskStreamHeadState guardedHead = headEntry.Value ?? DurableTaskStreamHeadKeys.EmptyHead(streamGuard.Target);
+                var batchScope = new ReadModelBatchScope(
+                    _storeName,
+                    scope.TenantId,
+                    GuardedAdmissionDomain,
+                    candidateTaskId,
+                    GuardedAdmissionProjectionType,
+                    string.Create(CultureInfo.InvariantCulture, $"admit-{attempt}-{candidateTaskId}"));
+                ReadModelBatchOperation[] operations =
+                [
+                    ReadModelBatchOperation.Write(
+                        key,
+                        guardedNext,
+                        entry.Value is null
+                            ? ReadModelBatchConcurrency.CreateOnly
+                            : ReadModelBatchConcurrency.Match(entry.ETag!)),
+                    ReadModelBatchOperation.Write(
+                        IndexKey(candidateTaskId),
+                        new DurableTaskIndexState(candidateTaskId, key),
+                        ReadModelBatchConcurrency.CreateOnly),
+                    ReadModelBatchOperation.Write(
+                        headKey,
+                        guardedHead,
+                        headEntry.Value is null
+                            ? ReadModelBatchConcurrency.CreateOnly
+                            : ReadModelBatchConcurrency.Match(headEntry.ETag!)),
+                ];
+                var batch = new ReadModelBatch(batchScope, operations)
+                {
+                    DiscoverableRecovery = false,
+                    RetainManifestForRecovery = false,
+                };
+                ReadModelBatchResult batchResult = await batchStore.ExecuteAsync(batch, cancellationToken).ConfigureAwait(false);
+                if (batchResult.IsSuccess)
+                {
+                    return new(DurableTaskAdmissionOutcome.Admitted, guardedTask);
+                }
+
+                if (batchResult.Status is ReadModelBatchStatus.Incomplete or ReadModelBatchStatus.Indeterminate)
+                {
+                    ReadModelEntry<DurableTaskAdmissionState> postAdmission = await ReadAsync(scope, key, cancellationToken).ConfigureAwait(false);
+                    if (postAdmission.Value?.Task is { } persisted && string.Equals(persisted.TaskId, candidateTaskId, StringComparison.Ordinal))
+                    {
+                        return new(DurableTaskAdmissionOutcome.Admitted, persisted);
+                    }
+
+                    throw new IOException("The Durable Task guarded admission transaction did not complete cleanly.");
+                }
+
+                ReadModelEntry<DurableTaskAdmissionState> afterConflict = await ReadAsync(scope, key, cancellationToken).ConfigureAwait(false);
+                if (afterConflict.Value?.Task is not null)
+                {
+                    continue;
+                }
+
+                ReadModelEntry<DurableTaskStreamHeadState> postHead = await DurableTaskStreamHeadKeys
+                    .ReadStreamHeadStateAsync(_store, _storeName, streamGuard.Target, cancellationToken)
+                    .ConfigureAwait(false);
+                if ((postHead.Value?.Version ?? 0) != streamGuard.ExpectedVersion)
+                {
+                    return new(DurableTaskAdmissionOutcome.StaleStreamVersion);
+                }
+
+                continue;
+            }
+
             taskId ??= await ReserveTaskIdAsync(key, cancellationToken).ConfigureAwait(false);
             var task = new CommittedDurableTaskAdmission(taskId, scope, requestSha256, now);
             var next = new DurableTaskAdmissionState(
                 scope,
                 decision.RequiresConfirmation ? confirmation! with { ConsumedBy = task.TaskId } : null,
                 task,
-                PrivateIntent: privateIntentPayload);
+                PrivateIntent: privateIntentPayload,
+                DelegationProvenance: delegationProvenancePayload);
             if (await TrySaveAsync(key, entry, next, cancellationToken).ConfigureAwait(false))
             {
                 return new(DurableTaskAdmissionOutcome.Admitted, task);
@@ -201,6 +343,7 @@ public sealed class DurableTaskAdmission(
                 ? state with
                 {
                     Owner = null,
+                    WorkerId = null,
                     ExpiresAt = null,
                     Progress = state.Progress with { Status = DurableTaskStatus.Cancelled },
                 }
@@ -278,7 +421,10 @@ public sealed class DurableTaskAdmission(
         return new DurableTaskWorkerSnapshot(
             task,
             state.Execution?.Progress ?? DurableTaskExecutionState.InitialProgress,
-            state.PrivateIntent);
+            state.PrivateIntent)
+        {
+            DelegationProvenance = state.DelegationProvenance,
+        };
     }
 
     /// <summary>Resolves the committed admission, progress and private workflow intent by scope for a trusted worker.</summary>
@@ -298,6 +444,9 @@ public sealed class DurableTaskAdmission(
                 task,
                 state.Execution?.Progress ?? DurableTaskExecutionState.InitialProgress,
                 state.PrivateIntent)
+            {
+                DelegationProvenance = state.DelegationProvenance,
+            }
             : null;
     }
 
@@ -306,10 +455,36 @@ public sealed class DurableTaskAdmission(
     /// <param name="leaseOwner">The worker lease owner identity.</param>
     /// <param name="cancellationToken">The caller cancellation token.</param>
     /// <returns><see langword="true"/> when the task, lease owner, fence, unexpired lease, checkpoint and pending step flag are all active; otherwise <see langword="false"/>.</returns>
-    public async Task<bool> IsStepExecutionActiveAsync(
+    public Task<bool> IsStepExecutionActiveAsync(
         DurableTaskEffectStep step,
         string leaseOwner,
         CancellationToken cancellationToken = default)
+        => IsStepExecutionActiveCoreAsync(step, leaseOwner, workerId: null, requireRunning: false, cancellationToken);
+
+    /// <summary>Determines whether the supplied step currently holds an active, unexpired, worker-bound lease eligible for step execution.</summary>
+    /// <param name="step">The step identity and lease generation.</param>
+    /// <param name="leaseOwner">The EventStore-generated lease owner identity.</param>
+    /// <param name="workerId">The authenticated worker identifier bound to the lease.</param>
+    /// <param name="requireRunning">When <see langword="true"/>, requires <see cref="DurableTaskStatus.Running"/> and rejects <see cref="DurableTaskStatus.WaitingForDependency"/>.</param>
+    /// <param name="cancellationToken">The caller cancellation token.</param>
+    /// <returns><see langword="true"/> when the task, lease owner, authenticated worker, fence, unexpired lease, checkpoint and pending step flag are all active; otherwise <see langword="false"/>.</returns>
+    public Task<bool> IsStepExecutionActiveAsync(
+        DurableTaskEffectStep step,
+        string leaseOwner,
+        string workerId,
+        bool requireRunning = true,
+        CancellationToken cancellationToken = default)
+    {
+        DurableTaskWorkerIdentity.ValidateWorkerId(workerId, nameof(workerId));
+        return IsStepExecutionActiveCoreAsync(step, leaseOwner, workerId, requireRunning, cancellationToken);
+    }
+
+    private async Task<bool> IsStepExecutionActiveCoreAsync(
+        DurableTaskEffectStep step,
+        string leaseOwner,
+        string? workerId,
+        bool requireRunning,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(step);
         ArgumentNullException.ThrowIfNull(step.Task);
@@ -323,7 +498,7 @@ public sealed class DurableTaskAdmission(
         }
 
         ReadModelEntry<DurableTaskAdmissionState> entry = await ReadStateForStepAsync(step.Task, cancellationToken).ConfigureAwait(false);
-        return IsStepExecutionActive(entry.Value, step, leaseOwner, _time.GetUtcNow());
+        return IsStepExecutionActive(entry.Value, step, leaseOwner, workerId, requireRunning, _time.GetUtcNow());
     }
 
     /// <summary>Reads and validates the persisted admission state row for an admitted task.</summary>
@@ -345,15 +520,281 @@ public sealed class DurableTaskAdmission(
         DurableTaskEffectStep step,
         string leaseOwner,
         DateTimeOffset now)
-        => state is { Task: { } task, Execution: { PreparedStep: null } execution }
-            && task == step.Task
-            && string.Equals(execution.Owner, leaseOwner, StringComparison.Ordinal)
-            && execution.Fence == step.Fence
-            && DurableTaskExecutionState.IsLeased(execution.Progress.Status)
-            && execution.ExpiresAt is { } expiresAt
-            && expiresAt > now
-            && execution.Progress.Checkpoint == step.Number - 1
-            && execution.Progress.EffectPending;
+        => IsStepExecutionActive(state, step, leaseOwner, workerId: null, requireRunning: false, now);
+
+    /// <summary>Checks whether a persisted admission state row holds an active, unexpired lease for the exact step, lease owner, and optional authenticated worker.</summary>
+    internal static bool IsStepExecutionActive(
+        DurableTaskAdmissionState? state,
+        DurableTaskEffectStep step,
+        string leaseOwner,
+        string? workerId,
+        bool requireRunning,
+        DateTimeOffset now)
+    {
+        if (state is not { Task: { } task, Execution: { PreparedStep: null } execution }
+            || task != step.Task
+            || !string.Equals(execution.Owner, leaseOwner, StringComparison.Ordinal)
+            || execution.Fence != step.Fence
+            || execution.ExpiresAt is not { } expiresAt
+            || expiresAt <= now
+            || execution.Progress.Checkpoint != step.Number - 1
+            || !execution.Progress.EffectPending)
+        {
+            return false;
+        }
+
+        bool statusActive = requireRunning
+            ? execution.Progress.Status == DurableTaskStatus.Running
+            : DurableTaskExecutionState.IsLeased(execution.Progress.Status);
+        if (!statusActive)
+        {
+            return false;
+        }
+
+        return execution.WorkerId is null
+            ? workerId is null
+            : workerId is not null && string.Equals(execution.WorkerId, workerId, StringComparison.Ordinal);
+    }
+
+    /// <summary>Atomically persists a new step receipt conditioned on an exact aggregate stream head version and live worker lease.</summary>
+    internal async Task<(bool StreamHeadChanged, DurableTaskExecutionState? Execution)> CommitStepReceiptGuardedAsync(
+        DurableTaskLease lease,
+        int number,
+        string receipt,
+        DurableTaskExpectedStreamVersion expectedStreamHead,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        ArgumentNullException.ThrowIfNull(expectedStreamHead);
+        ArgumentNullException.ThrowIfNull(clock);
+        expectedStreamHead.Validate();
+        if (!string.Equals(expectedStreamHead.Target.TenantId, lease.Task.Scope.TenantId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The expected stream target tenant must match the Durable Task tenant.", nameof(expectedStreamHead));
+        }
+
+        IReadModelBatchStore batchStore = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+        string admissionKey = ValidateAndGetKey(lease.Task.Scope, lease.Task.RequestSha256);
+        string headKey = DurableTaskStreamHeadKeys.HeadKey(expectedStreamHead.Target);
+
+        for (int attempt = 0; attempt < MaxWrites; attempt++)
+        {
+            DateTimeOffset now = clock.GetUtcNow();
+            if (lease.ExpiresAt is { } leaseExpiresAt && leaseExpiresAt <= now)
+            {
+                throw new InvalidOperationException("The Durable Task lease was lost.");
+            }
+
+            ReadModelEntry<DurableTaskAdmissionState> entry = await ReadAsync(lease.Task.Scope, admissionKey, cancellationToken).ConfigureAwait(false);
+            if (entry.Value is not { Task: { } persisted, Execution: { PreparedStep: null } current } state
+                || persisted != lease.Task
+                || !string.Equals(current.Owner, lease.Owner, StringComparison.Ordinal)
+                || current.Fence != lease.Fence
+                || !WorkerMatches(current.WorkerId, lease.WorkerId)
+                || current.ExpiresAt is not { } expiresAt
+                || expiresAt <= now)
+            {
+                throw new InvalidOperationException("The Durable Task lease was lost.");
+            }
+
+            if (current.Progress.Checkpoint >= number)
+            {
+                return (false, current);
+            }
+
+            if (current.Progress.Status != DurableTaskStatus.Running
+                || !current.Progress.EffectPending
+                || current.Progress.Checkpoint != number - 1)
+            {
+                throw new InvalidOperationException("The Durable Task lease was lost.");
+            }
+
+            ReadModelEntry<DurableTaskStreamHeadState> headEntry = await DurableTaskStreamHeadKeys
+                .ReadStreamHeadStateAsync(_store, _storeName, expectedStreamHead.Target, cancellationToken)
+                .ConfigureAwait(false);
+            if ((headEntry.Value?.Version ?? 0) != expectedStreamHead.ExpectedVersion)
+            {
+                return (true, null);
+            }
+
+            DurableTaskExecutionState nextExecution = current with
+            {
+                Progress = current.Progress with
+                {
+                    Receipts = current.Progress.Receipts.Add(receipt),
+                    EffectPending = false,
+                    Status = DurableTaskStatus.Running,
+                    Attempts = 0,
+                },
+            };
+            DurableTaskStreamHeadState guardedHead = headEntry.Value ?? DurableTaskStreamHeadKeys.EmptyHead(expectedStreamHead.Target);
+            var batchScope = new ReadModelBatchScope(
+                _storeName,
+                lease.Task.Scope.TenantId,
+                GuardedReceiptDomain,
+                string.Create(CultureInfo.InvariantCulture, $"{lease.Task.TaskId}:f{lease.Fence}"),
+                GuardedReceiptProjectionType,
+                string.Create(CultureInfo.InvariantCulture, $"step-{number}-{lease.Fence}-{attempt}-{UniqueIdHelper.GenerateSortableUniqueStringId()}"));
+            ReadModelBatchOperation[] operations =
+            [
+                ReadModelBatchOperation.Write(
+                    admissionKey,
+                    state with { Execution = nextExecution },
+                    ReadModelBatchConcurrency.Match(entry.ETag!)),
+                ReadModelBatchOperation.Write(
+                    headKey,
+                    guardedHead,
+                    headEntry.Value is null
+                        ? ReadModelBatchConcurrency.CreateOnly
+                        : ReadModelBatchConcurrency.Match(headEntry.ETag!)),
+            ];
+            var batch = new ReadModelBatch(batchScope, operations)
+            {
+                DiscoverableRecovery = false,
+                RetainManifestForRecovery = false,
+            };
+
+            if (expiresAt <= clock.GetUtcNow())
+            {
+                throw new InvalidOperationException("The Durable Task lease was lost.");
+            }
+
+            ReadModelBatchResult batchResult = await batchStore.ExecuteAsync(batch, cancellationToken).ConfigureAwait(false);
+            if (batchResult.IsSuccess)
+            {
+                return (false, nextExecution);
+            }
+
+            if (batchResult.Status is ReadModelBatchStatus.Incomplete or ReadModelBatchStatus.Indeterminate)
+            {
+                ReadModelEntry<DurableTaskAdmissionState> postEntry = await ReadAsync(lease.Task.Scope, admissionKey, cancellationToken).ConfigureAwait(false);
+                if (postEntry.Value?.Execution is { } postExecution && postExecution.Progress.Checkpoint >= number)
+                {
+                    return (false, postExecution);
+                }
+
+                throw new IOException("The Durable Task guarded step receipt transaction did not complete cleanly.");
+            }
+        }
+
+        throw new InvalidOperationException("Durable Task guarded receipt contention exceeded the retry budget.");
+    }
+
+    /// <summary>Checks whether persisted and presented worker identities match under fail-closed binding semantics.</summary>
+    internal static bool WorkerMatches(string? persistedWorkerId, string? presentedWorkerId)
+        => persistedWorkerId is null
+            ? presentedWorkerId is null
+            : presentedWorkerId is not null && string.Equals(persistedWorkerId, presentedWorkerId, StringComparison.Ordinal);
+
+    /// <summary>Verifies one candidate target against a committed Durable Task's active pending step using a trusted local host callback without disclosing private intent.</summary>
+    /// <param name="request">The candidate verification request binding task, canonical pending step, digest, scope, worker-bound lease, fence, and single target.</param>
+    /// <param name="isMemberAsync">The trusted local host callback validating that the single candidate target belongs to the committed private intent and phase.</param>
+    /// <param name="clockSkewSafetyMargin">Optional non-negative clock-skew safety margin subtracted from the exclusive lease expiry.</param>
+    /// <param name="cancellationToken">The caller cancellation token.</param>
+    /// <returns>A narrow match result omitting private intent, delegation provenance, lease owner secrets, and receipts, or <see cref="DurableTaskTargetVerificationResult.NotMatched"/> on any refusal.</returns>
+    public async Task<DurableTaskTargetVerificationResult> VerifyPendingStepTargetAsync(
+        DurableTaskTargetVerificationRequest request,
+        Func<DurableTaskTargetVerificationContext, CancellationToken, ValueTask<bool>> isMemberAsync,
+        TimeSpan clockSkewSafetyMargin = default,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(isMemberAsync);
+        if (clockSkewSafetyMargin < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(clockSkewSafetyMargin), clockSkewSafetyMargin, "The clock-skew safety margin cannot be negative.");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.TaskId)
+            || string.IsNullOrWhiteSpace(request.StepKey)
+            || string.IsNullOrWhiteSpace(request.AdmissionOperation)
+            || string.IsNullOrWhiteSpace(request.TenantId)
+            || string.IsNullOrWhiteSpace(request.OriginalActorId)
+            || string.IsNullOrWhiteSpace(request.TargetDomain)
+            || string.IsNullOrWhiteSpace(request.TargetId)
+            || string.IsNullOrWhiteSpace(request.LeaseOwner)
+            || !DurableTaskWorkerIdentity.IsValidWorkerId(request.WorkerId)
+            || request.Fence <= 0
+            || !IsSha256(request.RequestSha256)
+            || !DurableTaskEffectStep.TryParseKey(request.TaskId, request.StepKey, out int stepNumber))
+        {
+            return DurableTaskTargetVerificationResult.NotMatched;
+        }
+
+        DurableTaskAdmissionState? state = await ResolveCommittedStateAsync(request.TaskId, cancellationToken).ConfigureAwait(false);
+        if (state is not { Task: { } task, Execution: { PreparedStep: null } execution }
+            || !string.Equals(task.Scope.TenantId, request.TenantId, StringComparison.Ordinal)
+            || !string.Equals(task.Scope.ActorId, request.OriginalActorId, StringComparison.Ordinal)
+            || !string.Equals(task.Scope.Operation, request.AdmissionOperation, StringComparison.Ordinal)
+            || !CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(task.RequestSha256),
+                Convert.FromHexString(request.RequestSha256))
+            || execution.Progress.Status != DurableTaskStatus.Running
+            || !execution.Progress.EffectPending
+            || execution.Progress.Checkpoint != stepNumber - 1
+            || execution.Fence != request.Fence
+            || !string.Equals(execution.Owner, request.LeaseOwner, StringComparison.Ordinal)
+            || execution.WorkerId is null
+            || !string.Equals(execution.WorkerId, request.WorkerId, StringComparison.Ordinal)
+            || execution.ExpiresAt is not { } expiresAt
+            || !IsWithinExclusiveDeadline(expiresAt, clockSkewSafetyMargin, _time.GetUtcNow()))
+        {
+            return DurableTaskTargetVerificationResult.NotMatched;
+        }
+
+        var context = new DurableTaskTargetVerificationContext(
+            task,
+            state.PrivateIntent,
+            state.DelegationProvenance,
+            execution.Progress,
+            stepNumber,
+            request.StepKey,
+            execution.Fence,
+            execution.Owner!,
+            execution.WorkerId,
+            expiresAt,
+            request.TargetDomain,
+            request.TargetId,
+            request.Action,
+            request.Phase);
+
+        bool matched = await isMemberAsync(context, cancellationToken).ConfigureAwait(false);
+        if (!matched || !IsWithinExclusiveDeadline(expiresAt, clockSkewSafetyMargin, _time.GetUtcNow()))
+        {
+            return DurableTaskTargetVerificationResult.NotMatched;
+        }
+
+        return new DurableTaskTargetVerificationResult(
+            Matched: true,
+            TenantId: task.Scope.TenantId,
+            OriginalActorId: task.Scope.ActorId,
+            AdmissionOperation: task.Scope.Operation,
+            TaskId: task.TaskId,
+            StepNumber: stepNumber,
+            StepKey: request.StepKey,
+            Fence: execution.Fence,
+            LeaseExpiresAt: expiresAt,
+            TargetDomain: request.TargetDomain,
+            TargetId: request.TargetId,
+            Action: request.Action,
+            Phase: request.Phase);
+    }
+
+    /// <summary>Checks whether <paramref name="now"/> is strictly before the exclusive expiry minus any configured clock-skew margin.</summary>
+    internal static bool IsWithinExclusiveDeadline(DateTimeOffset expiresAt, TimeSpan clockSkewSafetyMargin, DateTimeOffset now)
+    {
+        if (expiresAt <= now)
+        {
+            return false;
+        }
+
+        return expiresAt - now > clockSkewSafetyMargin;
+    }
+
+    /// <summary>Resolves a committed admission state row by task identifier for trusted internal verification.</summary>
+    internal Task<DurableTaskAdmissionState?> ResolveCommittedStateForVerificationAsync(string taskId, CancellationToken cancellationToken)
+        => ResolveCommittedStateAsync(taskId, cancellationToken);
 
     /// <summary>Resolves a reserved task identifier to its committed admission for a trusted worker.</summary>
     /// <remarks>This lookup does not authorize a caller. Owner effects reauthorize the original actor.</remarks>
@@ -462,6 +903,7 @@ public sealed class DurableTaskAdmission(
             (string.IsNullOrEmpty(entry.ETag) || value.Scope is null || value.Scope != scope || value.Task is { Scope: var bound } && bound != scope
                 || value.Confirmation is { ConsumedBy: var consumedBy } && consumedBy != value.Task?.TaskId
                 || value.PrivateIntent is not null && (value.Task is null || string.IsNullOrWhiteSpace(value.PrivateIntent))
+                || value.DelegationProvenance is not null && (value.Task is null || string.IsNullOrWhiteSpace(value.DelegationProvenance))
                 || value.Execution is not null && (value.Task is null || !DurableTaskExecutionState.IsConsistent(value.Execution))))
         {
             throw new InvalidOperationException("The persisted Durable Task admission is inconsistent.");

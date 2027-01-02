@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Hexalith.EventStore.DomainService.DurableTasks;
 
 /// <summary>Encapsulates a fenced, expected-version Durable Task step commit submission.</summary>
@@ -18,4 +20,8 @@ public sealed record DurableTaskStepCommitRequest(
     /// <summary>Gets a value indicating whether an expected-version mismatch persists an immutable <see cref="DurableTaskEffectLookup.Rejected"/> step outcome.</summary>
     /// <remarks>Defaults to <see langword="true"/> for admission-bound steps. Set to <see langword="false"/> for dynamic-head post-commit steps so a concurrent version advance returns <see cref="DurableTaskEffectLookup.Absent"/> with failure reason <c>concurrent_version_mismatch</c> without poisoning the step outcome key.</remarks>
     public bool RejectOnVersionMismatch { get; init; } = true;
+
+    /// <summary>Gets the optional authenticated worker identity bound to the active lease. Required when the persisted lease is worker-bound.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkerId { get; init; }
 }

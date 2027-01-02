@@ -271,4 +271,19 @@ public class DaprReadModelStoreTests {
         await Should.ThrowAsync<OperationCanceledException>(
             () => store.TryReadEtagAsync(StoreName, "read-model:1", source.Token));
     }
+
+    [Fact]
+    public void GetStoreProfile_ReturnsConfiguredProfileAndDefaultsToResumable() {
+        IReadModelBatchStore defaultImpl = new DefaultProfileReadModelBatchStore();
+        defaultImpl.GetStoreProfile(StoreName).ShouldBe(ReadModelBatchStoreProfile.Resumable);
+
+        var options = new ReadModelBatchOptions();
+        options.StoreProfiles["qualified-store"] = ReadModelBatchStoreProfile.TransactionQualified;
+        var store = new DaprReadModelStore(
+            new RecordingDaprClient(),
+            Microsoft.Extensions.Options.Options.Create(options));
+
+        store.GetStoreProfile("qualified-store").ShouldBe(ReadModelBatchStoreProfile.TransactionQualified);
+        store.GetStoreProfile(StoreName).ShouldBe(ReadModelBatchStoreProfile.Resumable);
+    }
 }

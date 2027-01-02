@@ -8,12 +8,14 @@ namespace Hexalith.EventStore.DomainService.DurableTasks;
 /// <param name="ExpiresAt">The exclusive expiry of the worker lease.</param>
 /// <param name="Progress">The lifecycle state, checkpoint and pending effect state.</param>
 /// <param name="PreparedStep">The named owner step prepared before the first submission, when recovery retains it.</param>
+/// <param name="WorkerId">The authenticated worker identifier bound to <paramref name="Owner"/> under the lease CAS, absent for unbound legacy leases or released tasks.</param>
 internal sealed record DurableTaskExecutionState(
     long Fence,
     string? Owner,
     DateTimeOffset? ExpiresAt,
     DurableTaskProgress Progress,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DurableTaskStep? PreparedStep = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DurableTaskStep? PreparedStep = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WorkerId = null)
 {
     /// <summary>Progress of an admitted task before any lease.</summary>
     internal static DurableTaskProgress InitialProgress { get; } = new([], false, DurableTaskStatus.Pending);
@@ -51,8 +53,9 @@ internal sealed record DurableTaskExecutionState(
             return false;
         }
 
-        bool leased = !string.IsNullOrWhiteSpace(state.Owner) && state.ExpiresAt is not null && state.Fence > 0;
-        bool released = state.Owner is null && state.ExpiresAt is null;
+        bool validWorker = state.WorkerId is null || DurableTaskWorkerIdentity.IsValidWorkerId(state.WorkerId);
+        bool leased = !string.IsNullOrWhiteSpace(state.Owner) && state.ExpiresAt is not null && state.Fence > 0 && validWorker;
+        bool released = state.Owner is null && state.ExpiresAt is null && state.WorkerId is null;
         return progress.Status switch
         {
             DurableTaskStatus.Pending => released && state.Fence == 0 && progress.Checkpoint == 0

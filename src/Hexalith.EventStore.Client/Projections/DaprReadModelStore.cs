@@ -230,6 +230,9 @@ public sealed partial class DaprReadModelStore : IReadModelStore, IReadModelExpi
     }
 
     /// <inheritdoc/>
+    public ReadModelBatchStoreProfile GetStoreProfile(string storeName) => _options.GetProfile(storeName);
+
+    /// <inheritdoc/>
     public void ValidateBatch(ReadModelBatch batch) => ReadModelBatchValidation.Validate(batch, _options);
 
     /// <inheritdoc/>
