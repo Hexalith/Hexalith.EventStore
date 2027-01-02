@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from xml.sax.saxutils import escape
 
 if __package__:
     from .ext_protection_component_build import build_settings
@@ -95,20 +96,45 @@ class ShippedRoleClosureTests(unittest.TestCase):
         cls.directory = Path(cls.temporary.name); cls.platform = v.qualification_platform_root(ROOT)
         cls.host = Path(shutil.which('dotnet')).resolve(); cls.roles = {}
         cls.template = max((cls.host.parent / 'packs/Microsoft.NETCore.App.Host.linux-x64').glob(f'{v.ROLE_RUNTIME_MAJOR}.0.*/runtimes/linux-x64/native/apphost'), key=lambda path: tuple(map(int, path.parts[-5].split('.'))))
+        protection_project = cls.platform / 'src/Hexalith.Platform.Protection/Hexalith.Platform.Protection.csproj'
+        role_items = []
         for role in v.ROLE_NAMES:
             assembly = 'Hexalith.Platform.Protection.Qualification.' + role.capitalize()
             project = cls.platform / 'src' / assembly / (assembly + '.csproj')
             output = cls.directory / 'build' / role
-            # Qualification rejects runtimeconfig.dev.json; SDK 11's Debug hot reload
-            # defaults must not introduce one or reuse a stale shared build layout.
-            command = [str(cls.host), 'build', str(project), '-c', configuration, '-o', str(output), '-m:1', '-nodeReuse:false',
-                       '-p:UseHexalithProjectReferences=' + project_references,
-                       *(['-p:CustomAfterMicrosoftCommonProps=' + str(ROOT / 'tools/tests/ext_protection_component_runtime.props')] if project_references == 'false' else []), '-p:GeneratePackageOnBuild=false', '-p:RunAnalyzers=false',
-                       '-p:EnableHotReloadInRuntimeConfigDevFile=false', '-p:HexalithEventStoreRoot=' + str(ROOT)]
-            for name in ('HexalithCommonsRoot', 'HexalithTenantsBasePath'):
-                if os.environ.get(name): command.append('-p:' + name + '=' + os.environ[name])
-            built = subprocess.run(command, env=build_environment, capture_output=True, text=True, timeout=300)
-            if built.returncode: raise AssertionError(built.stdout + built.stderr)
+            role_items.append(
+                f'    <RoleProject Include="{escape(str(project))}" '
+                f'AdditionalProperties="PublishDir={escape(str(output))}/" />'
+            )
+        traversal = cls.directory / 'build-roles.proj'
+        traversal.write_text(
+            '<Project DefaultTargets="Build">\n'
+            '  <ItemGroup>\n'
+            + '\n'.join(role_items) + '\n'
+            '  </ItemGroup>\n'
+            '  <Target Name="Restore">\n'
+            '    <MSBuild Projects="@(RoleProject)" Targets="Restore" BuildInParallel="false" />\n'
+            '  </Target>\n'
+            '  <Target Name="Build">\n'
+            f'    <MSBuild Projects="{escape(str(protection_project))}" Targets="Build" />\n'
+            '    <MSBuild Projects="@(RoleProject)" Targets="Publish" BuildInParallel="true" Properties="BuildProjectReferences=false" />\n'
+            '  </Target>\n'
+            '</Project>\n',
+            encoding='utf-8',
+        )
+        # Qualification rejects runtimeconfig.dev.json; SDK 11's Debug hot reload
+        # defaults must not introduce one or reuse a stale shared build layout.
+        command = [str(cls.host), 'build', str(traversal), '-c', configuration, '-m:3', '-nodeReuse:false',
+                   '-p:UseHexalithProjectReferences=' + project_references,
+                   *(['-p:CustomAfterMicrosoftCommonProps=' + str(ROOT / 'tools/tests/ext_protection_component_runtime.props')] if project_references == 'false' else []), '-p:GeneratePackageOnBuild=false', '-p:RunAnalyzers=false',
+                   '-p:EnableHotReloadInRuntimeConfigDevFile=false', '-p:HexalithEventStoreRoot=' + str(ROOT)]
+        for name in ('HexalithCommonsRoot', 'HexalithTenantsBasePath'):
+            if os.environ.get(name): command.append('-p:' + name + '=' + os.environ[name])
+        built = subprocess.run(command, env=build_environment, capture_output=True, text=True, timeout=300)
+        if built.returncode: raise AssertionError(built.stdout + built.stderr)
+        for role in v.ROLE_NAMES:
+            assembly = 'Hexalith.Platform.Protection.Qualification.' + role.capitalize()
+            output = cls.directory / 'build' / role
             installed = cls.directory / role; shutil.copytree(output, installed)
             key, public = installed / 'private-test.pem', installed / 'public.pem'
             subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key)], check=True, capture_output=True)

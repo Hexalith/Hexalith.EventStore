@@ -14,29 +14,27 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprStateSidecarFixture f
     [InlineData(false)]
     [InlineData(true)]
     public Task FocusedProcessReplacementExercisesPartialStageAndOwnerHandoff(bool bufferedOwner)
-        => RunProcessReplacementAsync(129, bufferedOwner, inheritOwner: false);
+        => RunProcessReplacementAsync(fixture, 129, bufferedOwner, inheritOwner: false);
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task FocusedInheritedOwnerReplayAfterProcessReplacement(bool bufferedOwner)
-        => RunProcessReplacementAsync(129, bufferedOwner, inheritOwner: true);
+        => RunProcessReplacementAsync(fixture, 129, bufferedOwner, inheritOwner: true);
 
     [Fact(Explicit = true)]
     [Trait("Lane", "LiveScale")]
     public Task OmittedOriginalOwnerReplaysAfterProcessReplacementWithTenThousandEvents()
-        => RunProcessReplacementAsync(10_001, bufferedOwner: true, inheritOwner: true);
+        => RunProcessReplacementAsync(fixture, 10_001, bufferedOwner: true, inheritOwner: true);
 
     [Theory(Explicit = true)]
     [Trait("Lane", "LiveScale")]
     [InlineData(10_001, false, Traits = ["DispatcherOwner", "streamed"])]
-    [InlineData(32_769, false, Traits = ["DispatcherOwner", "streamed"])]
     [InlineData(10_001, true, Traits = ["DispatcherOwner", "buffered"])]
-    [InlineData(32_769, true, Traits = ["DispatcherOwner", "buffered"])]
     public Task ProductionDispatcherResumesStagingAndPromotedHandoffAcrossDistinctProcesses(int count, bool bufferedOwner)
-        => RunProcessReplacementAsync(count, bufferedOwner, inheritOwner: false);
+        => RunProcessReplacementAsync(fixture, count, bufferedOwner, inheritOwner: false);
 
-    private async Task RunProcessReplacementAsync(int count, bool bufferedOwner, bool inheritOwner)
+    internal static async Task RunProcessReplacementAsync(DaprStateSidecarFixture fixture, int count, bool bufferedOwner, bool inheritOwner)
     {
         fixture.ThrowIfHostStopped();
         string tenant = "bounded-" + Guid.NewGuid().ToString("N");
@@ -111,4 +109,18 @@ public sealed class ProjectionBoundedIdentityLiveTests(DaprStateSidecarFixture f
         }
         pids.Distinct().Count().ShouldBe(inheritOwner ? 4 : 3);
     }
+}
+
+/// <summary>Isolated parallel class for the 32,769-event bounded-identity live scale qualification.</summary>
+[Trait("Category", "LiveSidecar")]
+public sealed class ProjectionBoundedIdentityScale32769LiveTests(DaprStateSidecarFixture fixture)
+    : IClassFixture<DaprStateSidecarFixture>
+{
+    /// <summary>Qualifies 32,769-event staging and promoted handoff across distinct processes in parallel with the 10,001-event tier.</summary>
+    [Theory(Explicit = true)]
+    [Trait("Lane", "LiveScale")]
+    [InlineData(32_769, false, Traits = ["DispatcherOwner", "streamed"])]
+    [InlineData(32_769, true, Traits = ["DispatcherOwner", "buffered"])]
+    public Task ProductionDispatcherResumesStagingAndPromotedHandoffAcrossDistinctProcesses(int count, bool bufferedOwner)
+        => ProjectionBoundedIdentityLiveTests.RunProcessReplacementAsync(fixture, count, bufferedOwner, inheritOwner: false);
 }

@@ -28,8 +28,12 @@ LATEST_BROKER_LOCK = "runtime-lock-1.19.2-kafka-only-v2.json"
 LATEST_BROKER_PLATFORM_CONFIG = "docs/implementation/story-4-17-kafka-phase-a.json"
 LATEST_BROKER_PLATFORM_CONFIG_SHA256 = "f715a06e23a79d43f6819bf65d11a68703a03ea0ca75befcb9b99573d32b7fca"
 OFFLINE_PYTHON_WORKERS = 2
-OFFLINE_CONSUMER_WORKERS = 2
+OFFLINE_CONSUMER_WORKERS = 4
 OFFLINE_PRIORITY_UNIT_TESTS = ("test_dapr_phase_b_rehearsal.py",)
+OFFLINE_PRIORITY_EXT_MODULES = (
+    "test_ext_protection_1_loop7_installation.py",
+    "test_ext_protection_1_cross_language.py",
+)
 _OUTPUT_LOCK = threading.Lock()
 UNIT_TEST_PATTERNS = (
     "test_release_package_contract.py",
@@ -183,7 +187,9 @@ def _expand_unit_test_patterns() -> tuple[list[str], list[str]]:
             other_patterns.append(pattern)
     priority = [pattern for pattern in OFFLINE_PRIORITY_UNIT_TESTS if pattern in other_patterns]
     remaining = [pattern for pattern in other_patterns if pattern not in priority]
-    return [*priority, *remaining], ext_modules
+    priority_ext = [module for module in OFFLINE_PRIORITY_EXT_MODULES if module in ext_modules]
+    remaining_ext = [module for module in ext_modules if module not in priority_ext]
+    return [*priority, *remaining], [*priority_ext, *remaining_ext]
 
 
 def offline(output: Path) -> None:

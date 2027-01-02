@@ -9,6 +9,21 @@ using Shouldly;
 namespace Hexalith.EventStore.Server.Tests.Security;
 
 /// <summary>
+/// Isolated parallel class for the repository-wide tracked-file secret scan so it executes
+/// concurrently with the 300+ pattern and grammar unit tests in <see cref="SecretsProtectionTests"/>.
+/// </summary>
+public sealed class TrackedReusableContentSecretsProtectionTests
+{
+    /// <summary>
+    /// Verifies Git-tracked text, including root/build configuration and workflows. Generated output,
+    /// VCS data, and submodule contents are excluded by Git's tracked-file model rather than by path.
+    /// </summary>
+    [Fact]
+    public void TrackedReusableContent_DoesNotContainUsableSecrets()
+        => SecretsProtectionTests.AssertTrackedReusableContentDoesNotContainUsableSecrets();
+}
+
+/// <summary>
 /// Guards all tracked, reusable text content against committed authentication material.
 /// </summary>
 public sealed partial class SecretsProtectionTests
@@ -21,12 +36,8 @@ public sealed partial class SecretsProtectionTests
             if (File.Exists(Path.Combine(directory.FullName, "Hexalith.EventStore.slnx"))) return directory.FullName;
         throw new InvalidOperationException("Repository root unavailable.");
     }
-    /// <summary>
-    /// Verifies Git-tracked text, including root/build configuration and workflows. Generated output,
-    /// VCS data, and submodule contents are excluded by Git's tracked-file model rather than by path.
-    /// </summary>
-    [Fact]
-    public void TrackedReusableContent_DoesNotContainUsableSecrets()
+
+    internal static void AssertTrackedReusableContentDoesNotContainUsableSecrets()
     {
         string[] trackedFiles = GetTrackedFiles();
         trackedFiles.ShouldNotBeEmpty("Git should return tracked repository content.");

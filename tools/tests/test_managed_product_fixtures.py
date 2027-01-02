@@ -230,6 +230,9 @@ class ManagedStageBoundaryTests(unittest.TestCase):
         prebuilt = {"EXT_PROTECTION_SNAPSHOT_COMPONENT_ASSEMBLY": "/tmp/Hexalith.Platform.Protection.Tests.dll"}
         expected_ext_modules = sorted(path.name for path in (ROOT / "tools/tests").glob("test_ext_protection_1*.py"))
         self.assertTrue(expected_ext_modules)
+        _, expanded_ext_modules = product._expand_unit_test_patterns()
+        self.assertEqual(expected_ext_modules, sorted(expanded_ext_modules))
+        self.assertEqual(list(product.OFFLINE_PRIORITY_EXT_MODULES), expanded_ext_modules[:len(product.OFFLINE_PRIORITY_EXT_MODULES)])
         dotnet_calls = []
         dotnet_lock = threading.Lock()
 
