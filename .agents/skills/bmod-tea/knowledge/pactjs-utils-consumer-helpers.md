@@ -142,8 +142,7 @@ await provider
   .withRequest({
     method: 'GET',
     path: '/movies/5',
-    // The pact records an inert example. The provider verifier supplies test authentication.
-    headers: { Authorization: MatchersV3.like('Bearer <PACT_MOCK_ONLY>') },
+    headers: { Authorization: MatchersV3.like('Bearer token') },
   })
   .willRespondWith({ status: 200, body: MatchersV3.like({ id: 5 }) })
   .executeTest(async (mockServer) => {

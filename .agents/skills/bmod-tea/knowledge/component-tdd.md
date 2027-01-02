@@ -209,7 +209,7 @@ describe('UserProfile Component', () => {
     const user = { id: 1, name: 'John Doe', email: 'john@example.com' };
 
     cy.wrappedMount(<UserProfile />, {
-      initialAuth: { user, token: crypto.randomUUID() }
+      initialAuth: { user, token: 'fake-token' }
     });
 
     cy.contains('John Doe').should('be.visible');
@@ -238,7 +238,7 @@ test.describe('UserProfile Component', () => {
 
     const component = await mount(
       <QueryClientProvider client={queryClient}>
-        <AuthProvider initialAuth={{ user, token: crypto.randomUUID() }}>
+        <AuthProvider initialAuth={{ user, token: 'fake-token' }}>
           <UserProfile />
         </AuthProvider>
       </QueryClientProvider>
