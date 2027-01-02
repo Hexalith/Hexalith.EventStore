@@ -53,4 +53,7 @@ public static class EventStoreOperationIdentifiers
 
     /// <summary>Resolve a committed Durable Task step in the G-1 host.</summary>
     public const string DurableTaskStepLookup = "eventstore:durable-task-step-lookup";
+
+    /// <summary>Verify one candidate target against a committed Durable Task pending step without disclosing private intent.</summary>
+    public const string DurableTaskTargetVerify = "eventstore:durable-task-target-verify";
 }

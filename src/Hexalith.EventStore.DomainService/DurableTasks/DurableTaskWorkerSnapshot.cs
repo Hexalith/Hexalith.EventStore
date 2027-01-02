@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace Hexalith.EventStore.DomainService.DurableTasks;
 
@@ -11,6 +12,10 @@ public sealed record DurableTaskWorkerSnapshot(
     DurableTaskProgress Progress,
     string? PrivateIntent)
 {
+    /// <summary>Gets the bounded opaque non-bearer delegation provenance persisted atomically with admission, when present.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DelegationProvenance { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("Task = ");
@@ -19,6 +24,8 @@ public sealed record DurableTaskWorkerSnapshot(
         builder.Append(Progress);
         builder.Append(", HasPrivateIntent = ");
         builder.Append(PrivateIntent is not null);
+        builder.Append(", HasDelegationProvenance = ");
+        builder.Append(DelegationProvenance is not null);
         return true;
     }
 }

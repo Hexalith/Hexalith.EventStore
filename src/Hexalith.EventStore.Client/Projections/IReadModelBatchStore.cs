@@ -22,6 +22,11 @@ namespace Hexalith.EventStore.Client.Projections;
 /// </para>
 /// </remarks>
 public interface IReadModelBatchStore {
+    /// <summary>Gets the configured coordinated-batch execution profile for a state-store component.</summary>
+    /// <param name="storeName">The DAPR state-store component name.</param>
+    /// <returns>The configured profile, defaulting to <see cref="ReadModelBatchStoreProfile.Resumable"/> when unspecified.</returns>
+    ReadModelBatchStoreProfile GetStoreProfile(string storeName) => ReadModelBatchStoreProfile.Resumable;
+
     /// <summary>Validates a complete batch against the effective owning-store limits without storage access.</summary>
     /// <param name="batch">The immutable batch to preflight.</param>
     /// <remarks>Implementations with deployment-specific limits must apply the same limits as execution.</remarks>

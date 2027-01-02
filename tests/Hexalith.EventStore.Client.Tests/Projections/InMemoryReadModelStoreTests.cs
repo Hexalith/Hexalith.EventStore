@@ -237,4 +237,14 @@ public class InMemoryReadModelStoreTests {
         await Should.ThrowAsync<OperationCanceledException>(
             () => store.TryReadEtagAsync(StoreName, "k", source.Token));
     }
+
+    [Fact]
+    public void GetStoreProfile_ReturnsConfiguredProfileAndDefaultsToResumable() {
+        var store = new InMemoryReadModelStore();
+        store.GetStoreProfile(StoreName).ShouldBe(ReadModelBatchStoreProfile.Resumable);
+
+        store.BatchOptions.StoreProfiles[StoreName] = ReadModelBatchStoreProfile.TransactionQualified;
+        store.GetStoreProfile(StoreName).ShouldBe(ReadModelBatchStoreProfile.TransactionQualified);
+        store.GetStoreProfile("other-store").ShouldBe(ReadModelBatchStoreProfile.Resumable);
+    }
 }

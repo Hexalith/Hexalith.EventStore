@@ -9,6 +9,7 @@ using Hexalith.EventStore.Contracts.Security;
 using Hexalith.EventStore.DomainService.DurableTasks;
 using Hexalith.EventStore.PayloadProtection.Tests;
 using Hexalith.EventStore.Server.Actors;
+using Hexalith.EventStore.Server.Configuration;
 using Hexalith.EventStore.Server.DomainServices;
 using Hexalith.EventStore.Server.Events;
 using Hexalith.EventStore.Server.Projections;
@@ -796,6 +797,126 @@ public sealed class AggregateActorDurableTaskStepTests
             DurableTaskEffectLookup.Rejected,
             FailureReason: "expected_version_mismatch");
         RoundTripDataContract(rejected).ShouldBe(rejected);
+    }
+
+    /// <summary>AddDurableTaskStepFenceVerifier registers DurableTaskAdmissionStepFenceVerifier in DI and enforces LeaseOwner, WorkerId, and strict Running status on AggregateActor.</summary>
+    [Fact]
+    public async Task AddDurableTaskStepFenceVerifier_RegistersInDiAndEnforcesWorkerBoundLeaseOnAggregateActor()
+    {
+        var clock = new FakeTimeProvider(StartedAt);
+        var harness = new DurableTaskFenceHarness(clock);
+        DurableTaskWorkerIdentity workerA = DurableTaskWorkerIdentity.CreateVerified("worker-a");
+        DurableTaskWorkerIdentity workerB = DurableTaskWorkerIdentity.CreateVerified("worker-b");
+
+        var scope = new DurableTaskScope(TenantId, "actor-1", "sample.resource.update@1", "di-worker-bound");
+        CommittedDurableTaskAdmission task = (await harness.Admission.AdmitAsync(scope, RequestHash)).Task.ShouldNotBeNull();
+        DurableTaskLease leaseA = (await harness.Execution.TryAcquireAsync(task.TaskId, workerA)).ShouldNotBeNull();
+
+        var serviceCollection = new ServiceCollection();
+        serviceCollection.AddSingleton(harness.Admission);
+        serviceCollection.AddDurableTaskStepFenceVerifier();
+        using ServiceProvider services = serviceCollection.BuildServiceProvider();
+        services.GetRequiredService<IDurableTaskStepFenceVerifier>().ShouldBeOfType<DurableTaskAdmissionStepFenceVerifier>();
+
+        var stateManager = new InMemoryStateManager();
+        ActorTestContext ctx = CreateActor(stateManager: stateManager, timeProvider: clock, serviceProvider: services);
+        ctx.Invoker.InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>(), Arg.Any<CancellationToken>())
+            .Returns(DomainResult.Success([new TestEvent()]));
+
+        string step1Key = DurableTaskEffectStep.KeyFor(task.TaskId, 1);
+
+        // First put step 1 in WaitingForDependency -> worker-bound verifier must reject non-Running status!
+        await harness.MarkStepPendingAsync(leaseA, 1);
+        var waitingSubmit = new DurableTaskStepSubmissionRequest(
+            CreateTestEnvelope(),
+            task.TaskId,
+            1,
+            step1Key,
+            leaseA.Fence,
+            leaseA.ExpiresAt!.Value,
+            0,
+            RequestHash)
+        {
+            LeaseOwner = leaseA.Owner,
+            WorkerId = workerA.WorkerId,
+        };
+        DurableTaskStepSubmissionRequest roundTripped = RoundTripDataContract(waitingSubmit);
+        roundTripped.TaskId.ShouldBe(waitingSubmit.TaskId);
+        roundTripped.StepNumber.ShouldBe(waitingSubmit.StepNumber);
+        roundTripped.StepKey.ShouldBe(waitingSubmit.StepKey);
+        roundTripped.Fence.ShouldBe(waitingSubmit.Fence);
+        roundTripped.LeaseExpiresAt.ShouldBe(waitingSubmit.LeaseExpiresAt);
+        roundTripped.ExpectedVersion.ShouldBe(waitingSubmit.ExpectedVersion);
+        roundTripped.RequestSha256.ShouldBe(waitingSubmit.RequestSha256);
+        roundTripped.LeaseOwner.ShouldBe(waitingSubmit.LeaseOwner);
+        roundTripped.WorkerId.ShouldBe(waitingSubmit.WorkerId);
+        await Should.ThrowAsync<InvalidOperationException>(() => ctx.Actor.SubmitDurableTaskStepAsync(waitingSubmit));
+
+        // Now run inside a Running step attempt and test wrong WorkerId, missing WorkerId, wrong/missing LeaseOwner, and matching WorkerA.
+        DurableTaskStepActorOutcome? committed = null;
+        IDurableTaskEffect runningEffect = Substitute.For<IDurableTaskEffect>();
+        runningEffect.LookupAsync(Arg.Any<DurableTaskEffectStep>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                // Wrong WorkerId fails closed without invoking domain service.
+                await Should.ThrowAsync<InvalidOperationException>(() => ctx.Actor.SubmitDurableTaskStepAsync(
+                    waitingSubmit with { WorkerId = workerB.WorkerId }));
+
+                // Missing WorkerId against worker-bound lease fails closed.
+                await Should.ThrowAsync<InvalidOperationException>(() => ctx.Actor.SubmitDurableTaskStepAsync(
+                    waitingSubmit with { WorkerId = null }));
+
+                // Wrong LeaseOwner fails closed.
+                await Should.ThrowAsync<InvalidOperationException>(() => ctx.Actor.SubmitDurableTaskStepAsync(
+                    waitingSubmit with { LeaseOwner = "wrong-owner" }));
+
+                // Missing LeaseOwner against worker-bound lease fails closed.
+                await Should.ThrowAsync<InvalidOperationException>(() => ctx.Actor.SubmitDurableTaskStepAsync(
+                    waitingSubmit with { LeaseOwner = null }));
+
+                await ctx.Invoker.DidNotReceiveWithAnyArgs().InvokeAsync(default!, default, default);
+
+                // Exact LeaseOwner + WorkerId succeeds while Running.
+                committed = await ctx.Actor.SubmitDurableTaskStepAsync(waitingSubmit);
+                return (committed.Outcome, committed.Receipt);
+            });
+
+        string? receipt = await harness.Execution.RunIrreversibleStepAsync(leaseA, 1, runningEffect);
+        receipt.ShouldBe("step-committed:v1");
+        committed.ShouldNotBeNull();
+        committed.Outcome.ShouldBe(DurableTaskEffectLookup.Committed);
+        committed.CommittedVersion.ShouldBe(1);
+        (await ctx.Actor.GetCurrentSequenceAsync()).ShouldBe(1);
+
+        // Legacy 10-parameter-only custom verifier fails closed when LeaseOwner or WorkerId is presented, while still supporting unbound v8.0.0 requests.
+        var legacyServices = new ServiceCollection();
+        legacyServices.AddDurableTaskStepFenceVerifier<LegacyTenParamStepFenceVerifier>();
+        using ServiceProvider legacyProvider = legacyServices.BuildServiceProvider();
+        LegacyTenParamStepFenceVerifier legacyVerifier = legacyProvider.GetRequiredService<IDurableTaskStepFenceVerifier>()
+            .ShouldBeOfType<LegacyTenParamStepFenceVerifier>();
+        ActorTestContext legacyCtx = CreateActor(stateManager: new InMemoryStateManager(), timeProvider: clock, serviceProvider: legacyProvider);
+        legacyCtx.Invoker.InvokeAsync(Arg.Any<CommandEnvelope>(), Arg.Any<object?>(), Arg.Any<CancellationToken>())
+            .Returns(DomainResult.Success([new TestEvent()]));
+        await Should.ThrowAsync<InvalidOperationException>(() => legacyCtx.Actor.SubmitDurableTaskStepAsync(waitingSubmit));
+        await Should.ThrowAsync<InvalidOperationException>(() => legacyCtx.Actor.SubmitDurableTaskStepAsync(waitingSubmit with { WorkerId = null }));
+        await Should.ThrowAsync<InvalidOperationException>(() => legacyCtx.Actor.SubmitDurableTaskStepAsync(waitingSubmit with { LeaseOwner = null }));
+        legacyVerifier.LegacyCallCount.ShouldBe(0);
+        DurableTaskStepActorOutcome legacyUnbound = await legacyCtx.Actor.SubmitDurableTaskStepAsync(
+            waitingSubmit with { LeaseOwner = null, WorkerId = null });
+        legacyUnbound.Outcome.ShouldBe(DurableTaskEffectLookup.Committed);
+        legacyVerifier.LegacyCallCount.ShouldBeGreaterThan(0);
+
+        // Custom 12-parameter verifier registered via AddDurableTaskStepFenceVerifier<T> receives (null, null) instead of being bypassed via the 10-parameter overload.
+        var customServices = new ServiceCollection();
+        customServices.AddDurableTaskStepFenceVerifier<WorkerAwareCustomStepFenceVerifier>();
+        using ServiceProvider customProvider = customServices.BuildServiceProvider();
+        WorkerAwareCustomStepFenceVerifier customVerifier = customProvider.GetRequiredService<IDurableTaskStepFenceVerifier>()
+            .ShouldBeOfType<WorkerAwareCustomStepFenceVerifier>();
+        ActorTestContext customCtx = CreateActor(stateManager: new InMemoryStateManager(), timeProvider: clock, serviceProvider: customProvider);
+        await Should.ThrowAsync<InvalidOperationException>(() => customCtx.Actor.SubmitDurableTaskStepAsync(
+            waitingSubmit with { LeaseOwner = null, WorkerId = null }));
+        customVerifier.TwelveParamCallCount.ShouldBe(1);
+        customVerifier.TenParamCallCount.ShouldBe(0);
     }
 
     private static T RoundTripDataContract<T>(T value)

@@ -32,6 +32,9 @@ public abstract class DaprReadModelStoreDecorator(DaprReadModelStore inner) : IR
         => _inner.TrySaveAsync(storeName, key, value, etag, cancellationToken);
 
     /// <inheritdoc />
+    public ReadModelBatchStoreProfile GetStoreProfile(string storeName) => _inner.GetStoreProfile(storeName);
+
+    /// <inheritdoc />
     public void ValidateBatch(ReadModelBatch batch) => _inner.ValidateBatch(batch);
 
     /// <inheritdoc />

@@ -517,7 +517,7 @@ public partial class AggregateActor
             throw new InvalidOperationException("The Durable Task lease or fence is no longer active.");
         }
 
-        DurableTaskStepFenceVerificationResult result = await verifier
+        DurableTaskStepFenceVerificationResult? result = await verifier
             .VerifyAsync(
                 identity.TenantId,
                 identity.Domain,
@@ -527,10 +527,29 @@ public partial class AggregateActor
                 request.StepKey,
                 request.Fence,
                 request.RequestSha256,
+                request.LeaseOwner,
+                request.WorkerId,
                 now,
                 CancellationToken.None)
             .ConfigureAwait(false);
-        if (!result.Accepted
+        if (result is null && request.LeaseOwner is null && request.WorkerId is null)
+        {
+            result = await verifier
+                .VerifyAsync(
+                    identity.TenantId,
+                    identity.Domain,
+                    identity.AggregateId,
+                    request.TaskId,
+                    request.StepNumber,
+                    request.StepKey,
+                    request.Fence,
+                    request.RequestSha256,
+                    now,
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        if (result is null
+            || !result.Accepted
             || result.AuthoritativeLeaseExpiresAt is not { } authExpiry
             || authExpiry <= now)
         {

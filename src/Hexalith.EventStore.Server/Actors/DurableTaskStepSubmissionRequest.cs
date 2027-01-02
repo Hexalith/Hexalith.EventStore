@@ -1,4 +1,5 @@
 using System.Runtime.Serialization;
+using System.Text.Json.Serialization;
 
 using Hexalith.EventStore.Contracts.Commands;
 
@@ -22,4 +23,15 @@ public sealed record DurableTaskStepSubmissionRequest(
     [property: DataMember] long Fence,
     [property: DataMember] DateTimeOffset LeaseExpiresAt,
     [property: DataMember] long ExpectedVersion,
-    [property: DataMember] string RequestSha256);
+    [property: DataMember] string RequestSha256)
+{
+    /// <summary>Gets the optional EventStore-generated lease owner identifier verified against the active task lease.</summary>
+    [DataMember(EmitDefaultValue = false)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LeaseOwner { get; init; }
+
+    /// <summary>Gets the optional authenticated worker identifier bound to the active task lease.</summary>
+    [DataMember(EmitDefaultValue = false)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkerId { get; init; }
+}

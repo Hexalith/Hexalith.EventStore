@@ -8,17 +8,8 @@ using Hexalith.EventStore.Client.Projections;
 namespace Hexalith.EventStore.DomainService.DurableTasks;
 
 /// <summary>Implements bounded O(1) step-keyed expected-version commit, authoritative four-state lookup and stream storage for Durable Tasks.</summary>
-/// <param name="store">The conditional state store backing both admission rows and O(1) stream/step keys.</param>
-/// <param name="storeName">The isolated state-store component name providing strong reads and conditional writes.</param>
-/// <param name="admission">The admission coordinator owning the shared Durable Task admission row.</param>
-/// <param name="timeProvider">The shared UTC clock enforcing exclusive lease expiry.</param>
-public sealed class DurableTaskStepCommitStore(
-    IReadModelStore store,
-    string storeName,
-    DurableTaskAdmission admission,
-    TimeProvider timeProvider) : IDurableTaskStepCommitStore
+public sealed class DurableTaskStepCommitStore : IDurableTaskStepCommitStore
 {
-    private const string HeadKeyPrefix = "durable-task-stream-head-v1-";
     private const string EventKeyPrefix = "durable-task-stream-event-v1-";
     private const string OutcomeKeyPrefix = "durable-task-step-outcome-v1-";
     private const string GlobalPositionKey = "durable-task-global-position-v1";
@@ -29,13 +20,55 @@ public sealed class DurableTaskStepCommitStore(
     private const string AdmissionKeyPrefix = "durable-task-admission-v1-";
     private const int MaxGlobalPositionRetries = 16;
     private const int MaxRecoveryRetireRetries = 16;
+    private const int MaxNonTaskHeadContentionRetries = 8;
 
-    private readonly IReadModelStore _store = store ?? throw new ArgumentNullException(nameof(store));
-    private readonly string _storeName = !string.IsNullOrWhiteSpace(storeName)
-        ? storeName
-        : throw new ArgumentException("A state component is required.", nameof(storeName));
-    private readonly DurableTaskAdmission _admission = admission ?? throw new ArgumentNullException(nameof(admission));
-    private readonly TimeProvider _time = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly IReadModelStore _store;
+    private readonly string _storeName;
+    private readonly DurableTaskAdmission _admission;
+    private readonly TimeProvider _time;
+    private readonly DurableTaskStepCommitOptions _options;
+
+    /// <summary>Initializes a new <see cref="DurableTaskStepCommitStore"/> with default v8.0.0 compatibility options.</summary>
+    /// <param name="store">The conditional state store backing both admission rows and O(1) stream/step keys.</param>
+    /// <param name="storeName">The isolated state-store component name providing strong reads and conditional writes.</param>
+    /// <param name="admission">The admission coordinator owning the shared Durable Task admission row.</param>
+    /// <param name="timeProvider">The shared UTC clock enforcing exclusive lease expiry.</param>
+    public DurableTaskStepCommitStore(
+        IReadModelStore store,
+        string storeName,
+        DurableTaskAdmission admission,
+        TimeProvider timeProvider)
+        : this(store, storeName, admission, timeProvider, new DurableTaskStepCommitOptions())
+    {
+    }
+
+    /// <summary>Initializes a new <see cref="DurableTaskStepCommitStore"/> with explicit atomicity, clock-skew, and running-status policy options.</summary>
+    /// <param name="store">The conditional state store backing both admission rows and O(1) stream/step keys.</param>
+    /// <param name="storeName">The isolated state-store component name providing strong reads and conditional writes.</param>
+    /// <param name="admission">The admission coordinator owning the shared Durable Task admission row.</param>
+    /// <param name="timeProvider">The shared UTC clock enforcing exclusive lease expiry.</param>
+    /// <param name="options">The atomicity, clock-skew safety margin, and status enforcement options.</param>
+    public DurableTaskStepCommitStore(
+        IReadModelStore store,
+        string storeName,
+        DurableTaskAdmission admission,
+        TimeProvider timeProvider,
+        DurableTaskStepCommitOptions options)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _storeName = !string.IsNullOrWhiteSpace(storeName)
+            ? storeName
+            : throw new ArgumentException("A state component is required.", nameof(storeName));
+        _admission = admission ?? throw new ArgumentNullException(nameof(admission));
+        _time = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        _options = options;
+        if (_options.RequireTransactionQualified)
+        {
+            _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+        }
+    }
 
     /// <inheritdoc/>
     public async Task<DurableTaskStepCommitResult> LookupStepAsync(
@@ -97,7 +130,7 @@ public sealed class DurableTaskStepCommitStore(
         }
 
         ReadModelEntry<DurableTaskAdmissionState> admissionEntry = await ReadActiveAdmissionAsync(
-            request.Step, request.LeaseOwner, cancellationToken).ConfigureAwait(false);
+            request.Step, request.LeaseOwner, request.WorkerId, cancellationToken).ConfigureAwait(false);
 
         string headKey = HeadKey(request.Target);
         ReadModelEntry<DurableTaskStreamHeadState> headEntry = await ReadStreamHeadStateAsync(
@@ -116,6 +149,7 @@ public sealed class DurableTaskStepCommitStore(
                 request.Target,
                 request.Step,
                 request.LeaseOwner,
+                request.WorkerId,
                 request.ExpectedVersion,
                 "expected_version_mismatch",
                 cancellationToken).ConfigureAwait(false);
@@ -170,7 +204,7 @@ public sealed class DurableTaskStepCommitStore(
             recordedAt);
 
         ReadModelEntry<DurableTaskAdmissionState> refreshedAdmission = await ReadActiveAdmissionAsync(
-            request.Step, request.LeaseOwner, cancellationToken).ConfigureAwait(false);
+            request.Step, request.LeaseOwner, request.WorkerId, cancellationToken).ConfigureAwait(false);
         if (!string.Equals(refreshedAdmission.ETag, admissionEntry.ETag, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The Durable Task lease is no longer active.");
@@ -182,6 +216,12 @@ public sealed class DurableTaskStepCommitStore(
         bool committed;
         if (_store is IReadModelBatchStore batchStore)
         {
+            bool isTransactionQualified = batchStore.GetStoreProfile(_storeName) == ReadModelBatchStoreProfile.TransactionQualified;
+            if (_options.RequireTransactionQualified && !isTransactionQualified)
+            {
+                _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+            }
+
             var operations = new List<ReadModelBatchOperation>(storedEvents.Length + 3)
             {
                 ReadModelBatchOperation.Write(
@@ -209,7 +249,7 @@ public sealed class DurableTaskStepCommitStore(
                     ? ReadModelBatchConcurrency.CreateOnly
                     : ReadModelBatchConcurrency.Match(headEntry.ETag!)));
 
-            bool recoverable = _store is IReadModelRecoveryScopeStore;
+            bool recoverable = !isTransactionQualified && _store is IReadModelRecoveryScopeStore;
             var batchScope = new ReadModelBatchScope(
                 _storeName,
                 request.Step.Task.Scope.TenantId,
@@ -224,8 +264,11 @@ public sealed class DurableTaskStepCommitStore(
                 RecoveryRequestDigest = recoverable ? request.Step.Task.RequestSha256 : null,
             };
 
-            EnsureLeaseUnexpired(refreshedAdmission.Value!);
-            ReadModelBatchResult batchResult = await batchStore.ExecuteAsync(batch, cancellationToken).ConfigureAwait(false);
+            ReadModelBatchResult batchResult = await ExecuteGuardedBatchAsync(
+                batchStore,
+                batch,
+                refreshedAdmission.Value!,
+                cancellationToken).ConfigureAwait(false);
             if (batchResult.IsSuccess)
             {
                 return new DurableTaskStepCommitResult(
@@ -269,10 +312,16 @@ public sealed class DurableTaskStepCommitStore(
         }
         else
         {
+            if (_options.RequireTransactionQualified)
+            {
+                _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+            }
+
             committed = await TryCommitWithoutBatchStoreAsync(
                 request.Target,
                 request.Step,
                 request.LeaseOwner,
+                request.WorkerId,
                 headKey,
                 headEntry,
                 nextHead,
@@ -295,6 +344,7 @@ public sealed class DurableTaskStepCommitStore(
             request.Target,
             request.Step,
             request.LeaseOwner,
+            request.WorkerId,
             request.ExpectedVersion,
             request.RejectOnVersionMismatch,
             headKey,
@@ -315,7 +365,26 @@ public sealed class DurableTaskStepCommitStore(
         ArgumentException.ThrowIfNullOrWhiteSpace(failureReason);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return RecordRejectionCoreAsync(target, step, leaseOwner, expectedVersion, failureReason, cancellationToken);
+        return RecordRejectionCoreAsync(target, step, leaseOwner, workerId: null, expectedVersion, failureReason, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<DurableTaskStepCommitResult> RecordRejectionAsync(
+        DurableTaskAggregateTarget target,
+        DurableTaskEffectStep step,
+        string leaseOwner,
+        string workerId,
+        long expectedVersion,
+        string failureReason,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateTargetAndStep(target, step, expectedVersion);
+        ArgumentException.ThrowIfNullOrWhiteSpace(leaseOwner);
+        DurableTaskWorkerIdentity.ValidateWorkerId(workerId, nameof(workerId));
+        ArgumentException.ThrowIfNullOrWhiteSpace(failureReason);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return RecordRejectionCoreAsync(target, step, leaseOwner, workerId, expectedVersion, failureReason, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -477,44 +546,71 @@ public sealed class DurableTaskStepCommitStore(
 
         if (_store is IReadModelBatchStore batchStore)
         {
-            var operations = new List<ReadModelBatchOperation>(storedEvents.Length + 1);
-            foreach (DurableTaskStoredEvent storedEvent in storedEvents)
+            bool isTransactionQualified = batchStore.GetStoreProfile(_storeName) == ReadModelBatchStoreProfile.TransactionQualified;
+            if (_options.RequireTransactionQualified && !isTransactionQualified)
             {
-                operations.Add(ReadModelBatchOperation.Write(
-                    EventKey(target, storedEvent.SequenceNumber),
-                    storedEvent,
-                    ReadModelBatchConcurrency.CreateOnly));
+                _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
             }
 
-            operations.Add(ReadModelBatchOperation.Write(
-                headKey,
-                nextHead,
-                headEntry.Value is null
-                    ? ReadModelBatchConcurrency.CreateOnly
-                    : ReadModelBatchConcurrency.Match(headEntry.ETag!)));
+            bool recoverable = !isTransactionQualified && _store is IReadModelRecoveryScopeStore;
+            string batchId = DurableTaskAdmission.Hash(Encoding.UTF8.GetBytes(messageId));
 
-            bool recoverable = _store is IReadModelRecoveryScopeStore;
-            var scope = new ReadModelBatchScope(
-                _storeName,
-                target.TenantId,
-                target.Domain,
-                target.AggregateId,
-                NonTaskAppendProjectionType,
-                DurableTaskAdmission.Hash(Encoding.UTF8.GetBytes(messageId)));
-            var batch = new ReadModelBatch(scope, operations)
+            for (int attempt = 0; attempt < MaxNonTaskHeadContentionRetries; attempt++)
             {
-                DiscoverableRecovery = recoverable,
-                RetainManifestForRecovery = recoverable,
-            };
-            ReadModelBatchResult result = await batchStore
-                .ExecuteAsync(batch, cancellationToken)
-                .ConfigureAwait(false);
-            if (!result.IsSuccess)
-            {
+                var operations = new List<ReadModelBatchOperation>(storedEvents.Length + 1);
+                foreach (DurableTaskStoredEvent storedEvent in storedEvents)
+                {
+                    operations.Add(ReadModelBatchOperation.Write(
+                        EventKey(target, storedEvent.SequenceNumber),
+                        storedEvent,
+                        ReadModelBatchConcurrency.CreateOnly));
+                }
+
+                operations.Add(ReadModelBatchOperation.Write(
+                    headKey,
+                    nextHead,
+                    headEntry.Value is null
+                        ? ReadModelBatchConcurrency.CreateOnly
+                        : ReadModelBatchConcurrency.Match(headEntry.ETag!)));
+
+                var scope = new ReadModelBatchScope(
+                    _storeName,
+                    target.TenantId,
+                    target.Domain,
+                    target.AggregateId,
+                    NonTaskAppendProjectionType,
+                    attempt == 0 ? batchId : string.Create(CultureInfo.InvariantCulture, $"{batchId}-{attempt}"));
+                var batch = new ReadModelBatch(scope, operations)
+                {
+                    DiscoverableRecovery = recoverable,
+                    RetainManifestForRecovery = recoverable,
+                };
+                ReadModelBatchResult result = await batchStore
+                    .ExecuteAsync(batch, cancellationToken)
+                    .ConfigureAwait(false);
+                if (result.IsSuccess)
+                {
+                    return newVersion;
+                }
+
+                if (result.Status == ReadModelBatchStatus.Conflict)
+                {
+                    headEntry = await ReadStreamHeadStateAsync(target, headKey, cancellationToken).ConfigureAwait(false);
+                    if ((headEntry.Value?.Version ?? 0) == expectedVersion)
+                    {
+                        continue;
+                    }
+                }
+
                 throw new InvalidOperationException("Concurrent modification prevented the aggregate stream append.");
             }
 
-            return newVersion;
+            throw new InvalidOperationException("Concurrent modification prevented the aggregate stream append.");
+        }
+
+        if (_options.RequireTransactionQualified)
+        {
+            _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
         }
 
         foreach (DurableTaskStoredEvent storedEvent in storedEvents)
@@ -558,20 +654,26 @@ public sealed class DurableTaskStepCommitStore(
             return false;
         }
 
-        ReadModelBatchScope? scope = await TryReadExpiredBatchScopeAsync(taskId, cancellationToken).ConfigureAwait(false);
-        if (scope is null)
+        IReadOnlyList<ReadModelBatchScope> scopes = await TryReadExpiredBatchScopesAsync(taskId, cancellationToken).ConfigureAwait(false);
+        if (scopes.Count == 0)
         {
             return false;
         }
 
-        ReadModelPendingBatchRecoveryResult retired = await RetireScopeAsync(recovery, scope, cancellationToken)
-            .ConfigureAwait(false);
-        if (!retired.IsResolved)
+        bool anyRecovered = false;
+        foreach (ReadModelBatchScope scope in scopes)
         {
-            throw new IOException("The expired Durable Task step commit batch could not be retired.");
+            ReadModelPendingBatchRecoveryResult retired = await RetireScopeAsync(recovery, scope, cancellationToken)
+                .ConfigureAwait(false);
+            if (!retired.IsResolved)
+            {
+                throw new IOException("The expired Durable Task step commit batch could not be retired.");
+            }
+
+            anyRecovered |= retired.WasRecovered;
         }
 
-        return retired.WasRecovered;
+        return anyRecovered;
     }
 
     /// <inheritdoc/>
@@ -584,27 +686,31 @@ public sealed class DurableTaskStepCommitStore(
         ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (_store is IReadModelRecoveryScopeStore recovery)
-        {
-            ReadModelBatchScope? scope = await TryReadExpiredBatchScopeAsync(taskId, cancellationToken).ConfigureAwait(false);
-            if (scope is not null)
-            {
-                ReadModelPendingBatchRecoveryResult retired = await RetireScopeAsync(recovery, scope, cancellationToken)
-                    .ConfigureAwait(false);
-                if (!retired.IsResolved)
-                {
-                    throw new IOException("The expired Durable Task step commit batch could not be retired.");
-                }
-            }
-        }
-
+        _ = await RecoverExpiredBatchAsync(taskId, cancellationToken).ConfigureAwait(false);
         return await execution.TryAcquireAsync(taskId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task<DurableTaskLease?> TakeOverWithBatchRecoveryAsync(
+        DurableTaskExecution execution,
+        string taskId,
+        DurableTaskWorkerIdentity worker,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(execution);
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        ArgumentNullException.ThrowIfNull(worker);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        _ = await RecoverExpiredBatchAsync(taskId, cancellationToken).ConfigureAwait(false);
+        return await execution.TryAcquireAsync(taskId, worker, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<DurableTaskStepCommitResult> RecordRejectionCoreAsync(
         DurableTaskAggregateTarget target,
         DurableTaskEffectStep step,
         string leaseOwner,
+        string? workerId,
         long expectedVersion,
         string failureReason,
         CancellationToken cancellationToken)
@@ -616,7 +722,7 @@ public sealed class DurableTaskStepCommitStore(
         }
 
         ReadModelEntry<DurableTaskAdmissionState> admissionEntry = await ReadActiveAdmissionAsync(
-            step, leaseOwner, cancellationToken).ConfigureAwait(false);
+            step, leaseOwner, workerId, cancellationToken).ConfigureAwait(false);
 
         var rejectedOutcome = new DurableTaskStepOutcomeState(
             target.TenantId,
@@ -640,6 +746,12 @@ public sealed class DurableTaskStepCommitStore(
         bool recorded;
         if (_store is IReadModelBatchStore batchStore)
         {
+            bool isTransactionQualified = batchStore.GetStoreProfile(_storeName) == ReadModelBatchStoreProfile.TransactionQualified;
+            if (_options.RequireTransactionQualified && !isTransactionQualified)
+            {
+                _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+            }
+
             ReadModelBatchOperation[] operations =
             [
                 ReadModelBatchOperation.Write(
@@ -651,7 +763,7 @@ public sealed class DurableTaskStepCommitStore(
                     rejectedOutcome,
                     ReadModelBatchConcurrency.CreateOnly),
             ];
-            bool recoverable = _store is IReadModelRecoveryScopeStore;
+            bool recoverable = !isTransactionQualified && _store is IReadModelRecoveryScopeStore;
             var batchScope = new ReadModelBatchScope(
                 _storeName,
                 step.Task.Scope.TenantId,
@@ -666,8 +778,11 @@ public sealed class DurableTaskStepCommitStore(
                 RecoveryRequestDigest = recoverable ? step.Task.RequestSha256 : null,
             };
 
-            EnsureLeaseUnexpired(admissionEntry.Value!);
-            ReadModelBatchResult result = await batchStore.ExecuteAsync(batch, cancellationToken).ConfigureAwait(false);
+            ReadModelBatchResult result = await ExecuteGuardedBatchAsync(
+                batchStore,
+                batch,
+                admissionEntry.Value!,
+                cancellationToken).ConfigureAwait(false);
             if (result.IsSuccess)
             {
                 return new DurableTaskStepCommitResult(
@@ -705,7 +820,12 @@ public sealed class DurableTaskStepCommitStore(
         }
         else
         {
-            _ = await ReadActiveAdmissionAsync(step, leaseOwner, cancellationToken).ConfigureAwait(false);
+            if (_options.RequireTransactionQualified)
+            {
+                _ = DurableTaskStreamHeadKeys.RequireTransactionQualified(_store, _storeName);
+            }
+
+            _ = await ReadActiveAdmissionAsync(step, leaseOwner, workerId, cancellationToken).ConfigureAwait(false);
             recorded = await _store.TrySaveAsync(
                 _storeName,
                 outcomeKey,
@@ -727,7 +847,7 @@ public sealed class DurableTaskStepCommitStore(
             return observed;
         }
 
-        _ = await ReadActiveAdmissionAsync(step, leaseOwner, cancellationToken).ConfigureAwait(false);
+        _ = await ReadActiveAdmissionAsync(step, leaseOwner, workerId, cancellationToken).ConfigureAwait(false);
         throw new IOException("The Durable Task step rejection encountered transient contention and may be retried.");
     }
 
@@ -735,6 +855,7 @@ public sealed class DurableTaskStepCommitStore(
         DurableTaskAggregateTarget target,
         DurableTaskEffectStep step,
         string leaseOwner,
+        string? workerId,
         string headKey,
         ReadModelEntry<DurableTaskStreamHeadState> headEntry,
         DurableTaskStreamHeadState nextHead,
@@ -743,7 +864,7 @@ public sealed class DurableTaskStepCommitStore(
         DurableTaskStoredEvent[] storedEvents,
         CancellationToken cancellationToken)
     {
-        _ = await ReadActiveAdmissionAsync(step, leaseOwner, cancellationToken).ConfigureAwait(false);
+        _ = await ReadActiveAdmissionAsync(step, leaseOwner, workerId, cancellationToken).ConfigureAwait(false);
         foreach (DurableTaskStoredEvent storedEvent in storedEvents)
         {
             if (!await _store.TrySaveAsync(
@@ -779,6 +900,7 @@ public sealed class DurableTaskStepCommitStore(
         DurableTaskAggregateTarget target,
         DurableTaskEffectStep step,
         string leaseOwner,
+        string? workerId,
         long expectedVersion,
         bool rejectOnVersionMismatch,
         string headKey,
@@ -790,7 +912,7 @@ public sealed class DurableTaskStepCommitStore(
             return observed;
         }
 
-        _ = await ReadActiveAdmissionAsync(step, leaseOwner, cancellationToken).ConfigureAwait(false);
+        _ = await ReadActiveAdmissionAsync(step, leaseOwner, workerId, cancellationToken).ConfigureAwait(false);
 
         ReadModelEntry<DurableTaskStreamHeadState> currentHead = await ReadStreamHeadStateAsync(
             target, headKey, cancellationToken).ConfigureAwait(false);
@@ -807,6 +929,7 @@ public sealed class DurableTaskStepCommitStore(
                 target,
                 step,
                 leaseOwner,
+                workerId,
                 expectedVersion,
                 "expected_version_mismatch",
                 cancellationToken).ConfigureAwait(false);
@@ -855,13 +978,23 @@ public sealed class DurableTaskStepCommitStore(
     private async Task<ReadModelEntry<DurableTaskAdmissionState>> ReadActiveAdmissionAsync(
         DurableTaskEffectStep step,
         string leaseOwner,
+        string? workerId,
         CancellationToken cancellationToken)
     {
         ReadModelEntry<DurableTaskAdmissionState> entry = await _admission
             .ReadStateForStepAsync(step.Task, cancellationToken)
             .ConfigureAwait(false);
+        DateTimeOffset now = _time.GetUtcNow();
         if (string.IsNullOrEmpty(entry.ETag)
-            || !DurableTaskAdmission.IsStepExecutionActive(entry.Value, step, leaseOwner, _time.GetUtcNow()))
+            || !DurableTaskAdmission.IsStepExecutionActive(
+                entry.Value,
+                step,
+                leaseOwner,
+                workerId,
+                _options.RequireRunningStatus,
+                now)
+            || entry.Value?.Execution?.ExpiresAt is not { } expiresAt
+            || !DurableTaskAdmission.IsWithinExclusiveDeadline(expiresAt, _options.ClockSkewSafetyMargin, now))
         {
             throw new InvalidOperationException("The Durable Task lease is no longer active.");
         }
@@ -869,15 +1002,44 @@ public sealed class DurableTaskStepCommitStore(
         return entry;
     }
 
-    private void EnsureLeaseUnexpired(DurableTaskAdmissionState state)
+    private async Task<ReadModelBatchResult> ExecuteGuardedBatchAsync(
+        IReadModelBatchStore batchStore,
+        ReadModelBatch batch,
+        DurableTaskAdmissionState state,
+        CancellationToken cancellationToken)
     {
-        if (state.Execution?.ExpiresAt is not { } expiresAt || expiresAt <= _time.GetUtcNow())
+        DateTimeOffset now = _time.GetUtcNow();
+        if (state.Execution?.ExpiresAt is not { } expiresAt
+            || !DurableTaskAdmission.IsWithinExclusiveDeadline(expiresAt, _options.ClockSkewSafetyMargin, now))
+        {
+            throw new InvalidOperationException("The Durable Task lease is no longer active.");
+        }
+
+        if (!_options.RequireTransactionQualified && _options.ClockSkewSafetyMargin == TimeSpan.Zero)
+        {
+            return await batchStore.ExecuteAsync(batch, cancellationToken).ConfigureAwait(false);
+        }
+
+        TimeSpan remaining = (expiresAt - now) - _options.ClockSkewSafetyMargin;
+        TimeSpan maxTimerDelay = TimeSpan.FromMilliseconds(int.MaxValue);
+        if (remaining > maxTimerDelay)
+        {
+            remaining = maxTimerDelay;
+        }
+
+        using var leaseDeadlineCts = new CancellationTokenSource(remaining, _time);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, leaseDeadlineCts.Token);
+        try
+        {
+            return await batchStore.ExecuteAsync(batch, linkedCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (leaseDeadlineCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new InvalidOperationException("The Durable Task lease is no longer active.");
         }
     }
 
-    private async Task<ReadModelBatchScope?> TryReadExpiredBatchScopeAsync(string taskId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ReadModelBatchScope>> TryReadExpiredBatchScopesAsync(string taskId, CancellationToken cancellationToken)
     {
         ReadModelEntry<DurableTaskIndexState> index = await _store
             .GetAsync<DurableTaskIndexState>(_storeName, DurableTaskAdmission.IndexKey(taskId), cancellationToken)
@@ -886,7 +1048,7 @@ public sealed class DurableTaskStepCommitStore(
             || !string.Equals(reservation.TaskId, taskId, StringComparison.Ordinal)
             || reservation.AdmissionKey?.StartsWith(AdmissionKeyPrefix, StringComparison.Ordinal) != true)
         {
-            return null;
+            return [];
         }
 
         ReadModelEntry<DurableTaskAdmissionState> entry = await _store
@@ -901,38 +1063,36 @@ public sealed class DurableTaskStepCommitStore(
             || !DurableTaskExecutionState.IsLeased(execution.Progress.Status)
             || !execution.Progress.EffectPending)
         {
-            return null;
+            return [];
         }
 
-        return new ReadModelBatchScope(
-            _storeName,
-            task.Scope.TenantId,
-            RecoveryDomain,
-            RecoveryAggregateId(task.TaskId, execution.Fence),
-            CommitBatchProjectionType,
-            "recover");
+        string recoveryAggregateId = RecoveryAggregateId(task.TaskId, execution.Fence);
+        return
+        [
+            new ReadModelBatchScope(
+                _storeName,
+                task.Scope.TenantId,
+                RecoveryDomain,
+                recoveryAggregateId,
+                CommitBatchProjectionType,
+                "recover"),
+            new ReadModelBatchScope(
+                _storeName,
+                task.Scope.TenantId,
+                RecoveryDomain,
+                recoveryAggregateId,
+                RejectBatchProjectionType,
+                "recover"),
+        ];
     }
 
-    private async Task<ReadModelEntry<DurableTaskStreamHeadState>> ReadStreamHeadStateAsync(
+    private Task<ReadModelEntry<DurableTaskStreamHeadState>> ReadStreamHeadStateAsync(
         DurableTaskAggregateTarget target,
         string headKey,
         CancellationToken cancellationToken)
     {
-        ReadModelEntry<DurableTaskStreamHeadState> entry = await _store
-            .GetAsync<DurableTaskStreamHeadState>(_storeName, headKey, cancellationToken)
-            .ConfigureAwait(false);
-        if (entry.Value is { } state
-            && (string.IsNullOrEmpty(entry.ETag)
-                || state.Version < 0
-                || state.LastGlobalPosition < 0
-                || !string.Equals(state.TenantId, target.TenantId, StringComparison.Ordinal)
-                || !string.Equals(state.Domain, target.Domain, StringComparison.Ordinal)
-                || !string.Equals(state.AggregateId, target.AggregateId, StringComparison.Ordinal)))
-        {
-            throw new InvalidOperationException("The persisted Durable Task stream head is inconsistent.");
-        }
-
-        return entry;
+        _ = headKey;
+        return DurableTaskStreamHeadKeys.ReadStreamHeadStateAsync(_store, _storeName, target, cancellationToken);
     }
 
     private async Task<long> AllocateGlobalPositionsAsync(int count, CancellationToken cancellationToken)
@@ -1075,10 +1235,7 @@ public sealed class DurableTaskStepCommitStore(
     }
 
     private static string TargetHash(DurableTaskAggregateTarget target)
-    {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new[] { target.TenantId, target.Domain, target.AggregateId });
-        return DurableTaskAdmission.Hash(bytes);
-    }
+        => DurableTaskStreamHeadKeys.TargetHash(target);
 
     private static string StepHash(DurableTaskAggregateTarget target, string stepKey)
     {
@@ -1087,7 +1244,7 @@ public sealed class DurableTaskStepCommitStore(
     }
 
     private static string HeadKey(DurableTaskAggregateTarget target)
-        => HeadKeyPrefix + TargetHash(target);
+        => DurableTaskStreamHeadKeys.HeadKey(target);
 
     private static string EventKey(DurableTaskAggregateTarget target, long sequenceNumber)
         => string.Create(CultureInfo.InvariantCulture, $"{EventKeyPrefix}{TargetHash(target)}-{sequenceNumber}");

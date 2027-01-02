@@ -9,12 +9,14 @@ namespace Hexalith.EventStore.DomainService.DurableTasks;
 /// <param name="Task">The committed task admission.</param>
 /// <param name="Execution">The fenced execution state, absent on an admission that has never been leased.</param>
 /// <param name="PrivateIntent">The bounded private workflow intent persisted atomically with the admission, absent when omitted.</param>
+/// <param name="DelegationProvenance">The bounded opaque non-bearer delegation provenance persisted atomically with the admission, absent when omitted.</param>
 internal sealed record DurableTaskAdmissionState(
     DurableTaskScope Scope,
     DurableTaskConfirmationState? Confirmation,
     CommittedDurableTaskAdmission? Task,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DurableTaskExecutionState? Execution = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PrivateIntent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PrivateIntent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DelegationProvenance = null)
 {
     private bool PrintMembers(StringBuilder builder)
     {
@@ -28,6 +30,8 @@ internal sealed record DurableTaskAdmissionState(
         builder.Append(Execution);
         builder.Append(", HasPrivateIntent = ");
         builder.Append(PrivateIntent is not null);
+        builder.Append(", HasDelegationProvenance = ");
+        builder.Append(DelegationProvenance is not null);
         return true;
     }
 }

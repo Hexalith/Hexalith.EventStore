@@ -235,6 +235,9 @@ public sealed class InMemoryReadModelStore : IReadModelStore, IReadModelExpiring
     }
 
     /// <inheritdoc/>
+    public ReadModelBatchStoreProfile GetStoreProfile(string storeName) => BatchOptions.GetProfile(storeName);
+
+    /// <inheritdoc/>
     public void ValidateBatch(ReadModelBatch batch) => ReadModelBatchValidation.Validate(batch, BatchOptions);
 
     /// <inheritdoc/>

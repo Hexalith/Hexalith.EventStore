@@ -50,4 +50,7 @@ public static class EventStoreWorkloadOperations
 
     /// <summary>Resolve a committed Durable Task step in the G-1 host.</summary>
     public const string DurableTaskStepLookup = EventStoreOperationIdentifiers.DurableTaskStepLookup;
+
+    /// <summary>Verify one candidate target against a committed Durable Task pending step without disclosing private intent.</summary>
+    public const string DurableTaskTargetVerify = EventStoreOperationIdentifiers.DurableTaskTargetVerify;
 }
